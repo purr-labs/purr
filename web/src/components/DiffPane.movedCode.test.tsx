@@ -30,6 +30,9 @@ import {
 
 const prKey = "octo/purr#7";
 
+/** The document's move-marker rows. */
+const markers = (): Element[] => [...document.querySelectorAll(".move-marker-row")];
+
 describe("DiffPane moved code markers & comparison integration", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false, booted: true });
@@ -163,6 +166,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     const rows = document.querySelectorAll("tr.move-marker-row");
     expect(rows.length).toBe(1);
+    // A place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
+    expect(rows[0]!.hasAttribute("data-place-block")).toBe(true);
     const cells = Array.from(rows[0]!.querySelectorAll<HTMLTableCellElement>(":scope > td"));
     expect(cells.map((c) => [c.dataset.moveId, c.dataset.moveRole, c.colSpan])).toEqual([
       ["m-exact", "source", 2],
@@ -512,6 +517,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     const row = document.querySelector('tr.move-marker-row[data-move-id="m-exact"]');
     expect(row).toBeTruthy();
+    // A place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
+    expect(row?.hasAttribute("data-place-block")).toBe(true);
     // Initially no coverage -> no chip
     expect(row?.querySelector(".move-review-chip")).toBeNull();
 
@@ -582,124 +589,96 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(useUi.getState().lineSelection?.path).toBe("src/widget.ts");
   });
 
+  // The pane's place keeper (lib/placeKeeper.ts) holds the reader as marker
+  // rows land: each is a block of its own, so markers arriving above the
+  // reader's row, even inside the chunk that straddles the viewport top, are
+  // corrected by their height. Driven here through a stand-in ResizeObserver
+  // and stubbed geometry: the viewport top at 200, the chunk straddling it,
+  // and every marker row landing above it.
   it("repeated applications while scrolled mid-file each produce 0px measured drift — assert the number, across at least two successive applications", async () => {
+    const observers: {
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+      self: ResizeObserver;
+    }[] = [];
+    class WatchingObserver implements ResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        observers.push({ callback, targets: this.targets, self: this });
+      }
+      observe(target: Element): void {
+        this.targets.add(target);
+      }
+      unobserve(target: Element): void {
+        this.targets.delete(target);
+      }
+      disconnect(): void {}
+    }
+    vi.stubGlobal("ResizeObserver", WatchingObserver);
     const session = makeSession();
     const client = renderDiffPaneWithMoves([], "unified", session);
-
-    const scroller = document.querySelector<HTMLElement>(".diff");
-    expect(scroller).toBeTruthy();
-    if (!scroller) return;
-
-    Object.defineProperty(scroller, "scrollTop", {
-      writable: true,
-      configurable: true,
-      value: 100,
-    });
-
-    const scrollerSpy = vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({
-      top: 200,
-      bottom: 600,
-      left: 0,
-      right: 800,
-      width: 800,
-      height: 400,
-      x: 0,
-      y: 200,
-      toJSON: () => {},
-    });
-
-    const targetRow = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:5"]');
-    expect(targetRow).toBeTruthy();
-    if (!targetRow) return;
-
-    const initialRows = scroller.querySelectorAll<HTMLElement>(
-      "tr[data-left-key], tr[data-right-key]",
+    const scroller = document.querySelector<HTMLElement>(".diff")!;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 400 });
+    const chunk = document.querySelector("tbody[data-place-block]")!;
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(
+      function (this: Element) {
+        if (this === scroller) return new DOMRect(0, 200, 800, 400);
+        if (this === chunk) return new DOMRect(0, 100, 800, 300 + markers().length * 32);
+        if (this.classList.contains("move-marker-row")) return new DOMRect(0, 150, 800, 32);
+        return new DOMRect(0, 1000, 800, 0);
+      },
     );
-    initialRows.forEach((tr, i) => {
-      vi.spyOn(tr, "getBoundingClientRect").mockImplementation(() => {
-        const markerCount = document.querySelectorAll(".move-marker-row").length;
-        const targetTop = 250 + markerCount * 32;
-        // Rows before targetRow are above the viewport (< 200)
-        const top = tr === targetRow ? targetTop : 100 + i * 25;
+    const report = (...targets: Element[]): void => {
+      const keeper = observers.find(({ targets: watched }) => watched.has(chunk))!;
+      const entries = targets.map((target): ResizeObserverEntry => {
+        const height = target.getBoundingClientRect().height;
+        const size = [{ blockSize: height, inlineSize: 800 }];
         return {
-          top,
-          bottom: top + 20,
-          left: 0,
-          right: 800,
-          width: 800,
-          height: 20,
-          x: 0,
-          y: top,
-          toJSON: () => {},
+          target,
+          borderBoxSize: size,
+          contentBoxSize: size,
+          devicePixelContentBoxSize: size,
+          contentRect: new DOMRect(0, 0, 800, height),
         };
       });
-    });
-
-    const beforeOffset =
-      targetRow.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-    expect(beforeOffset).toBe(50);
-
-    // --- Application 1: Checkpoint 1 arrives with 1 move ---
-    const checkpoint1: MovesResponse = {
-      base: session.base,
-      head: session.head,
-      moves: [exactMove],
-      limited: false,
-      complete: false,
-      skippedFiles: 0,
-      skippedPaths: [],
+      act(() => keeper.callback(entries, keeper.self));
     };
+    report(chunk); // the chunk's baseline
+    const start = scroller.scrollTop;
 
-    await act(async () => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), checkpoint1);
-      queryClient.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        checkpoint1,
-      );
+    // --- Application 1: one move lands, its marker above the reader ---
+    act(() => {
+      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+        base: session.base,
+        head: session.head,
+        moves: [exactMove],
+        limited: false,
+        complete: false,
+        skippedFiles: 0,
+        skippedPaths: [],
+      });
     });
+    await waitFor(() => expect(markers()).toHaveLength(1));
+    report(...markers(), chunk);
+    expect(scroller.scrollTop - start).toBe(32);
 
-    await waitFor(() => {
-      expect(scroller.scrollTop).toBe(132);
+    // --- Application 2: a second move lands, one more marker above ---
+    await new Promise((resolve) => setTimeout(resolve, 50)); // past the frame of the first
+    act(() => {
+      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+        base: session.base,
+        head: session.head,
+        moves: [exactMove, editedMove],
+        limited: false,
+        complete: true,
+        skippedFiles: 0,
+        skippedPaths: [],
+      });
     });
-
-    // Assert measured drift for application 1 is exactly 0px
-    const scrollDelta1 = scroller.scrollTop - 100;
-    const offsetAfter1 =
-      targetRow.getBoundingClientRect().top - scrollDelta1 - scroller.getBoundingClientRect().top;
-    const drift1 = offsetAfter1 - beforeOffset;
-    expect(drift1).toBe(0);
-
-    // --- Application 2: Checkpoint 2 arrives with 2 moves ---
-    const checkpoint2: MovesResponse = {
-      base: session.base,
-      head: session.head,
-      moves: [exactMove, editedMove],
-      limited: false,
-      complete: true,
-      skippedFiles: 0,
-      skippedPaths: [],
-    };
-
-    await act(async () => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), checkpoint2);
-      queryClient.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        checkpoint2,
-      );
-    });
-
-    await waitFor(() => {
-      expect(scroller.scrollTop).toBe(164);
-    });
-
-    // Assert measured drift for application 2 is also exactly 0px
-    const scrollDelta2 = scroller.scrollTop - 100;
-    const offsetAfter2 =
-      targetRow.getBoundingClientRect().top - scrollDelta2 - scroller.getBoundingClientRect().top;
-    const drift2 = offsetAfter2 - beforeOffset;
-    expect(drift2).toBe(0);
-
-    scrollerSpy.mockRestore();
+    await waitFor(() => expect(markers()).toHaveLength(2));
+    report(markers()[1]!, chunk);
+    expect(scroller.scrollTop - start).toBe(64);
+    vi.unstubAllGlobals();
   });
 
   it("an older response resolving after a newer one is ignored", async () => {
@@ -865,104 +844,49 @@ describe("DiffPane moved code markers & comparison integration", () => {
   it("three checkpoint events in rapid succession produce ONE application, not three", async () => {
     const session = makeSession();
     const client = renderDiffPaneWithMoves([], "unified", session);
-
-    const scroller = document.querySelector<HTMLElement>(".diff");
-    expect(scroller).toBeTruthy();
-    if (!scroller) return;
-
-    let scrollTopAdjustments = 0;
-    let currentScrollTop = 100;
-    Object.defineProperty(scroller, "scrollTop", {
-      get: () => currentScrollTop,
-      set: (val: number) => {
-        if (val !== currentScrollTop) {
-          scrollTopAdjustments++;
-          currentScrollTop = val;
-        }
-      },
+    const scroller = document.querySelector<HTMLElement>(".diff")!;
+    // On screen and scrolled mid-file: late results coalesce rather than apply at once.
+    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 200, 800, 400));
+    // Every marker count the document shows on its way: one application goes 0 → 2.
+    const counts: number[] = [0];
+    const watch = new MutationObserver(() => {
+      const count = document.querySelectorAll(".move-marker-row").length;
+      if (counts.at(-1) !== count) counts.push(count);
     });
+    watch.observe(scroller, { subtree: true, childList: true });
 
-    vi.spyOn(scroller, "getBoundingClientRect").mockReturnValue({
-      top: 200,
-      bottom: 600,
-      left: 0,
-      right: 800,
-      width: 800,
-      height: 400,
-      x: 0,
-      y: 200,
-      toJSON: () => {},
-    });
-
-    const targetRow = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:5"]');
-    expect(targetRow).toBeTruthy();
-    if (!targetRow) return;
-
-    const initialRows = scroller.querySelectorAll<HTMLElement>(
-      "tr[data-left-key], tr[data-right-key]",
-    );
-    initialRows.forEach((tr, i) => {
-      vi.spyOn(tr, "getBoundingClientRect").mockImplementation(() => {
-        const markerCount = document.querySelectorAll(".move-marker-row").length;
-        const targetTop = 250 + markerCount * 32;
-        const top = tr === targetRow ? targetTop : 100 + i * 25;
-        return {
-          top,
-          bottom: top + 20,
-          left: 0,
-          right: 800,
-          width: 800,
-          height: 20,
-          x: 0,
-          y: top,
-          toJSON: () => {},
-        };
-      });
-    });
-
-    const cp1: MovesResponse = {
+    const checkpoint = (moves: CodeMove[], complete: boolean): MovesResponse => ({
       base: session.base,
       head: session.head,
-      moves: [exactMove],
+      moves,
       limited: false,
-      complete: false,
+      complete,
       skippedFiles: 0,
       skippedPaths: [],
-    };
-    const cp2: MovesResponse = {
-      base: session.base,
-      head: session.head,
-      moves: [exactMove, editedMove],
-      limited: false,
-      complete: false,
-      skippedFiles: 0,
-      skippedPaths: [],
-    };
-    const cp3: MovesResponse = {
-      base: session.base,
-      head: session.head,
-      moves: [exactMove, editedMove],
-      limited: false,
-      complete: true,
-      skippedFiles: 0,
-      skippedPaths: [],
-    };
-
+    });
     await act(async () => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp1);
+      client.setQueryData(
+        movesKey(fixtureRef, "head", session.base, session.head),
+        checkpoint([exactMove], false),
+      );
       await new Promise((r) => setTimeout(r, 10));
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp2);
+      client.setQueryData(
+        movesKey(fixtureRef, "head", session.base, session.head),
+        checkpoint([exactMove, editedMove], false),
+      );
       await new Promise((r) => setTimeout(r, 10));
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp3);
+      client.setQueryData(
+        movesKey(fixtureRef, "head", session.base, session.head),
+        checkpoint([exactMove, editedMove], true),
+      );
     });
 
     await waitFor(() => {
       expect(document.querySelectorAll(".move-marker-row").length).toBe(2);
     });
-
-    // Exactly one anchor restoration cycle occurred (burst coalesced)
-    expect(scrollTopAdjustments).toBe(1);
-    expect(scroller.scrollTop).toBe(164);
+    watch.disconnect();
+    // The burst coalesced: the document never showed the first checkpoint's one marker.
+    expect(counts).toEqual([0, 2]);
   });
 
   it("events arriving during a gesture are deferred and applied once, after it ends", async () => {

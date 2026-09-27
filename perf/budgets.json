@@ -36,5 +36,8 @@
   },
   "single-estimate": {
     "estimateErrorPct": 2
+  },
+  "folder-gate-above": {
+    "gateDriftPx": 0.5
   }
 }

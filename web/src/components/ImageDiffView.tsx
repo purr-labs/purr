@@ -1,6 +1,7 @@
-import { useState, type CSSProperties, type ReactNode } from "react";
+import { useRef, useState, type CSSProperties, type ReactNode } from "react";
 import type { DiffFile, SessionPayload } from "@purr/api-types";
 import { cx } from "../lib/cx.ts";
+import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { openLightbox, useUi, type SvgDiffViewMode } from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
@@ -106,6 +107,12 @@ export const ImageDiffView = ({
   onSvgModeChange,
 }: ImageDiffViewProps): ReactNode => {
   const pr = useUi((state) => state.pr);
+  // The preview grows as its images load: a block of the pane's place keeper,
+  // and a placeholder until an image has loaded (a marker below says so), so
+  // that growth is corrected when the preview started above the reader, even
+  // while part of it is on screen: a loading image is not read.
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "placeholder-capable" });
   const [mode, setMode] = useState<ImageDiffMode>("2-up");
   const [zoom, setZoom] = useState<ImageZoomMode>("fit");
   const [swipePos, setSwipePos] = useState(50);
@@ -146,6 +153,9 @@ export const ImageDiffView = ({
   const hasBefore = file.status !== "added" && Boolean(file.oldPath);
   const hasAfter = file.status !== "removed" && Boolean(file.path);
   const canCompare = hasBefore && hasAfter;
+  // A placeholder until an image is showing: then the preview is being read.
+  const imagesLoading =
+    !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
   const beforeUrl =
     hasBefore && pr
@@ -161,8 +171,9 @@ export const ImageDiffView = ({
     <div
       className={styles["image-diff"]}
       aria-label={`Image diff for ${file.displayPath ?? ""}`}
-      data-measurable-body=""
+      ref={ref}
     >
+      {imagesLoading && <span hidden {...{ [PLACEHOLDER_ATTRIBUTE]: "" }} />}
       <div className={styles["toolbar"]}>
         <div className={styles["toolbar-modes"]}>
           {canToggleRaw && onSvgModeChange && (

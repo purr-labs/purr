@@ -59,6 +59,12 @@ export interface ReaderPlace {
   hold: (windowMs: number) => void;
   /** Keep the session open for a change that has not reached layout yet (a drag frame). */
   extend: (windowMs: number) => void;
+  /**
+   * The file's code-row model changed without an intent (context spliced
+   * around a hidden thread, a diff refetched): hold the place while the rows
+   * settle. See `readerPlace.ts`'s `rows-changed`.
+   */
+  rowsChanged: () => void;
   /** The last intent re-fetches data; align when it lands, even after the window. */
   awaitData: () => void;
   /** The awaited data has rendered. */
@@ -357,9 +363,12 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   }, [options.documentKey, stopLoop]);
 
   // One observer for the pane's width and the content's height, in one order.
-  // Re-subscribed per document so the new document's children are observed;
-  // the baselines live in refs so a re-subscribe cannot fold a real change
-  // into them (see the old `armRef` note in DiffPane's history).
+  // The pane's content is one child, its document root (DiffPane's
+  // `DocumentRoot`), present whether or not there is content yet. It is
+  // re-subscribed per document all the same: the pane's error boundary resets
+  // on a new document and mounts a new root. The baselines live in refs so a
+  // re-subscribe cannot fold a real change into them (see the old `armRef`
+  // note in DiffPane's history).
   const widthRef = useRef<number | null>(null);
   const heightRef = useRef<number | null>(null);
   useEffect(() => {
@@ -385,7 +394,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     observer.observe(node);
     for (const child of node.children) observer.observe(child);
     return () => observer.disconnect();
-  }, [container, hasContent, options.documentKey]);
+  }, [container, options.documentKey]);
 
   // Scroll keys are gestures. The pane is not focusable, so after a click on
   // its text a key press goes to the document body, not to the pane: listen
@@ -426,6 +435,14 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     [],
   );
   const gesture = useCallback(() => dispatchRef.current({ kind: "gesture" }), []);
+  // The rows land in one commit; chunks that re-key remount over the next
+  // frame or two (placeholders, then rows as they near the viewport). The
+  // pane-layout window covers that. The folder's 4s context window is for
+  // sections that fetch, and these rows are already here.
+  const rowsChanged = useCallback(
+    () => dispatchRef.current({ kind: "rows-changed", windowMs: LAYOUT_CORRECTION_MS }),
+    [],
+  );
   const awaitData = useCallback(() => dispatchRef.current({ kind: "awaiting-data" }), []);
   const dataArrived = useCallback(
     () => dispatchRef.current({ kind: "data-arrived", windowMs: LAYOUT_CORRECTION_MS }),
@@ -449,6 +466,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     () => ({
       hold,
       extend,
+      rowsChanged,
       gesture,
       onScroll,
       awaitData,
@@ -457,6 +475,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       inSession,
       paneWidthRef: widthRef,
     }),
-    [hold, extend, gesture, onScroll, awaitData, dataArrived, inSession],
+    [hold, extend, rowsChanged, gesture, onScroll, awaitData, dataArrived, inSession],
   );
 };

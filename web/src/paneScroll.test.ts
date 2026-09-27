@@ -1,0 +1,89 @@
+// The diff pane has ONE owner for programmatic scrolls: its place keeper
+// (lib/placeKeeper.ts `scrollPaneBy` / `scrollPaneTo` / `revealInPane`),
+// which scrolls and then takes the frame's height changes as already placed.
+// A pane scroll written anywhere else would be corrected a second time by
+// the keeper. Reader-place sessions (lib/useReaderPlace.ts) align the reader
+// themselves while the keeper stands aside. Everything else that scrolls
+// scrolls a scroller of its own, and is listed here with it.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const webSrcDir = dirname(fileURLToPath(import.meta.url));
+
+const walk = (dir: string): string[] =>
+  readdirSync(dir)
+    .toSorted()
+    .flatMap((entry) => {
+      const full = join(dir, entry);
+      return statSync(full).isDirectory() ? walk(full) : [full];
+    });
+
+/**
+ * A scroll write: `scrollTop =`/`+=`/`-=`, `scrollIntoView`, `scroll(`,
+ * `scrollTo(`, `scrollBy(`, and `Object.assign(…scroll…)` (a scrollTop set
+ * by assigning an object).
+ */
+const SCROLL_WRITE =
+  /\.scrollTop\s*[+-]?=(?!=)|\bscrollIntoView\b|\.scroll(?:To|By)?\s*\(|Object\.assign\([^;]*scroll/g;
+
+/** Every file allowed to write a scroll, how many times, and what it scrolls. */
+const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
+  "lib/placeKeeper.ts": { writes: 5, scrolls: "the diff pane: the one owner" },
+  "lib/useReaderPlace.ts": { writes: 4, scrolls: "the diff pane, in a reader-place session" },
+  "components/MoveComparison.tsx": {
+    writes: 1,
+    scrolls: "the move comparison's own body (its anchor restore); on the pane, through the keeper",
+  },
+  "lib/useListDrag.ts": { writes: 1, scrolls: "the dragged list's own scroller" },
+  "components/ConversationPane.tsx": { writes: 1, scrolls: "the conversation pane" },
+  "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
+  "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
+  "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
+};
+
+const writesIn = (source: string): number =>
+  source
+    .split("\n")
+    .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
+    .reduce((count, line) => count + (line.match(SCROLL_WRITE)?.length ?? 0), 0);
+
+describe("programmatic diff-pane scrolls go through its place keeper", () => {
+  it("counts every kind of scroll write, and not reads or comments", () => {
+    const source = [
+      "pane.scrollTop = 1;",
+      "pane.scrollTop += 1;",
+      "pane.scrollTop -= 1;",
+      "row.scrollIntoView({ block: 'center' });",
+      "pane.scroll(0, 1);",
+      "pane.scrollTo({ top: 1 });",
+      "pane.scrollBy(0, 1);",
+      "Object.assign(pane, { scrollTop: 1 });",
+      "const top = pane.scrollTop;",
+      "if (pane.scrollTop === 0) {}",
+      "// pane.scrollTop = 1;",
+      " * row.scrollIntoView()",
+      "keeper.scrollPaneBy(1); keeper.revealInPane(row);",
+    ].join("\n");
+    expect(writesIn(source)).toBe(8);
+  });
+
+  const files = walk(webSrcDir).filter(
+    (file) =>
+      /\.(ts|tsx)$/.test(file) &&
+      !/\.test\.(ts|tsx)$/.test(file) &&
+      !relative(webSrcDir, file).startsWith("test/"),
+  );
+
+  it("no module but the keeper, reader place and the listed scrollers writes a scroll", () => {
+    const found: Record<string, number> = {};
+    for (const file of files) {
+      const writes = writesIn(readFileSync(file, "utf8"));
+      if (writes > 0) found[relative(webSrcDir, file)] = writes;
+    }
+    expect(found).toEqual(
+      Object.fromEntries(Object.entries(ALLOWED).map(([file, { writes }]) => [file, writes])),
+    );
+  });
+});

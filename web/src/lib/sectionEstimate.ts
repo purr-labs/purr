@@ -75,7 +75,9 @@ export const shapeBodyHeight = (
       ? Math.min(chars.left, chars.right)
       : chars.unified
     : null;
-  return (heads + shapeLines(file, rows, perLine)) * ROW_HEIGHT;
+  // Whole pixels: a fractional placeholder puts every row below it off the
+  // pixel grid the pane scrolls in, where no correction can hold a row exactly.
+  return Math.round((heads + shapeLines(file, rows, perLine)) * ROW_HEIGHT);
 };
 
 const diffHeights = new WeakMap<DiffFile, Map<string, number>>();

@@ -252,6 +252,8 @@ describe("DiffPane file-level threads", () => {
     act(() => openFileComposer("src/widget.ts"));
     const block = document.querySelector(".file-threads-block");
     expect(block?.textContent).toContain("New comment on this file");
+    // The file composer wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(block?.querySelector(".file-comment-composer[data-pin]")).toBeTruthy();
   });
 
   it("shows no block at all when there's neither a thread nor an open composer", () => {
@@ -417,6 +419,10 @@ describe("DiffPane unified view anchoring", () => {
       line: 7,
     });
     expect(screen.getByText("New comment on line R7")).toBeTruthy();
+    // The composer wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(document.querySelector(".comment-card.draft[data-pin]")).toBeTruthy();
+    // Its row is a place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
+    expect(document.querySelector("tr.comment-row.composer[data-place-block]")).toBeTruthy();
   });
 
   it("never leaves a LEFT composer on a del row unrenderable", () => {
@@ -572,6 +578,9 @@ describe("DiffPane blame gutter affordance", () => {
     // The open trigger stays mounted as the popover's anchor (the strip
     // would otherwise unmount on mouse-leave and take the anchor with it).
     expect(button.getAttribute("data-blame-open")).toBe("true");
+    // …and it wears `data-pin`: the open blame popover's host, one of
+    // `isPinned`'s DOM sources (lib/pin.ts).
+    expect(button.getAttribute("data-pin")).toBe("true");
 
     // Close button dismisses popover
     const closeBtn = popover.querySelector("header button")!;
@@ -663,6 +672,12 @@ describe("DiffPane notes", () => {
 
     act(() => openNoteForm("RIGHT", 8));
     expect(screen.getByPlaceholderText("Name (required)")).toBeTruthy();
+    // The note form wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(document.querySelector(".note-form[data-pin]")).toBeTruthy();
+    // Its row is a place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
+    expect(
+      document.querySelector(".note-form")?.closest("tr")?.hasAttribute("data-place-block"),
+    ).toBe(true);
 
     fireEvent.change(screen.getByPlaceholderText("Name (required)"), {
       target: { value: "follow up" },
@@ -708,6 +723,8 @@ describe("DiffPane notes", () => {
     act(() => useUi.setState({ flashLine: "LEFT:5" }));
     const row = document.querySelector('[data-left-key="LEFT:5"]');
     expect(row?.className).toContain("note-flash");
+    // The flashed row wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(row?.getAttribute("data-pin")).toBe("true");
   });
 
   it("toasts when the flash target's line isn't rendered in the current diff, instead of silently no-oping", () => {
@@ -881,6 +898,9 @@ describe("DiffPane comment editing", () => {
     fireEvent.click(screen.getByText("Edit"));
     const textarea = document.querySelector<HTMLTextAreaElement>(".comment-card textarea");
     expect(textarea?.value).toBe("a comment");
+    // The open edit draft wears `data-pin` on its card — one of `isPinned`'s
+    // DOM sources.
+    expect(textarea?.closest(".comment-card")?.getAttribute("data-pin")).toBe("true");
     fireEvent.change(textarea!, { target: { value: "sharper wording" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() =>
@@ -1320,6 +1340,8 @@ describe("DiffPane thread reply composer", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Reply" }));
     const textarea = screen.getByPlaceholderText("Reply…");
+    // The reply box wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(document.querySelector(".reply-box[data-pin]")).toBeTruthy();
     fireEvent.change(textarea, { target: { value: "sounds good" } });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     await waitFor(() =>
@@ -1985,6 +2007,14 @@ class FakeResizeObserver {
   disconnect(): void {}
 }
 
+/** The pane's own observer, on its `.diff` scroll container. */
+const paneObserver = (instance: FakeResizeObserver): boolean =>
+  instance.observed.some((element) => element.classList.contains("diff"));
+
+/** The pane's place keeper (lib/placeKeeper.ts), which watches its row chunks among its blocks. */
+const placeKeeper = (instance: FakeResizeObserver): boolean =>
+  instance.observed.some((element) => element.getAttribute("data-place-block") === "chunk");
+
 /** The observers watching a `.diff-table-wrap`, i.e. the split-table-width
  * ones — as opposed to the pane's single `.diff` container observer. */
 const tableWrapObservers = (): FakeResizeObserver[] =>
@@ -2139,9 +2169,13 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     const observed = FakeResizeObserver.instances.flatMap((instance) => instance.observed);
     expect(observed.length).toBeGreaterThan(0);
     // The pane also runs ONE observer on its own `.diff` scroll container, for
-    // width-driven realignment (it replaced a per-section `onAlign` fan-out).
-    // That one is not a table-width observer, so it is not what this pins.
-    const tableWidthObserved = observed.filter((element) => !element.classList.contains("diff"));
+    // width-driven realignment (it replaced a per-section `onAlign` fan-out),
+    // and ONE place keeper over its blocks, row chunks included
+    // (lib/placeKeeper.ts). Neither is a table-width observer, so neither is
+    // what this pins.
+    const tableWidthObserved = FakeResizeObserver.instances
+      .filter((instance) => !paneObserver(instance) && !placeKeeper(instance))
+      .flatMap((instance) => instance.observed);
     expect(tableWidthObserved.length).toBeGreaterThan(0);
     for (const element of tableWidthObserved) {
       expect(element.classList.contains("diff-table-wrap")).toBe(true);
@@ -3830,6 +3864,8 @@ describe("adding comments on inactive left split panes in multiple split panes",
     expect(useUi.getState().path).toBe("src/widget.ts");
     expect(useUi.getState().focusLine).toBe("RIGHT:7");
     expect(targetRow.className).toContain("focus");
+    // The focused row wears `data-pin` — one of `isPinned`'s DOM sources.
+    expect(targetRow.getAttribute("data-pin")).toBe("true");
   });
 
   it("clicking the left deletion cell in split view on the inactive left pane focuses LEFT and activates panel", () => {

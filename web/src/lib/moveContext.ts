@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { CodeMove, MovesResponse, Side } from "@purr/api-types";
 import type { BlobLinesRequest, BlobLinesState } from "../queries.ts";
 import { isGestureActive, onGestureIdle, setProgrammaticScroll } from "./gesture.ts";
@@ -187,10 +187,16 @@ export const findFirstVisibleRowAnchor = (container: HTMLElement): VisibleRowAnc
  * Restores scroll position after diff rows are inserted or context expanded,
  * preserving the anchor row at its original offset relative to the viewport top.
  * Returns the delta applied to container.scrollTop.
+ *
+ * `scrollBy` performs the scroll, and belongs to whoever owns the scroller:
+ * the move comparison scrolls its own body. (The diff pane needs no such
+ * restore: its place keeper, lib/placeKeeper.ts, holds the reader as rows
+ * land, and is the one way to scroll it.)
  */
 export const restoreScrollAnchor = (
   container: HTMLElement,
   anchor: VisibleRowAnchor | null,
+  scrollBy: (delta: number) => void,
 ): number => {
   if (!anchor) return 0;
   const selector = anchor.sectionPath
@@ -206,7 +212,7 @@ export const restoreScrollAnchor = (
   const delta = currentOffset - anchor.offsetTop;
   if (Math.abs(delta) > 0.5) {
     setProgrammaticScroll(true);
-    container.scrollTop += delta;
+    scrollBy(delta);
     setProgrammaticScroll(false);
     return delta;
   }
@@ -285,27 +291,27 @@ export interface UseProgressiveMovesOptions {
   currentMoves: MovesResponse | undefined;
   containerRef?: RefObject<HTMLElement | null>;
   targetRef?: RefObject<HTMLElement | null>;
-  path?: string;
 }
 
 /**
  * Manages progressive application of late move detection results.
  * - Defers applying results during continuous user gestures (drag, scroll).
- * - Anchors visible diff rows before inserting new markers and restores scrollTop
- *   in a layout effect to produce measured 0px visual drift.
+ * - Coalesces bursts of checkpoints into one application while the file is
+ *   on screen; applies at once when it is not.
  * - Enforces monotonic sequence ordering: replaces wholesale with newer responses,
  *   ignoring older/stale responses that resolve out-of-order.
- * - Bypasses anchoring when diff is not mounted or file is not visible.
+ *
+ * Holding the reader's place as marker rows land is the pane's place keeper's
+ * (lib/placeKeeper.ts): each marker row is a block of its own, so markers
+ * arriving above the reader are corrected like any other change.
  */
 export const useProgressiveMoves = ({
   currentMoves,
   containerRef,
   targetRef,
-  path,
 }: UseProgressiveMovesOptions): MovesResponse | undefined => {
   const [appliedMoves, setAppliedMoves] = useState<MovesResponse | undefined>(currentMoves);
   const pendingMovesRef = useRef<MovesResponse | undefined>(null);
-  const pendingAnchorRef = useRef<VisibleRowAnchor | null>(null);
   const appliedRef = useRef<MovesResponse | undefined>(appliedMoves);
   appliedRef.current = appliedMoves;
   const coalesceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -313,41 +319,9 @@ export const useProgressiveMoves = ({
   const displayedSeqRef = useRef<number>(getMovesResponseSeq(currentMoves));
   const currentScopeRef = useRef<string>(scopeKeyOf(currentMoves?.base, currentMoves?.head));
 
-  const applyMoves = useCallback(
-    (nextMoves: MovesResponse | undefined) => {
-      const container = getScrollContainer(containerRef, targetRef);
-
-      if (!container) {
-        setAppliedMoves(nextMoves);
-        return;
-      }
-
-      const containerRect = container.getBoundingClientRect();
-      if (containerRect.height === 0 || container.scrollTop === 0) {
-        setAppliedMoves(nextMoves);
-        return;
-      }
-
-      // If targetRef is provided and measurable, check whether this file section intersects the viewport
-      if (targetRef?.current) {
-        const targetRect = targetRef.current.getBoundingClientRect();
-        if (targetRect.height > 0) {
-          const isVisible =
-            targetRect.bottom > containerRect.top && targetRect.top < containerRect.bottom;
-          if (!isVisible) {
-            setAppliedMoves(nextMoves);
-            return;
-          }
-        }
-      }
-
-      // Measure anchor before committing new markers
-      const anchor = findFirstVisibleRowAnchor(container);
-      pendingAnchorRef.current = anchor;
-      setAppliedMoves(nextMoves);
-    },
-    [containerRef, targetRef],
-  );
+  const applyMoves = useCallback((nextMoves: MovesResponse | undefined) => {
+    setAppliedMoves(nextMoves);
+  }, []);
 
   useEffect(() => {
     if (currentMoves === appliedRef.current) return undefined;
@@ -375,7 +349,6 @@ export const useProgressiveMoves = ({
       currentScopeRef.current = nextScopeKey;
       displayedSeqRef.current = getMovesResponseSeq(currentMoves);
       pendingMovesRef.current = null;
-      pendingAnchorRef.current = null;
       setAppliedMoves(currentMoves);
       return undefined;
     }
@@ -414,7 +387,6 @@ export const useProgressiveMoves = ({
         coalesceTimerRef.current = null;
       }
       pendingMovesRef.current = null;
-      pendingAnchorRef.current = null;
       setAppliedMoves(currentMoves);
       return undefined;
     }
@@ -455,26 +427,6 @@ export const useProgressiveMoves = ({
       }
     });
   }, [applyMoves]);
-
-  useLayoutEffect(() => {
-    const anchor = pendingAnchorRef.current;
-    if (!anchor) return;
-
-    const container = getScrollContainer(containerRef, targetRef);
-
-    if (!container) {
-      pendingAnchorRef.current = null;
-      return;
-    }
-
-    if (path && anchor.sectionPath && anchor.sectionPath !== path) {
-      pendingAnchorRef.current = null;
-      return;
-    }
-
-    restoreScrollAnchor(container, anchor);
-    pendingAnchorRef.current = null;
-  }, [appliedMoves, containerRef, targetRef, path]);
 
   return appliedMoves;
 };

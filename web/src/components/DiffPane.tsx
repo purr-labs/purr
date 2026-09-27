@@ -44,6 +44,7 @@ import type {
   CodeMove,
   CommentMode,
   DiffFile,
+  DiffHunk,
   DiffLine,
   FileView,
   NotePayload,
@@ -120,11 +121,23 @@ import { pairedLines, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import {
-  createChunkRecycler,
-  NO_RECYCLING,
-  type ChunkRecycler,
-  type PinState,
-} from "../lib/chunkRecycler.ts";
+  blockScope,
+  chunkId,
+  createBlockHeights,
+  prefsKey,
+  withWidth,
+  type BlockHeights,
+} from "../lib/blockHeights.ts";
+import { createChunkRecycler, NO_RECYCLING, type ChunkRecycler } from "../lib/chunkRecycler.ts";
+import {
+  createPlaceKeeper,
+  NO_PLACE_KEEPING,
+  PLACEHOLDER_ATTRIBUTE,
+  PlaceRow,
+  PlaceKeeperContext,
+  usePlaceBlock,
+  type PlaceKeeper,
+} from "../lib/placeKeeper.ts";
 import {
   anchorInRanges,
   buildChunks,
@@ -198,7 +211,9 @@ import {
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
+import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
 import { formatScope, parseScope, scopeChipLabel, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
@@ -1035,7 +1050,10 @@ export const ThreadComment = ({
     return saved;
   };
   return (
-    <div className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}>
+    <div
+      className={`comment-card ${comment.pending ? "draft" : ""} ${isReply ? "reply" : ""}`}
+      data-pin={editing || undefined}
+    >
       <header>
         <span>
           {comment.author ? (
@@ -1115,7 +1133,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
     if (await replyToThread(threadId, body)) draft.sent();
   };
   return (
-    <div className="reply-box">
+    <div className="reply-box" data-pin="">
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
@@ -1180,8 +1198,12 @@ const cardLocationLabel = (
  */
 const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
   const panelId = useContext(PanelIdContext);
-  const scroller = useContext(DiffScrollerContext);
   const cardRef = useRef<HTMLDivElement>(null);
+  // Outside a table (the file's threads), each card is a block of its own:
+  // a reply or an image landing in one card, while the reader reads a card
+  // below it, is then a change of a block wholly above them.
+  const keeper = useContext(PlaceKeeperContext);
+  usePlaceBlock(cardRef, { kind: "block", enabled: useContext(PlaceItemsContext) });
   const collapsed = useUi((state) =>
     isThreadCollapsed(thread, state.commentsMode, state.collapsedThreads),
   );
@@ -1262,9 +1284,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
     </>
   );
   const toggle = (): void =>
-    holdInView(cardRef.current, scroller?.current ?? null, () =>
-      setThreadCollapsed(thread.id, !collapsed),
-    );
+    holdInView(cardRef.current, () => setThreadCollapsed(thread.id, !collapsed), keeper);
   const resolvedChip = thread.isResolved && <span className="chip resolved-chip">Resolved</span>;
   if (collapsed) {
     const replyCount = replies.length;
@@ -1319,17 +1339,19 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
  */
 const holdInView = (
   element: HTMLElement | null,
-  scroller: HTMLElement | null,
   change: () => void,
+  /** The pane's place keeper, through which the hold scrolls (it positions the reader itself). */
+  keeper: PlaceKeeper,
 ): void => {
-  if (!element || !scroller) {
+  // Outside a diff pane (an inbox excerpt) there is no pane to hold it in.
+  if (!element || keeper === NO_PLACE_KEEPING) {
     change();
     return;
   }
   const before = element.getBoundingClientRect().top;
   flushSync(change);
   const moved = element.getBoundingClientRect().top - before;
-  if (moved !== 0) scroller.scrollTop += moved;
+  if (moved !== 0) keeper.scrollPaneBy(moved);
 };
 
 const ThreadsRow = ({
@@ -1340,13 +1362,13 @@ const ThreadsRow = ({
   columns: number;
 }): ReactNode =>
   threads.length === 0 ? null : (
-    <tr className="comment-row">
+    <PlaceRow className="comment-row">
       <td colSpan={columns}>
         {threads.map((thread) => (
           <ThreadCard key={thread.id} thread={thread} />
         ))}
       </td>
-    </tr>
+    </PlaceRow>
   );
 
 /**
@@ -1409,10 +1431,10 @@ const SplitCommentRow = ({
     );
   };
   return (
-    <tr className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
+    <PlaceRow className={`comment-row comment-row-split${composer || noteForm ? " composer" : ""}`}>
       {half("LEFT", left, leftThreads, leftColumns)}
       {half("RIGHT", right, rightThreads, rightColumns)}
-    </tr>
+    </PlaceRow>
   );
 };
 
@@ -1424,7 +1446,7 @@ const AnnotationRows = ({
   columns: number;
 }): ReactNode =>
   annotations.length === 0 ? null : (
-    <tr className="comment-row annotation-row">
+    <PlaceRow className="comment-row annotation-row">
       <td colSpan={columns}>
         {annotations.map(({ annotation, provenance, sourceRev }) => (
           <AnnotationCard
@@ -1435,7 +1457,7 @@ const AnnotationRows = ({
           />
         ))}
       </td>
-    </tr>
+    </PlaceRow>
   );
 
 /* -------------------------------------------------------------- composer */
@@ -1544,11 +1566,11 @@ const ComposerRow = ({
   target: ComposerTarget;
   columns: number;
 }): ReactNode => (
-  <tr className="comment-row composer">
+  <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
       <Composer target={target} />
     </td>
-  </tr>
+  </PlaceRow>
 );
 
 /** The line composer's card, for a comment row's cell. */
@@ -1633,7 +1655,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
     : null;
   const rangeGap = !coverage.complete && target.startLine !== undefined;
   return (
-    <div className="comment-card draft">
+    <div className="comment-card draft" data-pin="">
       <header>
         <span>New comment on {location}</span>
       </header>
@@ -1731,6 +1753,9 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
  * within one PR — two tabs on different PRs can comment on the same file at once.
  */
 const FileComposer = ({ path }: { path: string }): ReactNode => {
+  // One of the file's threads block's items (see `ThreadCard`).
+  const composerRef = useRef<HTMLDivElement>(null);
+  usePlaceBlock(composerRef, { kind: "block" });
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
   const hasPendingReview = useReview().data?.pending != null;
@@ -1777,7 +1802,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
     }
   };
   return (
-    <div className="comment-card draft file-comment-composer">
+    <div className="comment-card draft file-comment-composer" data-pin="" ref={composerRef}>
       <header>
         <span>New comment on this file</span>
       </header>
@@ -1881,9 +1906,11 @@ export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   if (threads.length === 0 && !composerOpen) return null;
   return (
     <div className="file-threads-block">
-      {threads.map((thread) => (
-        <ThreadCard key={thread.id} thread={thread} />
-      ))}
+      <PlaceItemsContext.Provider value={true}>
+        {threads.map((thread) => (
+          <ThreadCard key={thread.id} thread={thread} />
+        ))}
+      </PlaceItemsContext.Provider>
       {composerOpen && <FileComposer path={path} />}
     </div>
   );
@@ -1968,16 +1995,38 @@ export const useThreadPlacements = <F extends PlacementFile>(
     }));
   }, [expandable, hunks, rightBlob, first.hidden]);
   const linesFor = useBlobLines(lineRequests);
+  const loaded = useMemo(
+    () =>
+      lineRequests.flatMap((request) => {
+        const state = linesFor(request);
+        return state.status === "loaded"
+          ? [{ from: state.payload.from, lines: state.payload.lines }]
+          : [];
+      }),
+    [lineRequests, linesFor],
+  );
+  // Spliced rows are a change to the file's code-row model, which the reader
+  // place holds (`RowModelHold`). Rows that land mid-gesture (a scroll, a
+  // drag) wait until it ends: nothing is committed under a moving reader, and
+  // the session that holds their place opens once the reader has stopped. A
+  // splice from another blob (a new scope) is not held back.
+  const source = rightBlob ? `${rightBlob.rev}:${rightBlob.path}` : "";
+  const loadedKey = `${source}|${loaded.map((region) => `${region.from}+${region.lines.length}`).join(",")}`;
+  const [settled, setSettled] = useState({ key: loadedKey, source, filled: loaded });
+  useEffect(() => {
+    if (settled.key === loadedKey) return undefined;
+    const adopt = (): void => setSettled({ key: loadedKey, source, filled: loaded });
+    if (!isGestureActive()) {
+      adopt();
+      return undefined;
+    }
+    return onGestureIdle(adopt);
+  }, [settled.key, loadedKey, source, loaded]);
+  const filled = settled.source === source ? settled.filled : loaded;
   const shown = useMemo((): F => {
     if (lineRequests.length === 0 || !hunks) return file;
-    const filled = lineRequests.flatMap((request) => {
-      const state = linesFor(request);
-      return state.status === "loaded"
-        ? [{ from: state.payload.from, lines: state.payload.lines }]
-        : [];
-    });
     return filled.length === 0 ? file : spliceContext({ ...file, hunks }, filled);
-  }, [file, hunks, lineRequests, linesFor]);
+  }, [file, hunks, lineRequests, filled]);
   // `shown` is `file` itself unless context actually got spliced in (no hidden
   // threads to expand -> nothing to splice), and `presentRows` is a walk over
   // EVERY row of the file. Reusing `present` in that case drops a second
@@ -2079,10 +2128,130 @@ const AnnotationsContext = createContext<AnnotationPlacements>(NO_ANNOTATION_PLA
 const PlacementsContext = createContext<ThreadPlacements>(NO_PLACEMENTS);
 
 /** The pane's reader-place hook, for the split divider's drag intent (see `SplitResizeHandle`). */
-export const ReaderPlaceContext = createContext<Pick<ReaderPlace, "hold" | "extend"> | null>(null);
+export const ReaderPlaceContext = createContext<Pick<
+  ReaderPlace,
+  "hold" | "extend" | "rowsChanged"
+> | null>(null);
 
 /** The pane's chunk recycler (lib/chunkRecycler.ts); outside a pane, nothing recycles. */
 const ChunkRecyclerContext = createContext<ChunkRecycler>(NO_RECYCLING);
+
+/**
+ * The pane's height registry (`lib/blockHeights.ts`): one measured height per
+ * block identity and layout, written by the place keeper and read by the
+ * recycler (chunk placeholders) and by `FolderDiff` (section placeholders)
+ * alike. Outside a pane, this default instance is never fed real measurements.
+ */
+export const BlockHeightsContext = createContext<BlockHeights>(createBlockHeights());
+
+/**
+ * A block of the pane's place keeper (`lib/placeKeeper.ts`) around content
+ * that comes and goes — a banner, the file's threads, the unplaced list. The
+ * host stays while its content is absent (0px tall), so the content arriving
+ * or leaving is a height change of a block the keeper already watches, which
+ * it corrects when the block lies above the reader. `display: flow-root`
+ * keeps the content's own margins inside the host, where its height counts
+ * them.
+ */
+export const PlaceBlock = ({ children }: { children: ReactNode }): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return (
+    <div className="place-block" ref={ref}>
+      {children}
+    </div>
+  );
+};
+
+/**
+ * The pane's document — its banners and its file body or folder document —
+ * as the place keeper's one root block, inside the `.diff` scroller. A block
+ * leaving at the top of the document (a banner, the table swapped for a
+ * gate) then changes the root's height, so the keeper's one ResizeObserver
+ * reports it even when nothing else resizes; the scroller itself is not
+ * observed (the reader place's is the pane's one observer there).
+ * `min-height: 100%` and a flex column keep an empty state filling the pane.
+ */
+const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return (
+    <div className="diff-document" ref={ref}>
+      {children}
+    </div>
+  );
+};
+
+/**
+ * Holds the reader's place when the file's code-row model changes without an
+ * intent of theirs (context spliced around a hidden thread, a diff refetched
+ * after a push). Row-model changes are the reader place's to hold, like a
+ * context change; the place keeper owns only non-row blocks. Nothing on the
+ * first rows a body shows for a document (that is the document arriving,
+ * which the restore positions: another file or scope in the same body is
+ * navigation), and nothing while the model is what it was: a re-render, or a
+ * refresh that brought no new rows.
+ */
+export const RowModelHold = ({
+  document,
+  hunks,
+}: {
+  /** Which document the rows are of (scope and file): a new one starts afresh. */
+  document: string;
+  hunks: readonly DiffHunk[];
+}): null => {
+  const reader = useContext(ReaderPlaceContext);
+  const model = useMemo(() => rowModelSignature(hunks), [hunks]);
+  const shown = useRef<{ document: string; model: string } | null>(null);
+  useLayoutEffect(() => {
+    const before = shown.current;
+    shown.current = { document, model };
+    if (before !== null && before.document === document && before.model !== model) {
+      reader?.rowsChanged();
+    }
+  }, [document, model, reader]);
+  return null;
+};
+
+/**
+ * Whether a thread card renders as one item of a stacked list outside a
+ * table (the file's threads), where it is a place-keeper block of its own.
+ * In a table row, the row's chunk is the block.
+ */
+const PlaceItemsContext = createContext(false);
+
+/**
+ * One item of a stacked list outside a table (the unplaced threads and
+ * annotations), as a place-keeper block of its own, so a change in one item
+ * above the reader is not a change of the whole straddling list.
+ */
+const PlaceItem = ({
+  className,
+  children,
+}: {
+  className: string;
+  children: ReactNode;
+}): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return (
+    <div className={className} ref={ref}>
+      {children}
+    </div>
+  );
+};
+
+/**
+ * The scope and revisions the pane's heights belong to (`lib/blockHeights.ts`'s
+ * `blockScope`): a file's diff in another scope, after a push or after a
+ * rebase measures differently.
+ */
+export const useBlockScope = (): string => {
+  const scope = useUi((state) => state.scope);
+  const session = useSession().data;
+  const revs = session ? scopeRevs(session, scope) : null;
+  return blockScope(scope, revs?.base, revs?.head);
+};
 
 /**
  * The pane's width in px (from `useReaderPlace`'s one ResizeObserver), for
@@ -2159,8 +2328,12 @@ const PlacementsProvider = <F extends PlacementFile>({
   return (
     <PlacementsContext.Provider value={placements}>
       <AnnotationsContext.Provider value={annotationPlacements}>
-        <UnplacedThreadsBlock placements={placements} scope={scope} />
-        <UnplacedAnnotationsBlock placements={annotationPlacements} scope={scope} />
+        <PlaceBlock>
+          <UnplacedThreadsBlock placements={placements} scope={scope} />
+        </PlaceBlock>
+        <PlaceBlock>
+          <UnplacedAnnotationsBlock placements={annotationPlacements} scope={scope} />
+        </PlaceBlock>
         {typeof children === "function" ? children(shown) : children}
       </AnnotationsContext.Provider>
     </PlacementsContext.Provider>
@@ -2309,7 +2482,7 @@ const UnplacedThreadsBlock = ({
           const touchingCommit = lastTouchingCommit(session, thread.originalCommit, thread.path);
           const viewCommitShort = touchingCommit?.short ?? short;
           return (
-            <div key={thread.id} className="unplaced-thread">
+            <PlaceItem key={thread.id} className="unplaced-thread">
               <div className="unplaced-reason">
                 {unplacedReasonText(
                   placements.reasons.get(thread.id) ?? "not-in-blob",
@@ -2342,7 +2515,7 @@ const UnplacedThreadsBlock = ({
                 </div>
               )}
               <ThreadCard thread={thread} />
-            </div>
+            </PlaceItem>
           );
         })}
       </details>
@@ -2424,7 +2597,7 @@ const UnplacedAnnotationsBlock = ({
         hunks or added in other commits).
       </p>
       {sortedUnplaced.map((entry) => (
-        <div key={entry.annotation.id} className="unplaced-thread unplaced-annotation">
+        <PlaceItem key={entry.annotation.id} className="unplaced-thread unplaced-annotation">
           <div className="unplaced-reason">
             {annotationLineLabel(entry)}:{" "}
             {unplacedAnnotationReasonText(entry.reason, scope, session)}
@@ -2434,7 +2607,7 @@ const UnplacedAnnotationsBlock = ({
             provenance={entry.provenance}
             sourceRev={entry.sourceRev}
           />
-        </div>
+        </PlaceItem>
       ))}
     </details>
   );
@@ -2687,6 +2860,7 @@ const BlameButton = ({
           className="comment-button blame-button"
           aria-label="Blame this line"
           data-blame-open={isOpen || undefined}
+          data-pin={isOpen || undefined}
           onClick={(event) => {
             event.stopPropagation();
             openBlame(targetPath, side, line);
@@ -2859,11 +3033,11 @@ const NoteFormRow = ({
   target: NoteFormTarget;
   columns: number;
 }): ReactNode => (
-  <tr className="comment-row composer">
+  <PlaceRow className="comment-row composer">
     <td colSpan={columns}>
       <NoteForm target={target} />
     </td>
-  </tr>
+  </PlaceRow>
 );
 
 /** The inline "new note" form, opened from the gutter's note button or the `l` shortcut. */
@@ -2884,7 +3058,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
     void createNote(target.side, target.line, text, note.current?.value.trim() || undefined);
   };
   return (
-    <div className="comment-card draft note-form">
+    <div className="comment-card draft note-form" data-pin="">
       <header>
         <span>New note on line {target.line}</span>
       </header>
@@ -3649,6 +3823,7 @@ const UnifiedRow = memo(function UnifiedRow({
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-reviewed={isCovered ? "true" : undefined}
+        data-pin={focused || flashed || undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number, path, panelId);
         }}
@@ -3726,9 +3901,38 @@ const chunkSeedPx = (): number =>
   (typeof window === "undefined" ? 800 : window.innerHeight) + OVERSCAN_PX;
 
 /**
+ * The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`: the
+ * layout without the width), for a file's row chunks — one read per file per
+ * render, not one per chunk. `splitRatio` is meaningless in unified view (no
+ * columns to split); callers there pass a fixed placeholder so the key stays
+ * stable across renders.
+ */
+const useRowPrefsKey = (view: "unified" | "split", splitRatio: number): string => {
+  const context = useUi(effectiveContext);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const wrap = useUi((state) => state.wrap);
+  const commentsMode = useUi((state) => state.commentsMode);
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const { active: blameGutterOpen } = useContext(BlameGutterContext);
+  return prefsKey({
+    view,
+    context,
+    hideWhitespace,
+    wrap,
+    commentsMode,
+    showCiAnnotations,
+    blameGutterOpen,
+    splitRatio,
+  });
+};
+
+/** Unified view has no split ratio; a fixed value keeps its layout key stable. */
+const NO_SPLIT_RATIO = 0;
+
+/**
  * One chunk of diff rows, as its own `<tbody>`. Until it nears the viewport
  * it is one placeholder row: its measured height if it has rendered before
- * (at this pane width), else an estimate from its row count. An
+ * (at this layout), else an estimate from its row count. An
  * IntersectionObserver (rooted at the `.diff` pane, `OVERSCAN_PX` margin)
  * mounts it as it approaches — in a transition, so React renders it in
  * interruptible slices — and hands it to the pane's recycler as it leaves,
@@ -3741,7 +3945,8 @@ const RowChunk = ({
   columns,
   estimate,
   ranges,
-  heightKey,
+  id,
+  layout,
   active,
   initiallyMounted,
   targetAnchor,
@@ -3752,8 +3957,10 @@ const RowChunk = ({
   /** The placeholder's height before the chunk has ever rendered (see `chunkEstimate`). */
   estimate: number;
   ranges: ChunkRanges;
-  /** Identifies this chunk's measured height (file, line span, layout). */
-  heightKey: string;
+  /** This chunk's identity in the height registry: its scope, file and line span (`lib/blockHeights.ts`). */
+  id: string;
+  /** The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`); the width is the pane's own. */
+  layout: string;
   active: boolean;
   initiallyMounted: boolean;
   targetAnchor?: string | null;
@@ -3768,6 +3975,14 @@ const RowChunk = ({
   );
   const mountedRef = useRef(mounted);
   mountedRef.current = mounted;
+  // The chunk's height lookups and requests are at the pane's width now.
+  const paneWidth = useContext(PaneWidthContext);
+  const heightLayout = withWidth(layout, paneWidth.current ?? 0);
+  // What an unmount request carries, read when the observer fires: a new
+  // layout key (every step of a resize drag's re-wrap) must not re-create
+  // the observer, which would also cancel the chunk's pending unmount.
+  const requestRef = useRef({ path, ranges, id, layout: heightLayout });
+  requestRef.current = { path, ranges, id, layout: heightLayout };
   const ref = useRef<HTMLTableSectionElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
   const mustMount = useUi((state) => {
@@ -3796,9 +4011,7 @@ const RowChunk = ({
           if (!mountedRef.current) startTransition(() => setMounted(true));
         } else if (mountedRef.current) {
           recycler.requestUnmount(element, {
-            path,
-            ranges,
-            heightKey,
+            ...requestRef.current,
             height: entry.boundingClientRect.height,
             unmount: () => setMounted(false),
           });
@@ -3808,14 +4021,16 @@ const RowChunk = ({
     );
     io.observe(element);
     observerRef.current = io;
-    recycler.track(element, heightKey);
     return () => {
       io.disconnect();
       observerRef.current = null;
       recycler.cancel(element);
-      recycler.untrack(element);
     };
-  }, [recycler, path, ranges, heightKey]);
+  }, [recycler]);
+  // The place keeper watches the chunk (placeholder or rows) for as long as
+  // it is in the document: it corrects the scroll when the chunk changes
+  // height above the reader, and records its latest height for recycling.
+  usePlaceBlock(ref, { kind: "chunk", id, layout });
   // A mount that commits after the chunk already left the band (a transition
   // outlived the scroll) missed its leave: the observer ignored it while the
   // chunk was unmounted and will not fire again by itself. Re-observing makes
@@ -3827,13 +4042,17 @@ const RowChunk = ({
     io.unobserve(element);
     io.observe(element);
   }, [mounted]);
-  const measured = recycler.heightOf(heightKey);
+  const measured = recycler.heightOf(id, heightLayout);
   return (
     <tbody ref={ref} className={mounted || mustMount ? undefined : "row-chunk-placeholder"}>
       {mounted || mustMount ? (
         render()
       ) : (
-        <tr aria-hidden="true" style={{ height: measured ?? estimate }}>
+        <tr
+          aria-hidden="true"
+          {...{ [PLACEHOLDER_ATTRIBUTE]: "" }}
+          style={{ height: measured ?? estimate }}
+        >
           <td colSpan={columns} />
         </tr>
       )}
@@ -3894,9 +4113,10 @@ const UnifiedRows = memo(function UnifiedRows({
       noteGroups={noteGroups}
     />
   );
-  const wrap = useUi((state) => state.wrap);
   const wrapChars = useContext(WrapCharsContext);
   const seedPx = chunkSeedPx();
+  const blockLayout = useRowPrefsKey("unified", NO_SPLIT_RATIO);
+  const heightScope = useBlockScope();
   return (
     <BlobHighlightContext.Provider value={highlighted}>
       {chunks.map((chunk) => (
@@ -3908,7 +4128,8 @@ const UnifiedRows = memo(function UnifiedRows({
             unifiedRowLines(line, wrapChars),
           )}
           ranges={chunk.ranges}
-          heightKey={`${path}|${chunk.key}|unified|${wrap ? "w" : "-"}`}
+          id={chunkId(heightScope, path, chunk.key)}
+          layout={blockLayout}
           active={active}
           initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
           targetAnchor={targetAnchor}
@@ -4130,6 +4351,7 @@ const SplitRow = memo(function SplitRow({
         className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
+        data-pin={focused || flashed || undefined}
         onClick={() => {
           if (anchor !== null) focusOn("RIGHT", anchor, path, panelId);
           else if (leftAnchor !== null) focusOn("LEFT", leftAnchor, path, panelId);
@@ -4176,12 +4398,15 @@ const SplitRows = memo(function SplitRows({
   active,
   targetAnchor,
   placeholder,
+  splitRatio,
 }: {
   file: DiffFile;
   active: boolean;
   targetAnchor?: string | null;
   /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
   placeholder: boolean;
+  /** The split divider's ratio (0-100): part of the height registry's layout key. */
+  splitRatio: number;
 }): ReactNode {
   const path = file.displayPath ?? "";
   const highlighted = useFileHighlight(file, placeholder);
@@ -4223,9 +4448,10 @@ const SplitRows = memo(function SplitRows({
       noteGroups={noteGroups}
     />
   );
-  const wrap = useUi((state) => state.wrap);
   const wrapChars = useContext(WrapCharsContext);
   const seedPx = chunkSeedPx();
+  const blockLayout = useRowPrefsKey("split", splitRatio);
+  const heightScope = useBlockScope();
   return (
     <BlobHighlightContext.Provider value={highlighted}>
       {chunks.map((chunk) => (
@@ -4237,7 +4463,8 @@ const SplitRows = memo(function SplitRows({
             splitRowLines(pair, wrapChars),
           )}
           ranges={chunk.ranges}
-          heightKey={`${path}|${chunk.key}|split|${wrap ? "w" : "-"}`}
+          id={chunkId(heightScope, path, chunk.key)}
+          layout={blockLayout}
           active={active}
           initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
           targetAnchor={targetAnchor}
@@ -4697,27 +4924,31 @@ const LargeDiffGate = ({
 }: {
   path: string;
   reason: Exclude<CollapseReason, null>;
-}): ReactNode => (
-  <div className="large-diff-gate">
-    <span className="large-diff-note">
-      {reason === "generated"
-        ? "Generated file — not rendered by default."
-        : "Large diffs are not rendered by default."}
-    </span>
-    <button
-      type="button"
-      className="btn"
-      onClick={() => loadLargeDiff(path)}
-      onMouseEnter={() => {
-        const { pr, scope, hideWhitespace } = useUi.getState();
-        if (pr)
-          void prefetchDiff(pr, scope, path, effectiveContext(useUi.getState()), hideWhitespace);
-      }}
-    >
-      Load diff
-    </button>
-  </div>
-);
+}): ReactNode => {
+  const ref = useRef<HTMLDivElement>(null);
+  usePlaceBlock(ref, { kind: "block" });
+  return (
+    <div className="large-diff-gate" ref={ref}>
+      <span className="large-diff-note">
+        {reason === "generated"
+          ? "Generated file — not rendered by default."
+          : "Large diffs are not rendered by default."}
+      </span>
+      <button
+        type="button"
+        className="btn"
+        onClick={() => loadLargeDiff(path)}
+        onMouseEnter={() => {
+          const { pr, scope, hideWhitespace } = useUi.getState();
+          if (pr)
+            void prefetchDiff(pr, scope, path, effectiveContext(useUi.getState()), hideWhitespace);
+        }}
+      >
+        Load diff
+      </button>
+    </div>
+  );
+};
 
 /**
  * `memo` + the cached `fileInScope` lookup are both load-bearing: this banner is
@@ -4786,6 +5017,9 @@ export const FileDiffBody = memo(function FileDiffBody({
   // path in particular remounts the table fresh once `loadLargeDiff` lifts
   // the gate, and this hook's callback ref re-measures it from scratch then.
   const wrapContainerRef = useRef<HTMLDivElement | null>(null);
+  // The table wrap is a block of the place keeper: in the single-file view it
+  // is what holds the rows, beside the banners and threads above it.
+  usePlaceBlock(wrapContainerRef, { kind: "block" });
   const leftScrollbarRef = useRef<HTMLDivElement | null>(null);
   const rightScrollbarRef = useRef<HTMLDivElement | null>(null);
   const colgroupRef = useRef<HTMLTableColElement | null>(null);
@@ -4998,7 +5232,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   const appliedMoves = useProgressiveMoves({
     currentMoves,
     targetRef: wrapContainerRef,
-    path: path,
   });
 
   const isOpenStale = Boolean(
@@ -5084,18 +5317,20 @@ export const FileDiffBody = memo(function FileDiffBody({
   );
 
   const moveStatusBanner = suppressMoveStatusBanner ? null : (
-    <MoveUI.MoveIndexStatusBanner
-      isLoading={movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent)}
-      isError={movesQuery.isError}
-      complete={currentMoves?.complete}
-      limited={currentMoves?.limited}
-      skippedFiles={currentMoves?.skippedFiles}
-      skippedPaths={currentMoves?.skippedPaths}
-      errorMessage={movesQuery.error?.message}
-      onRetry={() => {
-        void movesQuery.refetch();
-      }}
-    />
+    <PlaceBlock>
+      <MoveUI.MoveIndexStatusBanner
+        isLoading={movesQuery.isPending || (movesQuery.data !== undefined && !isMovesDataCurrent)}
+        isError={movesQuery.isError}
+        complete={currentMoves?.complete}
+        limited={currentMoves?.limited}
+        skippedFiles={currentMoves?.skippedFiles}
+        skippedPaths={currentMoves?.skippedPaths}
+        errorMessage={movesQuery.error?.message}
+        onRetry={() => {
+          void movesQuery.refetch();
+        }}
+      />
+    </PlaceBlock>
   );
   // Same guard as `file`: a stale placeholder's flag belongs to the previous
   // file, not this one.
@@ -5157,7 +5392,16 @@ export const FileDiffBody = memo(function FileDiffBody({
     );
   }, [file, view, wrap]);
 
-  const banner = <RevertedFileBanner path={path} />;
+  const banner = (
+    <PlaceBlock>
+      <RevertedFileBanner path={path} />
+    </PlaceBlock>
+  );
+  const fileThreads = (
+    <PlaceBlock>
+      <FileThreadsBlock path={path} />
+    </PlaceBlock>
+  );
   if (gate.collapsed && gate.reason)
     return (
       <>
@@ -5171,7 +5415,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       <PlacementsProvider file={bareFile}>
         {banner}
         {moveStatusBanner}
-        <FileThreadsBlock path={path} />
+        {fileThreads}
         <div className="empty">
           {whitespaceOnly ? "Only whitespace changes (hidden)" : "No textual diff for this file"}
         </div>
@@ -5193,7 +5437,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         <PlacementsProvider file={activeFile}>
           {banner}
           {moveStatusBanner}
-          <FileThreadsBlock path={path} />
+          {fileThreads}
           <ImageDiffView
             file={activeFile}
             scope={scope}
@@ -5208,7 +5452,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       <PlacementsProvider file={activeFile}>
         {banner}
         {moveStatusBanner}
-        <FileThreadsBlock path={path} />
+        {fileThreads}
         {isSvg && canToggleRaw && (
           <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
             <Segmented<SvgDiffViewMode>
@@ -5220,9 +5464,7 @@ export const FileDiffBody = memo(function FileDiffBody({
             />
           </div>
         )}
-        <div className="empty renamed-without-changes" data-measurable-body="">
-          File renamed without changes
-        </div>
+        <div className="empty renamed-without-changes">File renamed without changes</div>
       </PlacementsProvider>
     );
   }
@@ -5231,7 +5473,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       <PlacementsProvider file={activeFile}>
         {banner}
         {moveStatusBanner}
-        <FileThreadsBlock path={path} />
+        {fileThreads}
         <ImageDiffView
           file={activeFile}
           scope={scope}
@@ -5248,7 +5490,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         <PlacementsProvider file={activeFile}>
           {banner}
           {moveStatusBanner}
-          <FileThreadsBlock path={path} />
+          {fileThreads}
           <ImageDiffView
             file={activeFile}
             scope={scope}
@@ -5263,7 +5505,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       <PlacementsProvider file={activeFile}>
         {banner}
         {moveStatusBanner}
-        <FileThreadsBlock path={path} />
+        {fileThreads}
         <div className="empty">Binary file</div>
       </PlacementsProvider>
     );
@@ -5274,10 +5516,11 @@ export const FileDiffBody = memo(function FileDiffBody({
         <PlacementsProvider file={activeFile}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
+              <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
               <MoveUI.MoveContext.Provider value={moveContextValue}>
                 {banner}
                 {moveStatusBanner}
-                <FileThreadsBlock path={path} />
+                {fileThreads}
                 {isSvg && canToggleRaw && (
                   <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
                     <Segmented<SvgDiffViewMode>
@@ -5291,10 +5534,6 @@ export const FileDiffBody = memo(function FileDiffBody({
                 )}
                 <div
                   className="diff-table-wrap"
-                  /* Marks a section body as a REAL rendered diff, so the folder
-                     view's height cache records only genuine heights — never a
-                     loading skeleton's, never a "Load diff" gate bar's. */
-                  data-measurable-body=""
                   ref={setCombinedWrapRef}
                   onWheel={(event) => {
                     if (view !== "split" || wrap) return;
@@ -5341,6 +5580,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                             active={active}
                             targetAnchor={targetAnchor}
                             placeholder={diff.isPlaceholderData}
+                            splitRatio={splitRatio}
                           />
                         ) : (
                           <UnifiedRows
@@ -5697,21 +5937,34 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // The divider only needs `hold`, whose identity never changes: a stable
   // context value, so no section re-renders when this pane does.
   const readerHold = useMemo(
-    () => ({ hold: reader.hold, extend: reader.extend }),
-    [reader.hold, reader.extend],
+    () => ({ hold: reader.hold, extend: reader.extend, rowsChanged: reader.rowsChanged }),
+    [reader.hold, reader.extend, reader.rowsChanged],
   );
 
   const coverageRegistry = useMemo(createCoverageRegistry, []);
+  // One height registry per pane, fed by the place keeper and read by the
+  // recycler (chunk placeholders) and FolderDiff (section placeholders) — see
+  // lib/blockHeights.ts.
+  const blockHeights = useMemo(createBlockHeights, []);
   const recycler = useMemo(
     () =>
       createChunkRecycler({
         inSession: reader.inSession,
         place: reader.placeRef,
-        paneWidth: reader.paneWidthRef,
-        getState: (): PinState => useUi.getState(),
-        scroller: () => container.current,
+        heights: blockHeights,
       }),
-    [reader.inSession, reader.placeRef, reader.paneWidthRef, container],
+    [reader.inSession, reader.placeRef, blockHeights],
+  );
+  // One place keeper per pane (lib/placeKeeper.ts): the one owner of height
+  // changes above the reader that no intent asked for. It feeds the registry.
+  const placeKeeper = useMemo(
+    () =>
+      createPlaceKeeper({
+        scroller: () => container.current,
+        inSession: reader.inSession,
+        heights: blockHeights,
+      }),
+    [reader.inSession, blockHeights, container],
   );
 
   // A display preference changed on the same document: hold the place, for
@@ -5758,14 +6011,16 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     prevPrefsRef.current = prefs;
 
     if (container.current) {
-      container.current.scrollTop = scrollMemory.get(scrollSlot) ?? 0;
+      // Positioned here, not held: through the keeper, so what this frame
+      // changed is taken as where this puts it.
+      placeKeeper.scrollPaneTo(scrollMemory.get(scrollSlot) ?? 0);
       const currentFocus = active ? useUi.getState().focusLine : null;
       if (currentFocus) {
         const target = container.current.querySelector<HTMLElement>(
           `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
         );
         if (target) {
-          target.scrollIntoView({ block: "center" });
+          placeKeeper.revealInPane(target, { block: "center" });
         }
       }
       // Where the reader now is on this document: its place. Reported here
@@ -5783,7 +6038,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     restored.current = true;
     const remembered = scrollMemory.get(scrollSlot);
     if (remembered !== undefined) {
-      container.current.scrollTop = remembered;
+      placeKeeper.scrollPaneTo(remembered);
     }
     const currentFocus = active ? useUi.getState().focusLine : null;
     if (currentFocus) {
@@ -5791,7 +6046,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
         `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
       );
       if (target) {
-        target.scrollIntoView({ block: "center" });
+        placeKeeper.revealInPane(target, { block: "center" });
       }
     }
     reader.onScroll(container.current.scrollTop);
@@ -5843,7 +6098,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
     );
     if (target) {
-      target.scrollIntoView({ block: "center" });
+      // The jump's rows may have mounted in this very commit: through the
+      // keeper, so it does not also correct for them.
+      placeKeeper.revealInPane(target, { block: "center" });
     } else toast("Target line not visible");
   }, [flashLine, active, file]);
 
@@ -5871,7 +6128,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (dir !== null) {
       return (
         <>
-          <ScopeContextBanner scope={scope} />
+          <PlaceBlock>
+            <ScopeContextBanner scope={scope} />
+          </PlaceBlock>
           <FolderDiff dir={dir} active={active} panelId={panelId} />
         </>
       );
@@ -5879,7 +6138,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (!path) return <div className="empty">Select a file</div>;
     return (
       <>
-        <ScopeContextBanner scope={scope} />
+        <PlaceBlock>
+          <ScopeContextBanner scope={scope} />
+        </PlaceBlock>
         <FileDiffBody
           path={path}
           active={active}
@@ -5931,11 +6192,15 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
             <DiffScrollerContext.Provider value={container}>
               <ReaderPlaceContext.Provider value={readerHold}>
                 <PaneWidthContext.Provider value={reader.paneWidthRef}>
-                  <ChunkRecyclerContext.Provider value={recycler}>
-                    <PrefetchContext.Provider value={prefetchFiles}>
-                      {body()}
-                    </PrefetchContext.Provider>
-                  </ChunkRecyclerContext.Provider>
+                  <BlockHeightsContext.Provider value={blockHeights}>
+                    <PlaceKeeperContext.Provider value={placeKeeper}>
+                      <ChunkRecyclerContext.Provider value={recycler}>
+                        <PrefetchContext.Provider value={prefetchFiles}>
+                          <DocumentRoot>{body()}</DocumentRoot>
+                        </PrefetchContext.Provider>
+                      </ChunkRecyclerContext.Provider>
+                    </PlaceKeeperContext.Provider>
+                  </BlockHeightsContext.Provider>
                 </PaneWidthContext.Provider>
               </ReaderPlaceContext.Provider>
             </DiffScrollerContext.Provider>

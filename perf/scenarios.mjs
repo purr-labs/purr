@@ -2,7 +2,7 @@
 // Frame times are rAF intervals (every frame, not only long ones); long
 // frames come from the Long Animation Frames API; mounted rows count real
 // diff rows (placeholders excluded).
-import { APP_DIR, BIG_FILE } from "./fixture.mjs";
+import { APP_DIR, BIG_FILE, LOCKFILE } from "./fixture.mjs";
 
 const PR = "octo%2Fsmoke%2F42";
 const hashFor = ({ file, dir }) =>
@@ -25,6 +25,20 @@ const heightSettled = async (sc, ms = 2000) => { let last = sc.scrollHeight; let
 /** Settled frames only: what the frame painted, after its layout and ResizeObserver pass. */
 const painted = () => new Promise((r) => requestAnimationFrame(() => setTimeout(r, 0)));
 /**
+ * Reads of what a frame painted. A commit that lands after a frame (a chunk
+ * mounting, in a task) is laid out by a read itself, before the next frame's
+ * ResizeObserver pass corrects it: a state no frame paints. So when the DOM
+ * changed since the frame, a settled read waits for the next one.
+ */
+const paintedReads = (sc) => {
+  let mutations = 0; let atFrame = 0;
+  const mo = new MutationObserver((list) => { mutations += list.length; });
+  mo.observe(sc, { subtree: true, childList: true, attributes: true, characterData: true });
+  const framePainted = () => new Promise((r) => requestAnimationFrame(() => { mutations += mo.takeRecords().length; atFrame = mutations; setTimeout(r, 0); }));
+  const settledRead = async () => { for (let wait = 0; wait < 5; wait++) { mutations += mo.takeRecords().length; if (mutations === atFrame) return; await framePainted(); } };
+  return { framePainted, settledRead, stop: () => mo.disconnect() };
+};
+/**
  * Content the reader sees must move exactly as far as they scroll, even
  * through chunks whose heights are still estimates. From a place deep in
  * the document, scroll up 100px a frame to the top, and each frame compare
@@ -35,15 +49,8 @@ const unmeasuredScrollProbe = async (sc) => {
   if (sc.scrollTop < 5000) throw new Error("not deep in the document: " + sc.scrollTop);
   const viewTop = () => sc.getBoundingClientRect().top;
   const visibleRow = () => [...sc.querySelectorAll("tr[data-right-key], tr[data-left-key]")].find((tr) => { const r = tr.getBoundingClientRect(); return r.height > 0 && r.top >= viewTop() + 100 && r.bottom <= viewTop() + sc.clientHeight - 100; });
-  // A read must see what a frame painted. A commit that lands after a frame
-  // (a chunk mounting, in a task) is laid out by the read itself, before the
-  // next frame's ResizeObserver pass corrects it: a state no frame paints. So
-  // when the DOM changed since the frame, the read waits for the next one.
-  let mutations = 0; let atFrame = 0;
-  const mo = new MutationObserver((list) => { mutations += list.length; });
-  mo.observe(sc, { subtree: true, childList: true, attributes: true, characterData: true });
-  const framePainted = () => new Promise((r) => requestAnimationFrame(() => { mutations += mo.takeRecords().length; atFrame = mutations; setTimeout(r, 0); }));
-  const settledRead = async () => { for (let wait = 0; wait < 5; wait++) { mutations += mo.takeRecords().length; if (mutations === atFrame) return; await framePainted(); } };
+  // A read must see what a frame painted (see paintedReads).
+  const { framePainted, settledRead, stop } = paintedReads(sc);
   let maxScrollJumpPx = 0; let frames = 0;
   let tracked = visibleRow(); let last = tracked ? tracked.getBoundingClientRect().top : 0;
   while (sc.scrollTop > 0 && frames < 400) {
@@ -55,7 +62,7 @@ const unmeasuredScrollProbe = async (sc) => {
     if (tracked && tracked.isConnected) maxScrollJumpPx = Math.max(maxScrollJumpPx, Math.abs(tracked.getBoundingClientRect().top - last - moved));
     tracked = visibleRow(); last = tracked ? tracked.getBoundingClientRect().top : 0;
   }
-  mo.disconnect();
+  stop();
   return { maxScrollJumpPx, scrollFrames: frames };
 };
 const scrollProbe = async (pxPerFrame, maxFrames) => {
@@ -221,6 +228,44 @@ export const SCENARIOS = [
       await heightSettled(sc);
       const after = sc.scrollHeight;
       return { estimateErrorPct: (Math.abs(after - before) / after) * 100 };`,
+  },
+  {
+    // A section above the reader changes height outside any row chunk: the
+    // gated lockfile's "Load diff" is opened while the reader is further down
+    // the document. The reader's row must not move.
+    name: "folder-gate-above",
+    hash: `#pr=${PR}&file=${encodeURIComponent(`${APP_DIR}/mod-00.ts`)}&view=split&dir=%2F`,
+    body: String.raw`
+      await until(() => pane());
+      const sc = pane();
+      await until(() => sc.querySelector('[data-section-path="${LOCKFILE}"]'));
+      await heightSettled(sc);
+      const gate = sc.querySelector('[data-section-path="${LOCKFILE}"]');
+      // Just past the gated section: it stays mounted (in the near band) while
+      // wholly above the viewport, as when "Load diff" was clicked and the
+      // reader scrolled on before the diff arrived.
+      sc.scrollTop = gate.offsetTop + gate.offsetHeight + 400;
+      await heightSettled(sc);
+      const view = sc.getBoundingClientRect();
+      if (gate.getBoundingClientRect().bottom > view.top) throw new Error("the lockfile section is not above the reader");
+      const row = [...sc.querySelectorAll("tr[data-right-key]")].find((tr) => { const r = tr.getBoundingClientRect(); return r.top > view.top + 150 && r.bottom < view.bottom - 150; });
+      if (!row) throw new Error("no row in view");
+      await painted();
+      const before = row.getBoundingClientRect().top;
+      const load = [...gate.querySelectorAll("button")].find((b) => b.textContent.trim() === "Load diff");
+      if (!load) throw new Error("no Load diff on the lockfile section");
+      // Only what frames painted (see paintedReads): the diff renders over
+      // several commits, and a read between one and the next frame would lay
+      // out a state no frame shows.
+      const { framePainted, settledRead, stop } = paintedReads(sc);
+      load.click();
+      let gateDriftPx = 0;
+      const start = performance.now();
+      // The row must stay in the document: a drift measured only while it is
+      // connected would read a recycled row as no drift at all.
+      while (performance.now() - start < 4000) { await framePainted(); await settledRead(); if (!row.isConnected) throw new Error("the reader's row left the document"); gateDriftPx = Math.max(gateDriftPx, Math.abs(row.getBoundingClientRect().top - before)); }
+      stop();
+      return { gateDriftPx, grew: gate.getBoundingClientRect().height };`,
   },
   {
     name: "prefetch-full",

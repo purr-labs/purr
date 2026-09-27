@@ -221,6 +221,41 @@ describe("readerPlace", () => {
     }
   });
 
+  // Any change to a file's code-row model (context spliced around a hidden
+  // thread, a diff refetched after a push) is the machine's to hold: the
+  // rows moved under the reader.
+  it("a row-model change opens a session and aligns, with no focus centring when there is no place", () => {
+    const opened = run([[{ kind: "rows-changed", windowMs: 600 }, 1000]], placed);
+    expect(opened.commands).toEqual(["align"]);
+    expect(opened.state.session).toEqual({ until: 1600 });
+    const nowhere = run([[{ kind: "rows-changed", windowMs: 600 }, 1000]]);
+    expect(nowhere.commands).toEqual(["none"]);
+    expect(nowhere.state.session).toBeNull();
+  });
+
+  it("a row-model change inside a session renews it without aligning again (the session aligns as layout changes)", () => {
+    const { state, commands } = run(
+      [
+        [{ kind: "intent", windowMs: 600 }, 0],
+        [{ kind: "rows-changed", windowMs: 600 }, 500],
+      ],
+      placed,
+    );
+    expect(commands).toEqual(["align", "none"]);
+    expect(state.session).toEqual({ until: 1100 });
+  });
+
+  it("the reader's gesture ends a row-model session like any other", () => {
+    const { state } = run(
+      [
+        [{ kind: "rows-changed", windowMs: 600 }, 0],
+        [{ kind: "gesture" }, 100],
+      ],
+      placed,
+    );
+    expect(state.session).toBeNull();
+  });
+
   it("navigation clears the place and the session", () => {
     const { state } = run(
       [

@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import type { DiffFile } from "@purr/api-types";
 import { ImageDiffView, isImageFilename, isSvgFilename } from "./ImageDiffView.tsx";
 import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
 
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
   oldPath: "assets/logo.png",
@@ -250,6 +251,35 @@ describe("ImageDiffView", () => {
     expect(screen.getByRole("radio", { name: "2x" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("radio", { name: "4x" }).getAttribute("aria-checked")).toBe("false");
     expect(screen.getByRole("radio", { name: "8x" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  // The pane's place keeper (lib/placeKeeper.ts) reads the preview as a
+  // placeholder while an image is loading: its growth then is corrected even
+  // while part of the preview is on screen, since a loading image is not read.
+  it("marks itself a placeholder until an image has loaded", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const file = makeImageFile();
+    const { container } = render(<ImageDiffView file={file} scope="head" session={session} />);
+    const root = container.firstElementChild!;
+    expect(root.querySelector(":scope > [data-place-placeholder]")).toBeTruthy();
+    // Once one image is showing, the preview is being read.
+    fireEvent.load(screen.getByAltText("Before: assets/logo.png"));
+    expect(root.querySelector(":scope > [data-place-placeholder]")).toBeNull();
+  });
+
+  it("registers as a block that can be a placeholder", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const kinds: string[] = [];
+    const keeper: PlaceKeeper = {
+      ...NO_PLACE_KEEPING,
+      register: (_element, options) => kinds.push(options.kind),
+    };
+    render(
+      <PlaceKeeperContext.Provider value={keeper}>
+        <ImageDiffView file={makeImageFile()} scope="head" session={session} />
+      </PlaceKeeperContext.Provider>,
+    );
+    expect(kinds).toContain("placeholder-capable");
   });
 
   it("switching zoom mode changes image scaling", () => {

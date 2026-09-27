@@ -120,10 +120,10 @@ const LEGACY_PX_ALLOWLIST = new Set([
   "web/src/styles/content.css:157",
   "web/src/styles/content.css:160",
   "web/src/styles/content.css:225",
-  "web/src/styles/content.css:320",
-  "web/src/styles/content.css:377",
-  "web/src/styles/content.css:404",
-  "web/src/styles/content.css:422",
+  "web/src/styles/content.css:348",
+  "web/src/styles/content.css:405",
+  "web/src/styles/content.css:432",
+  "web/src/styles/content.css:450",
   "web/src/styles/controls.css:5",
   "web/src/styles/controls.css:141",
   "web/src/styles/controls.css:157",
@@ -254,9 +254,9 @@ const LEGACY_PX_ALLOWLIST = new Set([
 const CLASS_QUERY_ALLOWLIST = new Set([
   "web/src/App.tsx:1098",
   "web/src/App.tsx:1100",
-  "web/src/components/DiffPane.tsx:3807",
-  "web/src/components/FolderDiff.tsx:410",
-  "web/src/components/FolderDiff.tsx:580",
+  "web/src/components/DiffPane.tsx:4020",
+  "web/src/components/FolderDiff.tsx:426",
+  "web/src/components/FolderDiff.tsx:617",
 ]);
 
 const STYLES_ORDER = [

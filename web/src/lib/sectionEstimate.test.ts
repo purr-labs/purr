@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS, type DiffShapeFile } from "@purr/api-types";
 
-import { shapeLines, shapeRows } from "./sectionEstimate.ts";
+import { shapeBodyHeight, shapeLines, shapeRows } from "./sectionEstimate.ts";
 
 const shape = (regions: number[], lengths: number[] = []): DiffShapeFile => ({
   path: "a.ts",
@@ -49,5 +49,16 @@ describe("shapeLines", () => {
     expect(shapeLines(mixed, 10, 20)).toBe(15);
     // Without a width (no wrapping), one line a row.
     expect(shapeLines(mixed, 10, null)).toBe(10);
+  });
+});
+
+describe("shapeBodyHeight", () => {
+  // A placeholder of a fractional height puts every row below it off the
+  // whole-pixel grid the pane scrolls in: no correction can then land a row
+  // exactly where it was, and the reader drifts by half a pixel.
+  it("is a whole number of pixels", () => {
+    const wrapped = shape([10, 1, 10, 1], [1, 0, 2]);
+    const height = shapeBodyHeight(wrapped, 3, "unified", { unified: 21, left: 10, right: 10 });
+    expect(Number.isInteger(height)).toBe(true);
   });
 });

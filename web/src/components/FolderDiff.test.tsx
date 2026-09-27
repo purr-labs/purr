@@ -325,27 +325,75 @@ describe("FolderDiff", () => {
     ).toEqual([]);
   });
 
-  // The section's bottom border is not part of the body the placeholder stands
-  // in for: counting it made every remounting section above the reader move
-  // them by 1px.
-  it("sizes a measured section's placeholder to its body alone, without the section's border", async () => {
-    const observers: Array<(entries: IntersectionObserverEntry[]) => void> = [];
+  // A section's placeholder stands in for its BODY, measured as the body
+  // itself by the pane's place keeper (lib/placeKeeper.ts): never the header,
+  // and never the section's bottom border, which stays when the body is
+  // swapped out (counting it made every remounting section above the reader
+  // move them by 1px).
+  it("sizes a section's placeholder to its body's last observed height", async () => {
+    const intersections: Array<(entries: IntersectionObserverEntry[]) => void> = [];
     class LeavingObserver {
       constructor(callback: (entries: IntersectionObserverEntry[]) => void) {
-        observers.push(callback);
+        intersections.push(callback);
       }
       observe(): void {}
       unobserve(): void {}
       disconnect(): void {}
     }
+    const resizes: Array<{
+      callback: ResizeObserverCallback;
+      targets: Set<Element>;
+      self: ResizeObserver;
+    }> = [];
+    class WatchingObserver implements ResizeObserver {
+      private readonly targets = new Set<Element>();
+      constructor(callback: ResizeObserverCallback) {
+        resizes.push({ callback, targets: this.targets, self: this });
+      }
+      observe(target: Element): void {
+        this.targets.add(target);
+      }
+      unobserve(target: Element): void {
+        this.targets.delete(target);
+      }
+      disconnect(): void {}
+    }
     vi.stubGlobal("IntersectionObserver", LeavingObserver);
+    vi.stubGlobal("ResizeObserver", WatchingObserver);
     renderFolder();
     const other = sectionFor("src/other.ts");
-    await waitFor(() => expect(other.querySelector("[data-measurable-body]")).toBeTruthy());
-    // Header 37px, body 162px, 1px bottom border: a 200px section.
-    Object.defineProperty(other.firstElementChild, "offsetHeight", { value: 37 });
-    Object.defineProperty(other, "offsetHeight", { value: 200 });
-    Object.defineProperty(other, "clientHeight", { value: 199 });
+    await waitFor(() => expect(other.querySelector(".diff-table")).toBeTruthy());
+    const body = other.querySelector(".file-section-body")!;
+    const report = (height: number): void => {
+      const size = [{ blockSize: height, inlineSize: 800 }];
+      const entry: ResizeObserverEntry = {
+        target: body,
+        borderBoxSize: size,
+        contentBoxSize: size,
+        devicePixelContentBoxSize: size,
+        contentRect: new DOMRect(0, 0, 800, height),
+      };
+      act(() => {
+        for (const { callback, targets, self } of resizes) {
+          if (targets.has(body)) callback([entry], self);
+        }
+      });
+    };
+    expect(resizes.some(({ targets }) => targets.has(body))).toBe(true);
+    // A pane on screen (the keeper ignores a hidden, 0px-tall one), 800px
+    // wide: heights are recorded at that width, and the placeholder must
+    // look its height up at that same width, which the pane learns from its
+    // own observer.
+    const pane = document.querySelector(".diff")!;
+    Object.defineProperty(pane, "clientHeight", { configurable: true, value: 800 });
+    Object.defineProperty(pane, "clientWidth", { configurable: true, value: 800 });
+    act(() => {
+      for (const { callback, targets, self } of resizes) {
+        if (targets.has(pane)) callback([], self);
+      }
+    });
+    report(180);
+    report(162); // its latest height: a thread collapsed
     const rect = { height: 200, top: 0, bottom: 200, left: 0, right: 0, width: 0, x: 0, y: 0 };
     const entry = {
       boundingClientRect: { ...rect, toJSON: () => rect },
@@ -356,10 +404,20 @@ describe("FolderDiff", () => {
       target: other,
       time: 0,
     } as IntersectionObserverEntry;
-    act(() => observers.forEach((callback) => callback([entry])));
+    act(() => intersections.forEach((callback) => callback([entry])));
     const placeholder = other.querySelector<HTMLElement>(".file-section-placeholder");
     expect(placeholder).toBeTruthy();
     expect(placeholder!.style.height).toBe("162px");
+    // After a push the file's diff is another document: its height was the
+    // old head's, and the placeholder goes back to an estimate.
+    act(() => {
+      queryClient.setQueryData(sessionKey(fixtureRef), { ...folderSession(), head: "pushed" });
+    });
+    await waitFor(() =>
+      expect(other.querySelector<HTMLElement>(".file-section-placeholder")!.style.height).not.toBe(
+        "162px",
+      ),
+    );
   });
 
   it("renders a section's review threads exactly like the single-file view", () => {
@@ -1178,7 +1236,8 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     // Verify it is placed at the top of .folder-diff and not repeated in .file-section bodies
     const folderDiff = document.querySelector(".folder-diff");
-    expect(folderDiff?.firstElementChild).toBe(banners[0]);
+    // (inside its place-keeper host, which stays while the banner is absent)
+    expect(folderDiff?.firstElementChild?.firstElementChild).toBe(banners[0]);
     expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
 
     unmount();
@@ -1319,7 +1378,8 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
     // Placed once at the top of .folder-diff and not inside individual file sections
     const folderDiff = document.querySelector(".folder-diff");
-    expect(folderDiff?.firstElementChild).toBe(banners[0]);
+    // (inside its place-keeper host, which stays while the banner is absent)
+    expect(folderDiff?.firstElementChild?.firstElementChild).toBe(banners[0]);
     expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
   });
 });

@@ -249,6 +249,34 @@
 .diff {
   flex: 1;
   overflow: auto;
+  /* The pane keeps the reader's place itself (lib/placeKeeper.ts corrects
+     every height change above the reader; reader-place sessions handle
+     intents). The browser's own scroll anchoring would correct some of the
+     same changes a second time, so it is off. */
+  overflow-anchor: none;
+}
+
+/* A place-keeper block's host (`PlaceBlock` in DiffPane.tsx): present even
+   while its content is absent, so the content arriving is a height change the
+   pane can correct. `flow-root` keeps the content's margins inside the host,
+   where its observed height includes them. */
+.place-block {
+  display: flow-root;
+}
+
+/* The pane's document, the place keeper's root block (`DocumentRoot` in
+   DiffPane.tsx). A flex column at least the pane's height, so an empty state
+   (`.empty`, `height: 100%` in the scroller before this wrapper) still fills
+   and centres in the pane. None of its children has vertical margins that
+   collapsed with a sibling, so the column lays them out as the scroller did. */
+.diff-document {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.diff-document > .empty {
+  flex: 1;
 }
 
 /* ---------- folder ("document") view ---------- */

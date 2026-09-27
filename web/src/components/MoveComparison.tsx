@@ -344,7 +344,11 @@ export const MoveComparison = ({
 
     if (!isLeadingSettled) return;
 
-    restoreScrollAnchor(bodyRef.current, anchor);
+    // The comparison's own scroller, not the diff pane.
+    const body = bodyRef.current;
+    restoreScrollAnchor(body, anchor, (delta) => {
+      body.scrollTop += delta;
+    });
     pendingScrollAnchorRef.current = null;
   }, [allRows, isLeadingSettled]);
 

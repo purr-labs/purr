@@ -270,6 +270,10 @@ describe("DiffPane CI check annotations rendering", () => {
     expect(screen.getByText("Error")).toBeTruthy();
     expect(screen.getByText("SyntaxError")).toBeTruthy();
     expect(screen.getByText("Unexpected token in widget parser")).toBeTruthy();
+    // Its row is a place-keeper block of its own (lib/placeKeeper.ts's `PlaceRow`).
+    expect(screen.getByText("SyntaxError").closest("tr")?.hasAttribute("data-place-block")).toBe(
+      true,
+    );
   });
 
   it("renders a level-colored band on RIGHT side and card in split view", () => {

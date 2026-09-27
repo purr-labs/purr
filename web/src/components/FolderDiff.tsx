@@ -42,10 +42,19 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
+import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
+import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
-import { FileDiffBody, PaneWidthContext, wrapCharsFor } from "./DiffPane.tsx";
+import {
+  BlockHeightsContext,
+  FileDiffBody,
+  PaneWidthContext,
+  PlaceBlock,
+  useBlockScope,
+  wrapCharsFor,
+} from "./DiffPane.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
@@ -175,13 +184,16 @@ const SectionHeader = memo(function SectionHeader({
   );
 });
 
-const SECTION_HEADER_HEIGHT = 37;
-
-/** Width granularity for the measured-height cache key. Wrapped rows make
- * height depend on width, so a measurement is only valid near the width it was
- * taken at — but keying on exact px would throw the cache away on every frame
- * of a resize drag. */
-const MEASURE_WIDTH_BUCKET_PX = 120;
+/**
+ * Width granularity for RE-RENDERING, not for heights: a height is always
+ * recorded and looked up at the pane's exact width (`PaneWidthContext`, the
+ * same quantity row chunks use). Wrapped rows make height depend on width, so
+ * this component still needs a fresh render (and thus fresh placeholder
+ * lookups and estimates) once the width has genuinely moved — but
+ * re-rendering on every frame of a resize drag would be its own performance
+ * problem, so it re-renders only when the observed width crosses a bucket.
+ */
+const WIDTH_RERENDER_BUCKET_PX = 120;
 
 export const FolderDiff = ({
   dir,
@@ -239,25 +251,30 @@ export const FolderDiff = ({
   // For the cached-row-count lookup that widens placeholder estimates.
   const pr = useUi((state) => state.pr);
   const wrap = useRef<HTMLDivElement>(null);
+  // The document is a block of the pane's place keeper: a section arriving or
+  // leaving (a filter, hide-reviewed, a push) is its change, and the keeper
+  // places it among the sections around it.
+  usePlaceBlock(wrap, { kind: "block" });
+  const keeper = useContext(PlaceKeeperContext);
   const anyFiles = files.length > 0;
   const sections = useRef(new Map<string, Element>());
   const observer = useRef<IntersectionObserver | null>(null);
-  /**
-   * Real body heights, recorded once a section has actually rendered its diff,
-   * so its placeholder is exact from then on instead of estimated.
-   *
-   * Keyed `<measureKey>|<path>` — the display prefs that change a rendered
-   * height are part of the key (see `measureKey`). Before, one flat map was
-   * kept across context changes on purpose, to avoid a jump from collapsing
-   * off-screen sections back to crude estimates. That traded a visible jump for
-   * a much worse invariant: after switching to full context every off-screen
-   * placeholder kept its 3-line-context height, so the document's whole scroll
-   * geometry was a lie and the scrollbar shrank to a fraction of the real
-   * content. Keying by prefs keeps the old measurements available if the user
-   * switches back, while a context the section has never rendered at falls
-   * through to the (now row-count-aware) estimate instead of a stale number.
-   */
-  const measured = useRef(new Map<string, number>());
+  // The pane's height registry (`lib/blockHeights.ts`), shared with the
+  // recycler: a section's real body height, once actually rendered, is
+  // recorded there (`sectionId`, at the document's prefs and the pane's width) by
+  // the place keeper, which watches every section body (see `FileSection`),
+  // so its placeholder is exact from then on instead of estimated. Before,
+  // this component kept its own flat map. One flat map was kept across
+  // context changes on purpose, to avoid a jump from collapsing off-screen
+  // sections back to crude estimates. That traded a visible jump for a much
+  // worse invariant: after switching to full context every off-screen
+  // placeholder kept its 3-line-context height, so the document's whole
+  // scroll geometry was a lie and the scrollbar shrank to a fraction of the
+  // real content. Keying by prefs (now the registry's layout key) keeps old
+  // measurements available if the user switches back, while a context the
+  // section has never rendered at falls through to the (row-count-aware)
+  // estimate instead of a stale number.
+  const blockHeights = useContext(BlockHeightsContext);
   // Which large/generated diffs were loaded this session — a gated section's
   // body is just its "Load diff" bar, so its height estimate must be, too.
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
@@ -270,39 +287,57 @@ export const FolderDiff = ({
   }, [near, files, prefetchFiles]);
 
   // A different folder is a different document: reseed the near set from the
-  // new files' estimates (the observer refines it as soon as it fires).
+  // new files' estimates (the observer refines it as soon as it fires). The
+  // registry itself is NOT cleared — it is keyed by path, which is already
+  // folder-independent (a file's path is globally unique in the PR), so old
+  // measurements stay reusable if the same file reappears under another dir.
   const [seededFor, setSeededFor] = useState(dir);
   if (seededFor !== dir) {
     setSeededFor(dir);
     setNear(seedNear(files, loadedLargeDiffs));
-    measured.current.clear();
   }
 
-  // Every display pref that changes a section's rendered height. `wrap` is in
-  // here because it is on by default and makes height a function of WIDTH, so a
-  // measurement only describes the width it was taken at — hence the width
-  // bucket below. (This key used to exist, paired with a `measuredFor` state
-  // that was set and never read: it forced one extra render of the whole
-  // document per pref change and gated nothing at all.)
+  // Every display pref that changes a section's rendered height, folded into
+  // one prefs key (`lib/blockHeights.ts`) shared with the recycler; heights
+  // are recorded and read at the pane's exact width on top of it (`wrap` makes
+  // height a function of WIDTH). This component doesn't track its own split
+  // ratio — its sections are FileDiffBody instances that each keep their own —
+  // so it always passes 50, matching the estimate's own assumption below.
   const view = useUi((state) => state.view);
   const context = useUi(effectiveContext);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const wrapEnabled = useUi((state) => state.wrap);
-  const [widthBucket, setWidthBucket] = useState(0);
-  const measureKey = `${view} ${context} ${hideWhitespace} ${wrapEnabled} ${widthBucket}`;
-  const measureKeyRef = useRef(measureKey);
-  measureKeyRef.current = measureKey;
+  const commentsMode = useUi((state) => state.commentsMode);
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+  const [, setRenderedWidth] = useState(0);
+  const layout = prefsKey({
+    view,
+    context,
+    hideWhitespace,
+    wrap: wrapEnabled,
+    commentsMode,
+    showCiAnnotations,
+    blameGutterOpen,
+    splitRatio: 50,
+  });
+  // The scope and head the document's heights belong to.
+  const heightScope = useBlockScope();
 
   // A never-rendered section's estimate (lib/sectionEstimate.ts): from its
   // cached diff's rows, else its shape, else its churn; wrapped at the
   // pane's width once the diff font's width is known.
   const shapes = useDiffShapes(true);
   const paneWidth = useContext(PaneWidthContext);
-  const blameOpen = useUi((state) => state.blameGutterOpen);
   const charPx = cachedMonoCharPx();
   const chars =
     wrapEnabled && charPx !== null && paneWidth.current !== null
-      ? wrapCharsFor({ tableWidthPx: paneWidth.current, blameOpen, splitRatio: 50, charPx })
+      ? wrapCharsFor({
+          tableWidthPx: paneWidth.current,
+          blameOpen: blameGutterOpen,
+          splitRatio: 50,
+          charPx,
+        })
       : null;
   const estimateBody = (file: FileView, gated: boolean): number => {
     if (gated) return sectionHeightEstimate(file, true);
@@ -314,19 +349,23 @@ export const FolderDiff = ({
   };
 
   // With `wrap` on, a narrower pane re-wraps (and re-heights) every line, so a
-  // height measured at one width says nothing about another. Bucketing rather
-  // than tracking exact px keeps a drag from invalidating the whole cache on
-  // every frame while still noticing a real change of layout.
+  // height measured at one width says nothing about another — placeholders
+  // must be looked up afresh once the pane has genuinely resized. Gating the
+  // re-render on a bucket crossing (rather than on every ResizeObserver tick)
+  // keeps a drag from re-rendering the whole document every frame.
   useEffect(() => {
     // The document wrapper itself, not the `.diff` scrollport: its width tracks
     // the pane's, and observing it needs no class-string lookup.
     const node = wrap.current;
     if (!node || typeof ResizeObserver === "undefined") return undefined;
     const widthObserver = new ResizeObserver((entries) => {
-      const width = entries[0]?.contentRect.width;
-      if (width === undefined) return;
-      const bucket = Math.round(width / MEASURE_WIDTH_BUCKET_PX);
-      setWidthBucket((previous) => (previous === bucket ? previous : bucket));
+      const observed = entries[0]?.contentRect.width;
+      if (observed === undefined) return;
+      setRenderedWidth((previous) => {
+        const previousBucket = Math.round(previous / WIDTH_RERENDER_BUCKET_PX);
+        const bucket = Math.round(observed / WIDTH_RERENDER_BUCKET_PX);
+        return previousBucket === bucket ? previous : observed;
+      });
     });
     widthObserver.observe(node);
     return () => widthObserver.disconnect();
@@ -360,33 +399,10 @@ export const FolderDiff = ({
     // jsdom has no IntersectionObserver; the estimate-based seed stands alone.
     if (typeof IntersectionObserver === "undefined") return undefined;
     if (!hasFiles) return undefined;
+    // Only the near set: a section body's height reaches the registry from
+    // the place keeper, which observes the body itself.
     const io = new IntersectionObserver(
       (entries) => {
-        for (const entry of entries) {
-          // A section leaving the near set is measured on its way out — the
-          // whole section minus its (always-rendered) sticky header is the
-          // body the placeholder stands in for.
-          if (entry.isIntersecting) continue;
-          const path = entry.target.getAttribute("data-section-path");
-          if (!path) continue;
-          // Only a section that actually rendered its diff is worth recording.
-          // A still-loading skeleton and a "Load diff" gate bar both have a
-          // height, and both used to be cached as if they were the real thing:
-          // scroll past a section mid-fetch and its placeholder was pinned to
-          // the skeleton's height forever, and a gated file's ~48px bar became
-          // the remembered height of what might be a 20k-line diff the moment
-          // the user loaded it.
-          if (entry.target.querySelector("[data-measurable-body]") === null) continue;
-          const first = entry.target.firstElementChild;
-          const header = first instanceof HTMLElement ? first.offsetHeight : SECTION_HEADER_HEIGHT;
-          // The section's own (bottom) border stays when the body is swapped
-          // out, so it is no part of what the placeholder stands in for.
-          const section = entry.target;
-          const border =
-            section instanceof HTMLElement ? section.offsetHeight - section.clientHeight : 0;
-          const body = entry.boundingClientRect.height - header - border;
-          if (body > 0) measured.current.set(`${measureKeyRef.current}|${path}`, body);
-        }
         setNear((previous) => {
           let changed = false;
           const next = new Set(previous);
@@ -458,10 +474,13 @@ export const FolderDiff = ({
         `[data-line-key="${currentFocus}"], [data-left-key="${currentFocus}"], [data-right-key="${currentFocus}"]`,
       );
     }
+    // The jump positions the reader itself, through the keeper: the section
+    // it lands in may have turned from placeholder into rows in this very
+    // commit, and the keeper must not correct for that too.
     if (target) {
-      target.scrollIntoView({ block: "center" });
-    } else {
-      section?.scrollIntoView({ block: "start" });
+      keeper.revealInPane(target, { block: "center" });
+    } else if (section) {
+      keeper.revealInPane(section, { block: "start" });
     }
   }, [active, activePath]);
 
@@ -497,7 +516,9 @@ export const FolderDiff = ({
 
   return (
     <div className="folder-diff" ref={wrap}>
-      <MoveStatusBanner />
+      <PlaceBlock>
+        <MoveStatusBanner />
+      </PlaceBlock>
       {files.map((file) => {
         const gated = gatedCollapsed(file, loadedLargeDiffs);
         // A real measurement for THESE display prefs first; failing that, the
@@ -505,8 +526,12 @@ export const FolderDiff = ({
         // already cached, so a context change re-reserves honestly instead of
         // keeping a narrow-context height (see `sectionHeightEstimate`).
         const height =
-          (gated ? undefined : measured.current.get(`${measureKey}|${file.path}`)) ??
-          estimateBody(file, gated);
+          (gated
+            ? undefined
+            : blockHeights.get(
+                sectionId(heightScope, file.path),
+                withWidth(layout, paneWidth.current ?? 0),
+              )) ?? estimateBody(file, gated);
         return (
           <FileSection
             key={file.path}
@@ -516,6 +541,9 @@ export const FolderDiff = ({
             isActive={activePath === file.path}
             active={active && activePath === file.path}
             placeholderHeight={height}
+            id={sectionId(heightScope, file.path)}
+            layout={layout}
+            gated={gated}
             register={register}
             onToggle={toggleCollapsed}
             onActivate={activate}
@@ -547,6 +575,9 @@ const FileSection = memo(function FileSection({
   isActive,
   active,
   placeholderHeight,
+  id,
+  layout,
+  gated,
   register,
   onToggle,
   onActivate,
@@ -561,6 +592,12 @@ const FileSection = memo(function FileSection({
   /** …and this pane is the active one, so the body mirrors focus/composer. */
   active: boolean;
   placeholderHeight: number;
+  /** The body's identity in the height registry (`lib/blockHeights.ts`'s `sectionId`). */
+  id: string;
+  /** The document's prefs key (`lib/blockHeights.ts`); the keeper adds the pane's width. */
+  layout: string;
+  /** Behind "Load diff": the body is only its gate bar, whose height is not the diff's. */
+  gated: boolean;
   register: (element: HTMLElement | null) => (() => void) | undefined;
   onToggle: (path: string) => void;
   onActivate: (path: string) => void;
@@ -581,26 +618,62 @@ const FileSection = memo(function FileSection({
     if (onTitle && (isSplitClick(event) || isMiddleClick(event))) return;
     if (!isActive) onActivate(path);
   };
+  // The section and its body are blocks of the pane's place keeper
+  // (lib/placeKeeper.ts). The body is one element across its placeholder,
+  // loading and diff states, so the keeper sees a placeholder turn into
+  // content, and it records the body's height — only as a real body: a
+  // placeholder never, and a gated body's "Load diff" bar is not the height
+  // of the diff behind it, so it has no identity while gated.
+  const sectionRef = useRef<HTMLElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  usePlaceBlock(sectionRef, { kind: "block" });
+  usePlaceBlock(bodyRef, {
+    kind: "placeholder-capable",
+    id: gated ? undefined : id,
+    layout: gated ? undefined : layout,
+  });
+  const setSectionRef = useCallback(
+    (element: HTMLElement | null) => {
+      sectionRef.current = element;
+      return register(element);
+    },
+    [register],
+  );
+  const placeholder = { [PLACEHOLDER_ATTRIBUTE]: "" };
   return (
     <section
       className={`file-section ${isActive ? "active" : ""}`}
       data-section-path={path}
-      ref={register}
+      ref={setSectionRef}
       onMouseDownCapture={onMouseDownCapture}
     >
       <SectionHeader file={file} collapsed={collapsed} onToggle={onToggle} panelId={panelId} />
-      {collapsed ? null : mounted ? (
-        <FileDiffBody
-          path={path}
-          active={active}
-          suppressMoveStatusBanner={true}
-          // The active section is a jump's target: its rows must be in the
-          // same commit, for the jump to find its line.
-          deferRows={!isActive}
-          loading={<div className="file-section-loading" style={{ height: placeholderHeight }} />}
-        />
-      ) : (
-        <div className="file-section-placeholder" style={{ height: placeholderHeight }} />
+      {collapsed ? null : (
+        <div className="file-section-body" ref={bodyRef}>
+          {mounted ? (
+            <FileDiffBody
+              path={path}
+              active={active}
+              suppressMoveStatusBanner={true}
+              // The active section is a jump's target: its rows must be in the
+              // same commit, for the jump to find its line.
+              deferRows={!isActive}
+              loading={
+                <div
+                  className="file-section-loading"
+                  {...placeholder}
+                  style={{ height: placeholderHeight }}
+                />
+              }
+            />
+          ) : (
+            <div
+              className="file-section-placeholder"
+              {...placeholder}
+              style={{ height: placeholderHeight }}
+            />
+          )}
+        </div>
       )}
     </section>
   );

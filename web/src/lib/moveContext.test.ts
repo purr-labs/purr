@@ -14,6 +14,8 @@ import {
   useProgressiveMoves,
 } from "./moveContext.ts";
 import type { BlobLinesState } from "../queries.ts";
+import { createElement, type ReactNode } from "react";
+import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "./placeKeeper.ts";
 
 describe("moveContext", () => {
   const sampleMove: CodeMove = {
@@ -444,7 +446,9 @@ describe("moveContext", () => {
       container.appendChild(tr);
 
       const anchor = { key: "RIGHT:10", offsetTop: 50 };
-      const delta = restoreScrollAnchor(container, anchor);
+      const delta = restoreScrollAnchor(container, anchor, (by) => {
+        container.scrollTop += by;
+      });
       expect(delta).toBe(40);
       expect(container.scrollTop).toBe(140);
     });
@@ -481,7 +485,9 @@ describe("moveContext", () => {
       container.appendChild(tr);
 
       const anchor = { key: "RIGHT:10", offsetTop: 50 };
-      const delta = restoreScrollAnchor(container, anchor);
+      const delta = restoreScrollAnchor(container, anchor, (by) => {
+        container.scrollTop += by;
+      });
       expect(delta).toBe(0);
       expect(container.scrollTop).toBe(100);
     });
@@ -539,7 +545,9 @@ describe("moveContext", () => {
 
       // Restore targeting file2.ts
       const anchor = { key: "RIGHT:10", offsetTop: 50, sectionPath: "file2.ts" };
-      const delta = restoreScrollAnchor(container, anchor);
+      const delta = restoreScrollAnchor(container, anchor, (by) => {
+        container.scrollTop += by;
+      });
       // tr2 in sec2 is at top: 280, container at 200 => currentOffset 80 - 50 = 30
       expect(delta).toBe(30);
       expect(container.scrollTop).toBe(130);
@@ -602,6 +610,54 @@ describe("moveContext", () => {
 
       // Now applied
       expect(result.current).toEqual(nextMoves);
+    });
+
+    // The diff pane's place keeper holds the reader as marker rows land (each
+    // is a block of its own) and is the one way to scroll the pane: applying
+    // moves scrolls nothing and reads no row geometry.
+    it("applies moves on screen without scrolling the pane or reading row geometry", () => {
+      vi.useFakeTimers();
+      try {
+        const container = document.createElement("div");
+        document.body.append(container);
+        container.scrollTop = 100;
+        vi.spyOn(container, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 200, 500, 400));
+        const table = document.createElement("table");
+        const row = document.createElement("tr");
+        row.setAttribute("data-right-key", "RIGHT:10");
+        table.append(row);
+        container.append(table);
+        let reads = 0;
+        vi.spyOn(row, "getBoundingClientRect").mockImplementation(() => {
+          reads += 1;
+          return new DOMRect(0, 250, 500, 20);
+        });
+        const scrolled: number[] = [];
+        const keeper: PlaceKeeper = {
+          ...NO_PLACE_KEEPING,
+          owns: (element) => element === container,
+          scrollPaneBy: (delta) => scrolled.push(delta),
+        };
+        const containerRef = { current: container };
+        const wrapper = ({ children }: { children: ReactNode }): ReactNode =>
+          createElement(PlaceKeeperContext.Provider, { value: keeper }, children);
+        const { result, rerender } = renderHook(
+          ({ currentMoves }) => useProgressiveMoves({ currentMoves, containerRef }),
+          { initialProps: { currentMoves: baseMoves }, wrapper },
+        );
+        const next = { ...baseMoves, moves: [sampleMove] };
+        rerender({ currentMoves: next });
+        act(() => {
+          vi.advanceTimersByTime(1000);
+        });
+        expect(result.current).toEqual(next);
+        expect(scrolled).toEqual([]);
+        expect(container.scrollTop).toBe(100);
+        expect(reads).toBe(0);
+      } finally {
+        vi.useRealTimers();
+        document.body.innerHTML = "";
+      }
     });
 
     it("takes new data immediately on scope/rev change (navigation)", () => {

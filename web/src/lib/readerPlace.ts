@@ -44,6 +44,13 @@ export type PlaceEvent =
    * observer sees it, after layout, so no read is forced now.
    */
   | { kind: "extend"; windowMs: number }
+  /**
+   * The file's code-row model changed under the reader without an intent of
+   * theirs: context rows spliced in around a hidden thread, a diff refetched
+   * after a push. The rows are the machine's to hold, not the place keeper's
+   * (which owns only non-row blocks).
+   */
+  | { kind: "rows-changed"; windowMs: number }
   /** Wheel, touch, pointer or a scroll key: the reader is driving. */
   | { kind: "gesture" }
   /**
@@ -76,8 +83,9 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
   const state = expire(current, now);
   switch (event.kind) {
     case "scroll":
-      // During a session a scroll event is the browser's scroll anchoring or
-      // the pane's own correction; only a gesture ends a session.
+      // During a session a scroll event is the pane's own correction (the
+      // session's alignment, or the place keeper's); only a gesture ends a
+      // session.
       if (state.session !== null) return none(state);
       if (state.ownScrollTop === event.scrollTop) return none(state);
       return { state: { ...state, ownScrollTop: null, awaitingData: false }, command: "capture" };
@@ -108,6 +116,16 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
         ...state,
         session: { until: Math.max(state.session?.until ?? 0, now + event.windowMs) },
       });
+    case "rows-changed": {
+      // No place yet: nothing to hold, and no focused line to jump to either.
+      if (!state.hasPlace) return none(state);
+      const until = Math.max(state.session?.until ?? 0, now + event.windowMs);
+      // An open session already aligns as the layout changes.
+      return {
+        state: { ...state, session: { until } },
+        command: state.session !== null ? "none" : "align",
+      };
+    }
     case "gesture":
       return none({ ...state, session: null, awaitingData: false });
     case "aligned":

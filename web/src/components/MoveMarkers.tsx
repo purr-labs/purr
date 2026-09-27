@@ -3,6 +3,7 @@ import type { CodeMove, DiffLine } from "@purr/api-types";
 import { ArrowRightLeft, Check } from "lucide-react";
 import { jumpToMoveLocation } from "../actions.ts";
 import { getMoveGroup, type FileMoves } from "../lib/movedCode.ts";
+import { PlaceRow } from "../lib/placeKeeper.ts";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { useMoves, useSession } from "../queries.ts";
@@ -157,7 +158,7 @@ export const MoveMarkerRow = ({
   onCompare,
   groupMoves,
 }: MoveMarkerRowProps): ReactNode => (
-  <tr
+  <PlaceRow
     className={`move-marker-row move-${role}`}
     data-move-id={move.id}
     data-move-role={role}
@@ -172,7 +173,7 @@ export const MoveMarkerRow = ({
       onCompare={onCompare}
       groupMoves={groupMoves}
     />
-  </tr>
+  </PlaceRow>
 );
 
 interface MoveMarkerCellProps {
@@ -680,7 +681,7 @@ export const SplitMoveMarkers = ({
     const sourceKey = source ? (getMoveGroup(source.primary)?.groupId ?? source.primary.id) : "";
     const targetKey = target ? (getMoveGroup(target.primary)?.groupId ?? target.primary.id) : "";
     return (
-      <tr
+      <PlaceRow
         key={`src-${sourceKey}|tgt-${targetKey}`}
         className="move-marker-row move-marker-row-split"
         onClick={stopGesture}
@@ -715,7 +716,7 @@ export const SplitMoveMarkers = ({
             className={right ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
           />
         )}
-      </tr>
+      </PlaceRow>
     );
   });
 };
