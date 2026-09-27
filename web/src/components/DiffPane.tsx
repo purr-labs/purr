@@ -3222,7 +3222,9 @@ export const BlameGutterCell = ({
   const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
   if (!blameGutterOpen) return null;
-  if (line === null) {
+  // The map is the head's blame, by head line number: a LEFT (deleted) line
+  // is not in the head, and its old number would find another line's blame.
+  if (line === null || side !== "RIGHT") {
     return <td className="blame-col empty" data-side={side} />;
   }
   const blameLine = blameMap?.get(line);
@@ -3309,7 +3311,9 @@ const GutterCell = ({
   );
   const { blameMap, active: blameGutterOpen } = useContext(BlameGutterContext);
   const hoveredBlameOid = useUi((state) => state.hoveredBlameOid);
-  const blameLine = blameGutterOpen && line !== null ? blameMap?.get(line) : undefined;
+  // Head blame, by head line number: only a RIGHT cell's line is one (see `BlameGutterCell`).
+  const blameLine =
+    blameGutterOpen && side === "RIGHT" && line !== null ? blameMap?.get(line) : undefined;
   const isHoveredCommit = Boolean(
     blameLine && hoveredBlameOid && blameLine.oid === hoveredBlameOid,
   );
@@ -3661,9 +3665,7 @@ const UnifiedRow = memo(function UnifiedRow({
           path={path}
           side={side}
           line={number}
-          prevLine={
-            prevLine ? (prevLine.type === "del" ? prevLine.oldNumber : prevLine.newNumber) : null
-          }
+          prevLine={prevLine ? prevLine.newNumber : null}
         />
         <td
           className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}

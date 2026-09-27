@@ -33,7 +33,22 @@ const shell = (cwd: string, command: string): string =>
 
 const testPrRef = { owner: "octo", repo: "movesmoke", number: 1 } as const;
 
+/**
+ * Moves are cached on disk under PURR_CACHE_DIR (else the user's own cache):
+ * each test gets a cache of its own, so none is answered from another's and
+ * none writes into the real one.
+ */
+const isolateMoveCache = (t: TestContext): void => {
+  const previous = process.env.PURR_CACHE_DIR;
+  process.env.PURR_CACHE_DIR = tmpDir(t, "purr-moves-cache-");
+  t.after(() => {
+    if (previous === undefined) delete process.env.PURR_CACHE_DIR;
+    else process.env.PURR_CACHE_DIR = previous;
+  });
+};
+
 const buildRepoFixture = (t: TestContext) => {
+  isolateMoveCache(t);
   const root = tmpDir(t, "purr-moves-repo-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -385,10 +400,14 @@ void test("git errors reject cleanly and do not return fake empty results", asyn
   );
 });
 
+// The worker is made slower than the timeout (`cpuBurnMs`): a bare 1ms
+// timeout raced a real worker, and lost whenever the test process's event
+// loop was busy long enough for the worker to answer first.
+const SLOWER_THAN_TIMEOUT = { cpuBurnMs: 5000 };
+
 void test("worker timeout rejects cleanly", async (t) => {
   const { root, base, c1, prRef } = buildRepoFixture(t);
-  // Extremely short timeout of 0 or 1ms
-  const service = new MoveService({ timeoutMs: 1 });
+  const service = new MoveService({ timeoutMs: 50 });
   t.after(() => service.terminate());
 
   await assert.rejects(
@@ -397,7 +416,8 @@ void test("worker timeout rejects cleanly", async (t) => {
         repoDir: root,
         baseRev: base,
         headRev: c1,
-        timeoutMs: 1,
+        options: SLOWER_THAN_TIMEOUT,
+        timeoutMs: 50,
         prRef,
       }),
     /timed out/i,
@@ -750,7 +770,8 @@ void test("old worker termination does not cancel tasks on a newer worker", asyn
     repoDir: root,
     baseRev: base,
     headRev: c1,
-    timeoutMs: 1, // times out immediately
+    options: SLOWER_THAN_TIMEOUT,
+    timeoutMs: 50,
     prRef,
   });
 
@@ -769,6 +790,7 @@ void test("old worker termination does not cancel tasks on a newer worker", asyn
 });
 
 const buildMultiMoveFixture = (t: TestContext) => {
+  isolateMoveCache(t);
   const root = tmpDir(t, "purr-multi-moves-repo-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);

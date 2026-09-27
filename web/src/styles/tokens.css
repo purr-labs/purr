@@ -27,6 +27,8 @@
   --green: #1a7f37;
   --red: #cf222e;
   --yellow: #9a6700;
+  /* A selected line range's tint (mixed into the surface; see diff.css). */
+  --line-selection: #eac54f;
   /* GitHub's "done" hue — the merged-PR purple (light: done.fg). */
   --purple: #8250df;
   --blame-0: #0284c7;
@@ -192,6 +194,7 @@
   --green: #3fb950;
   --red: #f85149;
   --yellow: #d29922;
+  --line-selection: #bb8009;
   --purple: #ab7df8;
   --blame-0: #38bdf8;
   --blame-1: #3b82f6;

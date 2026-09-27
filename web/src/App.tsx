@@ -7,7 +7,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
-import type { PrRefPayload } from "@purr/api-types";
+import type { PrRefPayload, SessionPayload } from "@purr/api-types";
 import { LucideProvider } from "lucide-react";
 
 import {
@@ -51,7 +51,8 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
-import { useBoot as useBootQuery, useClone, useReview, useSession } from "./queries.ts";
+import { sessionKey, useBoot as useBootQuery, useClone, useReview, useSession } from "./queries.ts";
+import { queryClient } from "./queryClient.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
   closeTab,
@@ -63,6 +64,7 @@ import {
   setActivePanelLocation,
   setActivePanelPath,
   setInspectorTab,
+  setView,
   showLanding,
   toast,
   toggleBlameGutter,
@@ -72,19 +74,51 @@ import {
   toggleInbox,
   toggleSessionsMenu,
   useUi,
+  type UiState,
 } from "./store.ts";
+
+/**
+ * A hash change within the open PR (a link to another of its files, back or
+ * forward): its scope and view, then its file or folder when the PR shows it,
+ * by the same rule the boot pick follows. Before the tab has booted, the boot
+ * pick reads this same hash.
+ */
+const followWithinPr = (next: ReturnType<typeof parseHash>): void => {
+  const state = useUi.getState();
+  const scope = next.commit ?? "head";
+  if (scope !== state.scope) switchScope(scope);
+  if (next.view && next.view !== state.view) setView(next.view);
+  const session = state.pr ? queryClient.getQueryData<SessionPayload>(sessionKey(state.pr)) : null;
+  if (!state.booted || !session) return;
+  const { valid, validDir } = placesIn(session, useUi.getState());
+  const dir = validDir(next.dir);
+  const path = valid(next.file);
+  if (dir !== null) {
+    const within = path !== null && underDir(path, dir) ? path : null;
+    if (within !== null || dir !== state.dir) setActivePanelLocation(within ?? state.path, dir);
+  } else if (path !== null && (path !== state.path || state.dir !== null)) {
+    setActivePanelPath(path);
+  } else {
+    return;
+  }
+  const landed = useUi.getState().path;
+  if (landed) expandAncestors(landed);
+};
 
 /**
  * Routes on user navigation: browser back/forward and manual `#pr=` edits
  * fire `hashchange` (pushState/replaceState never do), re-routing between the
- * landing and PRs and between PRs. Within-PR params (file, commit) are left
- * to the session boot, which already honors the hash.
+ * landing and PRs and between PRs. Within the open PR it follows the hash's
+ * file, folder, scope and view (`followWithinPr`).
  */
 const useHashRoute = (): void => {
   useEffect(() => {
     const onHashChange = (): void => {
       const next = parseHash(location.hash);
-      if (samePrRef(next.pr, useUi.getState().pr)) return;
+      if (samePrRef(next.pr, useUi.getState().pr)) {
+        followWithinPr(next);
+        return;
+      }
       if (next.pr) {
         // `openPr` stashes the tab being left (see `stashActive`), which is what
         // keeps ITS place; this scope goes to the tab being OPENED.
@@ -302,6 +336,40 @@ const useConversationFocus = (paneRef: RefObject<HTMLElement | null>): void => {
 };
 
 /**
+ * The files a PR tab can show (its scope, filter and sort), and which of a
+ * requested file or folder is one of them. The one rule both the boot pick and
+ * an in-place hash change follow.
+ */
+const placesIn = (
+  session: SessionPayload,
+  {
+    scope,
+    filter,
+    hideReviewed,
+    fileSort,
+    fileSortDirection,
+    groupByDirectory,
+  }: Pick<
+    UiState,
+    "scope" | "filter" | "hideReviewed" | "fileSort" | "fileSortDirection" | "groupByDirectory"
+  >,
+) => {
+  const files = flatFileOrder(
+    visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),
+    groupByDirectory,
+  );
+  return {
+    files,
+    valid: (candidate: string | null): string | null =>
+      candidate !== null && files.some((file) => file.path === candidate) ? candidate : null,
+    validDir: (candidate: string | null): string | null =>
+      candidate !== null && (candidate === "" || filesUnderDir(files, candidate).length > 0)
+        ? candidate
+        : null,
+  };
+};
+
+/**
  * Picks the file to open once the session has loaded, honoring the URL hash,
  * then the PR's restored file/folder (a reopened PR — or a relaunched purr —
  * keeps its place; see `snapshotForNewTab`), then the first unreviewed file.
@@ -336,19 +404,17 @@ const useFileBoot = (): void => {
     // `dir=` resolve against the range's real file list instead of an empty one.
     if (isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) return;
     const { file: requested, dir: requestedDir } = parseHash(location.hash);
-    const files = flatFileOrder(
-      visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection),
+    const { files, valid, validDir } = placesIn(session, {
+      scope,
+      filter,
+      hideReviewed,
+      fileSort,
+      fileSortDirection,
       groupByDirectory,
-    );
-    const valid = (candidate: string | null): string | null =>
-      candidate !== null && files.some((file) => file.path === candidate) ? candidate : null;
+    });
     // Folder view: the hash's `dir=` wins; a hash with only `file=` (an old
     // link, or a plain single-file link) means single-file view; a hash with
     // neither falls back to the restored panel layout's own folder view.
-    const validDir = (candidate: string | null): string | null =>
-      candidate !== null && (candidate === "" || filesUnderDir(files, candidate).length > 0)
-        ? candidate
-        : null;
     const dir = validDir(requestedDir) ?? (requested !== null ? null : validDir(restoredDir));
     if (dir !== null) {
       const inDir = filesUnderDir(files, dir);

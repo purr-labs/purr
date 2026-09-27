@@ -1025,12 +1025,12 @@ describe("help modal sizing", () => {
     );
   });
 
-  it("highlights range-selected gutter cells with accent background across unified and split rows", () => {
+  it("highlights range-selected gutter cells with the selection yellow across unified and split rows", () => {
     expect(
       ruleBody(
         ".diff-table td.num.range-selected,\ntr.add td.num.range-selected,\ntr.del td.num.range-selected,\ntr.range-selected td.num,\ntable.diff-table.nowrap:not(.split) td.num.range-selected",
       ),
-    ).toMatch(/color-mix\(in srgb, var\(--accent\) 28%, transparent\)/);
+    ).toMatch(/color-mix\(in srgb, var\(--line-selection\) 55%, var\(--bg\)\)/);
   });
 
   it("pads the blame popover content", () => {

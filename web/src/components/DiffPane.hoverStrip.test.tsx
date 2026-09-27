@@ -297,3 +297,80 @@ describe("a line blame with two panes on one file", () => {
     expect(open[0]!.closest("[data-testid]")?.getAttribute("data-testid")).toBe("p2");
   });
 });
+
+/** One head line's blame, by an author name the test can look for. */
+const blame = (line: number, author: string) => ({
+  line,
+  oid: `oid-${author}`,
+  short: `sh-${author}`,
+  author,
+  authorTime: "2026-01-01T00:00:00Z",
+  summary: "a change",
+});
+
+// The blame gutter shows the HEAD revision's blame, keyed by head line
+// numbers. A deleted line has none (it is not in the head), and an old line
+// number is not a head one: looking it up showed another line's author and
+// commit, and clicking it asked for blame under the wrong path and rev.
+describe("the blame gutter", () => {
+  afterEach(() => cleanup());
+
+  it("shows head blame only on lines the head has, never by an old line number", async () => {
+    client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], {
+      whitespaceOnly: false,
+      files: [
+        {
+          ...diff.files[0]!,
+          additions: 1,
+          deletions: 1,
+          hunks: [
+            {
+              header: "",
+              oldStart: 4,
+              newStart: 6,
+              lines: [
+                { type: "del", oldNumber: 4, newNumber: null, text: "gone" },
+                { type: "context", oldNumber: 5, newNumber: 7, text: "unchanged" },
+                { type: "add", oldNumber: null, newNumber: 8, text: "fresh" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    client.setQueryData(fileBlameKey(fixtureRef, "octo", "purr", "src/widget.ts", session.head), {
+      path: "src/widget.ts",
+      rev: session.head,
+      from: 1,
+      to: 8,
+      history: "full",
+      // Head lines 4 and 5 are other lines than the deleted old 4 and the context's old 5.
+      lines: [blame(4, "head-four"), blame(5, "head-five"), blame(7, "ctx"), blame(8, "added")],
+    });
+    act(() => useUi.setState({ blameGutterOpen: true }));
+    render(<DiffPane />, { wrapper });
+    await frame();
+    const deleted = document.querySelector<HTMLElement>('tr[data-left-key="LEFT:4"]')!;
+    expect(deleted.querySelector("td.blame-col")?.classList.contains("empty")).toBe(true);
+    expect(deleted.textContent).not.toContain("head-four");
+    expect(deleted.querySelector(".blame-gutter-stripe")).toBeNull();
+    const context = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:7"]')!;
+    expect(context.querySelector("td.blame-col")?.textContent).toContain("ctx");
+    expect(context.querySelector('td.num[data-side="LEFT"] .blame-gutter-stripe')).toBeNull();
+    expect(document.body.textContent).not.toContain("head-five");
+  });
+});

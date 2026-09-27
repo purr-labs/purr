@@ -848,6 +848,31 @@ describe("hash navigation", () => {
     expect(onLanding()).toBeDefined();
   });
 
+  // A link to another file of the open PR (pasted, clicked, or the browser's
+  // back/forward) changes the hash in place: it must move the pane there, not
+  // be ignored until something rewrites the hash back to the old file.
+  it("follows a hash change to another file of the same PR, and to its folder", async () => {
+    localStorage.clear();
+    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts");
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    expect(useUi.getState().path).toBe("src/widget.ts");
+
+    changeHash("#pr=octo/purr/7&file=README.md");
+    await waitFor(() => expect(useUi.getState().path).toBe("README.md"));
+    expect(parseHash(location.hash).file).toBe("README.md");
+
+    changeHash("#pr=octo/purr/7&file=src%2Fwidget.ts&dir=src");
+    await waitFor(() => expect(useUi.getState().dir).toBe("src"));
+    expect(useUi.getState().path).toBe("src/widget.ts");
+
+    // A file the PR does not have is not a place to go: the pane stays.
+    changeHash("#pr=octo/purr/7&file=nope.ts");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
   it("keeps the hash on the active tab and the active panel's file", async () => {
     localStorage.clear();
     renderApp({ initialPr: fixtureRef });

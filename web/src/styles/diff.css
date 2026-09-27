@@ -987,16 +987,23 @@ table.diff-table.split[data-selecting-side="RIGHT"] td.code[data-side="LEFT"] {
   user-select: none;
 }
 
-/* Range selection in diff table (split and unified views):
-   Must override tone backgrounds (.add/.del) and nowrap base backgrounds
-   so selected line numbers are clearly marked in all views. */
+/* Range selection in diff table (split and unified views), as GitHub marks
+   it: the whole selected rows turn yellow, line numbers stronger than code.
+   Must override tone backgrounds (.add/.del) and nowrap base backgrounds.
+   Split view selects one side: its code cell is the one right after its
+   selected number cell. */
 .diff-table td.num.range-selected,
 tr.add td.num.range-selected,
 tr.del td.num.range-selected,
 tr.range-selected td.num,
 table.diff-table.nowrap:not(.split) td.num.range-selected {
-  background: color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--line-selection) 55%, var(--bg));
   color: var(--text);
+}
+
+table.diff-table tr.range-selected td.code,
+table.diff-table td.num.range-selected + td.code {
+  background: color-mix(in srgb, var(--line-selection) 28%, var(--bg));
 }
 
 /* ----------------------------------------------------------- moved code */
