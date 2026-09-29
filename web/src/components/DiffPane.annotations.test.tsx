@@ -607,6 +607,9 @@ describe("DiffPane CI check annotations rendering", () => {
           suffixes: [],
         },
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
       },
     ];
 

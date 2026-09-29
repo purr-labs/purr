@@ -7,22 +7,60 @@ import {
   emptyChurn,
   fixtureRef,
   makeCheckStatus,
+  makeCommit,
   makeFile,
   makeLastReview,
   makeSession,
   renderWithData,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
-import { moveCommit, scopeErrorKey } from "../actions.ts";
-import { sessionKey } from "../queries.ts";
+import { moveCommit } from "../actions.ts";
+import { rangeViewQuery } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
-import { CommitRail } from "./CommitRail.tsx";
+import { BASELINE_REASON_TEXT, CommitRail } from "./CommitRail.tsx";
+
+const hover = (element: Element): void => {
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(element);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+};
 
 describe("CommitRail", () => {
   beforeEach(() => resetUi());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("marks a replayed merge commit with the PR-relative icon and tooltip", () => {
+    const session = makeSession({
+      commits: [makeCommit({ oid: "m1", subject: "Merge branch 'main'", baseline: "replayed" })],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    const icon = container.querySelector('[data-pr-relative="replayed"]');
+    expect(icon).not.toBeNull();
+    hover(icon!);
+    expect(document.body.textContent).toContain(
+      "Only this PR's changes. Changes merged in from main are hidden.",
+    );
+  });
+
+  it("shows no icon on an exact commit, and the approximate note on an approximate one", () => {
+    const session = makeSession({
+      commits: [
+        makeCommit({ oid: "c1", baseline: "exact" }),
+        makeCommit({ oid: "m2", baseline: "approximate", baselineReason: "conflict" }),
+      ],
+    });
+    const { container } = renderWithData(<CommitRail />, { session });
+    expect(container.querySelectorAll('[data-pr-relative="replayed"]').length).toBe(0);
+    expect(container.textContent).toContain("may include changes from the base");
+  });
 
   it("shows no expand button for a commit whose message is subject-only", () => {
     const session = makeSession({
@@ -37,6 +75,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -58,6 +99,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -80,6 +124,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -111,6 +158,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -135,6 +185,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -162,6 +215,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -186,6 +242,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -224,6 +283,9 @@ describe("CommitRail", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: {
             handwritten: { additions: 2, deletions: 0 },
             generated: {
@@ -258,6 +320,9 @@ const rangeCommit = (oid: string) => ({
   files: [makeFile(`src/${oid}.ts`)],
   reviewedCount: 0,
   checks: null,
+  left: "parent",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -275,7 +340,7 @@ describe("CommitRail commit-range selection", () => {
     resetUi({ scope: "aaaa11" });
     // Click handlers resolve the session off the actions module's own
     // query-client singleton, not the render provider's.
-    queryClient.setQueryData(sessionKey(fixtureRef), session());
+    seedSession(queryClient, fixtureRef, session());
   });
 
   afterEach(() => queryClient.clear());
@@ -333,7 +398,9 @@ describe("CommitRail since-my-review entry", () => {
   const sinceView: RangeViewPayload = {
     from: "aaaa11",
     to: "cccc33",
+    left: "fake-left",
     baseline: "exact",
+    resolution: "fixture-exact",
     files: [makeFile("src/bbbb22.ts", { reviewed: true }), makeFile("src/cccc33.ts")],
     churn: {
       handwritten: { additions: 9, deletions: 2 },
@@ -410,7 +477,7 @@ describe("CommitRail since-my-review entry", () => {
 
   it("selecting it sets the since scope", () => {
     const session = sinceSession(undefined, sinceView);
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     const { container } = renderWithData(<CommitRail />, { session });
     fireEvent.click(sinceRow(container)!);
     expect(useUi.getState().scope).toBe("since:aaaa11");
@@ -418,7 +485,7 @@ describe("CommitRail since-my-review entry", () => {
 
   it("says so, and is not selectable, when the review sits at head", () => {
     const session = sinceSession(makeLastReview({ reviewedOid: "cccc33", status: "at-head" }));
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain("no changes since your review");
@@ -427,14 +494,20 @@ describe("CommitRail since-my-review entry", () => {
     expect(useUi.getState().scope).toBe("head");
   });
 
-  it("offers a retry when the prefetched view failed, instead of a blank row", () => {
+  it("offers a retry when the prefetched view failed, instead of a blank row", async () => {
     const session = sinceSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     // The since view is PREFETCHED, so its failure can't toast (the user may
-    // be looking at another scope) — but it must not be invisible either.
+    // be looking at another scope) — but it must not be invisible either: the
+    // view query's error state is what the row reads.
     resetUi({ scope: "head", pr: fixtureRef });
-    useUi.setState({ scopeErrors: new Set([scopeErrorKey(fixtureRef, "since:aaaa11")]) });
-    const { container } = renderWithData(<CommitRail />, { session });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) })),
+    );
+    await queryClient.fetchQuery(rangeViewQuery(fixtureRef, "since:aaaa11")).catch(() => null);
+    vi.unstubAllGlobals();
+    const { container } = renderWithData(<CommitRail />, { session, client: queryClient });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain("click to retry");
     // Clicking retries the fetch rather than selecting a scope with no files.
@@ -443,9 +516,10 @@ describe("CommitRail since-my-review entry", () => {
     );
     vi.stubGlobal("fetch", spy);
     fireEvent.click(row);
-    expect(useUi.getState().scopeErrors.size).toBe(0);
     expect(useUi.getState().scope).toBe("head");
-    expect(spy.mock.calls.map((call) => call[0]).join()).toContain("/range?since=aaaa11");
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.map((call) => call[0]).join()).toContain("/range?since=aaaa11"),
+    );
     vi.unstubAllGlobals();
   });
 
@@ -467,7 +541,7 @@ describe("CommitRail since-my-review entry", () => {
     const session = sinceSession(
       makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11", ...overrides }),
     );
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain(text);
@@ -475,15 +549,18 @@ describe("CommitRail since-my-review entry", () => {
   });
 
   it("explains a shallow fallback without promising progress", () => {
-    const session = sinceSession(
-      makeLastReview({
-        reviewedOid: "aaaa11",
-        reviewedShort: "aaaa11",
-        baseline: "approximate",
-        baselineReason: "shallow",
-      }),
-    );
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const session = {
+      ...sinceSession(
+        makeLastReview({
+          reviewedOid: "aaaa11",
+          reviewedShort: "aaaa11",
+          baseline: "approximate",
+          baselineReason: "shallow",
+        }),
+      ),
+      clone: { managed: false, history: "shallow" as const },
+    };
+    seedSession(queryClient, fixtureRef, session);
     const { container } = renderWithData(<CommitRail />, { session });
     vi.useFakeTimers();
     try {
@@ -510,6 +587,9 @@ const commitWith = (checks: ChecksRollupPayload | null) => ({
   files: [],
   reviewedCount: 0,
   checks,
+  left: "parent",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -678,7 +758,7 @@ describe("CommitRail without the Conversation row", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head" });
-    queryClient.setQueryData(sessionKey(fixtureRef), walkSession());
+    seedSession(queryClient, fixtureRef, walkSession());
   });
 
   afterEach(() => queryClient.clear());
@@ -731,6 +811,9 @@ describe("CommitRail copy commit hash", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
         {
@@ -743,6 +826,9 @@ describe("CommitRail copy commit hash", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -750,7 +836,7 @@ describe("CommitRail copy commit hash", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head" });
-    queryClient.setQueryData(sessionKey(fixtureRef), session());
+    seedSession(queryClient, fixtureRef, session());
   });
 
   afterEach(() => {
@@ -857,7 +943,7 @@ describe("CommitRail copy commit hash", () => {
       commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
     });
     resetUi({ scope: "aaaa11" });
-    queryClient.setQueryData(sessionKey(fixtureRef), threeSession);
+    seedSession(queryClient, fixtureRef, threeSession);
     const { container } = renderWithData(<CommitRail />, { session: threeSession });
     const rows = commitRows(container);
 
@@ -933,6 +1019,9 @@ describe("CommitRail copy commit hash", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -959,6 +1048,9 @@ describe("CommitRail copy commit hash", () => {
             files: [],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
         ],
@@ -988,6 +1080,9 @@ describe("CommitRail copy commit hash", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -1012,6 +1107,9 @@ describe("CommitRail copy commit hash", () => {
           files: [],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: emptyChurn,
         },
       ],
@@ -1021,5 +1119,12 @@ describe("CommitRail copy commit hash", () => {
     const timeEl = container.querySelector(".commit-time")!;
     fireEvent.click(timeEl);
     expect(useUi.getState().scope).toBe("c1");
+  });
+});
+
+describe("BASELINE_REASON_TEXT", () => {
+  it("blames git itself for a git error, and the version only for git-version", () => {
+    expect(BASELINE_REASON_TEXT.git).toBe("git couldn't compute this view");
+    expect(BASELINE_REASON_TEXT["git-version"]).toBe("your git is older than 2.38");
   });
 });

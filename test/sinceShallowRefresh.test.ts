@@ -1,8 +1,10 @@
+// oxlint-disable typescript/no-unsafe-type-assertion
+// oxlint-disable typescript/no-unnecessary-type-assertion
 // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
 // (approximate/shallow) until its history completes; then they re-resolve
 // and the client is told.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -11,13 +13,17 @@ import type { Server } from "node:http";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
+
+import { shallowP2 } from "./helpers/shallowP2.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { fullBareClone, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
-import { ensureSinceResolution, sinceResolutionOf } from "../src/sinceBaseline.ts";
-import { resolveShallowBaselines, startServer } from "../src/server.ts";
+import { ensureScope, resolutionOf, resolvedScope } from "../src/scopeResolver.ts";
+
+import { resolveShallowScopes, startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { Deepener } from "../src/deepen.ts";
-import type { SinceBaselineChangedEvent } from "@purr/api-types";
+import type { ScopeBaselineChangedEvent } from "@purr/api-types";
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -31,19 +37,68 @@ void test("completing a clone's history re-resolves its shallow baselines and pu
   const clone = join(clones, "c");
   sh(clone, `git fetch -q --depth=1 origin ${s2.reviewed}`);
   const session = sessionFor(clone, s2, [s2.reviewed]);
-  const before = await ensureSinceResolution(session, s2.reviewed);
+  const before = await ensureScope(session, { kind: "since", oid: s2.reviewed });
   assert.equal(before.reason, "shallow");
 
   sh(clone, "git fetch -q --unshallow origin");
-  const events: SinceBaselineChangedEvent[] = [];
-  await resolveShallowBaselines([session], clone, (event) => events.push(event));
+  const events: ScopeBaselineChangedEvent[] = [];
+  await resolveShallowScopes([session], clone, (event) => events.push(event));
 
-  const after = sinceResolutionOf(session, s2.reviewed);
+  const after = resolvedScope(session, `since:${s2.reviewed}`);
   assert.equal(after?.baseline, "replayed");
   assert.deepEqual(events, [
-    { owner: "o", repo: "r", number: 1, scope: `since:${s2.reviewed}`, from: after.from },
+    {
+      owner: "o",
+      repo: "r",
+      number: 1,
+      scope: `since:${s2.reviewed}`,
+      from: after.left,
+      resolution: resolutionOf(after),
+    },
   ]);
   assert.equal(session.lastReview, undefined, "no lastReview to refresh in this fixture");
+});
+
+void test("completing a clone's history re-resolves its shallow PR-relative baselines and publishes the change", async (t) => {
+  const { clone, p2, session } = shallowP2(t);
+
+  // ensure PR relative for the range and the merge commit
+  const beforeMerge = await ensureScope(session, {
+    kind: "commit",
+    oid: p2.merge,
+  });
+  assert.equal(beforeMerge.reason, "shallow");
+  const beforeRange = await ensureScope(session, {
+    kind: "range",
+    from: p2.change2,
+    to: p2.change3,
+  });
+  assert.equal(beforeRange.reason, "shallow");
+
+  await warmMergeCommits(session);
+  const mergeShapeBefore = commitShapes(session).find((c) => c.oid === p2.merge);
+  assert.equal(mergeShapeBefore?.baseline, "approximate"); // from "shallow" baseline
+
+  sh(clone, "git fetch -q --unshallow origin");
+  const events: ScopeBaselineChangedEvent[] = [];
+  await resolveShallowScopes([session], clone, (event) => events.push(event));
+
+  const afterMerge = resolvedScope(session, p2.merge);
+  assert.equal(afterMerge?.baseline, "replayed");
+  const afterRange = resolvedScope(session, `${p2.change2}..${p2.change3}`);
+  assert.equal(afterRange?.baseline, "replayed");
+
+  assert.equal(events.length, 2);
+  const rangeEvent = events.find((e) => e.scope === `${p2.change2}..${p2.change3}`);
+  assert.ok(rangeEvent);
+  assert.equal(rangeEvent.from, afterRange.left);
+
+  const mergeEvent = events.find((e) => e.scope === p2.merge);
+  assert.ok(mergeEvent);
+  assert.equal(mergeEvent.from, afterMerge.left);
+
+  const mergeShapeAfter = commitShapes(session).find((c) => c.oid === p2.merge);
+  assert.equal(mergeShapeAfter?.baseline, "replayed"); // because it's replayed cleanly
 });
 
 /** A `Deepener` whose only working method is `onComplete` — nothing else in
@@ -52,7 +107,9 @@ const notImplemented = (): never => {
   throw new Error("not used in this test");
 };
 
-void test("a rejecting re-resolution during onComplete never becomes an unhandled rejection", async (t) => {
+/** A server on a clone that is depth-limited in name only (a `shallow` file
+ * over full history), with the deepener's completion hook in hand. */
+const startShallowServer = async (t: TestContext) => {
   const root = tmpDir(t, "purr-shallow-refresh-server-");
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 5, prCommits: 3 });
   const clone = fullBareClone(fixture, join(root, "clone"));
@@ -122,16 +179,21 @@ void test("a rejecting re-resolution during onComplete never becomes an unhandle
     throw new Error("server.address() did not return an AddressInfo");
   }
   const base = `http://127.0.0.1:${address.port}`;
+  return { fixture, clone, hook, base };
+};
+
+void test("a rejecting re-resolution during onComplete never becomes an unhandled rejection", async (t) => {
+  const { fixture, clone, hook, base } = await startShallowServer(t);
   const reviewed = fixture.prCommits[0]!;
 
   // Populate the session's since-cache with a "shallow" resolution the same
-  // way any request does: `ensureSinceForRequest` runs before every PR route.
+  // way any request does: `ensureScopesForRequest` runs before every PR route.
   const seeded = await fetch(
     `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}/session?since=${reviewed}`,
   );
   assert.equal(seeded.status, 200, await seeded.text());
 
-  // Corrupt the clone so the re-resolution inside `resolveShallowBaselines`
+  // Corrupt the clone so the re-resolution inside `resolveShallowScopes`
   // genuinely throws (a real git failure), not a contrived stub.
   rmSync(clone, { recursive: true, force: true });
 
@@ -150,4 +212,29 @@ void test("a rejecting re-resolution during onComplete never becomes an unhandle
   await new Promise((resolve) => setTimeout(resolve, 100));
 
   assert.deepEqual(unhandled, [], "the rejection must be caught by server.ts, never unhandled");
+});
+
+void test("a completed history updates the merge commit rows the session serves", async (t) => {
+  const { fixture, clone, hook, base } = await startShallowServer(t);
+  const url = `${base}/api/pr/${fixture.owner}/${fixture.repo}/${fixture.number}/session`;
+  const mergeRow = async () => {
+    const res = await fetch(url);
+    assert.equal(res.status, 200);
+    const body = (await res.json()) as {
+      commits: { oid: string; parents: string[]; baseline: string; baselineReason?: string }[];
+    };
+    const row = body.commits.find((c) => c.parents.length === 2);
+    assert.ok(row, "the fixture's last PR commit is a merge");
+    return row;
+  };
+  assert.equal((await mergeRow()).baselineReason, "shallow");
+
+  rmSync(join(clone, "shallow"));
+  hook.onComplete?.(clone);
+  let row = await mergeRow();
+  for (let i = 0; i < 50 && row.baseline !== "replayed"; i++) {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    row = await mergeRow();
+  }
+  assert.equal(row.baseline, "replayed");
 });

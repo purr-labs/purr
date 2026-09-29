@@ -16,12 +16,15 @@ import {
   fixtureRef,
   makeChecksPayload,
   makeComment,
+  makeFile,
   makeMergeBox,
+  makeRangeView,
   makeReview,
   makeSession,
   makeThread,
   onlineConnectivity,
   resetUi,
+  seedRangeView,
   unchangedStatus,
 } from "./test/fixtures.tsx";
 import { resetDismissStackForTests } from "./lib/dismissStack.ts";
@@ -871,6 +874,25 @@ describe("hash navigation", () => {
     changeHash("#pr=octo/purr/7&file=nope.ts");
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(useUi.getState().path).toBe("src/widget.ts");
+  });
+
+  it("follows a hash change to another file of a loaded range", async () => {
+    localStorage.clear();
+    history.replaceState(null, "", "#pr=octo/purr/7&file=src%2Fwidget.ts");
+    resetUi({ pr: fixtureRef, booted: false });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    const range = `${"c".repeat(40)}..${"d".repeat(40)}`;
+    seedRangeView(
+      queryClient,
+      fixtureRef,
+      range,
+      makeRangeView({ files: [makeFile("src/x.ts"), makeFile("src/y.ts")] }),
+    );
+    changeHash(`#pr=octo/purr/7&file=src%2Fx.ts&commit=${range}`);
+    await waitFor(() => expect(useUi.getState().scope).toBe(range));
+    changeHash(`#pr=octo/purr/7&file=src%2Fy.ts&commit=${range}`);
+    await waitFor(() => expect(useUi.getState().path).toBe("src/y.ts"));
   });
 
   it("keeps the hash on the active tab and the active panel's file", async () => {

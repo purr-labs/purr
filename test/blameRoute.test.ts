@@ -16,7 +16,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { ensureSinceResolution } from "../src/sinceBaseline.ts";
+import { ensureScope } from "../src/scopeResolver.ts";
 import { isKnownPath } from "../src/review.ts";
 import type {
   BlamePayload,
@@ -84,8 +84,8 @@ void test("requireKnownRev accepts the session's since baselines (R and T) and r
   const root = tmpDir(t, "purr-known-rev-since-");
   const s2 = buildSinceScenarios(root)[1]!;
   const session = sessionFor(root, s2, [s2.reviewed]);
-  const resolved = await ensureSinceResolution(session, s2.reviewed);
-  assert.equal(requireKnownRev(session, resolved.from), resolved.from);
+  const resolved = await ensureScope(session, { kind: "since", oid: s2.reviewed });
+  assert.equal(requireKnownRev(session, resolved.left), resolved.left);
   assert.equal(requireKnownRev(session, s2.reviewed), s2.reviewed);
   const unrelated = execFileSync("git", ["-C", root, "write-tree"], { encoding: "utf8" }).trim();
   assert.throws(
@@ -112,7 +112,7 @@ void test("isKnownPath accepts a path that exists only in a since view", async (
   const head = commit("drop obsolete");
   const session = sessionFor(root, { base: init, head }, [reviewed]);
   assert.equal(isKnownPath(session, [], "obsolete.ts"), false, "unknown before resolution");
-  await ensureSinceResolution(session, reviewed);
+  await ensureScope(session, { kind: "since", oid: reviewed });
   assert.equal(isKnownPath(session, [], "obsolete.ts"), true);
   assert.equal(isKnownPath(session, [], "never-existed.ts"), false);
 });

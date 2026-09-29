@@ -9,8 +9,8 @@ import {
   makeSession,
   renderWithData,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
-import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
@@ -252,7 +252,7 @@ describe("FilePane", () => {
     it("clicking the directory NAME opens the folder view rooted there, not a collapse", () => {
       // `openFolderView` picks the section off the actions module's own
       // query-client singleton, so it needs seeding alongside the render's.
-      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      seedSession(queryClient, fixtureRef, session);
       renderWithData(<FilePane />, { session });
       fireEvent.click(screen.getByRole("button", { name: "src" }));
       expect(useUi.getState().dir).toBe("src");
@@ -264,7 +264,7 @@ describe("FilePane", () => {
 
     it("selecting a file auto-expands its collapsed ancestor directory", () => {
       resetUi({ treeView: true, collapsedDirs: new Set(["src"]) });
-      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      seedSession(queryClient, fixtureRef, session);
       renderWithData(<FilePane />, { session });
       expect(screen.queryByText("a.ts")).toBeNull();
       act(() => selectFile("src/a.ts"));
@@ -549,7 +549,7 @@ describe("FilePane view-all affordance", () => {
   beforeEach(() => resetUi());
 
   it("opens the whole scope as a folder-view document", () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     renderWithData(<FilePane />);
     fireEvent.click(screen.getByRole("button", { name: "View all" }));
     expect(useUi.getState().dir).toBe("");
@@ -627,7 +627,17 @@ describe("FilePane range-scope loading", () => {
     // `=== undefined` (not a falsy/empty check) is what tells the two apart.
     const session: SessionWithRanges = {
       ...makeSession(),
-      ranges: { [RANGE]: { from: "aaaa11", to: "cccc33", files: [], churn: emptyChurn } },
+      ranges: {
+        [RANGE]: {
+          from: "aaaa11",
+          to: "cccc33",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
+          files: [],
+          churn: emptyChurn,
+        },
+      },
     };
     renderWithData(<FilePane />, { session });
     expect(screen.getByText("no files match")).toBeTruthy();

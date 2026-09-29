@@ -82,6 +82,7 @@ export interface AnchorSource extends BlobRef {
  */
 export interface AnchorCommit {
   oid: string;
+  left: string;
   files?: readonly { path: string; oldPath: string; blob: string }[];
   /** First parent first; absent (an older payload) means the history is not known. */
   parents?: readonly string[];

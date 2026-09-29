@@ -6,7 +6,7 @@ import { emitKeypressEvents } from "node:readline";
 
 import * as review from "./review.ts";
 import * as git from "./git.ts";
-import { resolveScopeOids } from "./scope.ts";
+import { ensureScope, resolvedScope } from "./scopeResolver.ts";
 import type { CommitView, FileStatus, FileView } from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
@@ -183,17 +183,20 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     process.stdout.write(out.join(""));
   };
 
-  const openDiff = (): void => {
+  const openDiff = async (): Promise<void> => {
     const file = fileCache[fileIndex];
     if (!file) return;
-    const commit = scope().oid;
-    const { base, head } = resolveScopeOids(session, commit ?? null);
+    const s = scope();
+    const rawScope = s.oid ? { kind: "commit" as const, oid: s.oid } : { kind: "head" as const };
+    await ensureScope(session, rawScope);
+    const { left: base, right: head } = resolvedScope(session, rawScope);
     const range = [base, head];
     const diff = git.rawDiff({
-      base: session.base,
-      head: session.head,
-      commit: commit ?? undefined,
-      path: file.path,
+      base,
+      head,
+      paths: [file.oldPath ?? file.path, file.path],
+      context: 3,
+      dir: session.dir,
     });
     if (!diff.trim()) {
       message = "no textual diff (binary or empty)";
@@ -301,7 +304,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
         break;
       case "return":
       case "space":
-        openDiff();
+        void openDiff();
         break;
       case "r":
         toggleReviewed();

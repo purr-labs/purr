@@ -32,6 +32,8 @@ const commit = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
   files,
   reviewedCount: 0,
   checks: null,
+  left: "parent",
+  baseline: "exact" as const,
   churn: {
     handwritten: { additions: 0, deletions: 0 },
     generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

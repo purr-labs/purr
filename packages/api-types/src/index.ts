@@ -98,9 +98,9 @@ export interface FileView {
   /** Changed-line coverage from projected marks in this scope. */
   coverage?: { covered: number; total: number };
   /**
-   * since scopes only: a commit holding exactly this file's left-side blob —
-   * for blame and commit-anchored comments, never scope identity (design
-   * 2026-09-24 §7).
+   * Since, range and replayed merge-commit views: a commit holding exactly
+   * this file's left-side blob — for blame and commit-anchored comments, never
+   * scope identity (design 2026-09-24 §7).
    */
   leftCommit?: string;
 }
@@ -112,6 +112,11 @@ export interface FileView {
  * per-commit churn widget's rich hover.
  */
 export interface CommitView {
+  left: string;
+  baseline: ScopeBaseline;
+  baselineReason?: ScopeBaselineReason;
+  /** The commit scope's resolution token (design 2026-09-29 §0): compare with `===`. */
+  resolution: string;
   oid: string;
   /**
    * The commit's parent oids, first parent first — what makes `<oid>^` a
@@ -665,23 +670,39 @@ export interface ChurnPayload {
 export interface RangeViewPayload {
   from: string;
   to: string;
+  left: string;
   files: FileView[];
   churn: ChurnPayload;
-  /** since scopes only: how `from` was obtained. */
-  baseline?: SinceBaseline;
+  baseline: ScopeBaseline;
+  baselineReason?: ScopeBaselineReason;
   /**
-   * since scopes only: the session's resolved since revisions (R and T) as of
-   * this view — `SessionPayload.sinceRevs`, refreshed by the resolution that
+   * Revisions the server resolved for since, commit and range scopes.
+   * `SessionPayload.sinceRevs`, refreshed by the resolution that
    * produced this view, so a newly resolved R or T is known to the client's
-   * `isPrRev` without re-fetching the session (design 2026-09-24 §7).
+   * `isPrRev` without re-fetching the session.
    */
   sinceRevs?: string[];
+  /** The view's resolution token (design 2026-09-29 §0): compare with `===`, never parse. */
+  resolution: string;
+  /**
+   * Since views only: the reviewed commit the server resolved the scope to,
+   * in full — so a client holding an abbreviated `since:` link knows which
+   * review it names without resolving the abbreviation itself.
+   */
+  reviewed?: string;
 }
 
-/** How the since scope's left side was obtained (design 2026-09-24 §4–5). */
-export type SinceBaseline = "exact" | "replayed" | "approximate" | "unavailable";
-/** Why a since baseline fell back — `approximate`/`unavailable` only. */
-export type SinceBaselineReason = "conflict" | "git" | "shallow" | "offline" | "fetch";
+/** How a scope's left side was obtained. */
+export type ScopeBaseline = "exact" | "replayed" | "approximate" | "unavailable";
+/** Why a baseline fell back — `approximate`/`unavailable` only. */
+export type ScopeBaselineReason =
+  | "conflict"
+  | "history"
+  | "git"
+  | "git-version"
+  | "shallow"
+  | "fetch"
+  | "offline";
 /** Whether a since scope has anything to show (design §4 step 6). */
 export type SinceStatus = "changes" | "unchanged" | "at-head";
 
@@ -700,9 +721,9 @@ export interface LastReviewPayload {
   /** GitHub's review state: APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED. */
   state: string;
   status: SinceStatus;
-  baseline: SinceBaseline;
+  baseline: ScopeBaseline;
   /** Why the baseline fell back — `approximate`/`unavailable` only. */
-  baselineReason?: SinceBaselineReason;
+  baselineReason?: ScopeBaselineReason;
   /** The PR's base was retargeted or force-pushed after the review (design §4 step 5). */
   baseChanged: boolean;
 }
@@ -854,7 +875,11 @@ export interface SessionPayload {
    */
   viewerLogin: string | null;
   clone: SessionClonePayload;
-  /** The since baselines this session resolved (R and T) — extra known revs for isPrRev (design 2026-09-24 §7). */
+  /**
+   * Revisions the server resolved for since, commit and range scopes.
+   * Revisions are appended here so a newly resolved R or T is known to
+   * the client's `isPrRev` without re-fetching the session.
+   */
   sinceRevs: string[];
 }
 
@@ -2425,7 +2450,7 @@ export interface CodeMove {
 export type PurrEventName =
   | "move-index-updated"
   | "check-annotations-updated"
-  | "since-baseline-changed";
+  | "scope-baseline-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2473,23 +2498,26 @@ export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdat
   },
 );
 
-/** Payload of `since-baseline-changed`: a since scope's baseline was re-resolved (design 2026-09-24 §5). */
-export interface SinceBaselineChangedEvent {
+/** Payload of `scope-baseline-changed`: a since, range, or commit scope was re-resolved. */
+export interface ScopeBaselineChangedEvent {
   owner: string;
   repo: string;
   number: number;
-  /** The since scope string, `since:<reviewed>`. */
+  /** The scope string (since, range, or commit). */
   scope: string;
-  /** The new baseline T. */
+  /** The new left side (baseline T or resolved left side), for logging. */
   from: string;
+  /** The scope's new resolution token (design 2026-09-29 §0): compare with `===`. */
+  resolution: string;
 }
 
-export const sinceBaselineChangedEventSchema: z.ZodType<SinceBaselineChangedEvent> = z.object({
+export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
   scope: z.string(),
   from: z.string(),
+  resolution: z.string(),
 });
 
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
@@ -2517,9 +2545,9 @@ type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
   z.infer<typeof checkAnnotationsUpdatedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
-type _CheckSinceBaselineChangedEvent = _AssertEqual<
-  SinceBaselineChangedEvent,
-  z.infer<typeof sinceBaselineChangedEventSchema>
+type _CheckScopeBaselineChangedEvent = _AssertEqual<
+  ScopeBaselineChangedEvent,
+  z.infer<typeof scopeBaselineChangedEventSchema>
 >;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */

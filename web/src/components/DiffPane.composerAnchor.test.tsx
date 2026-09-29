@@ -22,10 +22,12 @@ import {
   fixtureRef,
   linearCommits,
   makeFile,
+  makeRangeView,
   makeReview,
   makeSession,
   makeThread,
   resetUi,
+  seedRangeView,
 } from "../test/fixtures.tsx";
 import { lineDraftKey, openFileComposer, openTab, prTabKey, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -93,6 +95,9 @@ const session = makeSession({
       files: [makeFile(PATH, { blob: "blob-at-c1" })],
       reviewedCount: 0,
       checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -253,6 +258,9 @@ const deleteSession = makeSession({
       files: [makeFile(PATH, { blob: `blob-at-${oid}` })],
       reviewedCount: 0,
       checks: null,
+      left: oid === C0 ? "base-sha" : `${oid}^`,
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -479,6 +487,9 @@ const commitView = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
   files,
   reviewedCount: 0,
   checks: null,
+  left: `${oid}^`,
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: {
     handwritten: { additions: 0, deletions: 0 },
     generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -847,5 +858,83 @@ describe("a comment that doesn't post stays a draft, and says why where the text
       expect(useUi.getState().stash[prTabKey(fixtureRef)]?.drafts[key]).toBeUndefined(),
     );
     expect(useUi.getState().drafts[key]).toBe("PR 8's own draft");
+  });
+});
+
+/* ------------------------------------------ a since scope's left rows */
+
+describe("a since scope's left-row composer", () => {
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("resolves its anchor as soon as the since view is loaded, before any submit", async () => {
+    const SINCE = "since:c1c1c1";
+    resetUi({ scope: SINCE, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        requests.push(url);
+        const payload = url.includes("/linemap?") ? HEAD_TO_C1 : emptyReview;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+      }),
+    );
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedRangeView(
+      queryClient,
+      fixtureRef,
+      SINCE,
+      makeRangeView({
+        from: "c1c1c1",
+        to: "head-sha",
+        left: "since-left",
+        files: [makeFile(PATH, { blob: "blob-at-head" })],
+      }),
+    );
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(["diff", prKey, SINCE, PATH, 3, true], {
+      whitespaceOnly: false,
+      files: [
+        {
+          oldPath: PATH,
+          path: PATH,
+          displayPath: PATH,
+          status: "modified",
+          binary: false,
+          additions: 0,
+          deletions: 1,
+          hunks: [
+            {
+              header: "",
+              oldStart: 4,
+              newStart: 4,
+              lines: [
+                { type: "context", oldNumber: 4, newNumber: 4, text: "a" },
+                { type: "del", oldNumber: 5, newNumber: null, text: "removed since" },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    render(<DiffPane />, { wrapper });
+    await screen.findByText("removed since");
+    const row = document.querySelector('tr[data-left-key="LEFT:5"]');
+    const host = row?.querySelector<HTMLElement>("[data-action-host]");
+    if (!host) throw new Error("no action host on LEFT:5");
+    fireEvent.pointerOver(host);
+    await frame();
+    const button = host.querySelector<HTMLElement>("button.comment-button");
+    if (!button) throw new Error("no comment button on LEFT:5");
+    fireEvent.click(button);
+    await waitFor(() =>
+      expect(requests.some((url) => url.includes("/linemap?") && url.includes("since-left"))).toBe(
+        true,
+      ),
+    );
   });
 });

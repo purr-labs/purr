@@ -9,18 +9,22 @@
 // handful of browser tabs. All active clients receive broadcast notifications; clients
 // filter by the PR reference they currently have open.
 
+import { randomUUID } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type {
   CheckAnnotationsUpdatedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
-  SinceBaselineChangedEvent,
+  ScopeBaselineChangedEvent,
 } from "@purr/api-types";
+
+/** This server process's id, sent as each event stream opens (`hello`). */
+export const BOOT_ID = randomUUID();
 
 export type PurrEventPayloadMap = {
   "move-index-updated": MoveIndexUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
-  "since-baseline-changed": SinceBaselineChangedEvent;
+  "scope-baseline-changed": ScopeBaselineChangedEvent;
 };
 
 export interface EventConnection {
@@ -83,6 +87,9 @@ export class EventBroker {
     });
     res.flushHeaders?.();
     res.write(": connected\n\n");
+    // Which server process this is: a client that sees it change on a
+    // reconnect knows every resolution behind its cached views was lost.
+    res.write(`event: hello\ndata: ${JSON.stringify({ bootId: BOOT_ID })}\n\n`);
 
     let heartbeatTimer: NodeJS.Timeout | null = null;
     let cleanedUp = false;
@@ -162,8 +169,8 @@ export class EventBroker {
     this.broadcast("check-annotations-updated", event);
   }
 
-  publishSinceBaselineChanged(event: SinceBaselineChangedEvent): void {
-    this.broadcast("since-baseline-changed", event);
+  publishScopeBaselineChanged(event: ScopeBaselineChangedEvent): void {
+    this.broadcast("scope-baseline-changed", event);
   }
 
   close(): void {

@@ -797,6 +797,10 @@ tr.thread-range td.code {
   font-size: 11px;
 }
 
+/* The banner sits above the diff and changes height when its baseline note
+ * gives way to an icon (the text rewraps). Whole-pixel line boxes keep that
+ * change whole: the browser snaps scrollTop, so a half-pixel height change
+ * would leave the reader's anchor line half a pixel off. */
 .scope-context-banner {
   display: flex;
   align-items: center;
@@ -805,11 +809,13 @@ tr.thread-range td.code {
   background: var(--bg-sunken);
   border-bottom: 1px solid var(--border-muted);
   font-size: var(--fs-small);
+  line-height: 16px;
   color: var(--text-muted);
 }
 
 .scope-context-banner button {
   margin-left: auto;
+  line-height: 16px;
 }
 
 .unplaced-actions {

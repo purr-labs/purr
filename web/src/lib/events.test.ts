@@ -2,19 +2,35 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
-import { checkAnnotationsPrefix, movesKey, prKey, sessionKey } from "../queries.ts";
-import { resetUi, fixtureRef, makeSession, emptyChurn } from "../test/fixtures.tsx";
-import type { SessionWithRanges } from "./scope.ts";
-import type { RangeViewPayload } from "@purr/api-types";
-import { commentAnchorQuery, ensureRangeView, resetActionLatches } from "../actions.ts";
 import {
-  handleEventsOpen,
+  checkAnnotationsPrefix,
+  movesKey,
+  prKey,
+  rangeViewKey,
+  rangeViewQuery,
+  sessionKey,
+} from "../queries.ts";
+import { installViewReaction } from "./viewReaction.ts";
+import {
+  fixtureRef,
+  makeCommit,
+  makeLastReview,
+  makeRangeView,
+  makeSession,
+  resetUi,
+  seedRangeView,
+  seedSession,
+} from "../test/fixtures.tsx";
+import type { RangeViewPayload } from "@purr/api-types";
+import {
   usePurrEvents,
   COALESCE_WINDOW_MS,
   isCurrentScopeMatch,
   handleMoveIndexUpdated,
   handleCheckAnnotationsUpdated,
-  handleSinceBaselineChanged,
+  handleScopeBaselineChanged,
+  handleEventsHello,
+  resetBootIdForTests,
   reconcileSinceViews,
 } from "./events.ts";
 
@@ -331,361 +347,274 @@ describe("usePurrEvents EventSource client", () => {
   });
 });
 
-describe("handleSinceBaselineChanged", () => {
-  it("drops the cached since view and invalidates that PR's queries after the coalescing window", () => {
-    vi.useFakeTimers();
-    const client = new QueryClient();
-    client.setQueryData(sessionKey(fixtureRef), {
-      ...makeSession(),
-      ranges: { "since:c1oid": { from: "old", to: "h", files: [], churn: emptyChurn } },
-    });
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const ok = handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: "since:c1oid", from: "new" }),
-      client,
-    );
-    expect(ok).toBe(true);
-    vi.advanceTimersByTime(COALESCE_WINDOW_MS);
-    const session = client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
-    expect(session?.ranges?.["since:c1oid"]).toBeUndefined();
-    expect(invalidate).toHaveBeenCalled();
-    vi.useRealTimers();
-  });
-
-  it("rejects a malformed payload", () => {
-    expect(handleSinceBaselineChanged("{}", new QueryClient())).toBe(false);
-  });
-
-  it("a query for a matching since scope with cached data is reset (not merely invalidated) after a NEW `from`, while a same-PR head-scope query and another PR's query keep their data", () => {
-    vi.useFakeTimers();
-    const client = new QueryClient();
-    const otherPr = { owner: "other-owner", repo: "other-repo", number: 9 };
-    const sinceScopedKey = ["diff", prKey(fixtureRef), "since:c1oid", "file.ts", 3, false];
-    const headScopedKey = ["diff", prKey(fixtureRef), "head", "file.ts", 3, false];
-    const otherPrKey = ["diff", prKey(otherPr), "since:c1oid", "file.ts", 3, false];
-    client.setQueryData(sessionKey(fixtureRef), {
-      ...makeSession(),
-      ranges: { "since:c1oid": { from: "old", to: "h", files: [], churn: emptyChurn } },
-    });
-    client.setQueryData(sinceScopedKey, { files: [] });
-    client.setQueryData(headScopedKey, { files: [] });
-    client.setQueryData(otherPrKey, { files: [] });
-
-    const ok = handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: "since:c1oid", from: "new" }),
-      client,
-    );
-    expect(ok).toBe(true);
-    vi.advanceTimersByTime(COALESCE_WINDOW_MS);
-
-    expect(client.getQueryState(sessionKey(fixtureRef))?.isInvalidated).toBe(true);
-    // A reset (not an invalidation) is what actually discards the old data —
-    // `getQueryData` returning undefined is the proof; an invalidated-but-not-reset
-    // query would still answer with its stale payload.
-    expect(client.getQueryData(sinceScopedKey)).toBeUndefined();
-    expect(client.getQueryData(headScopedKey)).toEqual({ files: [] });
-    expect(client.getQueryData(otherPrKey)).toEqual({ files: [] });
-    vi.useRealTimers();
-  });
-
-  it("an event whose `from` already matches the cached range view's `from` resets and invalidates nothing, and the range view stays", () => {
-    vi.useFakeTimers();
-    const client = new QueryClient();
-    const sinceScopedKey = ["diff", prKey(fixtureRef), "since:c1oid", "file.ts", 3, false];
-    client.setQueryData(sessionKey(fixtureRef), {
-      ...makeSession(),
-      ranges: { "since:c1oid": { from: "same-T", to: "h", files: [], churn: emptyChurn } },
-    });
-    client.setQueryData(sinceScopedKey, { files: [] });
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const reset = vi.spyOn(client, "resetQueries");
-
-    const ok = handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: "since:c1oid", from: "same-T" }),
-      client,
-    );
-    expect(ok).toBe(true);
-    vi.advanceTimersByTime(COALESCE_WINDOW_MS);
-
-    expect(invalidate).not.toHaveBeenCalled();
-    expect(reset).not.toHaveBeenCalled();
-    expect(client.getQueryData(sinceScopedKey)).toEqual({ files: [] });
-    expect(
-      client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.["since:c1oid"],
-    ).toEqual({ from: "same-T", to: "h", files: [], churn: emptyChurn });
-    vi.useRealTimers();
-  });
-
-  it("coalesces two events for the same PR and scope into one reset round", () => {
-    vi.useFakeTimers();
-    const client = new QueryClient();
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
-    const invalidate = vi.spyOn(client, "invalidateQueries");
-    const reset = vi.spyOn(client, "resetQueries");
-
-    handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: "since:c1oid", from: "a" }),
-      client,
-    );
-    handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: "since:c1oid", from: "b" }),
-      client,
-    );
-    vi.advanceTimersByTime(COALESCE_WINDOW_MS);
-
-    // One firing issues one invalidateQueries call (the session key) and one
-    // resetQueries call (the scoped predicate): one of each means ONE round ran.
-    expect(invalidate).toHaveBeenCalledTimes(1);
-    expect(reset).toHaveBeenCalledTimes(1);
-    vi.useRealTimers();
-  });
-});
-
-// The final review of the since-review replay: a baseline change must fence
-// out every response requested against the old baseline, reach every key
-// shape and spelling that names the scope, and survive a missed event.
+const MERGE = "a".repeat(40);
+const RANGE = `${"c".repeat(40)}..${"d".repeat(40)}`;
 const R = "abcd".repeat(10);
 const SINCE = `since:${R}`;
-const sinceViewFrom = (from: string): RangeViewPayload => ({
-  from,
-  to: "head-sha",
-  baseline: "replayed",
-  files: [],
-  churn: emptyChurn,
-});
-/** Delivers one `since-baseline-changed` for SINCE and runs its coalesced handler. */
-const fireSinceChanged = (client: QueryClient): void => {
+const ABBREVIATED = "since:abcdabcd";
+
+const newClient = () =>
+  new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+
+/** Routes fetch by URL substring; a function answers per call (for gated responses). */
+const urlOf = (input: RequestInfo | URL): string =>
+  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+
+const stubFetch = (routes: Record<string, unknown>): { calls: string[] } => {
+  const calls: string[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = urlOf(input);
+      calls.push(url);
+      for (const [pattern, answer] of Object.entries(routes)) {
+        if (!url.includes(pattern)) continue;
+        if (isAnswerFn(answer)) return answer(url);
+        return new Response(JSON.stringify(answer));
+      }
+      return new Response("{}", { status: 404 });
+    }),
+  );
+  return { calls };
+};
+
+/** A gate a test opens by hand. */
+const deferred = (): { promise: Promise<void>; release: () => void } => {
+  let open: (() => void) | undefined;
+  const promise = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { promise, release: () => open?.() };
+};
+
+/** A route answered per call, e.g. held behind a gate. */
+const isAnswerFn = (value: unknown): value is (url: string) => Promise<Response> =>
+  typeof value === "function";
+
+const eventFor = (scope: string, resolution: string): string =>
+  JSON.stringify({ ...fixtureRef, scope, from: "logged-left", resolution });
+
+/** Delivers events and runs their coalesced handler, then lets fetches settle. */
+const deliver = async (client: QueryClient, ...events: string[]): Promise<void> => {
   vi.useFakeTimers();
   try {
-    handleSinceBaselineChanged(
-      JSON.stringify({ ...fixtureRef, scope: SINCE, from: "new-T" }),
-      client,
-    );
-    vi.advanceTimersByTime(COALESCE_WINDOW_MS);
+    for (const event of events) expect(handleScopeBaselineChanged(event, client)).toBe(true);
+    await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
   } finally {
     vi.useRealTimers();
   }
+  await new Promise((resolve) => setTimeout(resolve, 0));
 };
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-const cachedRanges = () =>
-  queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges ?? {};
 
-describe("since-baseline-changed fencing and reach", () => {
-  beforeEach(() => {
-    resetUi({ scope: "head", path: null, booted: true });
-    resetActionLatches();
-  });
+const rangeCalls = (calls: string[]) => calls.filter((url) => url.includes("/range?"));
+const sessionCalls = (calls: string[]) => calls.filter((url) => url.endsWith("/session"));
+
+describe("handleScopeBaselineChanged", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
-    queryClient.clear();
-    resetActionLatches();
+    vi.useRealTimers();
   });
 
-  it("a range response requested before the change never lands, and the view is asked again", async () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
-    const answers: ((body: unknown) => void)[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        (url: string) =>
-          new Promise((resolve) => {
-            const respond = (body: unknown) => resolve(new Response(JSON.stringify(body)));
-            if (url.includes("/range?")) answers.push(respond);
-            else respond(makeSession());
-          }),
-      ),
+  it("an event whose token the cached view already has is a no-op", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    seedRangeView(client, fixtureRef, RANGE, makeRangeView({ resolution: "r1" }));
+    const { calls } = stubFetch({});
+    await deliver(client, eventFor(RANGE, "r1"));
+    expect(calls).toEqual([]);
+  });
+
+  it("asks a stale view again in place, and the reaction refreshes its diffs", async () => {
+    const client = newClient();
+    installViewReaction(client);
+    seedSession(client, fixtureRef, makeSession());
+    const old = makeRangeView({ resolution: "r1", left: "old" });
+    seedRangeView(client, fixtureRef, RANGE, old);
+    const diffKey = ["diff", prKey(fixtureRef), RANGE, "src/widget.ts", 3, false];
+    client.setQueryData(diffKey, { files: [] });
+    const { promise: gate, release } = deferred();
+    stubFetch({
+      "/range?": async () => {
+        await gate;
+        return new Response(JSON.stringify(makeRangeView({ resolution: "r2", left: "new" })));
+      },
+    });
+    await deliver(client, eventFor(RANGE, "r2"));
+    // Mid-fetch: the old view is still on screen.
+    expect(client.getQueryData(rangeViewKey(fixtureRef, RANGE))).toBe(old);
+    release();
+    await waitFor(() =>
+      expect(
+        client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, RANGE))?.resolution,
+      ).toBe("r2"),
     );
-    ensureRangeView(fixtureRef, SINCE); // asked against the provisional baseline
-    fireSinceChanged(queryClient);
-    ensureRangeView(fixtureRef, SINCE); // asks again rather than waiting on the obsolete one
-    expect(answers).toHaveLength(2);
-    answers[0]!(sinceViewFrom("old-T"));
-    await settle();
-    expect(cachedRanges()[SINCE]).toBeUndefined();
-    answers[1]!(sinceViewFrom("new-T"));
-    await vi.waitFor(() => expect(cachedRanges()[SINCE]?.from).toBe("new-T"));
+    expect(client.getQueryState(diffKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(diffKey)).toBeDefined();
   });
 
-  it("a scope-keyed query in flight across the change is cancelled, not left to land", async () => {
-    const client = new QueryClient();
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
-    const key = ["diff", prKey(fixtureRef), SINCE, "src/widget.ts", 3, false];
-    let release!: (value: unknown) => void;
-    void client.prefetchQuery({
-      queryKey: key,
-      queryFn: () =>
-        new Promise((resolve) => {
-          release = resolve;
+  it("a merge commit's event refetches the session unless its commit view already has the token", async () => {
+    const client = newClient();
+    seedSession(
+      client,
+      fixtureRef,
+      makeSession({ commits: [makeCommit({ oid: MERGE, resolution: "m1" })] }),
+    );
+    const { calls } = stubFetch({ "/session": makeSession() });
+    await deliver(client, eventFor(MERGE, "m1"));
+    expect(sessionCalls(calls)).toEqual([]);
+    await deliver(client, eventFor(MERGE, "m2"));
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+  });
+
+  it("reaches an abbreviated since link the server resolved to the same R", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    seedRangeView(
+      client,
+      fixtureRef,
+      ABBREVIATED,
+      makeRangeView({ reviewed: R, resolution: "old" }),
+    );
+    const { calls } = stubFetch({ "/range?": makeRangeView({ reviewed: R, resolution: "new" }) });
+    await deliver(client, eventFor(SINCE, "new"));
+    await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+    expect(rangeCalls(calls)[0]).toContain("since=abcdabcd");
+  });
+
+  it("never matches a since link by prefix alone: only the server's resolved R counts", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    const elsewhere = `${"abcd".repeat(9)}ffff`;
+    seedRangeView(
+      client,
+      fixtureRef,
+      ABBREVIATED,
+      makeRangeView({ reviewed: elsewhere, resolution: "old" }),
+    );
+    const { calls } = stubFetch({});
+    await deliver(client, eventFor(SINCE, "new"));
+    expect(rangeCalls(calls)).toEqual([]);
+  });
+
+  it("asks again for a since view still in flight: it has no reviewed commit to match on yet", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    let answered = 0;
+    const gates: (() => void)[] = [];
+    stubFetch({
+      "/range?": () =>
+        new Promise<Response>((resolve) => {
+          const n = ++answered;
+          gates.push(() =>
+            resolve(new Response(JSON.stringify(makeRangeView({ resolution: `answer-${n}` })))),
+          );
         }),
     });
-    fireSinceChanged(client);
-    release({ files: [], stale: "diffed against the old baseline" });
-    await settle();
-    expect(client.getQueryData(key)).toBeUndefined();
-    // Reset (not merely invalidated) puts the query back to its initial,
-    // no-data state — the stale response landed, but is nowhere to be seen.
-    expect(client.getQueryState(key)?.status).toBe("pending");
+    const first = client.fetchQuery(rangeViewQuery(fixtureRef, ABBREVIATED)).catch(() => null);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await deliver(client, eventFor(SINCE, "new"));
+    expect(answered).toBe(2);
+    // The response asked for before the change lands late, and is not kept.
+    gates[0]!();
+    gates[1]!();
+    await first;
+    await waitFor(() =>
+      expect(
+        client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, ABBREVIATED))?.resolution,
+      ).toBe("answer-2"),
+    );
   });
 
-  it("reaches an abbreviated since link's keys, which the server resolved to the same R", () => {
-    const client = new QueryClient();
-    client.setQueryData(sessionKey(fixtureRef), {
-      ...makeSession(),
-      ranges: { "since:abcdabcd": sinceViewFrom("old-T") },
-    });
-    const short = ["diff", prKey(fixtureRef), "since:abcdabcd", "src/widget.ts", 3, false];
-    const other = ["diff", prKey(fixtureRef), "since:ffffffff", "src/widget.ts", 3, false];
-    client.setQueryData(short, { files: [] });
-    client.setQueryData(other, { files: [] });
-    fireSinceChanged(client);
-    expect(client.getQueryData(short)).toBeUndefined();
-    expect(client.getQueryState(other)?.isInvalidated).toBe(false);
-    expect(
-      client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.["since:abcdabcd"],
-    ).toBeUndefined();
-  });
-
-  it("reaches the composer's anchor under its real key", () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
-    const { queryKey } = commentAnchorQuery(
+  it("a since event for the viewer's last review refetches the session", async () => {
+    const client = newClient();
+    seedSession(
+      client,
       fixtureRef,
-      SINCE,
-      { path: "src/widget.ts", oldPath: "src/widget.ts", displayPath: "src/widget.ts" },
-      { side: "LEFT", line: 3 },
+      makeSession({ lastReview: makeLastReview({ reviewedOid: R }) }),
     );
-    queryClient.setQueryData(queryKey, { path: "src/widget.ts", side: "LEFT", line: 3 });
-    fireSinceChanged(queryClient);
-    expect(queryClient.getQueryData(queryKey)).toBeUndefined();
+    const { calls } = stubFetch({ "/session": makeSession() });
+    await deliver(client, eventFor(SINCE, "new"));
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
   });
 
-  it("a reconnect re-fetches each cached since view of a provisional session and drops only the scope whose baseline actually changed; a fetch that fails leaves its scope untouched, and a non-provisional session is never even asked", async () => {
-    const client = new QueryClient();
-    const otherRef = { owner: "octo", repo: "other", number: 9 };
-    const SAME = "since:aaaaaaaa";
-    const CHANGED = "since:bbbbbbbb";
-    const FAILS = "since:cccccccc";
-    const shallow = {
-      ...makeSession({ clone: { managed: true, history: "shallow" } }),
-      ranges: {
-        [SAME]: sinceViewFrom("same-T"),
-        [CHANGED]: sinceViewFrom("old-T"),
-        [FAILS]: sinceViewFrom("still-T"),
-      },
-    };
-    const complete = {
-      ...makeSession({ repo: "octo/other" }),
-      ranges: { [SINCE]: sinceViewFrom("T") },
-    };
-    client.setQueryData(sessionKey(fixtureRef), shallow);
-    client.setQueryData(sessionKey(otherRef), complete);
-    const diffSame = ["diff", prKey(fixtureRef), SAME, "src/widget.ts", 3, false];
-    const diffChanged = ["diff", prKey(fixtureRef), CHANGED, "src/widget.ts", 3, false];
-    const diffFails = ["diff", prKey(fixtureRef), FAILS, "src/widget.ts", 3, false];
-    client.setQueryData(diffSame, { files: [] });
-    client.setQueryData(diffChanged, { files: [] });
-    client.setQueryData(diffFails, { files: [] });
-
-    const fetchMock = vi.fn((url: string) => {
-      if (url.includes("since=aaaaaaaa")) {
-        return Promise.resolve(new Response(JSON.stringify(sinceViewFrom("same-T"))));
-      }
-      if (url.includes("since=bbbbbbbb")) {
-        return Promise.resolve(new Response(JSON.stringify(sinceViewFrom("new-T"))));
-      }
-      if (url.includes("since=cccccccc")) {
-        return Promise.reject(new Error("offline"));
-      }
-      return Promise.reject(new Error(`unexpected url: ${url}`));
+  it("a since event for the viewer's last review asks for its view once", async () => {
+    const client = newClient();
+    seedSession(
+      client,
+      fixtureRef,
+      makeSession({ lastReview: makeLastReview({ reviewedOid: R }) }),
+    );
+    seedRangeView(client, fixtureRef, SINCE, makeRangeView({ reviewed: R, resolution: "old" }));
+    const { calls } = stubFetch({
+      "/session": makeSession({ lastReview: makeLastReview({ reviewedOid: R }) }),
+      "/range?": makeRangeView({ reviewed: R, resolution: "new" }),
     });
-    vi.stubGlobal("fetch", fetchMock);
+    await deliver(client, eventFor(SINCE, "new"));
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(rangeCalls(calls)).toHaveLength(1);
+  });
 
-    handleEventsOpen(client, false); // the first open missed nothing
-    expect(fetchMock).not.toHaveBeenCalled();
+  it("coalesces two events for the same scope into one round", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    seedRangeView(client, fixtureRef, RANGE, makeRangeView({ resolution: "r1" }));
+    const { calls } = stubFetch({ "/range?": makeRangeView({ resolution: "r3" }) });
+    await deliver(client, eventFor(RANGE, "r2"), eventFor(RANGE, "r3"));
+    await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+  });
 
-    handleEventsOpen(client, true);
-    await settle();
+  it("rejects a malformed payload", () => {
+    expect(handleScopeBaselineChanged("{}", newClient())).toBe(false);
+    expect(handleScopeBaselineChanged("not json", newClient())).toBe(false);
+  });
+});
 
-    // Unchanged: the fresh fetch confirmed the same baseline, so nothing was dropped.
-    expect(client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[SAME]).toEqual(
-      sinceViewFrom("same-T"),
-    );
-    expect(client.getQueryData(diffSame)).toEqual({ files: [] });
-
-    // Changed: dropped and asked again, exactly like the event-driven path.
-    expect(
-      client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[CHANGED],
-    ).toBeUndefined();
-    expect(client.getQueryData(diffChanged)).toBeUndefined();
-
-    // A rejecting fetch changes nothing; the next reconnect or refresh tries again.
-    expect(client.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[FAILS]).toEqual(
-      sinceViewFrom("still-T"),
-    );
-    expect(client.getQueryData(diffFails)).toEqual({ files: [] });
-
-    // A session whose baselines are no longer provisional is never re-fetched or dropped.
-    expect(client.getQueryData<SessionWithRanges>(sessionKey(otherRef))?.ranges?.[SINCE]).toEqual(
-      sinceViewFrom("T"),
-    );
-    expect(client.getQueryState(sessionKey(otherRef))?.isInvalidated).toBe(false);
-    // Exactly the provisional session's three cached since scopes were asked —
-    // the non-provisional session's own cached since view was never touched.
-    expect(fetchMock).toHaveBeenCalledTimes(3);
-
+describe("reconnect and restart", () => {
+  afterEach(() => {
     vi.unstubAllGlobals();
   });
 
-  it("a since-baseline-changed event landing mid-fetch does not make the reconcile's own (now-stale-snapshotted) resolution drop the just-adopted view", async () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), {
-      ...makeSession({ clone: { managed: true, history: "shallow" } }),
-      ranges: { [SINCE]: sinceViewFrom("old-T") },
-    });
-    const diffKey = ["diff", prKey(fixtureRef), SINCE, "src/widget.ts", 3, false];
-    queryClient.setQueryData(diffKey, { files: [], marker: "pre-event" });
+  const twoSessions = (client: QueryClient) => {
+    const otherRef = { owner: "octo", repo: "other", number: 9 };
+    seedSession(client, fixtureRef, makeSession({ clone: { managed: true, history: "shallow" } }));
+    seedRangeView(client, fixtureRef, SINCE, makeRangeView({ resolution: "p" }));
+    seedSession(client, otherRef, makeSession({ repo: "octo/other" }));
+    seedRangeView(client, otherRef, SINCE, makeRangeView({ resolution: "s" }));
+    return otherRef;
+  };
 
-    const answers: ((body: unknown) => void)[] = [];
-    vi.stubGlobal(
-      "fetch",
-      vi.fn(
-        (url: string) =>
-          new Promise((resolve) => {
-            const respond = (body: unknown) => resolve(new Response(JSON.stringify(body)));
-            if (url.includes("/range?")) answers.push(respond);
-            else respond(makeSession());
-          }),
-      ),
+  it("a reconnect asks the provisional sessions again, with their views, and leaves settled ones alone", async () => {
+    const client = newClient();
+    twoSessions(client);
+    const { calls } = stubFetch({
+      "/session": makeSession(),
+      "/range?": makeRangeView({ resolution: "p" }),
+    });
+    reconcileSinceViews(client);
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    expect(sessionCalls(calls)[0]).toContain(
+      `/pr/${fixtureRef.owner}/${fixtureRef.repo}/${fixtureRef.number}/`,
     );
+    await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+  });
 
-    reconcileSinceViews(queryClient); // its own /range fetch starts now, against "old-T"
-    expect(answers).toHaveLength(1);
-
-    // The event lands WHILE that fetch is still pending, and is fully applied
-    // (correctly: the cached "old-T" view really was stale).
-    fireSinceChanged(queryClient);
-    expect(cachedRanges()[SINCE]).toBeUndefined();
-
-    // A component's own `ensureRangeView` (not the reconcile's) already
-    // re-fetched and adopted the fresh view before the reconcile's fetch lands.
-    const midFlightSession = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
-    queryClient.setQueryData(sessionKey(fixtureRef), {
-      ...midFlightSession,
-      ranges: { ...midFlightSession?.ranges, [SINCE]: sinceViewFrom("new-T") },
+  it("a new boot id asks the settled sessions again too; the same one asks nothing", async () => {
+    const client = newClient();
+    twoSessions(client);
+    const { calls } = stubFetch({
+      "/session": makeSession(),
+      "/range?": makeRangeView({ resolution: "s" }),
     });
-    queryClient.setQueryData(diffKey, { files: [], marker: "adopted after the event" });
-
-    // The reconcile's OWN fetch — started against the OLD baseline — now
-    // lands, reporting the SAME "new-T" the event already applied.
-    answers[0]!(sinceViewFrom("new-T"));
-    await settle();
-
-    // A stale pre-fetch snapshot ("old-T") would see "new-T" !== "old-T" and
-    // wrongly drop the just-adopted data; comparing against the CURRENT cache
-    // at resolution time sees they already agree and does nothing.
-    expect(cachedRanges()[SINCE]).toEqual(sinceViewFrom("new-T"));
-    expect(queryClient.getQueryData(diffKey)).toEqual({
-      files: [],
-      marker: "adopted after the event",
-    });
+    resetBootIdForTests();
+    handleEventsHello(JSON.stringify({ bootId: "boot-1" }), client);
+    handleEventsHello(JSON.stringify({ bootId: "boot-1" }), client);
+    expect(calls).toEqual([]);
+    handleEventsHello(JSON.stringify({ bootId: "boot-2" }), client);
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
   });
 });
 

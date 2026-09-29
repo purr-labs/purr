@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { QueryObserver } from "@tanstack/react-query";
 
 import type {
+  RangeViewPayload,
   CheckAnnotationPayload,
   CheckAnnotationsPayload,
   LineMapPayload,
@@ -19,6 +21,8 @@ import {
   addComment,
   addCommentAt,
   addConversationComment,
+  addFileComment,
+  NOT_AT_HEAD_FILE_TOAST,
   BASELINE_PENDING_TOAST,
   BaselinePendingError,
   addReviewer,
@@ -35,7 +39,6 @@ import {
   mergePullRequest,
   ensureRangeView,
   retryScopeView,
-  scopeErrorKey,
   expandAncestors,
   jumpToBlameCommit,
   jumpToNote,
@@ -85,6 +88,11 @@ import {
   mergeBoxKey,
   reviewKey,
   sessionKey,
+  cachedRangeViews,
+  composeSession,
+  rangeViewFailed,
+  rangeViewKey,
+  rangeViewQuery,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -94,6 +102,7 @@ import {
   makeChecksPayload,
   makeComment,
   makeConversationComment,
+  makeCommit,
   makeFile,
   makeMergeBox,
   makeNote,
@@ -104,10 +113,14 @@ import {
   makeSession,
   makeThread,
   makeTimelineMerged,
+  makeRangeView,
   resetUi,
+  seedRangeView,
+  seedSession,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
 import { anchorSource } from "./lib/threadPlacement.ts";
+import { installViewReaction } from "./lib/viewReaction.ts";
 import {
   closePanelById,
   effectiveContext,
@@ -115,9 +128,14 @@ import {
   lineDraftKey,
   openSplitPanel,
   openTab,
+  prTabKey,
   setActivePanel,
   useUi,
 } from "./store.ts";
+
+/** The session as the app's readers see it: stored payload plus its views. */
+const readSession = (ref: PrRefPayload) =>
+  composeSession(queryClient.getQueryData(sessionKey(ref)), cachedRangeViews(queryClient, ref));
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
@@ -145,8 +163,9 @@ const parsedBody = (init?: RequestInit): { login?: string } =>
 describe("moveFile in tree mode", () => {
   beforeEach(() => {
     resetUi({ treeView: true, path: "src/a.ts" });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [
           makeFile("src/a.ts"),
@@ -180,8 +199,9 @@ describe("moveFile in tree mode", () => {
 describe("moveFile with fileSort 'size'", () => {
   it("traverses descending-diff-size order in flat mode, not session order", () => {
     resetUi({ treeView: false, fileSort: "size", path: "src/small.ts" });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [
           makeFile("src/small.ts", { additions: 1, deletions: 0 }),
@@ -201,8 +221,9 @@ describe("moveFile with fileSort 'size'", () => {
 
   it("orders directories by churn total, and files within a directory by size, in tree mode", () => {
     resetUi({ treeView: true, fileSort: "size", path: "small-dir/tiny.ts" });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [
           // "small-dir" (churn 1) sorts after "big-dir" (churn 60) in size mode.
@@ -225,8 +246,9 @@ describe("moveFile with fileSort 'size'", () => {
     // interleaves "hot" and "cold" (hot/big, cold/small, hot/also-big); the file pane
     // renders one contiguous section per directory, so j/k must too.
     resetUi({ treeView: false, fileSort: "size", path: "hot/big.ts" });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [
           makeFile("hot/big.ts", { additions: 100, deletions: 0 }),
@@ -246,8 +268,9 @@ describe("moveFile with fileSort 'size'", () => {
 describe("expandAncestors", () => {
   beforeEach(() => {
     resetUi({ treeView: true, path: null });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [makeFile("src/lib/a.ts"), makeFile("web/b.ts")],
       }),
@@ -277,10 +300,7 @@ describe("expandAncestors", () => {
 describe("switchScope in tree mode", () => {
   it("expands a collapsed ancestor when the scope's picked file lands inside it", () => {
     resetUi({ treeView: true, scope: "c1oid", path: null, collapsedDirs: new Set(["src"]) });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      makeSession({ headFiles: [makeFile("src/a.ts")] }),
-    );
+    seedSession(queryClient, fixtureRef, makeSession({ headFiles: [makeFile("src/a.ts")] }));
     switchScope("head");
     expect(useUi.getState().path).toBe("src/a.ts");
     expect(useUi.getState().collapsedDirs.has("src")).toBe(false);
@@ -289,8 +309,9 @@ describe("switchScope in tree mode", () => {
 
 describe("switchScope with a folder view open", () => {
   beforeEach(() => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("docs/readme.md")],
         commits: [
@@ -304,6 +325,9 @@ describe("switchScope with a folder view open", () => {
             files: [makeFile("docs/readme.md")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -320,6 +344,9 @@ describe("switchScope with a folder view open", () => {
             files: [makeFile("src/b.ts"), makeFile("docs/readme.md")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: {
               handwritten: { additions: 0, deletions: 0 },
               generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -349,8 +376,9 @@ describe("switchScope with a folder view open", () => {
 
 describe("switchScope preserves the active file", () => {
   beforeEach(() => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
         commits: [
@@ -364,6 +392,9 @@ describe("switchScope preserves the active file", () => {
             files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
           {
@@ -376,6 +407,9 @@ describe("switchScope preserves the active file", () => {
             files: [makeFile("src/b.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
         ],
@@ -416,10 +450,7 @@ describe("switchScope preserves the active file", () => {
 describe("refresh in tree mode", () => {
   it("expands a collapsed ancestor when the stale path's replacement lands inside it", async () => {
     resetUi({ treeView: true, scope: "head", path: "gone.ts", collapsedDirs: new Set(["src"]) });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      makeSession({ headFiles: [makeFile("src/a.ts")] }),
-    );
+    seedSession(queryClient, fixtureRef, makeSession({ headFiles: [makeFile("src/a.ts")] }));
     const refreshedSession = makeSession({ headFiles: [makeFile("src/a.ts")] });
     vi.stubGlobal(
       "fetch",
@@ -437,37 +468,55 @@ describe("refresh in tree mode", () => {
     }
   });
 
-  it("drops cached fetched-scope views (a `since:` range included) so they refetch", async () => {
-    // The refresh key single-flights the rebuild; that must not change WHAT a
-    // refresh throws away. A `since:<oid>` (or `a..b`) view is a slice of the
-    // OLD head — keeping it after a rebuild would leave that scope rendering a
-    // diff that no longer exists, so the refreshed session replaces `ranges`
-    // wholesale and `ensureRangeView` refetches on the next render.
-    resetUi({ scope: "since:c1oid", path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), {
+  it("refetches cached fetched-scope views (a `since:` range included) in place", async () => {
+    // A `since:<oid>` (or `a..b`) view is its own query (design 2026-09-29
+    // §1): a refresh can't throw it away. It refetches it instead, keeping
+    // the old view on screen until the answer for the new head lands.
+    resetUi({ scope: "since:c1c1c1", path: "src/widget.ts" });
+    seedSession(queryClient, fixtureRef, {
       ...makeSession(),
       ranges: {
-        "since:c1oid": {
-          from: "c1oid",
+        "since:c1c1c1": {
+          from: "c1c1c1",
           to: "head-sha",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "old",
           files: [makeFile("stale.ts")],
           churn: emptyChurn,
         },
       },
     } satisfies SessionWithRanges);
+    const fresh = {
+      from: "c1c1c1",
+      to: "head-sha",
+      left: "fake-left",
+      baseline: "exact" as const,
+      resolution: "new",
+      files: [makeFile("fresh.ts")],
+      churn: emptyChurn,
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) =>
         Promise.resolve({
           ok: true,
-          json: () => Promise.resolve(url.includes("/review") ? emptyReview : makeSession()),
+          json: () =>
+            Promise.resolve(
+              url.includes("/range?")
+                ? fresh
+                : url.includes("/review")
+                  ? emptyReview
+                  : makeSession(),
+            ),
         }),
       ),
     );
     try {
       await refresh();
-      const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
-      expect(session?.ranges?.["since:c1oid"]).toBeUndefined();
+      await vi.waitFor(() =>
+        expect(readSession(fixtureRef)?.ranges?.["since:c1c1c1"]?.files[0]?.path).toBe("fresh.ts"),
+      );
     } finally {
       vi.unstubAllGlobals();
     }
@@ -506,7 +555,7 @@ const cloneStatePayload = (finishing: boolean): unknown => ({
 describe("a refresh blocked by the repo's own history download", () => {
   it("says what is happening and runs itself once the finisher is done", async () => {
     resetUi({ scope: "head", path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     const refreshedSession = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     let finishing = true;
     let refreshAttempts = 0;
@@ -547,7 +596,7 @@ describe("a refresh blocked by the repo's own history download", () => {
 
   it("still reports an ordinary refresh failure as one", async () => {
     resetUi({ scope: "head", path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     const toasts: string[] = [];
     const unsubscribe = useUi.subscribe((state) => {
       if (state.toast) toasts.push(state.toast);
@@ -578,8 +627,9 @@ describe("a refresh blocked by the repo's own history download", () => {
 describe("setReviewed advance in tree mode", () => {
   beforeEach(() => {
     resetUi({ treeView: true, scope: "head", path: "b/current.ts" });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       // Deliberately not path-sorted: headFiles mirrors git-diff order, which need not
       // match the tree's alphabetized-directory render order.
       makeSession({
@@ -663,7 +713,7 @@ const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
 describe("implicit viewed sync", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -911,7 +961,7 @@ describe("mid-flight tab switch", () => {
   beforeEach(() => {
     localStorage.clear();
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -921,7 +971,7 @@ describe("mid-flight tab switch", () => {
 
   it("keys a reviewed toggle's continuation by the PR it started on", async () => {
     const otherSession = makeSession({ repo: "octo/widgets" });
-    queryClient.setQueryData(sessionKey(otherRef), otherSession);
+    seedSession(queryClient, otherRef, otherSession);
     const release = deferredFetch({
       path: "src/widget.ts",
       blob: "blob-src/widget.ts",
@@ -976,7 +1026,7 @@ describe("mid-flight tab switch", () => {
 describe("mutation failure surfacing", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -1001,12 +1051,14 @@ describe("mutation failure surfacing", () => {
 });
 
 /** The cached session's merged range views, for asserting a fetch landed. */
-const getSessionRanges = () =>
-  queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges;
+const getSessionRanges = () => readSession(fixtureRef)?.ranges;
 
 const loadedRange = () => ({
   from: "aaaa11",
   to: "cccc33",
+  left: "fake-left",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   files: [makeFile("src/a.ts", { reviewed: true }), makeFile("src/b.ts"), makeFile("src/c.ts")],
   churn: emptyChurn,
 });
@@ -1021,6 +1073,9 @@ const rangeCommit = (oid: string, path: string) => ({
   files: [makeFile(path)],
   reviewedCount: 0,
   checks: null,
+  left: "parent",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -1037,7 +1092,7 @@ describe("commit-range scope", () => {
     });
   beforeEach(() => {
     resetUi({ scope: "aaaa11", path: "src/a.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    seedSession(queryClient, fixtureRef, rangeSession());
   });
 
   afterEach(() => {
@@ -1067,7 +1122,7 @@ describe("commit-range scope", () => {
   it("selecting an already-loaded range keeps the current file when it's still there", () => {
     // src/a.ts is reviewed in the loaded range but still visible (hideReviewed
     // is off) — the current selection wins over the first-unreviewed pick.
-    queryClient.setQueryData(sessionKey(fixtureRef), {
+    seedSession(queryClient, fixtureRef, {
       ...rangeSession(),
       ranges: { [RANGE]: loadedRange() },
     });
@@ -1077,7 +1132,7 @@ describe("commit-range scope", () => {
 
   it("falls back to the first unreviewed file when the current one isn't in the loaded range", () => {
     resetUi({ scope: "aaaa11", path: "gone.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), {
+    seedSession(queryClient, fixtureRef, {
       ...rangeSession(),
       ranges: { [RANGE]: loadedRange() },
     });
@@ -1102,7 +1157,7 @@ describe("commit-range scope", () => {
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
-    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    const session = readSession(fixtureRef);
     expect(session?.ranges?.[RANGE]).toBeDefined();
   });
 
@@ -1140,7 +1195,7 @@ describe("since-my-review scope", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/a.ts", booted: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), sinceSession());
+    seedSession(queryClient, fixtureRef, sinceSession());
   });
 
   afterEach(() => {
@@ -1153,7 +1208,7 @@ describe("since-my-review scope", () => {
     vi.stubGlobal("fetch", spy);
     ensureRangeView(fixtureRef, SINCE);
     await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
-    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    const session = readSession(fixtureRef);
     expect(session?.ranges?.[SINCE]).toBeDefined();
     // The anchor goes on the wire as `since=`, never as a baked-in range.
     expect(spy.mock.calls.map(([url]) => url).join()).toContain("/range?since=aaaa11");
@@ -1195,28 +1250,20 @@ describe("since-my-review scope", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
       expect(rangeFetch).toHaveBeenCalledTimes(2);
-      expect(
-        queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[SINCE],
-      ).toBeUndefined();
+      expect(readSession(fixtureRef)?.ranges?.[SINCE]).toBeUndefined();
       expect(useUi.getState().scope).toBe(SINCE);
-      expect(useUi.getState().scopeErrors.size).toBe(0);
       ensureRangeView(fixtureRef, SINCE);
       expect(rangeFetch).toHaveBeenCalledTimes(2);
     } finally {
       resolveNew(new Response(JSON.stringify(freshView)));
     }
     await vi.waitFor(() => {
-      expect(
-        queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))?.ranges?.[SINCE],
-      ).toEqual(freshView);
+      expect(readSession(fixtureRef)?.ranges?.[SINCE]).toEqual(freshView);
     });
   });
 
   it("selecting it keeps the current file when the scope still shows it", () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      sinceSession({ ranges: { [SINCE]: sinceView() } }),
-    );
+    seedSession(queryClient, fixtureRef, sinceSession({ ranges: { [SINCE]: sinceView() } }));
     useUi.setState({ path: "src/b.ts" });
     switchScope(SINCE);
     expect(useUi.getState().scope).toBe(SINCE);
@@ -1224,10 +1271,7 @@ describe("since-my-review scope", () => {
   });
 
   it("[ and ] walk it in rail order, between All changes and the first commit", () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      sinceSession({ ranges: { [SINCE]: sinceView() } }),
-    );
+    seedSession(queryClient, fixtureRef, sinceSession({ ranges: { [SINCE]: sinceView() } }));
     useUi.setState({ scope: "head" });
     moveCommit(1);
     expect(useUi.getState().scope).toBe(SINCE);
@@ -1239,10 +1283,7 @@ describe("since-my-review scope", () => {
   });
 
   it("marks reviewed at HEAD, so the file stays reviewed in All changes too", async () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      sinceSession({ ranges: { [SINCE]: sinceView() } }),
-    );
+    seedSession(queryClient, fixtureRef, sinceSession({ ranges: { [SINCE]: sinceView() } }));
     useUi.setState({ scope: SINCE, path: "src/b.ts" });
     const spy = fakeFetchSpy({
       "/reviewed": {
@@ -1266,7 +1307,7 @@ describe("since-my-review scope", () => {
     const body = spy.mock.calls[0]?.[1]?.body;
     expect(typeof body).toBe("string");
     expect(JSON.stringify(body)).not.toContain("commit");
-    const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    const session = readSession(fixtureRef);
     expect(session?.headFiles.find((file) => file.path === "src/b.ts")?.reviewed).toBe(true);
     expect(session?.ranges?.[SINCE]?.files.find((file) => file.path === "src/b.ts")?.reviewed).toBe(
       true,
@@ -1281,27 +1322,28 @@ describe("since-my-review scope", () => {
 
   it("a failed PREFETCH records the failure (no toast) so the rail can offer a retry", async () => {
     // The scope on screen is "head" — the since view is only being prefetched
-    // for the rail's churn/counts, so a toast would be noise. Recording it is
-    // what lets the entry render "couldn't load — click to retry".
+    // for the rail's churn/counts, so a toast would be noise. The view query's
+    // error state is the record, which lets the entry render "couldn't load —
+    // click to retry".
     useUi.setState({ scope: "head" });
-    stubFetch({});
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
     ensureRangeView(fixtureRef, SINCE);
-    await vi.waitFor(() =>
-      expect(useUi.getState().scopeErrors.has(scopeErrorKey(fixtureRef, SINCE))).toBe(true),
-    );
+    await vi.waitFor(() => expect(rangeViewFailed(queryClient, fixtureRef, SINCE)).toBe(true));
     expect(useUi.getState().toast).toBeNull();
     expect(useUi.getState().scope).toBe("head");
     // A recorded failure isn't retried on every re-render...
+    const asked = spy.mock.calls.length;
     ensureRangeView(fixtureRef, SINCE);
-    expect(useUi.getState().scopeErrors.size).toBe(1);
-    // ...but `retryScopeView` clears it and asks again, and a success adopts.
+    expect(spy.mock.calls.length).toBe(asked);
+    // ...but `retryScopeView` asks again, and a success lands.
     stubFetch({ "/range?since=aaaa11": sinceView() });
     retryScopeView(fixtureRef, SINCE);
     await vi.waitFor(() => {
-      const session = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+      const session = readSession(fixtureRef);
       expect(session?.ranges?.[SINCE]).toBeDefined();
     });
-    expect(useUi.getState().scopeErrors.size).toBe(0);
+    expect(rangeViewFailed(queryClient, fixtureRef, SINCE)).toBe(false);
   });
 });
 
@@ -1311,10 +1353,10 @@ describe("since-my-review scope", () => {
 // back to the unrecognized-scope case) for the replayed-baseline lookup under
 // test to run at all.
 const sessionWithSinceView = ({
-  from,
+  left,
   leftCommit,
 }: {
-  from: string;
+  left: string;
   leftCommit?: string;
 }): SessionWithRanges => ({
   ...makeSession({
@@ -1329,6 +1371,9 @@ const sessionWithSinceView = ({
         files: [makeFile("a.ts")],
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: emptyChurn,
       },
     ],
@@ -1336,9 +1381,11 @@ const sessionWithSinceView = ({
   }),
   ranges: {
     "since:cafe11": {
-      from,
+      from: "fake-from",
       to: "headoid",
+      left,
       baseline: "replayed",
+      resolution: "fixture-replayed",
       files: [
         {
           ...makeFile("a.ts", { oldPath: "a.ts" }),
@@ -1373,7 +1420,7 @@ describe("resolveCommentAnchor / commentAnchorQuery read the replayed baseline (
   });
 
   it("a LEFT row in a since scope whose line isn't at base anchors at leftCommit when it is a PR commit", async () => {
-    const session = sessionWithSinceView({ from: "tree00", leftCommit: "cafe11" });
+    const session = sessionWithSinceView({ left: "tree00", leftCommit: "cafe11" });
     mockLineMap({ status: "absent" });
     const anchor = await resolveCommentAnchor(fixtureRef, session, "since:cafe11", file, {
       side: "LEFT",
@@ -1383,12 +1430,12 @@ describe("resolveCommentAnchor / commentAnchorQuery read the replayed baseline (
   });
 
   it("commentAnchorQuery's key includes the since view's from, so a new baseline never reuses an anchor", () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithSinceView({ from: "tree00" }));
+    seedSession(queryClient, fixtureRef, sessionWithSinceView({ left: "tree00" }));
     const a = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
       side: "LEFT",
       line: 3,
     }).queryKey;
-    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithSinceView({ from: "tree11" }));
+    seedSession(queryClient, fixtureRef, sessionWithSinceView({ left: "tree11" }));
     const b = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
       side: "LEFT",
       line: 3,
@@ -1403,7 +1450,7 @@ describe("resolveCommentAnchor / commentAnchorQuery read the replayed baseline (
 describe("a since scope's left side waits for its baseline", () => {
   const file = { path: "a.ts", oldPath: "a.ts", displayPath: "a.ts" };
   const noView = (): SessionWithRanges => {
-    const { ranges: _none, ...session } = sessionWithSinceView({ from: "tree00" });
+    const { ranges: _none, ...session } = sessionWithSinceView({ left: "tree00" });
     return session;
   };
 
@@ -1425,7 +1472,7 @@ describe("a since scope's left side waits for its baseline", () => {
   });
 
   it("the composer keeps the draft and says why, sending nothing", async () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), noView());
+    seedSession(queryClient, fixtureRef, noView());
     const spy = vi.fn();
     vi.stubGlobal("fetch", spy);
     const outcome = await addCommentAt(file, { side: "LEFT", line: 3 }, "later");
@@ -1442,8 +1489,7 @@ describe("a since scope's left side waits for its baseline", () => {
   });
 });
 
-const cachedSession = (): SessionWithRanges =>
-  queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))!;
+const cachedSession = (): SessionWithRanges => readSession(fixtureRef)!;
 
 // Spec §7: `sinceRevs` is the server's resolved set; a since view that
 // resolves a NEW R (another reviewer's force-pushed commit) must extend the
@@ -1464,7 +1510,7 @@ describe("a since view extends the session's known since revisions", () => {
   });
 
   it("adopts the view's sinceRevs, so a thread on that commit is placeable", async () => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ sinceRevs: [] }));
+    seedSession(queryClient, fixtureRef, makeSession({ sinceRevs: [] }));
     const thread = makeThread({
       id: "T_other",
       path: "src/widget.ts",
@@ -1482,6 +1528,7 @@ describe("a since view extends the session's known since revisions", () => {
           from: "tree00",
           to: "head-sha",
           baseline: "replayed",
+          resolution: "fixture-replayed",
           sinceRevs: [OTHER, "tree00"],
           files: [],
           churn: emptyChurn,
@@ -1498,10 +1545,7 @@ describe("a since view extends the session's known since revisions", () => {
 describe("jumpToSearchResult", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: null, context: 3, booted: true });
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
-      makeSession({ headFiles: [makeFile("src/widget.ts")] }),
-    );
+    seedSession(queryClient, fixtureRef, makeSession({ headFiles: [makeFile("src/widget.ts")] }));
   });
 
   it("widens the diff context to the full file for a context-kind result", () => {
@@ -1578,7 +1622,7 @@ describe("review inbox actions", () => {
 
   beforeEach(() => {
     resetUi({ inboxOpen: true, inboxCursor: "T_b" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(
       reviewKey(fixtureRef),
       makeReview({ threads: [threadA, threadB, threadC] }),
@@ -1806,8 +1850,9 @@ describe("review inbox actions", () => {
   });
 
   it("jumpToThread opens the specific version the comment was made on when on an earlier commit", () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         head: "c2oid",
         commits: [
@@ -1821,6 +1866,9 @@ describe("review inbox actions", () => {
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
           {
@@ -1833,6 +1881,9 @@ describe("review inbox actions", () => {
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
         ],
@@ -1856,8 +1907,9 @@ describe("review inbox actions", () => {
   });
 
   it("jumpToThread opens changes since the commented version for an outdated comment on deleted code", () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         head: "c2oid",
         commits: [
@@ -1871,6 +1923,9 @@ describe("review inbox actions", () => {
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
           {
@@ -1883,6 +1938,9 @@ describe("review inbox actions", () => {
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
         ],
@@ -1913,8 +1971,9 @@ describe("review inbox actions", () => {
   });
 
   it("jumpToOriginalCommit falls back to the last commit touching the file if originalCommit did not touch it", () => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({
         commits: [
           {
@@ -1927,6 +1986,9 @@ describe("review inbox actions", () => {
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
           {
@@ -1939,6 +2001,9 @@ describe("review inbox actions", () => {
             files: [makeFile("other.ts")],
             reviewedCount: 0,
             checks: null,
+            left: "parent",
+            baseline: "exact" as const,
+            resolution: "fixture-exact",
             churn: emptyChurn,
           },
         ],
@@ -1987,7 +2052,7 @@ const stubOffline503 = (): void => {
 describe("offline behavior", () => {
   beforeEach(() => {
     resetUi({ path: "src/a.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   });
   afterEach(() => vi.unstubAllGlobals());
@@ -2046,7 +2111,7 @@ const neverSettles = (): ReturnType<typeof vi.fn> => {
 describe("actions are single-flighted per target", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   });
 
@@ -2117,7 +2182,7 @@ describe("overlapping mutations never revert each other's cache write", () => {
 
   beforeEach(() => {
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [openThread()] }));
   });
 
@@ -2203,8 +2268,9 @@ describe("overlapping mutations never revert each other's cache write", () => {
 // now, so the guard is gone and `f` works from wherever the user is.
 describe("toggleFolderView", () => {
   beforeEach(() => {
-    queryClient.setQueryData(
-      sessionKey(fixtureRef),
+    seedSession(
+      queryClient,
+      fixtureRef,
       makeSession({ headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts")] }),
     );
     resetUi({ scope: "head", dir: null, path: "src/a.ts" });
@@ -2258,7 +2324,7 @@ describe("switchScope location memory", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/one.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), memorySession());
+    seedSession(queryClient, fixtureRef, memorySession());
   });
 
   afterEach(() => queryClient.clear());
@@ -2682,6 +2748,10 @@ describe("switchScope memory across a deferred fetched scope", () => {
       headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
     });
 
+  const dropRangeView = (): void => {
+    queryClient.removeQueries({ queryKey: rangeViewKey(fixtureRef, RANGE) });
+  };
+
   const withRangeLoaded = (): SessionWithRanges => ({
     ...rangeSession(),
     ranges: { [RANGE]: loadedRange() },
@@ -2689,7 +2759,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/a.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+    seedSession(queryClient, fixtureRef, withRangeLoaded());
   });
 
   afterEach(() => {
@@ -2707,9 +2777,8 @@ describe("switchScope memory across a deferred fetched scope", () => {
       "src/b.ts",
     );
 
-    // A refresh drops every cached range view (the client-merged `ranges` go
-    // with the rebuilt session).
-    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    // The view is gone (never fetched in this tab, or its fetch failed).
+    dropRangeView();
     // Move somewhere else at head, so the panels hold src/c.ts…
     selectFile("src/c.ts");
     // …then re-enter the range: no view, so this defers, and the panels still
@@ -2724,7 +2793,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
     );
 
     // Proof it still works: the view comes back, and the range restores src/b.ts.
-    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+    seedRangeView(queryClient, fixtureRef, RANGE, loadedRange());
     switchScope(RANGE);
     expect(useUi.getState().path).toBe("src/b.ts");
   });
@@ -2733,7 +2802,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
     // Same deferred entry, but this time the view arrives (via the fetch
     // `ensureRangeView` does) before we leave — so the panels are the range's
     // own, and leaving records them.
-    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    dropRangeView();
     switchScope(RANGE);
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
@@ -2755,7 +2824,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
 
   it("a failed range fetch leaves no pending switch behind, so a later refetch keeps the current file", async () => {
     // Enter the range with no view; the fetch fails, which drops back to head.
-    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    dropRangeView();
     switchScope(RANGE);
     stubFetch({});
     ensureRangeView(fixtureRef, RANGE);
@@ -2773,10 +2842,10 @@ describe("switchScope memory across a deferred fetched scope", () => {
         },
       },
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), withRangeLoaded());
+    seedSession(queryClient, fixtureRef, withRangeLoaded());
     switchScope(RANGE);
     selectFile("src/c.ts");
-    queryClient.setQueryData(sessionKey(fixtureRef), rangeSession());
+    seedSession(queryClient, fixtureRef, rangeSession());
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
@@ -2793,7 +2862,7 @@ const draftKey = (line: number): string => lineDraftKey("src/widget.ts", "RIGHT"
 
 describe("switchScope and open composers", () => {
   beforeEach(() => {
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     resetUi({ scope: "c1oid", path: "src/widget.ts" });
   });
   afterEach(() => queryClient.clear());
@@ -2951,7 +3020,7 @@ describe("mergePullRequest — the one irreversible action", () => {
   beforeEach(() => {
     localStorage.clear();
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "OPEN" }));
   });
@@ -3088,7 +3157,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     // keyed by it. A merge landing on the wrong PR's chip would be the worst
     // possible version of this bug.
     const otherChecks = makeChecksPayload({ prState: "OPEN" });
-    queryClient.setQueryData(sessionKey(otherRef), makeSession({ repo: "octo/widgets" }));
+    seedSession(queryClient, otherRef, makeSession({ repo: "octo/widgets" }));
     queryClient.setQueryData(checksKey(otherRef), otherChecks);
     const { release } = deferredMerge(mergedResult());
     const pending = mergePullRequest(mergeBody());
@@ -3225,7 +3294,7 @@ describe("mergePullRequest — the one irreversible action", () => {
 describe("deleteHeadBranch", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "MERGED" }));
   });
 
@@ -3333,7 +3402,7 @@ describe("submitReview", () => {
   it("submits the review and refreshes the PR so pending state is replaced with fresh data", async () => {
     resetUi({ path: "src/widget.ts", drawerOpen: true });
     const initialSession = makeSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), initialSession);
+    seedSession(queryClient, fixtureRef, initialSession);
     const staleChecks = makeChecksPayload({
       review: makeReviewState({ awaiting: ["octouser"] }),
     });
@@ -3478,10 +3547,18 @@ const widgetNewLines = (): number[] | undefined =>
   queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage["src/widget.ts"]
     ?.newLines;
 
+/** A since view whose one file carries `coverage`. */
+const sinceWidgetView = (coverage: { covered: number; total: number }) =>
+  makeRangeView({
+    from: "aaaa11",
+    to: "head-sha",
+    files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, coverage })],
+  });
+
 describe("marks actions", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", scope: "head" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(marksKey(fixtureRef, "head"), {
       base: "base-sha",
       head: "head-sha",
@@ -3924,11 +4001,14 @@ describe("marks actions", () => {
             suffixes: [],
           },
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
         },
       ],
       headFiles: [makeFile("src/widget.ts", { additions: 10, deletions: 5, reviewed: false })],
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
 
     // Seed marks cache with the server's real resolved parent base (NOT the local symbolic "c1oid^")
     queryClient.setQueryData(marksKey(fixtureRef, "c1oid"), {
@@ -3996,7 +4076,7 @@ describe("marks actions", () => {
   it("a marks write is not attempted without a server-provided base, and the user-visible result distinguishes not ready from rejected", async () => {
     resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true });
     const session = makeSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     // Explicitly do NOT seed marks for c1oid (server base unavailable)
     queryClient.removeQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
 
@@ -4032,12 +4112,15 @@ describe("marks actions", () => {
         [SINCE]: {
           from: "aaaa11",
           to: "head-sha",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, reviewed: false })],
           churn: emptyChurn,
         },
       },
     };
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(marksKey(fixtureRef, SINCE), {
       base: "aaaa11",
       head: "head-sha",
@@ -4083,7 +4166,7 @@ describe("marks actions", () => {
 
     await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
 
-    const updated = queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+    const updated = readSession(fixtureRef);
     const rangeFile = updated?.ranges?.[SINCE]?.files.find((f) => f.path === "src/widget.ts");
     expect(rangeFile?.coverage).toEqual({ covered: 2, total: 2 });
     // The head rollup still tracks the same write, via `headCoverage`.
@@ -4091,10 +4174,83 @@ describe("marks actions", () => {
     expect(headFileAfter?.coverage).toEqual({ covered: 2, total: 15 });
   });
 
+  it("a view fetch in flight before a mark write can't land stale coverage over it", async () => {
+    const SINCE = "since:aaaa11";
+    resetUi({ scope: SINCE, path: "src/widget.ts", booted: true });
+    seedSession(queryClient, fixtureRef, {
+      ...makeSession({ base: "base-sha", head: "head-sha" }),
+      ranges: { [SINCE]: sinceWidgetView({ covered: 0, total: 2 }) },
+    });
+    queryClient.setQueryData(marksKey(fixtureRef, SINCE), {
+      base: "aaaa11",
+      head: "head-sha",
+      coverage: {},
+      staleCount: 0,
+    });
+    let posted = false;
+    const gates: (() => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) => {
+        if (url.includes("/marks/batch")) {
+          posted = true;
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "aaaa11",
+                head: "head-sha",
+                coverage: { "src/widget.ts": { newLines: [1, 2], oldLines: [] } },
+                files: [
+                  {
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    coverage: { covered: 2, total: 2 },
+                    headChanged: false,
+                  },
+                ],
+                summary: makeSession().summary,
+                staleCount: 0,
+              }),
+          });
+        }
+        if (!url.includes("/range?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        // The server answers as of when it was asked.
+        const covered = posted ? 2 : 0;
+        return new Promise((resolve) => {
+          gates.push(() =>
+            resolve({
+              ok: true,
+              json: () => Promise.resolve(sinceWidgetView({ covered, total: 2 })),
+            }),
+          );
+        });
+      }),
+    );
+    const stale = queryClient
+      .fetchQuery({ ...rangeViewQuery(fixtureRef, SINCE), staleTime: 0 })
+      .catch(() => null);
+    await Promise.resolve();
+    await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
+    const coverage = () =>
+      readSession(fixtureRef)?.ranges?.[SINCE]?.files.find((f) => f.path === "src/widget.ts")
+        ?.coverage;
+    const [staleGate, ...after] = gates.splice(0);
+    staleGate?.();
+    await stale;
+    expect(coverage()).toEqual({ covered: 2, total: 2 });
+    // And the view is asked again once the write settled.
+    await vi.waitFor(() => expect(after.length + gates.length).toBeGreaterThan(0));
+    for (const open of [...after, ...gates.splice(0)]) open();
+    await vi.waitFor(() => expect(coverage()).toEqual({ covered: 2, total: 2 }));
+  });
+
   it("setReviewed invalidates the marks query cache", async () => {
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
     const session = makeSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
 
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
 
@@ -4131,5 +4287,338 @@ describe("marks actions", () => {
         queryKey: expect.arrayContaining(["marks"]),
       }),
     );
+  });
+});
+
+/** A request's JSON body, unparsed shape. */
+const jsonBody = (init?: RequestInit): unknown =>
+  typeof init?.body === "string" ? JSON.parse(init.body) : null;
+
+/** A `/marks/batch` body's changes' `on` flags. */
+const markBatchBody = (init?: RequestInit): { changes: { on: boolean }[] } => {
+  const body = jsonBody(init);
+  const changes =
+    typeof body === "object" && body !== null && "changes" in body && Array.isArray(body.changes)
+      ? body.changes
+      : [];
+  return {
+    changes: changes.map((change: unknown) => ({
+      on: typeof change === "object" && change !== null && "on" in change && change.on === true,
+    })),
+  };
+};
+
+/** A view of src/a.ts and src/b.ts, reviewed as `reviewed` says. */
+const twoFileView = (reviewed: ReadonlySet<string>) =>
+  makeRangeView({
+    files: ["src/a.ts", "src/b.ts"].map((path) =>
+      makeFile(path, { blob: `blob-${path}`, reviewed: reviewed.has(path) }),
+    ),
+  });
+
+const rangeRequests = (spy: ReturnType<typeof fakeFetchSpy>) =>
+  spy.mock.calls.filter(([url]) => url.includes("/range?"));
+
+describe("views under local writes and failures", () => {
+  const VIEW = `${"c".repeat(40)}..${"d".repeat(40)}`;
+  const summary = {
+    total: 1,
+    reviewed: 1,
+    remaining: 0,
+    size: { total: 0, reviewed: 0 },
+    sizeExcludingGenerated: { total: 0, reviewed: 0 },
+  };
+  const confirmed = (blob: string) => ({
+    path: "src/widget.ts",
+    blob,
+    reviewed: true,
+    headChanged: false,
+    summary,
+  });
+  const viewFile = () =>
+    readSession(fixtureRef)?.ranges?.[VIEW]?.files.find((file) => file.path === "src/widget.ts");
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    seedSession(queryClient, fixtureRef, makeSession());
+    seedRangeView(
+      queryClient,
+      fixtureRef,
+      VIEW,
+      makeRangeView({ files: [makeFile("src/widget.ts")] }),
+    );
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("an optimistic reviewed toggle never asks for a view again", async () => {
+    const spy = fakeFetchSpy({ "/reviewed": confirmed("blob-src/widget.ts") });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    await setReviewed("src/widget.ts", false);
+    await setReviewed("src/widget.ts", true);
+    expect(rangeRequests(spy)).toHaveLength(0);
+    expect(viewFile()?.reviewed).toBe(true);
+  });
+
+  it("a failed toggle rolls the view back with the session", async () => {
+    stubFetch({});
+    await expect(setReviewed("src/widget.ts", true)).rejects.toThrow();
+    expect(viewFile()?.reviewed).toBe(false);
+    expect(
+      readSession(fixtureRef)?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed,
+    ).toBe(false);
+  });
+
+  it("the confirmation keeps only the files whose blob the server named", async () => {
+    // The view shows another version of the file: same path, another blob.
+    seedRangeView(
+      queryClient,
+      fixtureRef,
+      VIEW,
+      makeRangeView({ files: [makeFile("src/widget.ts", { blob: "older-blob" })] }),
+    );
+    stubFetch({ "/reviewed": confirmed("blob-src/widget.ts") });
+    await setReviewed("src/widget.ts", true);
+    expect(viewFile()?.reviewed).toBe(false);
+    expect(
+      readSession(fixtureRef)?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed,
+    ).toBe(true);
+  });
+
+  it("a view fetch in flight before a toggle can't land stale review state over it", async () => {
+    let posted = false;
+    const gates: (() => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) => {
+        if (url.includes("/reviewed")) {
+          posted = true;
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(confirmed("blob-src/widget.ts")),
+          });
+        }
+        // The server answers as of when it was asked.
+        const snapshot = posted;
+        return new Promise((resolve) => {
+          gates.push(() =>
+            resolve({
+              ok: true,
+              json: () =>
+                Promise.resolve(
+                  makeRangeView({ files: [makeFile("src/widget.ts", { reviewed: snapshot })] }),
+                ),
+            }),
+          );
+        });
+      }),
+    );
+    const stale = queryClient
+      .fetchQuery({ ...rangeViewQuery(fixtureRef, VIEW), staleTime: 0 })
+      .catch(() => null);
+    await Promise.resolve();
+    await setReviewed("src/widget.ts", true);
+    // The fetch asked before the toggle answers last-but-stale: it must not land.
+    const [staleGate, ...after] = gates.splice(0);
+    staleGate?.();
+    await stale;
+    expect(viewFile()?.reviewed).toBe(true);
+    // And the view is asked again once the write settled.
+    await vi.waitFor(() => expect(after.length + gates.length).toBeGreaterThan(0));
+    for (const open of [...after, ...gates.splice(0)]) open();
+    await vi.waitFor(() => expect(viewFile()?.reviewed).toBe(true));
+  });
+
+  it("a file comment in a since view whose view is behind a rename posts under the head path", async () => {
+    const c2 = "2".repeat(40);
+    const c3 = "3".repeat(40);
+    const since = "since:aaaa11";
+    seedSession(queryClient, fixtureRef, {
+      ...makeSession({
+        head: c3,
+        headFiles: [makeFile("src/new.ts")],
+        commits: [
+          makeCommit({ oid: c2, files: [makeFile("src/old.ts")] }),
+          makeCommit({ oid: c3, files: [makeFile("src/new.ts", { oldPath: "src/old.ts" })] }),
+        ],
+      }),
+      ranges: { [since]: makeRangeView({ to: c2, files: [makeFile("src/old.ts")] }) },
+    });
+    resetUi({ scope: since, path: "src/old.ts" });
+    const posted: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url, init) => {
+        if (init?.method === "POST") posted.push(jsonBody(init));
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    await addFileComment("src/old.ts", "note").catch(() => null);
+    expect(useUi.getState().toast).not.toBe(NOT_AT_HEAD_FILE_TOAST);
+    expect(posted).toMatchObject([{ path: "src/new.ts", subjectType: "FILE" }]);
+  });
+
+  it("a line or hunk toggle on a whole-file-reviewed view file unmarks it", async () => {
+    resetUi({ scope: VIEW, path: "src/widget.ts" });
+    seedRangeView(
+      queryClient,
+      fixtureRef,
+      VIEW,
+      makeRangeView({ files: [makeFile("src/widget.ts", { reviewed: true })] }),
+    );
+    queryClient.setQueryData(marksKey(fixtureRef, VIEW), {
+      base: "c".repeat(40),
+      head: "d".repeat(40),
+      coverage: {},
+      staleCount: 0,
+    });
+    const bodies: { changes: { on: boolean }[] }[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url, init) => {
+        if (url.includes("/marks/batch")) bodies.push(markBatchBody(init));
+        return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+      }),
+    );
+    await toggleLineMark("src/widget.ts", "RIGHT", 1).catch(() => null);
+    const hunk: DiffHunk = {
+      header: "@@ -1 +1 @@",
+      oldStart: 1,
+      newStart: 1,
+      lines: [{ type: "add", oldNumber: null, newNumber: 1, text: "+x" }],
+    };
+    await toggleHunkMark("src/widget.ts", hunk).catch(() => null);
+    expect(bodies.map((body) => body.changes.map((change) => change.on))).toEqual([
+      [false],
+      [false],
+    ]);
+  });
+
+  it("overlapping toggles hold the view until the last one settles", async () => {
+    const view = twoFileView;
+    seedRangeView(queryClient, fixtureRef, VIEW, view(new Set()));
+    const posted = new Set<string>();
+    const posts = new Map<string, () => void>();
+    const views: (() => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url, init) => {
+        if (url.includes("/reviewed")) {
+          const body = jsonBody(init);
+          const path =
+            typeof body === "object" && body !== null && "path" in body ? String(body.path) : "";
+          return new Promise((resolve) =>
+            posts.set(path, () => {
+              posted.add(path);
+              resolve({ ok: true, json: () => Promise.resolve(confirmed(`blob-${path}`)) });
+            }),
+          );
+        }
+        if (!url.includes("/range?")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }
+        // The server answers as of when it was asked.
+        const snapshot = new Set(posted);
+        return new Promise((resolve) =>
+          views.push(() => resolve({ ok: true, json: () => Promise.resolve(view(snapshot)) })),
+        );
+      }),
+    );
+    const stale = queryClient
+      .fetchQuery({ ...rangeViewQuery(fixtureRef, VIEW), staleTime: 0 })
+      .catch(() => null);
+    await Promise.resolve();
+    const a = setReviewed("src/a.ts", true);
+    const b = setReviewed("src/b.ts", true);
+    await vi.waitFor(() => expect(posts.size).toBe(2));
+    posts.get("src/a.ts")?.();
+    await a;
+    posts.get("src/b.ts")?.();
+    await b;
+    for (const open of views.splice(0)) open();
+    await stale;
+    await vi.waitFor(() => expect(views.length).toBe(0));
+    for (const open of views.splice(0)) open();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const open of views.splice(0)) open();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const reviewed = (path: string) =>
+      readSession(fixtureRef)?.ranges?.[VIEW]?.files.find((file) => file.path === path)?.reviewed;
+    expect(reviewed("src/a.ts")).toBe(true);
+    expect(reviewed("src/b.ts")).toBe(true);
+  });
+
+  it("a refresh that moves a fetched view asks for its diff once", async () => {
+    const since = "since:aaaa11";
+    const stop = installViewReaction(queryClient);
+    resetUi({ scope: since, path: "src/widget.ts" });
+    seedSession(queryClient, fixtureRef, {
+      ...makeSession({ head: "old-head" }),
+      ranges: { [since]: makeRangeView({ resolution: "r1" }) },
+    });
+    const diffKey = ["diff", prTabKey(fixtureRef), since, "src/widget.ts", 3, false];
+    let diffCalls = 0;
+    const observer = new QueryObserver(queryClient, {
+      queryKey: diffKey,
+      queryFn: () => {
+        diffCalls += 1;
+        return Promise.resolve({ whitespaceOnly: false, files: [] });
+      },
+      staleTime: Infinity,
+    });
+    queryClient.setQueryData(diffKey, { whitespaceOnly: false, files: [] });
+    const unsubscribe = observer.subscribe(() => {});
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/refresh")
+                ? makeSession({ head: "new-head" })
+                : url.includes("/range?")
+                  ? makeRangeView({ resolution: "r2" })
+                  : url.includes("/review")
+                    ? emptyReview
+                    : {},
+            ),
+        }),
+      ),
+    );
+    await refresh();
+    await vi.waitFor(() =>
+      expect(
+        queryClient.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, since))?.resolution,
+      ).toBe("r2"),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    unsubscribe();
+    stop();
+    expect(diffCalls).toBe(1);
+  });
+
+  it("an error while the active view still holds data keeps the reader in it", async () => {
+    resetUi({ scope: VIEW, path: "src/widget.ts" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url) =>
+        Promise.resolve(
+          url.includes("/refresh")
+            ? { ok: true, json: () => Promise.resolve(makeSession()) }
+            : url.includes("/range?")
+              ? { ok: false, json: () => Promise.resolve({ error: "clone busy" }) }
+              : { ok: true, json: () => Promise.resolve(emptyReview) },
+        ),
+      ),
+    );
+    await refresh();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(useUi.getState().scope).toBe(VIEW);
+    expect(useUi.getState().toast ?? "").not.toMatch(/Could not load/);
+    expect(viewFile()).toBeDefined();
   });
 });

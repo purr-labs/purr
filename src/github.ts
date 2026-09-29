@@ -2771,12 +2771,13 @@ const VIEWER_REVIEWS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   viewer{login}
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
+      baseRef{target{oid}}
       reviews(last:${VIEWER_REVIEWS_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
         pageInfo{hasPreviousPage startCursor}
         nodes{state submittedAt viewerDidAuthor commit{oid}}
       }
       timelineItems(last:50,itemTypes:[BASE_REF_CHANGED_EVENT,BASE_REF_FORCE_PUSHED_EVENT]){
-        nodes{__typename ... on BaseRefChangedEvent{createdAt} ... on BaseRefForcePushedEvent{createdAt}}
+        nodes{__typename ... on BaseRefChangedEvent{createdAt previousRefName} ... on BaseRefForcePushedEvent{createdAt beforeCommit{oid}}}
       }
     }
   }
@@ -2797,6 +2798,7 @@ interface ViewerReviewsPage {
     viewer: { login: string };
     repository: {
       pullRequest: {
+        baseRef?: { target: { oid: string } | null } | null;
         reviews: {
           pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
           nodes: {
@@ -2807,7 +2809,12 @@ interface ViewerReviewsPage {
           }[];
         };
         timelineItems?: {
-          nodes: ({ __typename?: string; createdAt?: string } | null)[];
+          nodes: ({
+            __typename?: string;
+            createdAt?: string;
+            previousRefName?: string;
+            beforeCommit?: { oid: string } | null;
+          } | null)[];
         };
       };
     };
@@ -2919,6 +2926,10 @@ export interface ViewerReview {
  * call that already resolves who the viewer IS can also feed the header's
  * reviewer pill — no second gh call, and nothing memoized (see the query's
  * doc above for why caching the login across `gh auth switch` was wrong). */
+export type BaseChange =
+  | { kind: "force-push"; at: string; before: string | null }
+  | { kind: "retarget"; at: string; previousRefName: string };
+
 export interface ViewerReviewLookup {
   login: string;
   review: ViewerReview | null;
@@ -2932,8 +2943,10 @@ export interface ViewerReviewLookup {
    * page with, so paging is skipped rather than attempted with a bad cursor.
    */
   reviewCommitsBefore: string | null;
-  /** When the PR's base was retargeted or force-pushed (design §4 step 5). */
-  baseChangedAt: string[];
+  /** The PR's base-change events, oldest first (design 2026-09-28 §8). */
+  baseChanges: BaseChange[];
+  /** The base branch's current tip, or null when GitHub didn't say. */
+  baseTip: string | null;
 }
 
 /**
@@ -2983,9 +2996,24 @@ export const viewerLastReview = async (
       nodes.flatMap((node) => (node.submittedAt && node.commit?.oid ? [node.commit.oid] : [])),
     ),
   ];
-  const baseChangedAt = (page.data.repository.pullRequest.timelineItems?.nodes ?? []).flatMap(
-    (node) => (node?.createdAt ? [node.createdAt] : []),
-  );
+  const pull = page.data.repository.pullRequest;
+  const baseChanges = (pull.timelineItems?.nodes ?? []).flatMap((node): BaseChange[] => {
+    if (!node?.createdAt) return [];
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field
+    if (node.__typename === "BaseRefChangedEvent" && node.previousRefName) {
+      return [{ kind: "retarget", at: node.createdAt, previousRefName: node.previousRefName }];
+    }
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field
+    if (node.__typename === "BaseRefChangedEvent" && !node.previousRefName) {
+      return [{ kind: "force-push", at: node.createdAt, before: null }];
+    }
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL's own field
+    if (node.__typename === "BaseRefForcePushedEvent") {
+      return [{ kind: "force-push", at: node.createdAt, before: node.beforeCommit?.oid ?? null }];
+    }
+    return [];
+  });
+  const baseTip = pull.baseRef?.target?.oid ?? null;
   const reviewsInfo = page.data.repository.pullRequest.reviews.pageInfo;
   const reviewCommitsBefore = reviewsInfo?.hasPreviousPage
     ? (reviewsInfo.startCursor ?? null)
@@ -2995,7 +3023,8 @@ export const viewerLastReview = async (
     review,
     reviewCommits,
     reviewCommitsBefore,
-    baseChangedAt,
+    baseChanges,
+    baseTip,
   };
 };
 
@@ -4521,4 +4550,55 @@ export const asyncMergeResult = async (
     `X-GitHub-Api-Version: ${ASYNC_MERGE_API_VERSION}`,
   ]);
   return asyncMergeResultFrom(wire);
+};
+
+const MERGED_HEAD_QUERY = `query($owner:String!,$name:String!,$ref:String!){
+  repository(owner:$owner,name:$name){
+    pullRequests(headRefName:$ref,states:[MERGED],last:50,orderBy:{field:CREATED_AT,direction:ASC}){
+      nodes{headRefOid mergedAt}
+    }
+  }
+}`;
+
+/**
+ * The head of the PR merged from `refName` most recently at or before `at` —
+ * the old base tip for a stacked PR retargeted at `at` after its lower layer
+ * merged (design 2026-09-28 §8) — or, when the retarget came first, the first
+ * one merged after it. A branch name can be reused, so a later merge from the
+ * same name never answers for an earlier retarget it can be told apart from.
+ * Null when there is none or the lookup fails: the caller then can't show the
+ * replay is sound and keeps the flag.
+ */
+export const mergedHeadOf = async (
+  repo: string,
+  refName: string,
+  at: string,
+): Promise<string | null> => {
+  const { owner, name } = splitRepo(repo);
+  try {
+    const page = await ghGraphqlAsync<{
+      data: {
+        repository: {
+          pullRequests: { nodes: { headRefOid: string; mergedAt: string | null }[] };
+        };
+      };
+    }>(MERGED_HEAD_QUERY, { owner, name, ref: refName });
+    const cutoff = Date.parse(at);
+    // The latest merge at or before the retarget; failing that (retargeted
+    // by hand before the lower layer merged), the first merge after it.
+    let before: { head: string; mergedAt: number } | null = null;
+    let after: { head: string; mergedAt: number } | null = null;
+    for (const node of page.data.repository.pullRequests.nodes) {
+      if (node.mergedAt === null) continue;
+      const mergedAt = Date.parse(node.mergedAt);
+      if (mergedAt <= cutoff) {
+        if (!before || mergedAt > before.mergedAt) before = { head: node.headRefOid, mergedAt };
+      } else if (!after || mergedAt < after.mergedAt) {
+        after = { head: node.headRefOid, mergedAt };
+      }
+    }
+    return (before ?? after)?.head ?? null;
+  } catch {
+    return null;
+  }
 };

@@ -98,9 +98,11 @@ describe("ImageDiffView", () => {
       ...session,
       ranges: {
         [scope]: {
-          from: "tree00",
+          from: "fake-from",
           to: "head-sha",
+          left: "tree00",
           baseline: "replayed",
+          resolution: "fixture-replayed",
           files: [],
           churn: emptyChurn,
         },

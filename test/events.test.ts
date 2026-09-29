@@ -5,6 +5,7 @@ import http from "node:http";
 
 import { startServer } from "../src/server.ts";
 import {
+  BOOT_ID,
   EventBroker,
   publishCheckAnnotationsUpdated,
   publishMoveIndexUpdated,
@@ -327,4 +328,21 @@ void test("a client connects and receives a check-annotations-updated broadcast 
     raw.includes(expectedFraming),
     `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
   );
+});
+
+void test("every connection opens with the server's boot id, the same for the process", async (t) => {
+  const { url } = await startTestServer(t);
+  const hello = async (): Promise<string> => {
+    const client = await connectSse(url);
+    t.after(() => client.close());
+    await client.waitFor((chunks) => chunks.join("").includes("event: hello\n"));
+    const match = /event: hello\ndata: (.*)\n\n/.exec(client.chunks.join(""));
+    const parsed: unknown = JSON.parse(match?.[1] ?? "null");
+    assert.ok(parsed && typeof parsed === "object" && "bootId" in parsed);
+    return String(parsed.bootId);
+  };
+  const first = await hello();
+  assert.ok(first.length > 0);
+  assert.equal(await hello(), first);
+  assert.equal(first, BOOT_ID);
 });

@@ -42,6 +42,9 @@ const session = makeSession({
       files: [makeFile("src/widget.ts", { oldPath: "src/widget.ts", blob: "blob_c1" })],
       reviewedCount: 0,
       checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

@@ -1,4 +1,9 @@
+import { formatScope, type Scope } from "@purr/scope";
+import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
 // Line-level review marks data model, interval algebra, projection, and rollup.
+
+const isResolved = (s: any): s is ResolvedScope =>
+  typeof s === "object" && s !== null && "left" in s;
 
 import { randomUUID } from "node:crypto";
 import type {
@@ -11,8 +16,6 @@ import type {
 } from "@purr/api-types";
 import * as git from "./git.ts";
 import * as review from "./review.ts";
-import type { CommitRange } from "./range.ts";
-import { resolveScopeOids, formatScope, type Scope } from "./scope.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB, type ReviewState } from "./state.ts";
 
@@ -436,7 +439,7 @@ export const updateMarksForBlobPair = (
 export const clearMarksForFileInScope = (
   session: Session,
   path: string,
-  scope?: string | { commit?: string; range?: CommitRange } | null,
+  scope?: ResolvedScope | Scope | string | null,
   options?: {
     lineMapFn?: (from: string, to: string) => LineMapPayload;
     targetBlobs?: { oldBlob: string; headBlob: string };
@@ -452,7 +455,8 @@ export const clearMarksForFileInScope = (
   });
   if (!hasMatchingMark) return;
 
-  const revs = resolveScopeOids(session, scope);
+  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
+  const revs = { base: resolved.left, head: resolved.right };
 
   let fileDiff: DiffFileInput | undefined;
   if (options?.diffFiles) {
@@ -462,7 +466,7 @@ export const clearMarksForFileInScope = (
       const raw = git.rawDiff({
         base: revs.base,
         head: revs.head,
-        paths: review.resolveDiffPaths(session, [revs.base, revs.head], undefined, path),
+        paths: review.resolveDiffPaths(session, [revs.base, revs.head], path),
         context: 0,
         dir: session.dir,
         ignoreWhitespace: false,
@@ -588,10 +592,11 @@ export const clearMarksForFileInScope = (
 export const materializeApprovalForFile = (
   session: Session,
   path: string,
-  scope?: string | { commit?: string; range?: CommitRange } | null,
+  scope?: ResolvedScope | Scope | string | null,
   diffFiles?: DiffFileInput[],
 ): { oldBlob: string; newBlob: string } => {
-  const revs = resolveScopeOids(session, scope);
+  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
+  const revs = { base: resolved.left, head: resolved.right };
   session.state.marks ??= [];
 
   let fileDiff: DiffFileInput | undefined;
@@ -601,7 +606,7 @@ export const materializeApprovalForFile = (
     const raw = git.rawDiff({
       base: revs.base,
       head: revs.head,
-      paths: review.resolveDiffPaths(session, [revs.base, revs.head], undefined, path),
+      paths: review.resolveDiffPaths(session, [revs.base, revs.head], path),
       context: 0,
       dir: session.dir,
       ignoreWhitespace: false,
@@ -693,19 +698,13 @@ const projectMarksCache = new WeakMap<
 
 export const projectMarks = (
   session: Session,
-  commitOrRange?: string | Scope | { commit?: string; range?: CommitRange } | null,
+  commitOrRange?: ResolvedScope | Scope | string | null,
   options?: ProjectMarksOptions,
 ): Map<string, { newLines: Set<number>; oldLines: Set<number> }> => {
-  const scopeKey =
-    typeof commitOrRange === "string"
-      ? commitOrRange
-      : typeof commitOrRange === "object" && commitOrRange !== null && "kind" in commitOrRange
-        ? formatScope(commitOrRange)
-        : commitOrRange?.commit
-          ? `commit:${commitOrRange.commit}`
-          : commitOrRange?.range
-            ? `range:${commitOrRange.range.from}..${commitOrRange.range.to}:${commitOrRange.range.exclusiveFrom ? "ex" : "inc"}`
-            : "head";
+  const resolved = isResolved(commitOrRange)
+    ? commitOrRange
+    : resolvedScope(session, commitOrRange);
+  const scopeKey = formatScope(resolved.scope);
 
   let sessionCache = projectMarksCache.get(session);
   if (!options?.diffFiles && !options?.lineMapFn) {
@@ -719,7 +718,7 @@ export const projectMarks = (
     }
   }
 
-  const revs = resolveScopeOids(session, commitOrRange);
+  const revs = { base: resolved.left, head: resolved.right };
   let diffFiles: DiffFileInput[];
   if (options?.diffFiles) {
     diffFiles = options.diffFiles;

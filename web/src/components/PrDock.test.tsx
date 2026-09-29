@@ -20,8 +20,8 @@ import {
   makeLastReview,
   makeSession,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
-import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { openFolderView, switchScope } from "../actions.ts";
 import {
@@ -303,6 +303,9 @@ const hexCommit = (oid: string, path: string) => ({
   files: [makeFile(path)],
   reviewedCount: 0,
   checks: null,
+  left: "parent",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -325,6 +328,9 @@ const titleSession = (): SessionPayload =>
         files: [makeFile("src/widget.ts")],
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: emptyChurn,
       },
       {
@@ -337,6 +343,9 @@ const titleSession = (): SessionPayload =>
         files: [makeFile("src/other.ts")],
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: emptyChurn,
       },
     ],
@@ -347,7 +356,7 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
   const ref = { owner: "octo", repo: "purr", number: 7 };
 
   const mount = async (session: SessionPayload = makeSession()): Promise<FakeDockviewApi> => {
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     const layout = initialLayout("src/widget.ts");
     resetUi({ pr: ref, panels: layout, path: "src/widget.ts", booted: true });
     render(<PrDock prKey={prKey} />);

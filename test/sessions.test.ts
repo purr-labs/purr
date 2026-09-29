@@ -1,3 +1,5 @@
+// oxlint-disable typescript/no-unsafe-type-assertion
+// oxlint-disable typescript/no-unnecessary-type-assertion
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -286,7 +288,7 @@ const fakeSession = (ref: PrRef): Session => ({
   repo: `${ref.owner}/${ref.repo}`,
   // Only identity matters to the manager; the PR body is never read here.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { number: ref.number } as Session["pr"],
+  pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
   head: "head",
   base: "base",
   state: { approved: {}, collapsed: [], notes: [], marks: [] },
@@ -621,4 +623,94 @@ void test("parsePrPath extracts the ref and the scoped tail", () => {
   assert.equal(parsePrPath("/api/pr/../r/1/session"), null, "traversal segments are rejected");
   assert.equal(parsePrPath("/api/pr/o/../1/session"), null);
   assert.equal(parsePrPath("/api/pr/-x/-y/1/session"), null, "flag-looking segments are rejected");
+});
+
+const restoreHarness = (
+  t: import("node:test").TestContext,
+  {
+    cachedSession,
+    openFn,
+  }: {
+    cachedSession: import("../src/review.ts").Session;
+    openFn?: (
+      ref: import("../src/sessions.ts").PrRef,
+    ) => Promise<import("../src/review.ts").Session>;
+  },
+) => {
+  const ref = { owner: "o", repo: "r", number: 2 };
+  const manager = createSessionManager(
+    openFn ||
+      (async () => {
+        throw new Error("Should not be called");
+      }),
+    {
+      load: () => ({ session: cachedSession }),
+    },
+  );
+  return { sessions: manager, ref };
+};
+
+const p2CachedSession = async (t: import("node:test").TestContext) => {
+  const root = "./test-tmp-cache-load-merge";
+  const { rmSync, mkdirSync } = await import("node:fs");
+  mkdirSync(root, { recursive: true });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const { buildShapes } = await import("./helpers/prRelativeScenarios.ts");
+  const { sessionFor } = await import("./helpers/sinceScenarios.ts");
+
+  const s = buildShapes(root);
+
+  const session = sessionFor(root, { base: s.p2.base, head: s.p2.change3 }, []);
+  session.pr.commits = [
+    { oid: s.p2.change1 },
+    { oid: s.p2.change2 },
+    { oid: s.p2.merge },
+    { oid: s.p2.change3 },
+  ];
+  return { session, p2: s.p2, root };
+};
+
+const sessionWithUnwarmableMerge = async (t: import("node:test").TestContext) => {
+  const { session, p2, root } = await p2CachedSession(t);
+  const { rmSync } = await import("node:fs");
+  const { commitParents } = await import("../src/git.ts");
+  const parents = commitParents(p2.merge, root);
+  rmSync(`${root}/.git/objects/${parents[0]!.slice(0, 2)}/${parents[0]!.slice(2)}`, {
+    force: true,
+  });
+  return session;
+};
+
+const freshSession = async (t: import("node:test").TestContext) => {
+  const { tmpDir } = await import("./helpers/tmp.ts");
+  const dir = tmpDir(t, "purr-fresh-session-");
+  freshSession.lastDir = dir;
+  const { sessionFor } = await import("./helpers/sinceScenarios.ts");
+  return sessionFor(dir, { base: "base", head: "head" }, []);
+};
+freshSession.lastDir = "";
+
+void test("a merge warm-up failure on disk restore rebuilds the session fresh", async (t) => {
+  const opened: string[] = [];
+  const { sessions, ref } = restoreHarness(t, {
+    cachedSession: await sessionWithUnwarmableMerge(t),
+    openFn: async (r) => {
+      opened.push(r.owner + "/" + r.repo + "#" + r.number);
+      return freshSession(t);
+    },
+  });
+
+  const entry = await sessions.open(ref);
+  assert.deepEqual(opened, ["o/r#2"]);
+  assert.equal(entry.session.dir, freshSession.lastDir);
+});
+
+void test("a disk-restored session serves a merge commit's replayed view", async (t) => {
+  const { session, p2 } = await p2CachedSession(t);
+  const { sessions, ref } = restoreHarness(t, { cachedSession: session });
+  const entry = await sessions.open(ref);
+  const views = entry.commitViews();
+  const merge = views.find((v) => v.oid === p2.merge)!;
+
+  assert.equal(merge.baseline, "replayed");
 });

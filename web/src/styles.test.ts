@@ -122,6 +122,14 @@ describe("intraline emphasis theme tokens", () => {
 // ellipsis, the action-button groups never do, and the theme switcher moved
 // into row 1's settings slot beside the title. These pin the CSS, not the
 // component markup — `Header.test.tsx`/`ContentHead.test.tsx` cover behavior.
+describe("scope context banner", () => {
+  it("lays out whole-pixel lines, so a rewrap above the diff moves it by whole pixels", () => {
+    for (const selector of [".scope-context-banner", ".scope-context-banner button"]) {
+      expect(ruleBody(selector)).toMatch(/line-height:\s*\d+px;/);
+    }
+  });
+});
+
 describe("header-v2 layout", () => {
   it("shrinks the PR title with an ellipsis on one line, not a wrap", () => {
     const title = ruleBody(".pr-title");

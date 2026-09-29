@@ -8,6 +8,7 @@ import type {
   CheckStatusPayload,
   ChecksRollupPayload,
   ChurnPayload,
+  CommitView,
   ConnectivityPayload,
   ConversationCommentPayload,
   FileView,
@@ -21,6 +22,7 @@ import type {
   PrRefPayload,
   MergeBoxPayload,
   PrStatusPayload,
+  RangeViewPayload,
   ReviewCommentPayload,
   ReviewerStatusPayload,
   ReviewPayload,
@@ -46,6 +48,7 @@ import {
   notesKey,
   mentionableKey,
   mergeBoxKey,
+  rangeViewKey,
   resetTabIdentityAttempts,
   reviewKey,
   sessionKey,
@@ -160,6 +163,54 @@ export const makeChecksPayload = (overrides: Partial<PrChecksPayload> = {}): PrC
   ...overrides,
 });
 
+/**
+ * A fixture's resolution token (design 2026-09-29 §0): opaque on the wire,
+ * here derived from the fields it stands for, so a fixture whose left or
+ * baseline changes reads as a move.
+ */
+export const fixtureResolution = (view: {
+  left: string;
+  baseline: string;
+  baselineReason?: string;
+}): string => `${view.left}|${view.baseline}|${view.baselineReason ?? ""}`;
+
+export const makeCommit = (overrides: Partial<CommitView> = {}): CommitView => {
+  const oid = overrides.oid ?? "c1oid";
+  const left = overrides.left ?? "parentoid";
+  const baseline = overrides.baseline ?? "exact";
+  return {
+    oid,
+    short: overrides.short ?? oid.slice(0, 7),
+    author: "octocat",
+    date: "2026-08-30",
+    subject: "add widget core",
+    body: "",
+    files: [makeFile("src/widget.ts")],
+    reviewedCount: 0,
+    checks: null,
+    left,
+    baseline,
+    resolution: fixtureResolution({ left, baseline, baselineReason: overrides.baselineReason }),
+    churn: emptyChurn,
+    ...overrides,
+  };
+};
+
+export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeViewPayload => {
+  const left = overrides.left ?? "parentoid";
+  const baseline = overrides.baseline ?? "exact";
+  return {
+    from: "c1oid",
+    to: "c2oid",
+    left,
+    baseline,
+    resolution: fixtureResolution({ left, baseline, baselineReason: overrides.baselineReason }),
+    files: [makeFile("src/widget.ts")],
+    churn: emptyChurn,
+    ...overrides,
+  };
+};
+
 export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPayload => ({
   repo: "octo/purr",
   base: "base-sha",
@@ -192,6 +243,9 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
       checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: emptyChurn,
     },
   ],
@@ -226,7 +280,7 @@ export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): Last
   submittedAt: "2026-08-30T12:00:00Z",
   state: "COMMENTED",
   status: "changes",
-  baseline: "exact",
+  baseline: "exact" as const,
   baseChanged: false,
   ...overrides,
 });
@@ -252,11 +306,55 @@ export const makeComment = (
  * before it (the first's is `base`) — which placement needs spelled out to
  * trust the list order (`knownBlob`).
  */
-export const linearCommits = <C extends { oid: string }>(
+export const linearCommits = <
+  C extends { oid: string; left?: string; baseline?: string; resolution?: string },
+>(
   base: string,
   commits: readonly C[],
-): (C & { parents: string[] })[] =>
-  commits.map((commit, i) => ({ ...commit, parents: [commits[i - 1]?.oid ?? base] }));
+): (C & { parents: string[]; left: string; resolution: string })[] =>
+  commits.map((commit, i) => {
+    const parent = commits[i - 1]?.oid ?? base;
+    const left =
+      commit.left && commit.left !== "parent" && commit.left !== "parentoid" ? commit.left : parent;
+    return {
+      ...commit,
+      parents: [parent],
+      left,
+      resolution:
+        commit.resolution ?? fixtureResolution({ left, baseline: commit.baseline ?? "exact" }),
+    };
+  });
+
+/**
+ * Seeds a fetched scope's view the way the app caches it: its own query
+ * (design 2026-09-29 §1), never inside the session.
+ */
+export const seedRangeView = (
+  client: QueryClient,
+  ref: PrRefPayload,
+  scope: string,
+  view: RangeViewPayload,
+): void => {
+  client.setQueryData(rangeViewKey(ref, scope), view);
+};
+
+/**
+ * Seeds a session, moving any `ranges` a fixture spells inline into their own
+ * view queries, so a fixture can still write `{ ...makeSession(), ranges }`.
+ */
+export const seedSession = (
+  client: QueryClient,
+  ref: PrRefPayload,
+  session: SessionPayload & { ranges?: Record<string, RangeViewPayload> },
+): void => {
+  if (!("ranges" in session)) {
+    client.setQueryData(sessionKey(ref), session);
+    return;
+  }
+  const { ranges, ...plain } = session;
+  client.setQueryData(sessionKey(ref), plain);
+  for (const [scope, view] of Object.entries(ranges ?? {})) seedRangeView(client, ref, scope, view);
+};
 
 export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload => ({
   id: "PRRT_1",
@@ -514,7 +612,6 @@ const initialUi = (): Partial<UiState> => ({
   focusLine: null,
   // Cleared per test, or a recorded fetched-scope failure would leak into the
   // next test's rail rendering.
-  scopeErrors: new Set<string>(),
   context: 3,
   // Session-only, and shallow-merged like everything here: a jump's widening left
   // behind would silently change the next test's rendered context.
@@ -706,7 +803,7 @@ export const renderWithData = (
     });
   // Online by default, so no component fires a real /api/connectivity fetch.
   client.setQueryData(connectivityKey, connectivity);
-  client.setQueryData(sessionKey(fixtureRef), session);
+  seedSession(client, fixtureRef, session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(statusKey(fixtureRef), status);
   if (checks) client.setQueryData(checksKey(fixtureRef), checks);

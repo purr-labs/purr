@@ -12,15 +12,16 @@ import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, patchLines } from "./helpers/sinceScenarios.ts";
+import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import {
-  computeSinceResolution,
-  defaultSinceDeps,
-  ensureSinceResolution,
-  ensureSinceRevs,
-  knownSinceRevs,
-  sinceResolutionOf,
-  type SinceDeps,
-} from "../src/sinceBaseline.ts";
+  defaultScopeDeps,
+  ensureScope,
+  ensureScopes,
+  ensureScopeRevs,
+  knownScopeRevs,
+  resolvedScope,
+  type ScopeDeps,
+} from "../src/scopeResolver.ts";
 import * as git from "../src/git.ts";
 import { mergeTreeWriteTree } from "../src/git.ts";
 
@@ -30,8 +31,15 @@ const commit = (cwd: string, message: string): string => {
   sh(cwd, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   return sh(cwd, "git rev-parse HEAD");
 };
-const offlineDeps = (overrides: Partial<SinceDeps> = {}): SinceDeps => ({
-  ...defaultSinceDeps,
+const mockSession = (dir: string, base: string, head: string, reviewed?: string): any => ({
+  dir,
+  base,
+  head,
+  pr: { commits: [{ oid: head }, ...(reviewed ? [{ oid: reviewed }] : [])] },
+});
+
+const offlineDeps = (overrides: Partial<ScopeDeps> = {}): ScopeDeps => ({
+  ...defaultScopeDeps,
   fetchOid: async () => false,
   ...overrides,
 });
@@ -39,23 +47,23 @@ const offlineDeps = (overrides: Partial<SinceDeps> = {}): SinceDeps => ({
 void test("the seven GitHub-verified scenarios resolve to GitHub's (or the replay's) answer", async (t) => {
   const root = tmpDir(t, "purr-since-scenarios-");
   for (const s of buildSinceScenarios(root)) {
-    const r = await computeSinceResolution(
-      { dir: root, base: s.base, head: s.head },
-      s.reviewed,
+    const r = await ensureScope(
+      mockSession(root, s.base, s.head, s.reviewed),
+      { kind: "since", oid: s.reviewed },
       offlineDeps(),
     );
     assert.equal(r.baseline, s.expectedBaseline, s.name);
     assert.equal(r.status, s.expectedStatus, s.name);
-    assert.deepEqual(patchLines(root, r.from, s.head), s.expectedLines, s.name);
+    assert.deepEqual(patchLines(root, r.left, s.head), s.expectedLines, s.name);
   }
 });
 
 void test("a review at head is at-head", async (t) => {
   const root = tmpDir(t, "purr-since-head-");
   const [s1] = buildSinceScenarios(root);
-  const r = await computeSinceResolution(
-    { dir: root, base: s1!.base, head: s1!.head },
-    s1!.head,
+  const r = await ensureScope(
+    mockSession(root, s1!.base, s1!.head, s1!.head),
+    { kind: "since", oid: s1!.head },
     offlineDeps(),
   );
   assert.equal(r.status, "at-head");
@@ -82,9 +90,13 @@ void test("a base force-pushed backwards: exact shortcut, the dropped upstream l
   sh(root, `git checkout -q -b pr2 ${init}`);
   appendFileSync(join(root, "a.txt"), "pr\n");
   const head = commit(root, "pr change rebased");
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "exact");
-  assert.deepEqual(patchLines(root, r.from, head), ["-u2"]);
+  assert.deepEqual(patchLines(root, r.left, head), ["-u2"]);
 });
 
 void test("a stacked retarget after the lower layer is squash-merged replays exactly", async (t) => {
@@ -101,13 +113,13 @@ void test("a stacked retarget after the lower layer is squash-merged replays exa
   sh(root, `git checkout -q -b layer2b ${squash}`);
   appendFileSync(join(root, "a.txt"), "layer two\nand an edit\n");
   const head = commit(root, "layer2 rebased with an edit");
-  const r = await computeSinceResolution(
-    { dir: root, base: squash, head },
-    reviewed,
+  const r = await ensureScope(
+    mockSession(root, squash, head, reviewed),
+    { kind: "since", oid: reviewed },
     offlineDeps(),
   );
   assert.equal(r.baseline, "replayed");
-  assert.deepEqual(patchLines(root, r.from, head), ["+and an edit"]);
+  assert.deepEqual(patchLines(root, r.left, head), ["+and an edit"]);
   assert.ok(init);
 });
 
@@ -128,9 +140,13 @@ void test("a reviewed commit that itself merged main replays onto the newer main
   appendFileSync(join(root, "a.txt"), "pr 2\n");
   const head = commit(root, "pr 2");
   const base = sh(root, `git merge-base ${head} main`);
-  const r = await computeSinceResolution({ dir: root, base, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, base, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "replayed");
-  assert.deepEqual(patchLines(root, r.from, head), ["+pr 2"]);
+  assert.deepEqual(patchLines(root, r.left, head), ["+pr 2"]);
 });
 
 void test("criss-cross ancestry still replays cleanly when the sides touch different files", async (t) => {
@@ -152,13 +168,13 @@ void test("criss-cross ancestry still replays cleanly when the sides touch diffe
   );
   writeFileSync(join(root, "x.txt"), "x2\n");
   const head = commit(root, "x2");
-  const r = await computeSinceResolution(
-    { dir: root, base: newBase, head },
-    reviewed,
+  const r = await ensureScope(
+    mockSession(root, newBase, head, reviewed),
+    { kind: "since", oid: reviewed },
     offlineDeps(),
   );
   assert.equal(r.baseline, "replayed");
-  assert.deepEqual(patchLines(root, r.from, head), ["-x1", "+x2"]);
+  assert.deepEqual(patchLines(root, r.left, head), ["-x1", "+x2"]);
 });
 
 void test("a file R added and the author later deleted: the deletion shows, both paths are known, leftCommit is R", async (t) => {
@@ -168,7 +184,11 @@ void test("a file R added and the author later deleted: the deletion shows, both
   const reviewed = commit(root, "add obsolete");
   rmSync(join(root, "obsolete.ts"));
   const head = commit(root, "drop obsolete");
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "exact");
   assert.ok(r.paths.has("obsolete.ts"));
   assert.equal(r.leftCommits.get("obsolete.ts"), reviewed);
@@ -181,7 +201,11 @@ void test("a rename after the review: both paths known, leftCommit keyed by the 
   const reviewed = commit(root, "add old");
   sh(root, "git mv old.ts new.ts");
   const head = commit(root, "rename");
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.ok(r.paths.has("old.ts") && r.paths.has("new.ts"));
   assert.equal(r.leftCommits.get("old.ts"), reviewed);
 });
@@ -207,14 +231,32 @@ void test("replayed leftCommit: R where upstream never touched the file, B where
   writeFileSync(join(root, "both.txt"), "1\npr\n3\n4\nmain\nmore\n");
   const head = commit(root, "pr 2");
   const base = sh(root, `git merge-base ${head} main`);
-  const r = await computeSinceResolution({ dir: root, base, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, base, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "replayed");
   assert.equal(r.leftCommits.get("a.txt"), reviewed);
   assert.equal(r.leftCommits.get("u.txt"), base);
   assert.equal(r.leftCommits.has("both.txt"), false);
 });
 
-void test("a binary file changed on both sides is a conflict, so approximate/conflict with R..head", async (t) => {
+void test("a since replay with a content conflict now resolves to R's side (replayed, not approximate)", async (t) => {
+  // PR 8 shape: R = c1 (two-branch), main changes the same line; the author later resolves and edits.
+  const s = buildShapes(tmpDir(t, "purr-since-conflict-x-"));
+  const session: any = mockSession(s.root, s.p8.base, s.p8.c2, s.p8.c1);
+  const r = await ensureScope(session, { kind: "since", oid: s.p8.c1 }, offlineDeps());
+  assert.equal(r.baseline, "replayed");
+  assert.deepEqual(patchLines(s.root, r.left, s.p8.c2), [
+    "-two-branch",
+    "-three",
+    "+two-resolved",
+    "+three-branch",
+  ]);
+});
+
+void test("a binary file changed on both sides resolves to R's blob under -X ours", async (t) => {
   const { root } = small(t, "purr-since-binary-");
   writeFileSync(join(root, "bin.dat"), Buffer.from([0, 1, 2, 3]));
   commit(root, "bin");
@@ -227,15 +269,62 @@ void test("a binary file changed on both sides is a conflict, so approximate/con
   sh(root, `git checkout -q -b pr2 ${newMain}`);
   writeFileSync(join(root, "bin.dat"), Buffer.from([5, 5, 5, 5]));
   const head = commit(root, "pr bin again");
-  const r = await computeSinceResolution(
-    { dir: root, base: newMain, head },
-    reviewed,
+  const r = await ensureScope(
+    mockSession(root, newMain, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
+  assert.equal(r.baseline, "replayed");
+  assert.equal(r.status, "changes");
+  assert.ok(r.paths.has("bin.dat"));
+  assert.ok(sh(root, `git diff --name-only ${r.left} ${head}`).includes("bin.dat"));
+});
+
+void test("structural conflicts fall back to approximate/conflict with the plain left side", async (t) => {
+  const root = tmpDir(t, "purr-since-struct-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "f.txt"), "f\n");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  commit(root, "init");
+  sh(root, "git checkout -q -b pr");
+  sh(root, "git rm -q f.txt");
+  const reviewed = commit(root, "pr deletes f");
+  sh(root, "git checkout -q main");
+  appendFileSync(join(root, "f.txt"), "changed\n");
+  const newMain = commit(root, "main modifies f");
+  sh(
+    root,
+    `git checkout -q pr && (git -c user.email=t@t -c user.name=t merge -q --no-edit main || true) && git rm -q f.txt && git -c user.email=t@t -c user.name=t commit -q --no-edit`,
+  );
+  const head = sh(root, "git rev-parse HEAD");
+  const r = await ensureScope(
+    mockSession(root, newMain, head, reviewed),
+    { kind: "since", oid: reviewed },
     offlineDeps(),
   );
   assert.equal(r.baseline, "approximate");
   assert.equal(r.reason, "conflict");
-  assert.equal(r.from, reviewed);
+  assert.equal(r.left, reviewed);
   assert.equal(r.status, "changes");
+});
+
+void test("mergeTree is called with the author's side FIRST (reviewed, base)", async (t) => {
+  const root = tmpDir(t, "purr-since-order-");
+  const s2 = buildSinceScenarios(root)[1]!;
+  const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
+  const calls: string[][] = [];
+  await ensureScope(
+    session,
+    { kind: "since", oid: s2.reviewed },
+    {
+      ...defaultScopeDeps,
+      mergeTree: async (ours, theirs, dir, options) => {
+        calls.push([ours, theirs, String(options?.favorOurs)]);
+        return git.mergeTreeWriteTree(ours, theirs, dir, options);
+      },
+    },
+  );
+  assert.deepEqual(calls, [[s2.reviewed, s2.base, "true"]]);
 });
 
 void test("a mode-only change is a change, not unchanged", async (t) => {
@@ -250,7 +339,11 @@ void test("a mode-only change is a change, not unchanged", async (t) => {
     "0\t0\trun.sh",
     "zero text churn",
   );
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "exact");
   assert.equal(r.status, "changes");
   assert.deepEqual([...r.paths], ["run.sh"]);
@@ -269,7 +362,11 @@ void test("a binary-only change is a change, not unchanged", async (t) => {
     "-\t-\timg.bin",
     "git sees binary",
   );
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.baseline, "exact");
   assert.equal(r.status, "changes");
   assert.deepEqual([...r.paths], ["img.bin"]);
@@ -284,35 +381,43 @@ void test("a gitlink change without the submodule's objects resolves without thr
   sh(root, `git update-index --cacheinfo 160000,${"2".repeat(40)},sub`);
   sh(root, "git -c user.email=t@t -c user.name=t commit -qm 'gitlink bump'");
   const head = sh(root, "git rev-parse HEAD");
-  const r = await computeSinceResolution({ dir: root, base: init, head }, reviewed, offlineDeps());
+  const r = await ensureScope(
+    mockSession(root, init, head, reviewed),
+    { kind: "since", oid: reviewed },
+    offlineDeps(),
+  );
   assert.equal(r.status, "changes");
   assert.ok(r.paths.has("sub"));
 });
 
 void test("an unfetchable R is unavailable/fetch with B..head, status changes even when that diff is empty", async (t) => {
   const { root, init } = small(t, "purr-since-unavailable-");
-  const r = await computeSinceResolution(
-    { dir: root, base: init, head: init },
-    "a".repeat(40),
+  const r = await ensureScope(
+    mockSession(root, init, init, "a".repeat(40)),
+    { kind: "since", oid: "a".repeat(40) },
     offlineDeps(),
   );
   assert.equal(r.baseline, "unavailable");
   assert.equal(r.reason, "fetch");
-  assert.equal(r.from, init);
+  assert.equal(r.left, init);
   assert.equal(r.status, "changes");
 });
 
 void test("offline, a missing R is unavailable/offline and no fetch is attempted", async (t) => {
   const { root, init } = small(t, "purr-since-offline-");
   let fetched = 0;
-  const r = await computeSinceResolution({ dir: root, base: init, head: init }, "a".repeat(40), {
-    ...defaultSinceDeps,
-    isOnline: () => false,
-    fetchOid: async () => {
-      fetched += 1;
-      return false;
+  const r = await ensureScope(
+    mockSession(root, init, init, "a".repeat(40)),
+    { kind: "since", oid: "a".repeat(40) },
+    {
+      ...defaultScopeDeps,
+      isOnline: () => false,
+      fetchOid: async () => {
+        fetched += 1;
+        return false;
+      },
     },
-  });
+  );
   assert.equal(r.reason, "offline");
   assert.equal(fetched, 0);
 });
@@ -328,11 +433,11 @@ void test("a depth-limited clone never runs merge-tree and never fetches: approx
   sh(clone, `git fetch -q --depth=1 origin ${s2.reviewed}`);
   let merged = 0;
   let fetched = 0;
-  const r = await computeSinceResolution(
-    { dir: clone, base: s2.base, head: s2.head },
-    s2.reviewed,
+  const r = await ensureScope(
+    mockSession(clone, s2.base, s2.head, s2.reviewed),
+    { kind: "since", oid: s2.reviewed },
     {
-      ...defaultSinceDeps,
+      ...defaultScopeDeps,
       mergeTree: async (...args) => {
         merged += 1;
         return mergeTreeWriteTree(...args);
@@ -349,10 +454,10 @@ void test("a depth-limited clone never runs merge-tree and never fetches: approx
   assert.equal(fetched, 0, "a shallow clone must never fetch R");
 });
 
-void test("ensureSinceResolution is single-flight per session and R, and cached for sync readers", async (t) => {
+void test("ensureScope is single-flight per session and R, and cached for sync readers", async (t) => {
   const root = tmpDir(t, "purr-since-single-");
   const s2 = buildSinceScenarios(root)[1]!;
-  const session = { dir: root, base: s2.base, head: s2.head };
+  const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
   let merged = 0;
   const deps = offlineDeps({
     mergeTree: async (...args) => {
@@ -361,19 +466,19 @@ void test("ensureSinceResolution is single-flight per session and R, and cached 
     },
   });
   const [a, b] = await Promise.all([
-    ensureSinceResolution(session, s2.reviewed, deps),
-    ensureSinceResolution(session, s2.reviewed, deps),
+    ensureScope(session, { kind: "since", oid: s2.reviewed }, deps),
+    ensureScope(session, { kind: "since", oid: s2.reviewed }, deps),
   ]);
   assert.equal(merged, 1);
   assert.equal(a, b);
-  assert.equal(sinceResolutionOf(session, s2.reviewed), a);
-  assert.ok(knownSinceRevs(session).has(a.from) && knownSinceRevs(session).has(s2.reviewed));
+  assert.equal(resolvedScope(session, `since:${s2.reviewed}`), a);
+  assert.ok(knownScopeRevs(session).has(a.left) && knownScopeRevs(session).has(s2.reviewed));
 });
 
 void test("a pruned baseline tree is regenerated on the next ensure", async (t) => {
   const root = tmpDir(t, "purr-since-regen-");
   const s2 = buildSinceScenarios(root)[1]!;
-  const session = { dir: root, base: s2.base, head: s2.head };
+  const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
   let merged = 0;
   const deps = offlineDeps({
     mergeTree: async (...args) => {
@@ -381,11 +486,12 @@ void test("a pruned baseline tree is regenerated on the next ensure", async (t) 
       return mergeTreeWriteTree(...args);
     },
   });
-  const first = await ensureSinceResolution(session, s2.reviewed, deps);
-  rmSync(join(root, ".git", "objects", first.from.slice(0, 2), first.from.slice(2)));
-  const second = await ensureSinceResolution(session, s2.reviewed, deps);
+  const first = await ensureScope(session, { kind: "since", oid: s2.reviewed }, deps);
+  rmSync(join(root, ".git", "objects", first.left.slice(0, 2), first.left.slice(2)));
+  await ensureScopes(session, [{ kind: "since", oid: s2.reviewed }], deps);
+  const second = resolvedScope(session, `since:${s2.reviewed}`);
   assert.equal(merged, 2);
-  assert.equal(second.from, first.from, "the replay is deterministic");
+  assert.equal(second.left, first.left, "the replay is deterministic");
 });
 
 void test("a depth-limited clone missing R never fetches it: unavailable/shallow", async (t) => {
@@ -406,18 +512,22 @@ void test("a depth-limited clone missing R never fetches it: unavailable/shallow
   const base = sh(clone, "git rev-parse HEAD^");
   let merged = 0;
   let fetched = 0;
-  const r = await computeSinceResolution({ dir: clone, base, head }, s3.reviewed, {
-    ...defaultSinceDeps,
-    isOnline: () => true,
-    mergeTree: async (...args) => {
-      merged += 1;
-      return mergeTreeWriteTree(...args);
+  const r = await ensureScope(
+    mockSession(clone, base, head, s3.reviewed),
+    { kind: "since", oid: s3.reviewed },
+    {
+      ...defaultScopeDeps,
+      isOnline: () => true,
+      mergeTree: async (...args) => {
+        merged += 1;
+        return mergeTreeWriteTree(...args);
+      },
+      fetchOid: async () => {
+        fetched += 1;
+        return false;
+      },
     },
-    fetchOid: async () => {
-      fetched += 1;
-      return false;
-    },
-  });
+  );
   assert.equal(r.baseline, "unavailable");
   assert.equal(r.reason, "shallow");
   assert.equal(fetched, 0, "a shallow clone must never fetch R");
@@ -427,7 +537,7 @@ void test("a depth-limited clone missing R never fetches it: unavailable/shallow
 void test("a pruned R with T still present keeps the replay; a failed re-fetch only drops R's provenance, once", async (t) => {
   const root = tmpDir(t, "purr-since-pruned-r-");
   const s4 = buildSinceScenarios(root)[3]!;
-  const session = { dir: root, base: s4.base, head: s4.head };
+  const session: any = mockSession(root, s4.base, s4.head, s4.reviewed);
   let fetched = 0;
   let merged = 0;
   const deps = offlineDeps({
@@ -441,15 +551,16 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
       return mergeTreeWriteTree(...args);
     },
   });
-  const first = await ensureSinceResolution(session, s4.reviewed, deps);
+  const first = await ensureScope(session, { kind: "since", oid: s4.reviewed }, deps);
   assert.equal(first.baseline, "replayed");
   assert.equal(first.leftCommits.get("d.txt"), s4.reviewed, "d.txt's left side is R's blob");
   // The rebase left R on no branch, so gc may prune it once it expires.
   rmSync(join(root, ".git", "objects", s4.reviewed.slice(0, 2), s4.reviewed.slice(2)));
-  const second = await ensureSinceResolution(session, s4.reviewed, deps);
+  await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
+  const second = resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1, "R is fetched again once");
   assert.equal(second.baseline, "replayed", "T is still readable, so the replay stands");
-  assert.equal(second.from, first.from);
+  assert.equal(second.left, first.left);
   assert.equal(second.status, first.status);
   assert.equal(merged, 1, "nothing is recomputed while T exists");
   assert.equal(
@@ -457,8 +568,9 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
     false,
     "R can no longer back blame or commit anchors",
   );
-  assert.equal(sinceResolutionOf(session, s4.reviewed), second);
-  const third = await ensureSinceResolution(session, s4.reviewed, deps);
+  assert.equal(resolvedScope(session, `since:${s4.reviewed}`), second);
+  await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
+  const third = resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1, "a failed re-fetch is not retried on every request");
   assert.equal(third, second);
 });
@@ -466,7 +578,7 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
 void test("a pruned R that re-fetches keeps the replay and its provenance", async (t) => {
   const root = tmpDir(t, "purr-since-pruned-r-ok-");
   const s4 = buildSinceScenarios(root)[3]!;
-  const session = { dir: root, base: s4.base, head: s4.head };
+  const session: any = mockSession(root, s4.base, s4.head, s4.reviewed);
   const objectPath = join(root, ".git", "objects", s4.reviewed.slice(0, 2), s4.reviewed.slice(2));
   const saved = readFileSync(objectPath);
   let fetched = 0;
@@ -478,19 +590,20 @@ void test("a pruned R that re-fetches keeps the replay and its provenance", asyn
       return true;
     },
   });
-  const first = await ensureSinceResolution(session, s4.reviewed, deps);
+  const first = await ensureScope(session, { kind: "since", oid: s4.reviewed }, deps);
   rmSync(objectPath);
-  const second = await ensureSinceResolution(session, s4.reviewed, deps);
+  await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
+  const second = resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1);
   assert.equal(second.baseline, "replayed");
-  assert.equal(second.from, first.from);
+  assert.equal(second.left, first.left);
   assert.equal(second.leftCommits.get("d.txt"), s4.reviewed, "R is back, so its provenance stays");
 });
 
-void test("ensureSinceRevs regenerates the resolution a revision-only read names", async (t) => {
+void test("ensureScopeRevs regenerates the resolution a revision-only read names", async (t) => {
   const root = tmpDir(t, "purr-since-revs-");
   const [, s2, , s4] = buildSinceScenarios(root);
-  const session = { dir: root, base: s2!.base, head: s2!.head };
+  const session: any = mockSession(root, s2!.base, s2!.head, s2!.reviewed);
   let merged = 0;
   const deps = offlineDeps({
     mergeTree: async (...args) => {
@@ -498,11 +611,11 @@ void test("ensureSinceRevs regenerates the resolution a revision-only read names
       return mergeTreeWriteTree(...args);
     },
   });
-  const resolved = await ensureSinceResolution(session, s2!.reviewed, deps);
-  rmSync(join(root, ".git", "objects", resolved.from.slice(0, 2), resolved.from.slice(2)));
-  await ensureSinceRevs(session, [s4!.head, "head"], deps);
+  const resolved = await ensureScope(session, { kind: "since", oid: s2!.reviewed }, deps);
+  rmSync(join(root, ".git", "objects", resolved.left.slice(0, 2), resolved.left.slice(2)));
+  await ensureScopeRevs(session, [s4!.head, "head"], deps);
   assert.equal(merged, 1, "an unrelated rev re-ensures nothing");
-  await ensureSinceRevs(session, [resolved.from], deps);
+  await ensureScopeRevs(session, [resolved.left], deps);
   assert.equal(merged, 2);
-  assert.ok(git.hasObject(resolved.from, root), "T is back");
+  assert.ok(git.hasObject(resolved.left, root), "T is back");
 });

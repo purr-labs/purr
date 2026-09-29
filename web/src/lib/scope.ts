@@ -97,19 +97,37 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
   rangeViewOf(session, scope)?.files ?? [];
 
 /**
- * The commit that holds exactly a since-scope file's left-side blob (design
- * 2026-09-24 §7) — for blame and commit-anchored comments only, never scope
- * identity. Null outside since scopes, before the view loads, or when no
- * commit holds that content (a replayed-only blob).
+ * The commit that holds exactly a scope file's left-side blob (design
+ * 2026-09-24 §7, 2026-09-25 §5) — for blame and commit-anchored comments only, never scope
+ * identity. Null before the view loads, or when no commit holds that content
+ * (a replayed-only blob / tree T).
  */
 export const leftCommitOf = (
   session: SessionWithRanges | undefined,
   scope: string,
   leftPath: string,
-): string | null =>
-  rangeViewOf(session, scope)?.files.find(
-    (file) => file.oldPath === leftPath || file.path === leftPath,
-  )?.leftCommit ?? null;
+): string | null => {
+  if (!session) return null;
+  const parsed = parseScope(scope);
+  if (parsed?.kind === "since" || parsed?.kind === "range") {
+    return (
+      rangeViewOf(session, scope)?.files.find(
+        (file) => file.oldPath === leftPath || file.path === leftPath,
+      )?.leftCommit ?? null
+    );
+  }
+  const commitOid = parsed?.kind === "commit" ? parsed.oid : scope;
+  const commit = session.commits?.find((c) => c.oid === commitOid);
+  if (commit) {
+    const file = commit.files.find((f) => f.oldPath === leftPath || f.path === leftPath);
+    if (file?.leftCommit) return file.leftCommit;
+    if (commit.baseline !== "replayed") {
+      return commit.left;
+    }
+    return null;
+  }
+  return null;
+};
 
 /**
  * Resolves the two revs a scope's diff spans for Blame gutter and line-map resolution.
@@ -118,7 +136,7 @@ export const leftCommitOf = (
  *
  * For a since scope, the base is the server-resolved baseline T (design
  * 2026-09-24 §7), which only that scope's range view carries —
- * `session.ranges[scope].from`. Until the view has loaded (or after a
+ * `session.ranges[scope].left`. Until the view has loaded (or after a
  * baseline change dropped it) the base is `null`: unresolved, never a guess.
  * The reviewed oid in the scope string is NOT the left side once the replay
  * ran, so a left-side line read against it could name a different line.
@@ -126,22 +144,28 @@ export const leftCommitOf = (
  */
 export const scopeRevs = (
   session: Pick<SessionPayload, "base" | "head"> & {
-    commits: readonly { oid: string }[];
+    commits: readonly { oid: string; left: string }[];
     ranges?: Record<string, RangeViewPayload>;
   },
   scope: string,
 ): { base: string | null; head: string } => {
   const parsed = parseScope(scope);
+  // A fetched scope's two sides are its own view's: consistent with its
+  // files even while the session and the view briefly disagree about head.
   if (parsed?.kind === "since") {
-    return { base: session.ranges?.[scope]?.from ?? null, head: session.head };
+    const view = session.ranges?.[scope];
+    return { base: view?.left ?? null, head: view?.to ?? session.head };
   }
-  if (parsed?.kind === "range") return { base: `${parsed.from}^`, head: parsed.to };
+  if (parsed?.kind === "range") {
+    const view = session.ranges?.[scope];
+    return { base: view?.left ?? null, head: view?.to ?? parsed.to };
+  }
   if (parsed?.kind === "commit") {
-    const isKnown = session.commits.some((commit) => commit.oid === parsed.oid);
-    if (isKnown) return { base: `${parsed.oid}^`, head: parsed.oid };
+    const view = session.commits.find((commit) => commit.oid === parsed.oid);
+    if (view) return { base: view.left, head: parsed.oid };
   }
-  const isCommitInSession = session.commits.some((commit) => commit.oid === scope);
-  if (isCommitInSession) return { base: `${scope}^`, head: scope };
+  const commit = session.commits.find((c) => c.oid === scope);
+  if (commit) return { base: commit.left, head: scope };
   return { base: session.base, head: session.head };
 };
 

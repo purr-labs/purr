@@ -300,6 +300,7 @@ export const createOpenFn =
     // other — run together rather than sequentially, so a session build/refresh
     // pays for the slower of the calls, not their sum.
     await Promise.all([
+      review.warmMergeCommits(session),
       review.attachLastReview(
         session,
         previous?.lastReview,
@@ -396,10 +397,11 @@ export const createSessionManager = (
                   const session = "session" in cached ? cached.session : cached;
                   const reviewPayload =
                     "reviewPayload" in cached ? cached.reviewPayload : undefined;
+                  await review.warmMergeCommits(session);
                   return build(session, reviewPayload);
                 }
               } catch {
-                // Best-effort cache load; on failure fall through to openFn
+                // A failed restore (unreadable cache, or a merge commit that won't resolve) builds fresh.
               }
             }
             const session = await openFn(ref);

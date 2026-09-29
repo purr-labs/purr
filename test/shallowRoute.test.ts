@@ -222,7 +222,7 @@ const waitForState = async (h: Harness, want: string): Promise<ClonePayload> => 
 
 /* ----------------------------------------------------------------- test 19 */
 
-void test("a first open builds a shallow cache clone, serves an exact session, and deepens it afterwards", async (t) => {
+void test("a first open builds a shallow cache clone, serves the shallow session, and deepens it afterwards; a merge from the base is PR-relative once the history arrives", async (t) => {
   const h = await harness(t, { policy: "after-open" });
 
   const session = await openSession(h);
@@ -259,10 +259,32 @@ void test("a first open builds a shallow cache clone, serves an exact session, a
   const refreshed = await refresh(h);
   assert.deepEqual(refreshed.clone, { managed: true, history: "full" });
   assert.equal(refreshed.base, h.fixture.mergeBase);
+
+  const mergeIndex = session.commits.findIndex((c) => c.parents && c.parents.length > 1);
+  assert.ok(mergeIndex >= 0, "fixture should have a merge commit");
+
+  const shallowMerge = session.commits[mergeIndex]!;
+  if (!shallowMerge) throw new Error("No merge commit found");
+  const replayedMerge = refreshed.commits[mergeIndex]!;
+  if (!replayedMerge) throw new Error("No replayed merge found");
+
+  assert.equal(shallowMerge.baseline, "approximate");
+  assert.equal(shallowMerge.baselineReason, "shallow");
+  assert.ok(shallowMerge.files.length > 0, "shallow merge shows plain diff");
+
+  assert.equal(replayedMerge.baseline, "replayed");
+  assert.equal(replayedMerge.baselineReason, undefined);
+  assert.equal(replayedMerge.files.length, 0, "replayed merge shows no files");
+
+  const sessionCommits = [...session.commits];
+  sessionCommits.splice(mergeIndex, 1);
+  const refreshedCommits = [...refreshed.commits];
+  refreshedCommits.splice(mergeIndex, 1);
+
   assert.deepEqual(
-    { ...refreshed, clone: null, pr: null },
-    { ...session, clone: null, pr: null },
-    "nothing the review shows changed when the history arrived",
+    { ...refreshed, clone: null, pr: null, commits: refreshedCommits, sinceRevs: null },
+    { ...session, clone: null, pr: null, commits: sessionCommits, sinceRevs: null },
+    "non-merge commits are unchanged when history arrived",
   );
 });
 

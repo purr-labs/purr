@@ -17,7 +17,14 @@ import {
   sinceScopeOf,
   type SessionWithRanges,
 } from "./scope.ts";
-import { emptyChurn, makeFile, makeLastReview, makeSession } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  makeCommit,
+  makeFile,
+  makeLastReview,
+  makeRangeView,
+  makeSession,
+} from "../test/fixtures.tsx";
 import { movesKey } from "../queries.ts";
 
 const commit = (oid: string, short: string): CommitView => ({
@@ -30,6 +37,9 @@ const commit = (oid: string, short: string): CommitView => ({
   files: [],
   reviewedCount: 0,
   checks: null,
+  left: `${oid}^`,
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -118,9 +128,8 @@ describe("scopeRevs (which revs Blame resolves a line at)", () => {
 
     expect(scopeRevs(session, "head")).toEqual({ base: "base-sha", head: "head-sha" });
     expect(scopeRevs(session, oidB)).toEqual({ base: `${oidB}^`, head: oidB });
-    expect(scopeRevs(session, `${oidA}..${oidC}`)).toEqual({ base: `${oidA}^`, head: oidC });
-    // A since scope's base is its baseline T, carried only by its view:
-    // unresolved (null) until that loads, never the reviewed oid.
+    // Range scopes and since scopes have base null until their view loads:
+    expect(scopeRevs(session, `${oidA}..${oidC}`)).toEqual({ base: null, head: oidC });
     expect(scopeRevs(session, `since:${oidB}`)).toEqual({ base: null, head: "head-sha" });
 
     // Fallbacks
@@ -176,18 +185,36 @@ describe("the since scope (changes since my last review)", () => {
   });
 
   it("shares the fetched-view cache with range scopes", () => {
-    const view = { from: "c1oid", to: "head-sha", files: [makeFile("b.ts")], churn: emptyChurn };
+    const view = {
+      from: "c1oid",
+      to: "head-sha",
+      left: "fake-left",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
+      files: [makeFile("b.ts")],
+      churn: emptyChurn,
+    };
     const session = { ...makeSession(), ranges: { "since:c1oid": view } };
     expect(rangeViewOf(session, "since:c1oid")).toBe(view);
     expect(rangeFilesOf(session, "since:c1oid")).toEqual(view.files);
   });
 
-  it("scopeRevs uses the fetched since view's from (T), and nothing before it loads", () => {
+  it("scopeRevs uses the fetched since view's left, and nothing before it loads", () => {
     const session: SessionWithRanges = {
       ...makeSession({ head: "h" }),
-      ranges: { "since:abcd12": { from: "tree00", to: "h", files: [], churn: emptyChurn } },
+      ranges: {
+        "since:abcd12": {
+          from: "tree00",
+          to: "h",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
+          files: [],
+          churn: emptyChurn,
+        },
+      },
     };
-    expect(scopeRevs(session, "since:abcd12")).toEqual({ base: "tree00", head: "h" });
+    expect(scopeRevs(session, "since:abcd12")).toEqual({ base: "fake-left", head: "h" });
     // Not the reviewed oid: after a replay a line of R is not a line of T.
     expect(scopeRevs(makeSession({ head: "h" }), "since:abcd12")).toEqual({
       base: null,
@@ -195,14 +222,89 @@ describe("the since scope (changes since my last review)", () => {
     });
   });
 
+  it("scopeRevs uses the commit view's left for a commit scope (a replayed merge's T)", () => {
+    const session = makeSession({
+      commits: [
+        makeCommit({ oid: "c1" }),
+        makeCommit({ oid: "m1", left: "tree0", baseline: "replayed" }),
+      ],
+    });
+    expect(scopeRevs(session, "m1")).toEqual({ base: "tree0", head: "m1" });
+  });
+
+  it("scopeRevs uses the range view's left once loaded, null before", () => {
+    const scope = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const loaded: SessionWithRanges = {
+      ...makeSession(),
+      ranges: { [scope]: { ...makeRangeView(), left: "tree1" } },
+    };
+    expect(scopeRevs(loaded, scope).base).toBe("tree1");
+    expect(scopeRevs(makeSession(), scope).base).toBeNull();
+  });
+
   it("leftCommitOf reads the server's per-file provenance, by path or oldPath", () => {
     const file = { ...makeFile("new.ts", { oldPath: "old.ts" }), leftCommit: "rrr" };
     const session: SessionWithRanges = {
       ...makeSession(),
-      ranges: { "since:abcd12": { from: "tree00", to: "h", files: [file], churn: emptyChurn } },
+      ranges: {
+        "since:abcd12": {
+          from: "tree00",
+          to: "h",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
+          files: [file],
+          churn: emptyChurn,
+        },
+      },
     };
     expect(leftCommitOf(session, "since:abcd12", "old.ts")).toBe("rrr");
     expect(leftCommitOf(session, "since:abcd12", "other.ts")).toBeNull();
+  });
+
+  it("leftCommitOf handles commit scopes: reads leftCommit or falls back to left when not replayed", () => {
+    const fileWithLeft = { ...makeFile("a.ts"), leftCommit: "parent1" };
+    const fileWithoutLeft = makeFile("b.ts");
+    const session: SessionWithRanges = {
+      ...makeSession({
+        commits: [
+          makeCommit({
+            oid: "c1",
+            left: "parent0",
+            baseline: "exact",
+            resolution: "fixture-exact",
+            files: [fileWithLeft, fileWithoutLeft],
+          }),
+          makeCommit({
+            oid: "m1",
+            left: "tree0",
+            baseline: "replayed",
+            resolution: "fixture-replayed",
+            files: [fileWithoutLeft],
+          }),
+        ],
+      }),
+    };
+    expect(leftCommitOf(session, "c1", "a.ts")).toBe("parent1");
+    expect(leftCommitOf(session, "c1", "b.ts")).toBe("parent0");
+    // A replayed baseline is T (a tree), not a commit, so it must not fall back to left
+    expect(leftCommitOf(session, "m1", "b.ts")).toBeNull();
+  });
+
+  it("leftCommitOf handles range scopes: reads leftCommit from range view", () => {
+    const scope = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const fileWithLeft = { ...makeFile("a.ts"), leftCommit: "parent1" };
+    const session: SessionWithRanges = {
+      ...makeSession(),
+      ranges: {
+        [scope]: {
+          ...makeRangeView(),
+          files: [fileWithLeft],
+        },
+      },
+    };
+    expect(leftCommitOf(session, scope, "a.ts")).toBe("parent1");
+    expect(leftCommitOf(session, scope, "b.ts")).toBeNull();
   });
 });
 

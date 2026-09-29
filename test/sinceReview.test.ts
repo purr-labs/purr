@@ -28,7 +28,13 @@ import {
   setFileReviewed,
 } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
-import { parseCommitParam, requireCommit, requireSince } from "../src/server.ts";
+import { requireCommit, requireSince } from "../src/scope.ts";
+import {
+  defaultScopeDeps,
+  ensureScope,
+  validateScope,
+  resolvedScope,
+} from "../src/scopeResolver.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -126,14 +132,16 @@ const reviewNode = (overrides: Partial<WireReviewNode> = {}): WireReviewNode => 
 const REVIEWS_RESPONSE = (
   nodes: WireReviewNode[],
   login = "octocat",
-  timeline: { __typename: string; createdAt: string }[] = [],
+  timeline: Record<string, unknown>[] = [],
   pageInfo?: { hasPreviousPage: boolean; startCursor: string | null },
+  baseTip: string | null = null,
 ) =>
   JSON.stringify({
     data: {
       viewer: { login },
       repository: {
         pullRequest: {
+          baseRef: baseTip === null ? null : { target: { oid: baseTip } },
           reviews: { ...(pageInfo ? { pageInfo } : {}), nodes },
           timelineItems: { nodes: timeline },
         },
@@ -173,7 +181,8 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
     },
     reviewCommits: ["f".repeat(40)],
     reviewCommitsBefore: null,
-    baseChangedAt: [],
+    baseChanges: [],
+    baseTip: null,
   });
 
   const queries = gh
@@ -265,6 +274,76 @@ void test("attachLastReview anchors on the query's newest review, never the revi
 
   assert.equal(session.lastReview?.reviewedOid, c3);
   assert.equal(session.lastReview?.status, "at-head");
+});
+
+void test("a since scope that throws while resolving never fails the session build", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c3 }]);
+  const gone = "9".repeat(40);
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: gone } })]));
+  const errors = t.mock.method(console, "error", () => {});
+  const throwing = {
+    ...defaultScopeDeps,
+    fetchOid: () => Promise.reject(new Error("git exploded")),
+  };
+
+  await attachLastReview(session, undefined, undefined, undefined, undefined, throwing);
+
+  assert.equal(session.lastReview, null, "no since entry, but the PR still opens");
+  assert.equal(session.viewerLogin, "octocat");
+  assert.equal(errors.mock.callCount(), 1);
+});
+
+void test("re-attaching a session keeps the older review pages it already paged in", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c2, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
+  // A since link paged one older page in: c1 came from it.
+  session.reviewCommits = [c1, c2];
+  session.reviewCommitsBefore = "cursor-older";
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE(
+      [reviewNode({ commit: { oid: c2 } }), reviewNode({ commit: { oid: c3 } })],
+      "octocat",
+      [],
+      { hasPreviousPage: true, startCursor: "cursor-first" },
+    ),
+  );
+
+  await attachLastReview(session);
+
+  assert.deepEqual(new Set(session.reviewCommits), new Set([c1, c2, c3]));
+  assert.equal(session.reviewCommitsBefore, "cursor-older", "paging resumes past what it had");
+});
+
+void test("re-attaching after more than a page of new reviews pages from the fresh first page", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  session.reviewCommits = [c1];
+  session.reviewCommitsBefore = "cursor-older";
+  const gh = installFakeGh(t);
+  // The fresh first page shares nothing with what the session knew: the
+  // reviews between them are past the old cursor's reach.
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })], "octocat", [], {
+      hasPreviousPage: true,
+      startCursor: "cursor-first",
+    }),
+  );
+
+  await attachLastReview(session);
+
+  assert.deepEqual(new Set(session.reviewCommits), new Set([c1, c3]));
+  assert.equal(session.reviewCommitsBefore, "cursor-first");
 });
 
 void test("viewerLastReview falls back to its own list for a self-review", async (t) => {
@@ -380,7 +459,8 @@ void test("viewerLastReview reports no prior review of the viewer's as null, sti
     review: null,
     reviewCommits: ["f".repeat(40)],
     reviewCommitsBefore: null,
-    baseChangedAt: [],
+    baseChanges: [],
+    baseTip: null,
   });
 });
 
@@ -399,24 +479,65 @@ void test("viewerLastReview returns every author's review commit, deduplicated",
   assert.deepEqual(lookup.reviewCommits, ["1".repeat(40), "2".repeat(40)]);
 });
 
-void test("viewerLastReview returns base-change timeline timestamps from the same request", async (t) => {
+void test("viewerLastReview returns base-change events and the base tip from the same request", async (t) => {
   const gh = installFakeGh(t);
   gh.respondWhen(
     "reviews(last:100",
-    REVIEWS_RESPONSE([reviewNode()], "octocat", [
-      { __typename: "BaseRefChangedEvent", createdAt: "2026-09-01T00:00:00Z" },
-      { __typename: "BaseRefForcePushedEvent", createdAt: "2026-09-02T00:00:00Z" },
-    ]),
+    REVIEWS_RESPONSE(
+      [reviewNode()],
+      "octocat",
+      [
+        {
+          __typename: "BaseRefChangedEvent",
+          createdAt: "2026-09-01T00:00:00Z",
+          previousRefName: "layer1",
+          currentRefName: "main",
+        },
+        {
+          __typename: "BaseRefForcePushedEvent",
+          createdAt: "2026-09-02T00:00:00Z",
+          beforeCommit: { oid: "a".repeat(40) },
+        },
+        {
+          __typename: "BaseRefForcePushedEvent",
+          createdAt: "2026-09-03T00:00:00Z",
+          beforeCommit: null,
+        },
+      ],
+      undefined,
+      "b".repeat(40),
+    ),
   );
   const lookup = await viewerLastReview("octo/purr", 7);
-  assert.deepEqual(lookup.baseChangedAt, ["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"]);
+  assert.deepEqual(lookup.baseChanges, [
+    { kind: "retarget", at: "2026-09-01T00:00:00Z", previousRefName: "layer1" },
+    { kind: "force-push", at: "2026-09-02T00:00:00Z", before: "a".repeat(40) },
+    { kind: "force-push", at: "2026-09-03T00:00:00Z", before: null },
+  ]);
+  assert.equal(lookup.baseTip, "b".repeat(40));
   const query =
     gh
       .calls()
       .flat()
       .find((arg) => arg.startsWith("query=")) ?? "";
-  assert.match(query, /itemTypes:\[BASE_REF_CHANGED_EVENT,BASE_REF_FORCE_PUSHED_EVENT\]/);
+  assert.match(query, /beforeCommit\{oid\}/);
+  assert.match(query, /previousRefName/);
+  assert.match(query, /baseRef\{target\{oid\}\}/);
   assert.equal(gh.calls().length, 1, "no extra request");
+});
+
+void test("an event with no old ref still counts", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode()], "octocat", [
+      { __typename: "BaseRefChangedEvent", createdAt: "2026-09-01T00:00:00Z" },
+    ]),
+  );
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.deepEqual(lookup.baseChanges, [
+    { kind: "force-push", at: "2026-09-01T00:00:00Z", before: null },
+  ]);
 });
 
 /* ----------------------------------------------------- the scope's spelling */
@@ -435,15 +556,15 @@ void test("parseSinceScope accepts since:<hex oid>, abbreviations included", () 
   assert.equal(parseSinceScope(`since:${oid}..${oid}`), null);
 });
 
-void test("resolveSince diffs the anchor exclusively against head", () => {
+void test("resolveSince diffs the anchor against head", () => {
   const [a, b, c] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
   const commits = [{ oid: a }, { oid: b }, { oid: c }];
-  assert.deepEqual(resolveSince(commits, c, a), { from: a, to: c, exclusiveFrom: true });
+  assert.deepEqual(resolveSince(commits, c, a), { from: a, to: c });
   assert.equal(resolveSince(commits, c, "d".repeat(40)), null);
   // A unique abbreviation resolves to the full oid; the PR base is a valid
   // anchor only when passed (the rebase fallback), and an ambiguous prefix is
   // rejected rather than silently resolved to one of its matches.
-  assert.deepEqual(resolveSince(commits, c, "aaaa"), { from: a, to: c, exclusiveFrom: true });
+  assert.deepEqual(resolveSince(commits, c, "aaaa"), { from: a, to: c });
   assert.equal(resolveSince(commits, c, "d".repeat(40), "d".repeat(40))?.from, "d".repeat(40));
   assert.equal(resolveSince([{ oid: "abcd1" }, { oid: "abcd2" }], c, "abcd"), null);
 });
@@ -451,12 +572,15 @@ void test("resolveSince diffs the anchor exclusively against head", () => {
 void test("the since scope's params validate like every other scope", () => {
   const [a, b, c] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
   const commits = [{ oid: a }, { oid: b }, { oid: c }];
-  assert.deepEqual(parseCommitParam(commits, c, `since:${a}`), {
-    range: { from: a, to: c, exclusiveFrom: true },
-  });
-  assert.throws(() => parseCommitParam(commits, c, "since:zz"), /since:<hex oid>/);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  const session = { head: c, pr: { commits }, reviewCommits: [], base: "0".repeat(40) } as any;
+  assert.deepEqual(validateScope(session, { kind: "since", oid: a }), { kind: "since", oid: a });
   assert.throws(
-    () => parseCommitParam(commits, c, `since:${"d".repeat(40)}`),
+    () => validateScope(session, { kind: "since", oid: "zz" }),
+    /must name \(or uniquely abbreviate\) a commit or review commit of this pull request/,
+  );
+  assert.throws(
+    () => validateScope(session, { kind: "since", oid: "d".repeat(40) }),
     /must name \(or uniquely abbreviate\) a commit or review commit of this pull request/,
   );
   assert.throws(() => requireSince(commits, c, null), /since must be a string/);
@@ -465,13 +589,15 @@ void test("the since scope's params validate like every other scope", () => {
 void test("a single-commit scope is validated against the PR's commits too", () => {
   const [a, b, c] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
   const commits = [{ oid: a }, { oid: b }, { oid: c }];
-  assert.deepEqual(parseCommitParam(commits, c, b), { commit: b });
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  const session = { head: c, pr: { commits }, reviewCommits: [], base: "0".repeat(40) } as any;
+  assert.deepEqual(validateScope(session, { kind: "commit", oid: b }), { kind: "commit", oid: b });
   assert.equal(requireCommit(commits, a), a);
   // The timeline lists commits a later force-push removed from the PR. Those
   // used to reach `git diff <oid>^..<oid>`, which answers an unknown rev with
   // an EMPTY diff — a blank pane with no error. Now it's a 400.
   assert.throws(
-    () => parseCommitParam(commits, c, "d".repeat(40)),
+    () => validateScope(session, { kind: "commit", oid: "d".repeat(40) }),
     /commit must name a commit of this pull request/,
   );
   assert.throws(() => requireCommit(commits, "nope"), /commit must name a commit/);
@@ -494,7 +620,7 @@ void test("lastReviewPayloadFor carries the resolver's verdict and the base-chan
     submittedAt: "2026-08-31T10:00:00Z",
     state: "APPROVED",
     status: "changes",
-    baseline: "exact",
+    baseline: "exact" as const,
     baseChanged: true,
   });
 });
@@ -510,7 +636,14 @@ void test("attachLastReview sets baseChanged only for base changes after the rev
     REVIEWS_RESPONSE(
       [reviewNode({ commit: { oid: c1 }, submittedAt: "2026-08-31T10:00:00Z" })],
       "octocat",
-      [{ __typename: "BaseRefChangedEvent", createdAt: "2026-08-30T00:00:00Z" }],
+      [
+        {
+          __typename: "BaseRefChangedEvent",
+          createdAt: "2026-08-30T00:00:00Z",
+          previousRefName: "x",
+          currentRefName: "main",
+        },
+      ],
     ),
   );
   await attachLastReview(session);
@@ -519,10 +652,11 @@ void test("attachLastReview sets baseChanged only for base changes after the rev
     false,
     "a retarget BEFORE the review doesn't count",
   );
+  assert.equal(gh.calls().length, 1);
   assert.deepEqual(session.reviewCommits, [c1]);
 });
 
-void test("attachLastReview sets baseChanged for a base change after the review", async (t) => {
+void test("attachLastReview sets baseChanged for a base change after the review whose old tip is unknown", async (t) => {
   resetConnectivity();
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
@@ -534,13 +668,54 @@ void test("attachLastReview sets baseChanged for a base change after the review"
       [reviewNode({ commit: { oid: c1 }, submittedAt: "2026-08-31T10:00:00Z" })],
       "octocat",
       [
-        { __typename: "BaseRefChangedEvent", createdAt: "2026-08-30T00:00:00Z" },
-        { __typename: "BaseRefForcePushedEvent", createdAt: "2026-09-01T00:00:00Z" },
+        {
+          __typename: "BaseRefChangedEvent",
+          createdAt: "2026-08-30T00:00:00Z",
+          previousRefName: "x",
+          currentRefName: "main",
+        },
+        {
+          __typename: "BaseRefForcePushedEvent",
+          createdAt: "2026-09-01T00:00:00Z",
+          beforeCommit: null,
+        },
       ],
     ),
   );
   await attachLastReview(session);
   assert.equal(session.lastReview?.baseChanged, true, "a force-push of the base AFTER the review");
+});
+
+void test("attachLastReview clears baseChanged when the base only moved forward", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1 } = buildFixture(t);
+  const session = fakeSession(root, base, c1, [{ oid: c1 }]);
+  // build forward
+  shell(root, `git checkout -q -b fwd ${base}`);
+  writeFileSync(join(root, "z.ts"), "z\n");
+  shell(root, `git add z.ts && git -c user.email=t@t -c user.name=t commit -qm 'forward'`);
+  const forward = shell(root, `git rev-parse HEAD`).trim();
+  shell(root, `git checkout -q main`);
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE(
+      [reviewNode({ commit: { oid: c1 }, submittedAt: "2026-08-31T10:00:00Z" })],
+      "octocat",
+      [
+        {
+          __typename: "BaseRefForcePushedEvent",
+          createdAt: "2026-09-01T00:00:00Z",
+          beforeCommit: { oid: base },
+        },
+      ],
+      undefined,
+      forward,
+    ),
+  );
+  await attachLastReview(session);
+  assert.equal(session.lastReview?.baseChanged, false);
 });
 
 /* -------------------------------------------------- attaching to a session */
@@ -565,7 +740,7 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
     submittedAt: "2026-08-31T10:00:00Z",
     state: "APPROVED",
     status: "at-head",
-    baseline: "exact",
+    baseline: "exact" as const,
     baseChanged: false,
   });
   assert.deepEqual(gh.calls(), [], "offline: no gh call at all, so no network timeout");
@@ -585,15 +760,20 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
   // local, and c2 (the new head) is still its ancestor — so the resolver
   // still finds an exact answer, just against the new history.
   const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
-  await attachLastReview(session, {
-    reviewedOid: c3,
-    reviewedShort: c3.slice(0, 7),
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "APPROVED",
-    status: "changes",
-    baseline: "exact",
-    baseChanged: false,
-  });
+  await attachLastReview(
+    session,
+    {
+      reviewedOid: c3,
+      reviewedShort: c3.slice(0, 7),
+      submittedAt: "2026-08-31T10:00:00Z",
+      state: "APPROVED",
+      status: "changes",
+      baseline: "exact" as const,
+      baseChanged: false,
+    },
+    undefined,
+    [c3],
+  );
   assert.equal(session.lastReview?.baseline, "exact");
 });
 
@@ -603,9 +783,8 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const range = resolveSince(session.pr.commits, session.head, c1);
-  assert.ok(range);
-  const view = rangeView(session, range);
+  await ensureScope(session, { kind: "since", oid: c1 });
+  const view = rangeView(session, resolvedScope(session, `since:${c1}`));
 
   const expected = shell(root, `git diff --name-only ${c1}..${c3}`).trim().split("\n").toSorted();
   assert.deepEqual(view.files.map((file) => file.path).toSorted(), expected);
@@ -615,26 +794,29 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
     view.files.map((file) => file.path),
     ["b.ts", "c.ts"],
   );
+  await ensureScope(session, { kind: "range", from: c2, to: c3 });
   assert.deepEqual(
-    rangeView(session, { from: c2, to: c3 }).files.map((file) => file.path),
+    rangeView(session, resolvedScope(session, `${c2}..${c3}`)).files.map((file) => file.path),
     ["b.ts", "c.ts"],
   );
   // The diff text agrees with the file list.
-  const diff = await diffFor(session, { range, path: "b.ts" });
+  const diff = await diffFor(session, {
+    scope: resolvedScope(session, `since:${c1}`),
+    path: "b.ts",
+  });
   assert.equal(diff.files[0]?.path, "b.ts");
   assert.match(diff.files[0]?.hunks[0]?.lines.map((line) => line.text).join("\n") ?? "", /b = 3/);
 });
 
-void test("since-scope blobs resolve at head, so files reviewed there stay reviewed", (t) => {
+void test("since-scope blobs resolve at head, so files reviewed there stay reviewed", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const range = resolveSince(session.pr.commits, session.head, c1);
-  assert.ok(range);
+  await ensureScope(session, { kind: "since", oid: c1 });
   // Marking b.ts reviewed in the HEAD scope (no commit) must show up in the
   // since scope, because both key on the head blob.
   setFileReviewed(session, { path: "b.ts", reviewed: true });
-  const view = rangeView(session, range);
+  const view = rangeView(session, resolvedScope(session, `since:${c1}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   assert.equal(view.files.find((file) => file.path === "c.ts")?.reviewed, false);
   assert.equal(view.to, c3);

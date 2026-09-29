@@ -1,0 +1,194 @@
+// The resolver's lifecycle (design 2026-09-29 §2): every cached result holds
+// exactly one state, and only named transitions move it. This file pins the
+// transition table, including the transitions that must never happen.
+
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { tmpDir } from "./helpers/tmp.ts";
+import { buildShapes } from "./helpers/prRelativeScenarios.ts";
+import { sessionFor } from "./helpers/sinceScenarios.ts";
+import { shallowP2 } from "./helpers/shallowP2.ts";
+import * as git from "../src/git.ts";
+import {
+  defaultScopeDeps,
+  ensureScope,
+  ensureScopes,
+  entryStateOf,
+  FETCH_RETRY_MS,
+  knownScopeRevs,
+  resolvedScope,
+  ScopeNotResolvedError,
+} from "../src/scopeResolver.ts";
+
+const sh = (cwd: string, command: string): string =>
+  execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
+
+const p2Session = (t: TestContext) => {
+  const dir = tmpDir(t, "purr-states-");
+  const p2 = buildShapes(dir).p2;
+  const session = sessionFor(dir, { base: p2.base, head: p2.change3 }, []);
+  session.pr = { ...session.pr, commits: p2.commits.map((oid) => ({ oid })) };
+  return { dir, p2, session };
+};
+
+/** A commit only a sibling clone has, and a fetch that brings it in from there. */
+const elsewhere = (t: TestContext, dir: string) => {
+  const other = tmpDir(t, "purr-states-other-");
+  execFileSync("git", ["clone", "-q", dir, other]);
+  writeFileSync(join(other, "later.txt"), "later\n");
+  sh(other, "git add -A && git -c user.email=t@t -c user.name=t commit -qm later");
+  const oid = sh(other, "git rev-parse HEAD");
+  const fetchOid = async (want: string, into: string): Promise<boolean> => {
+    execFileSync("git", ["fetch", "-q", other, want], { cwd: into });
+    return git.hasCommit(want, into);
+  };
+  return { oid, fetchOid };
+};
+
+const looseObject = (dir: string, oid: string): string =>
+  join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2));
+
+void test("pending settles, or stays provisional while history is shallow", async (t) => {
+  const { p2, session } = p2Session(t);
+  const merge = { kind: "commit", oid: p2.merge } as const;
+  const landing = ensureScope(session, merge);
+  assert.equal(entryStateOf(session, merge), "pending");
+  await landing;
+  assert.equal(entryStateOf(session, merge), "settled");
+
+  const shallow = shallowP2(t);
+  await ensureScope(shallow.session, { kind: "commit", oid: shallow.p2.merge });
+  assert.equal(
+    entryStateOf(shallow.session, { kind: "commit", oid: shallow.p2.merge }),
+    "provisional",
+  );
+});
+
+void test("a computation that throws leaves no entry behind", async (t) => {
+  const { p2, session } = p2Session(t);
+  const range = { kind: "range", from: p2.merge, to: p2.change3 } as const;
+  const failing = { ...defaultScopeDeps, mergeTree: () => Promise.reject(new Error("boom")) };
+  await assert.rejects(ensureScope(session, range, failing));
+  assert.equal(entryStateOf(session, range), undefined);
+});
+
+void test("an unavailable result retries once due, serving the old answer meanwhile, never twice", async (t) => {
+  const { dir, session } = p2Session(t);
+  const { oid, fetchOid } = elsewhere(t, dir);
+  session.reviewCommits = [oid];
+  const since = { kind: "since", oid } as const;
+  let online = false;
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+  const deps = {
+    ...defaultScopeDeps,
+    isOnline: () => online,
+    fetchOid: async (want: string, into: string) => {
+      await gate;
+      return fetchOid(want, into);
+    },
+  };
+  await ensureScope(session, since, deps);
+  assert.equal(entryStateOf(session, since), "settled");
+  online = true;
+  const retry = ensureScope(session, since, deps);
+  assert.equal(entryStateOf(session, since), "retrying");
+  assert.equal(
+    resolvedScope(session, `since:${oid}`).reason,
+    "offline",
+    "the old answer is served",
+  );
+  assert.equal(ensureScope(session, since, deps), retry, "a retry never starts a second one");
+  release();
+  await retry;
+  assert.equal(entryStateOf(session, since), "settled");
+  assert.notEqual(resolvedScope(session, `since:${oid}`).baseline, "unavailable");
+});
+
+void test("a retry that throws goes back to its old answer, with a fresh settle time", async (t) => {
+  const { dir, session } = p2Session(t);
+  const { oid } = elsewhere(t, dir);
+  session.reviewCommits = [oid];
+  const since = { kind: "since", oid } as const;
+  let clock = 0;
+  let throwing = false;
+  const deps = {
+    ...defaultScopeDeps,
+    isOnline: () => true,
+    now: () => clock,
+    fetchOid: async () => {
+      if (throwing) throw new Error("network exploded");
+      return false;
+    },
+  };
+  assert.equal((await ensureScope(session, since, deps)).reason, "fetch");
+  clock += FETCH_RETRY_MS;
+  throwing = true;
+  await assert.rejects(ensureScope(session, since, deps));
+  assert.equal(entryStateOf(session, since), "settled");
+  throwing = false;
+  clock += 1000;
+  let fetched = false;
+  await ensureScope(session, since, {
+    ...deps,
+    fetchOid: async () => {
+      fetched = true;
+      return false;
+    },
+  });
+  assert.equal(fetched, false, "the failed retry restarted the cooldown");
+});
+
+void test("a missing replayed tree makes readers wait for the rebuild, never read the gone tree", async (t) => {
+  const { dir, p2, session } = p2Session(t);
+  const range = { kind: "range", from: p2.merge, to: p2.change3 } as const;
+  const { left } = await ensureScope(session, range);
+  rmSync(looseObject(dir, left));
+  const rebuilding = ensureScopes(session, [range]);
+  assert.equal(entryStateOf(session, range), "pending");
+  assert.throws(() => resolvedScope(session, `${p2.merge}..${p2.change3}`), ScopeNotResolvedError);
+  await rebuilding;
+  assert.equal(entryStateOf(session, range), "settled");
+  assert.equal(
+    resolvedScope(session, `${p2.merge}..${p2.change3}`).left,
+    left,
+    "the replay is deterministic",
+  );
+});
+
+void test("a missing R under a readable left degrades once, and R stops being a known rev", async (t) => {
+  const { dir, p2, session } = p2Session(t);
+  // A since R whose replay onto the base is needed, so its left is tree T.
+  session.reviewCommits = [p2.change1];
+  const since = { kind: "since", oid: p2.change1 } as const;
+  const resolved = await ensureScope(session, since);
+  assert.equal(resolved.baseline, "replayed");
+  assert.ok(knownScopeRevs(session).has(p2.change1));
+  // R vanishes while T stays readable; the one re-fetch fails.
+  const object = looseObject(dir, p2.change1);
+  const hidden = `${object}.hidden`;
+  renameSync(object, hidden);
+  t.after(() => {
+    if (existsSync(hidden)) renameSync(hidden, object);
+  });
+  let online = false;
+  const deps = { ...defaultScopeDeps, isOnline: () => online, fetchOid: async () => false };
+  await ensureScopes(session, [since], deps);
+  assert.equal(entryStateOf(session, since), "degraded");
+  assert.equal(
+    resolvedScope(session, `since:${p2.change1}`).baseline,
+    "replayed",
+    "the baseline stands",
+  );
+  assert.equal(knownScopeRevs(session).has(p2.change1), false);
+
+  // Degraded while offline: due again once back online.
+  online = true;
+  renameSync(hidden, object);
+  await ensureScope(session, since, deps);
+  assert.equal(entryStateOf(session, since), "settled");
+  assert.ok(knownScopeRevs(session).has(p2.change1));
+});

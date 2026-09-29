@@ -10,7 +10,7 @@ import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
 import { retryThreadPlacement } from "../actions.ts";
 import { isInflight, placementRetryKey } from "../lib/inflight.ts";
-import { blobLinesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { blobLinesKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -21,6 +21,7 @@ import {
   makeSession,
   makeThread,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
 import { DiffPane, unplacedReasonText } from "./DiffPane.tsx";
 
@@ -118,6 +119,9 @@ const session = makeSession({
       files: [makeFile(PATH, { blob: "blob-at-c1" })],
       reviewedCount: 0,
       checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -188,7 +192,7 @@ const renderScope = (
   options: { path?: string; session?: typeof session } = {},
 ): void => {
   const path = options.path ?? PATH;
-  queryClient.setQueryData(sessionKey(fixtureRef), options.session ?? session);
+  seedSession(queryClient, fixtureRef, options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diff);
@@ -464,6 +468,9 @@ describe("the unplaced block's sentences", () => {
           files: [makeFile("src/widget.ts")],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: {
             handwritten: { additions: 0, deletions: 0 },
             generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -480,6 +487,9 @@ describe("the unplaced block's sentences", () => {
           files: [makeFile("other.ts")],
           reviewedCount: 0,
           checks: null,
+          left: "parent",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
           churn: {
             handwritten: { additions: 0, deletions: 0 },
             generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

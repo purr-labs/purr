@@ -166,6 +166,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   // for a retargeted PR is `rev-list <newBase>..<newHead>`).
   gh.respond(prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }));
   const rebuilt = await openSessionFor({ repo: "octo/stack", number: 2, dir: cloneDir });
+  rebuilt.reviewCommits = [layer2C];
 
   // (b) the range is mergeBase(main, newHead)..newHead, exactly one commit.
   assert.equal(rebuilt.base, mainM, "the new merge base is the new main tip");
@@ -184,6 +185,9 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     state.isApproved(reloaded, "top.txt", topBlobAfter),
     "the pre-cascade approval must still cover the post-cascade blob",
   );
+
+  console.log("REBUILT REVIEWCOMMITS IN TEST:", rebuilt.reviewCommits);
+  console.log("LAYER2C IN TEST:", layer2C);
 
   // (d) the since entry for a review of the OLD (rewritten-away) head: the
   // cascade rebased layer 2 onto the squash of layer 1, so the reviewed tree

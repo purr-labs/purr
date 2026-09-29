@@ -1,9 +1,9 @@
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 
-import type { ChecksRollupPayload, LastReviewPayload, SinceBaselineReason } from "@purr/api-types";
+import type { ChecksRollupPayload, LastReviewPayload, ScopeBaselineReason } from "@purr/api-types";
 
-import { retryScopeView, scopeErrorKey, selectCommit, switchScope } from "../actions.ts";
+import { retryScopeView, selectCommit, switchScope } from "../actions.ts";
 import {
   parseScope,
   rangeViewOf,
@@ -12,12 +12,15 @@ import {
   type SessionWithRanges,
 } from "../lib/scope.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
-import { useSession } from "../queries.ts";
+import { useRangeViewFailed, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
+import { useCloneHistory } from "./HistoryIndicator.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { HistoryIcon } from "./icons.tsx";
+import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { shallowNoteOf, ShallowNoteText, useShallowNote } from "./BaselineNote.tsx";
 
 /**
  * Copies text to the clipboard via `navigator.clipboard.writeText`,
@@ -120,13 +123,32 @@ const sinceSubLine = (last: LastReviewPayload): string => {
 };
 
 /** The tooltip's plain-words reason for a fallback baseline. */
-const BASELINE_REASON_TEXT: Record<SinceBaselineReason, string> = {
+export const BASELINE_REASON_TEXT: Record<ScopeBaselineReason, string> = {
   conflict: "the replay hit a merge conflict",
-  git: "your git is older than 2.38",
+  history: "the base branch's history has several merge bases here",
+  git: "git couldn't compute this view",
+  "git-version": "your git is older than 2.38",
   shallow: "this clone's history is incomplete",
   offline: "purr is offline",
   fetch: "GitHub didn't serve the commit",
 };
+
+export const PrRelativeIcon = ({ baseRefName }: { baseRefName: string }): ReactNode => (
+  <Tooltip content={`Only this PR's changes. Changes merged in from ${baseRefName} are hidden.`}>
+    <svg
+      className="i sm pr-relative-icon"
+      viewBox="0 0 16 16"
+      width="14"
+      height="14"
+      fill="currentColor"
+      data-pr-relative="replayed"
+      tabIndex={0}
+      aria-label="PR-relative scope"
+    >
+      <path d="M5 3.25a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0zm0 9.5a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0zm7-4.75a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0zM4.25 1.5a1.75 1.75 0 0 0-.75 3.336v6.328a1.75 1.75 0 1 0 1.5 0V7.75A1.75 1.75 0 0 1 6.75 6h3.586a1.75 1.75 0 1 0 0-1.5H6.75A3.25 3.25 0 0 0 3.5 7.75v3.414A1.75 1.75 0 0 0 4.25 14.5a1.75 1.75 0 0 0 1-3.186V4.836A1.75 1.75 0 0 0 4.25 1.5z" />
+    </svg>
+  </Tooltip>
+);
 
 /**
  * The "changes since my last review" rail entry, above the commits: GitHub's
@@ -153,10 +175,10 @@ const SinceReviewEntry = ({
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const last = session.lastReview;
+  const baseRefName = session.pr?.baseRefName ?? "the base branch";
+  const shallowNote = useShallowNote(last?.baselineReason, baseRefName);
   const selectable = sinceScopeOf(session);
-  const failed = useUi((state) =>
-    pr && selectable !== null ? state.scopeErrors.has(scopeErrorKey(pr, selectable)) : false,
-  );
+  const failed = useRangeViewFailed(pr, selectable);
   if (!last) return null;
   const view = selectable === null ? undefined : rangeViewOf(session, selectable);
   const reviewed = view?.files.filter((file) => file.reviewed).length ?? 0;
@@ -164,7 +186,11 @@ const SinceReviewEntry = ({
   const short = last.reviewedShort;
   const retry = failed && pr && selectable !== null ? () => retryScopeView(pr, selectable) : null;
   const inert = selectable === null;
-  const reasonSuffix = last.baselineReason ? ` — ${BASELINE_REASON_TEXT[last.baselineReason]}` : "";
+  const reasonSuffix = shallowNote?.spinning
+    ? ` — ${shallowNote.tooltip}`
+    : last.baselineReason
+      ? ` — ${BASELINE_REASON_TEXT[last.baselineReason]}`
+      : "";
   return (
     <Tooltip
       content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
@@ -192,19 +218,25 @@ const SinceReviewEntry = ({
         </span>
         <span className="sb-name commit-subject">
           <strong>Since my review</strong> · <span className="muted mono">{short}</span>
+          {last.baseline === "replayed" && <PrRelativeIcon baseRefName={session.pr.baseRefName} />}
         </span>
-        {view && (
+        {(view || shallowNote?.spinning) && (
           <span className="sb-meta commit-meta">
-            <ChurnWidget
-              additions={view.churn.handwritten.additions + view.churn.generated.additions}
-              deletions={view.churn.handwritten.deletions + view.churn.generated.deletions}
-              breakdown={view.churn}
-            />
-            <span
-              className={`sb-count count commit-badge ${total > 0 && reviewed === total ? "done" : ""}`}
-            >
-              {reviewed}/{total}
-            </span>
+            {view && (
+              <>
+                <ChurnWidget
+                  additions={view.churn.handwritten.additions + view.churn.generated.additions}
+                  deletions={view.churn.handwritten.deletions + view.churn.generated.deletions}
+                  breakdown={view.churn}
+                />
+                <span
+                  className={`sb-count count commit-badge ${total > 0 && reviewed === total ? "done" : ""}`}
+                >
+                  {reviewed}/{total}
+                </span>
+              </>
+            )}
+            {shallowNote?.spinning && <Spinner size="sm" />}
           </span>
         )}
         <span className="sb-sub sub commit-sub">
@@ -218,6 +250,9 @@ const SinceReviewEntry = ({
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
+  const { clone, state: cloneState } = useCloneHistory(false);
+  const baseRefName = session?.pr.baseRefName ?? "the base branch";
+  const isCloneManaged = clone?.managed === true;
   // Which commits' full messages are expanded inline — transient UI state,
   // scoped to this rail and never persisted (mirrors GitHub's own toggle).
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
@@ -279,6 +314,12 @@ export const CommitRail = (): ReactNode => {
       <SinceReviewEntry session={session} scope={scope} />
       <li className="sb-group group">Commits</li>
       {commits.map((commit, index) => {
+        const shallow = shallowNoteOf(
+          commit.baseline === "approximate" ? commit.baselineReason : undefined,
+          cloneState,
+          isCloneManaged,
+          baseRefName,
+        );
         const done = commit.reviewedCount === commit.files.length && commit.files.length > 0;
         const hasBody = commit.body.length > 0;
         const isExpanded = expanded.has(commit.oid);
@@ -311,6 +352,9 @@ export const CommitRail = (): ReactNode => {
               <Tooltip content={fullMessage}>
                 <span className="commit-subject">{commit.subject}</span>
               </Tooltip>
+              {commit.baseline === "replayed" && (
+                <PrRelativeIcon baseRefName={session.pr.baseRefName} />
+              )}
               {hasBody && (
                 <Tooltip content={isExpanded ? "Collapse commit message" : "Expand commit message"}>
                   <button
@@ -373,6 +417,26 @@ export const CommitRail = (): ReactNode => {
                   <Tooltip content={commitExactTime}>
                     <span className="commit-time">{commitTime}</span>
                   </Tooltip>
+                </>
+              )}
+              {commit.baseline === "approximate" && (
+                <>
+                  {" · "}
+                  {shallow ? (
+                    <ShallowNoteText note={shallow} className="commit-approximate-note" />
+                  ) : (
+                    <Tooltip
+                      content={
+                        commit.baselineReason
+                          ? BASELINE_REASON_TEXT[commit.baselineReason]
+                          : undefined
+                      }
+                    >
+                      <span className="commit-approximate-note">
+                        may include changes from the base
+                      </span>
+                    </Tooltip>
+                  )}
                 </>
               )}
             </span>

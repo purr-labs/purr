@@ -1,3 +1,21 @@
+import { formatScope } from "@purr/scope";
+import {
+  dueScopes,
+  ensureScope,
+  hasProvisionalScopes,
+  isSettledScope,
+  reresolveScopes,
+  settleProvisionalAs,
+  resolutionOf,
+  knownScopeRevs,
+  ensureScopeRevs,
+  ensureScopes,
+  validateScope,
+  defaultScopeDeps,
+  type ScopeDeps,
+  resolvedScope,
+  type ResolvedScope,
+} from "./scopeResolver.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -5,6 +23,7 @@ import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as git from "./git.ts";
+import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as marks from "./marks.ts";
@@ -12,25 +31,8 @@ import { computeChecksRollup } from "./checks.ts";
 import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
 import { classifyMergeError } from "./mergeErrors.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
-import {
-  BadRequest,
-  parseCommitParam,
-  parseScopeCommitParam,
-  requireCommit,
-  requireRange,
-  requireSince,
-  resolveScopeOids,
-} from "./scope.ts";
+import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
-import {
-  ensureSinceResolution,
-  ensureSinceRevs,
-  invalidateSinceResolutions,
-  sinceLookupFor,
-  sinceResolutionOf,
-  sinceResolutionsOf,
-  knownSinceRevs,
-} from "./sinceBaseline.ts";
 import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
@@ -39,6 +41,7 @@ import { hunkEndsAt } from "./commitAnchor.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
 import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
+
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
 import * as viewedSync from "./viewedSync.ts";
@@ -57,7 +60,7 @@ import {
 } from "./sessions.ts";
 import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
-import { isPrRev, prCommitOf } from "@purr/scope";
+import { isPrRev, prCommitOf, parseScope, type PrCommitRef, type Scope } from "@purr/scope";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -141,7 +144,7 @@ import type {
   SearchResponse,
   SessionPayload,
   Side,
-  SinceBaselineChangedEvent,
+  ScopeBaselineChangedEvent,
   StoragePayload,
   StoragePolicy,
   SubmitEvent,
@@ -504,14 +507,7 @@ const requireContext = (raw: string | null): number => {
 /** The `ws` query param on GET /api/diff: `ws=hide` requests the `-w` variant. */
 const isWhitespaceHidden = (raw: string | null): boolean => raw === "hide";
 
-export {
-  requireRange,
-  requireSince,
-  requireCommit,
-  parseCommitParam,
-  parseScopeCommitParam,
-  resolveScopeOids,
-};
+export { requireRange, requireSince, requireCommit };
 
 /** The most lines GET .../blame will blame in one request — the gutter
  * affordance only ever asks for one, but a "blame whole file" expand
@@ -565,15 +561,31 @@ export const requireLineRange = (
  * blame content this PR's clone happens to have fetched but has no business
  * exposing here.
  */
+/** The PR's commits with their parents, built once per parent map (a re-read makes a new one). */
+const prCommitRefs = new WeakMap<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>();
+
+const prCommitRefsOf = (session: Session): PrCommitRef[] => {
+  const map = parentMapOf(session);
+  let refs = prCommitRefs.get(map);
+  if (!refs) {
+    refs = session.pr.commits.map((commit) => ({
+      oid: commit.oid,
+      parents: parentEntryOf(session, commit.oid).parents,
+    }));
+    prCommitRefs.set(map, refs);
+  }
+  return refs;
+};
+
 export const requireKnownRev = (session: Session, raw: string | null): string => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
   // The same rule the client's placement asks of the session (@purr/scope).
   if (
     isPrRev(
-      { base: session.base, head: session.head, commits: session.pr.commits },
+      { base: session.base, head: session.head, commits: prCommitRefsOf(session) },
       raw,
-      knownSinceRevs(session),
+      knownScopeRevs(session),
     )
   ) {
     return raw;
@@ -1345,6 +1357,7 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   headFiles: review.headView(session),
   summary: review.summary(session),
   churn: review.churnBreakdown(session),
+  sinceRevs: [...knownScopeRevs(session)],
   // `undefined` (never successfully looked up) reads the same to the client as
   // "no prior review": the scope simply isn't offered.
   lastReview: session.lastReview ?? null,
@@ -1355,7 +1368,6 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   // an unmanaged, complete clone — the state that offers no download action
   // and annotates nothing.
   clone: session.clone ?? { managed: false, history: "full" },
-  sinceRevs: [...knownSinceRevs(session)],
 });
 
 /**
@@ -1792,7 +1804,13 @@ type RouteHandler = (
   req: IncomingMessage,
   res: ServerResponse,
 ) => unknown;
-type PrRouteHandler = (entry: SessionEntry, ref: PrRef, url: URL, body: unknown) => unknown;
+type PrRouteHandler = (
+  entry: SessionEntry,
+  ref: PrRef,
+  url: URL,
+  body: unknown,
+  scopes: RequestScopes,
+) => unknown;
 
 interface OpenBody {
   ref: string;
@@ -2081,17 +2099,131 @@ const withStackTrunkLifecycle = (
 const fingerprintKey = (ref: PrRef, commit: string): string => `${refKey(ref)}@${commit}`;
 
 /** Every since: oid a PR request carries (query params and a JSON body's scope). */
-export const sinceOidsOfRequest = (url: URL, body: unknown): string[] => {
-  const raw = [
-    url.searchParams.get("commit"),
-    url.searchParams.get("scope"),
-    url.searchParams.has("since") ? `since:${url.searchParams.get("since") ?? ""}` : null,
-    isRecord(body) && typeof body.scope === "string" ? body.scope : null,
-  ];
-  return raw.flatMap((value) => {
-    const oid = value ? parseSinceScope(value) : null;
-    return oid ? [oid] : [];
-  });
+/**
+ * Every place a request can name a scope (design 2026-09-29 §3). A route
+ * declares which of these it takes (`ROUTE_SCOPES`); the request step
+ * resolves exactly those, so a revision or commit parameter of another
+ * route (a line map's `from`/`to`, a reviewed toggle's `commit`) is never
+ * read as a scope.
+ */
+export type ScopeParam =
+  | "query.commit"
+  | "query.scope"
+  | "query.since"
+  | "query.from+to"
+  | "body.scope"
+  | "body.commit";
+
+export const ALL_SCOPE_PARAMS: readonly ScopeParam[] = [
+  "query.commit",
+  "query.scope",
+  "query.since",
+  "query.from+to",
+  "body.scope",
+  "body.commit",
+];
+
+/** Each PR route's scope parameters; a route not listed takes none. */
+const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
+  "GET diff": ["query.commit"],
+  "GET shape": ["query.commit"],
+  "POST diff/bulk": ["body.commit"],
+  "GET moves": ["query.commit"],
+  "GET moves/compare": ["query.commit"],
+  "GET range": ["query.since", "query.from+to"],
+  "GET annotations": ["query.scope"],
+  "GET marks": ["query.scope"],
+  "POST marks": ["body.scope"],
+  "POST marks/batch": ["body.scope"],
+};
+
+export const routeScopeParams = (route: string): readonly ScopeParam[] => ROUTE_SCOPES[route] ?? [];
+
+/** The scope string `param` names in this request, or null when absent. */
+const rawScopeOf = (param: ScopeParam, url: URL, body: unknown): string | null => {
+  const params = url.searchParams;
+  switch (param) {
+    case "query.commit":
+      return params.get("commit") || null;
+    case "query.scope":
+      return params.get("scope") || null;
+    case "query.since":
+      return params.has("since") ? `since:${params.get("since") ?? ""}` : null;
+    case "query.from+to": {
+      const from = params.get("from");
+      const to = params.get("to");
+      return from && to ? `${from}..${to}` : null;
+    }
+    case "body.scope":
+      return isRecord(body) && typeof body.scope === "string" && body.scope ? body.scope : null;
+    case "body.commit":
+      return isRecord(body) && typeof body.commit === "string" && body.commit ? body.commit : null;
+  }
+  return null;
+};
+
+/** The non-head scopes a request's declared parameters name, where they parse. */
+export const scopesOfRequest = (
+  url: URL,
+  body: unknown,
+  params: readonly ScopeParam[],
+): Scope[] => {
+  const scopes: Scope[] = [];
+  for (const param of params) {
+    const value = rawScopeOf(param, url, body);
+    if (!value) continue;
+    const parsed = parseScope(value);
+    if (parsed && parsed.kind !== "head") {
+      scopes.push(parsed);
+      continue;
+    }
+    const since = parseSinceScope(value);
+    if (since !== null) scopes.push({ kind: "since", oid: since });
+  }
+  return scopes;
+};
+
+/** What the request step hands a route: its declared scopes, resolved. */
+export interface RequestScopes {
+  declared: readonly ScopeParam[];
+  resolved: Partial<Record<ScopeParam, ResolvedScope>>;
+  raw: Partial<Record<ScopeParam, string>>;
+}
+
+/**
+ * Resolves the declared parameters present in this request. A parameter that
+ * doesn't name a scope of this PR is a 400 here, with the resolver's message.
+ */
+export const requestScopes = (
+  session: Session,
+  url: URL,
+  body: unknown,
+  params: readonly ScopeParam[],
+): RequestScopes => {
+  const scopes: RequestScopes = { declared: params, resolved: {}, raw: {} };
+  for (const param of params) {
+    const value = rawScopeOf(param, url, body);
+    if (!value) continue;
+    scopes.raw[param] = value;
+    scopes.resolved[param] = resolvedScope(session, value);
+  }
+  return scopes;
+};
+
+/**
+ * A route's scope: the resolved `param`, or the head scope when the request
+ * didn't name one. Asking for a parameter the route didn't declare is a
+ * server bug.
+ */
+export const scopeFor = (
+  session: Session,
+  scopes: RequestScopes,
+  param: ScopeParam,
+): ResolvedScope => {
+  if (!scopes.declared.includes(param)) {
+    throw new Error(`scope parameter ${param} was not declared for this route`);
+  }
+  return scopes.resolved[param] ?? resolvedScope(session, null);
 };
 
 /**
@@ -2195,34 +2327,40 @@ const pageOlderReviews = (session: Session, before: string): Promise<boolean> =>
  * per-session cap spent) is what stops it — never an unbounded loop, since
  * that cap is shared and finite.
  */
-export const ensureSinceForRequest = async (
+export const ensureScopesForRequest = async (
   session: Session,
   url: URL,
   body: unknown,
+  params: readonly ScopeParam[],
+  deps: ScopeDeps = defaultScopeDeps,
 ): Promise<void> => {
-  for (const oid of sinceOidsOfRequest(url, body)) {
-    let range = resolveSince(
-      session.pr.commits,
-      session.head,
-      oid,
-      session.base,
-      session.reviewCommits ?? [],
-    );
-    while (!range) {
-      const before = session.reviewCommitsBefore;
-      if (typeof before !== "string" || !connectivity.isOnline()) break;
-      const fetchedPage = await pageOlderReviews(session, before);
-      if (!fetchedPage) break;
-      range = resolveSince(
-        session.pr.commits,
-        session.head,
-        oid,
-        session.base,
-        session.reviewCommits ?? [],
-      );
+  const scopes: Scope[] = [];
+  for (const scope of scopesOfRequest(url, body, params)) {
+    if (scope.kind === "since") {
+      const known = () =>
+        resolveSince(
+          session.pr.commits,
+          session.head,
+          scope.oid,
+          session.base,
+          session.reviewCommits ?? [],
+        );
+      while (!known()) {
+        const before = session.reviewCommitsBefore;
+        if (typeof before !== "string" || !deps.isOnline()) break;
+        if (!(await pageOlderReviews(session, before))) break;
+      }
+      if (!known()) continue;
+    } else {
+      try {
+        validateScope(session, scope);
+      } catch {
+        continue;
+      }
     }
-    if (range) await ensureSinceResolution(session, range.from);
+    scopes.push(scope);
   }
+  await ensureScopes(session, scopes, deps);
 };
 
 /** Splits `owner/name` on its first `/`. Local git only; never a validation gate. */
@@ -2234,76 +2372,108 @@ const splitOwnerRepo = (repo: string): { owner: string; name: string } => {
 };
 
 /** The event that tells clients a since scope's baseline moved (design 2026-09-24 §5). */
-const sinceChangedEvent = (
+const scopeChangedEvent = (
   session: Session,
-  reviewed: string,
-  from: string,
-): SinceBaselineChangedEvent => {
+  resolved: ResolvedScope,
+): ScopeBaselineChangedEvent => {
   const { owner, name } = splitOwnerRepo(session.repo);
-  return { owner, repo: name, number: session.pr.number, scope: `since:${reviewed}`, from };
+  return {
+    owner,
+    repo: name,
+    number: session.pr.number,
+    scope: formatScope(resolved.scope),
+    from: resolved.left,
+    resolution: resolutionOf(resolved),
+  };
 };
 
 /**
- * Brings one session's since state in line with its clone (design 2026-09-24
- * §5, §9). Run before every PR request, and for every open session on a
- * clone whose history just completed, so no path depends on catching the one
- * completion notification:
- *
- * - a session whose since entry was never resolved here (restored from the
- *   disk cache, where the resolver starts empty) re-derives that entry from
- *   the resolver instead of trusting the snapshot, which may predate the
- *   clone's history completing;
- * - once `historyComplete(dir)`, baselines that fell back for lack of
- *   history (`shallow`) are re-resolved, the since entry is refreshed, and
- *   clients are told — including for a session that was still opening when
- *   the completion fired.
- *
- * Local git only, apart from the resolver's own one-time fetch of a missing R.
+ * Reconciles run one at a time per session (design 2026-09-29 §2): every
+ * request and the history-completion callback await it, so a completed
+ * history is re-resolved once and each move is published once. They are
+ * chained, not shared, so a reconcile that started before history completed
+ * can't stand in for one that needs to re-resolve.
  */
-export const reconcileSinceBaselines = async (
+const reconciles = new WeakMap<Session, Promise<boolean>>();
+
+/** Resolves true when a scope's baseline moved, so the caller drops the
+ * session's served views (the commit rows carry merge-commit baselines). */
+export const reconcileScopes = (
   session: Session,
   historyComplete: (dir: string) => boolean,
-  publish: (event: SinceBaselineChangedEvent) => void,
-): Promise<void> => {
-  const provisional = sinceResolutionsOf(session).some((r) => r.reason === "shallow");
-  const dropped =
-    provisional && historyComplete(session.dir)
-      ? invalidateSinceResolutions(session, (r) => r.reason === "shallow")
-      : [];
-  const last = session.lastReview;
-  if (last && sinceResolutionOf(session, last.reviewedOid) === undefined) {
-    const rebuilt = await review.lastReviewPayloadFor(
-      session,
-      { oid: last.reviewedOid, submittedAt: last.submittedAt, state: last.state },
-      last.baseChanged,
-    );
-    session.lastReview = rebuilt;
-    const moved =
-      rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
-    if (moved && !dropped.some((old) => old.reviewed === last.reviewedOid)) {
-      const resolved = sinceResolutionOf(session, last.reviewedOid);
-      if (resolved) publish(sinceChangedEvent(session, last.reviewedOid, resolved.from));
-    }
-  }
-  for (const old of dropped) {
-    const fresh = await ensureSinceResolution(session, old.reviewed);
-    if (fresh.reason !== "shallow") publish(sinceChangedEvent(session, old.reviewed, fresh.from));
-  }
+  publish: (event: ScopeBaselineChangedEvent) => void,
+  deps: ScopeDeps = defaultScopeDeps,
+): Promise<boolean> => {
+  const previous = reconciles.get(session) ?? Promise.resolve(false);
+  const next = previous
+    .catch(() => false)
+    .then(() => reconcileOnce(session, historyComplete, publish, deps));
+  reconciles.set(session, next);
+  const clear = (): void => {
+    if (reconciles.get(session) === next) reconciles.delete(session);
+  };
+  next.then(clear, clear);
+  return next;
 };
 
-/**
- * Design 2026-09-24 §5: when a clone's history completes, every open session
- * on it re-resolves the since baselines that fell back for lack of history,
- * then refreshes its since entry and tells the client (`reconcileSinceBaselines`).
- */
-export const resolveShallowBaselines = async (
+const reconcileOnce = async (
+  session: Session,
+  historyComplete: (dir: string) => boolean,
+  publish: (event: ScopeBaselineChangedEvent) => void,
+  deps: ScopeDeps,
+): Promise<boolean> => {
+  let moved: ResolvedScope[] = [];
+  if (hasProvisionalScopes(session) && historyComplete(session.dir)) {
+    try {
+      moved = await reresolveScopes(session, (r) => r.reason === "shallow", deps);
+    } catch (error) {
+      if (error instanceof git.RepoMissingError) throw error;
+      console.error(
+        `purr: re-resolving after history completed failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      moved = settleProvisionalAs(session, "git", deps);
+    }
+    if (moved.length > 0) review.invalidateCommitShapes(session);
+    for (const resolved of moved) publish(scopeChangedEvent(session, resolved));
+  }
+  // A since R that couldn't load and is due again (back online, or past the
+  // fetch cooldown), whoever's review it is: retried, and the client told.
+  for (const scope of dueScopes(session, deps)) {
+    const before = resolvedScope(session, scope);
+    const after = await ensureScope(session, scope, deps);
+    if (resolutionOf(after) !== resolutionOf(before)) {
+      moved.push(after);
+      publish(scopeChangedEvent(session, after));
+    }
+  }
+  const last = session.lastReview;
+  if (!last) return moved.length > 0;
+  const since: Scope = { kind: "since", oid: last.reviewedOid };
+  const cached = isSettledScope(session, since, deps);
+  const refreshed = moved.some((r) => formatScope(r.scope) === formatScope(since));
+  if (cached && !refreshed) return moved.length > 0;
+  const rebuilt = await review.lastReviewPayloadFor(
+    session,
+    { oid: last.reviewedOid, submittedAt: last.submittedAt, state: last.state },
+    last.baseChanged,
+    deps,
+  );
+  session.lastReview = rebuilt;
+  const changed =
+    rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
+  if (changed && !refreshed) publish(scopeChangedEvent(session, resolvedScope(session, since)));
+  return moved.length > 0;
+};
+
+export const resolveShallowScopes = async (
   sessions: readonly Session[],
   dir: string,
-  publish: (event: SinceBaselineChangedEvent) => void,
+  publish: (event: ScopeBaselineChangedEvent) => void,
+  onMoved: (session: Session) => void = () => {},
 ): Promise<void> => {
   for (const session of sessions) {
     if (session.dir !== dir) continue;
-    await reconcileSinceBaselines(session, () => true, publish);
+    if (await reconcileScopes(session, () => true, publish)) onMoved(session);
   }
 };
 
@@ -2313,6 +2483,13 @@ const revParamsOf = (url: URL): string[] =>
     const value = url.searchParams.get(name);
     return value ? [value] : [];
   });
+
+/** Module-level registry exposing session managers for test use without mutating Server objects. */
+const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManager>();
+
+/** Returns the SessionManager instance for a running server (for test use only). */
+export const sessionsOf = (server: Server): import("./sessions.ts").SessionManager | undefined =>
+  serverSessions.get(server);
 
 export const startServer = async ({
   initial = null,
@@ -2376,38 +2553,53 @@ export const startServer = async ({
   const completedHistories = new Set<string>();
   const historyComplete = (dir: string): boolean =>
     completedHistories.has(dir) && !git.depthLimited(dir);
-  const publishSinceChanged = (event: SinceBaselineChangedEvent): void =>
-    eventBroker.publishSinceBaselineChanged(event);
+  const publishScopeChanged = (event: ScopeBaselineChangedEvent): void =>
+    eventBroker.publishScopeBaselineChanged(event);
   /**
    * What every PR request needs from the since resolver before its handler
    * reads it synchronously: the session reconciled with its clone, every
    * since scope the request names resolved, and every since R/T it names
    * directly present again (regenerated or re-fetched after a gc).
    */
-  const prepareSince = async (session: Session, url: URL, body: unknown): Promise<void> => {
+  const prepareScopes = async (
+    ref: PrRef,
+    session: Session,
+    url: URL,
+    body: unknown,
+    route: string,
+  ): Promise<RequestScopes> => {
     try {
-      await reconcileSinceBaselines(session, historyComplete, publishSinceChanged);
+      if (await reconcileScopes(session, historyComplete, publishScopeChanged))
+        sessions.invalidateViews(ref);
     } catch (error) {
       if (error instanceof git.RepoMissingError) throw error;
-      // Best-effort: a failed refresh keeps the previous since entry.
       console.error(
         `purr: since baseline reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-    await ensureSinceForRequest(session, url, body);
-    await ensureSinceRevs(session, revParamsOf(url));
+    const params = routeScopeParams(route);
+    await ensureScopesForRequest(session, url, body, params);
+    await ensureScopeRevs(session, revParamsOf(url));
+    return requestScopes(session, url, body, params);
   };
   const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
     completedHistories.add(dir);
-    const openSessions = sessions.openRefs().flatMap((ref) => {
+    const refOf = new Map<Session, PrRef>();
+    for (const ref of sessions.openRefs()) {
       const session = sessions.peek?.(ref);
-      return session ? [session] : [];
-    });
-    void resolveShallowBaselines(openSessions, dir, publishSinceChanged).catch((error: unknown) => {
-      console.error(
-        `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-    });
+      if (session) refOf.set(session, ref);
+    }
+    const onMoved = (session: Session): void => {
+      const ref = refOf.get(session);
+      if (ref) sessions.invalidateViews(ref);
+    };
+    void resolveShallowScopes([...refOf.keys()], dir, publishScopeChanged, onMoved).catch(
+      (error: unknown) => {
+        console.error(
+          `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      },
+    );
   });
 
   /** Per (PR, commit): the completed-run fingerprint last announced. Owned by this server; cleared on close. */
@@ -3125,16 +3317,10 @@ export const startServer = async ({
     entry: SessionEntry,
     ref: PrRef,
     batch: MarkBatchRequest,
+    resolved: ResolvedScope,
   ): Promise<MarkBatchResponse> => {
     const session = entry.session;
-    const parsedScope = parseScopeCommitParam(
-      session.pr.commits,
-      session.head,
-      batch.scope ?? null,
-      session.base,
-      sinceLookupFor(session),
-    );
-    const revs = resolveScopeOids(session, parsedScope);
+    const revs = { base: resolved.left, head: resolved.right };
 
     const baseMatches =
       revs.base === batch.expectedBase ||
@@ -3159,7 +3345,7 @@ export const startServer = async ({
     // never interleave their read-modify-write.
     if (!diffFiles) {
       const scopeDiff = await review.diffFor(session, {
-        ...parsedScope,
+        scope: resolved,
         context: 0,
         ignoreWhitespace: false,
       });
@@ -3189,10 +3375,10 @@ export const startServer = async ({
       blobsCache.set(revs.base, baseBlobs);
     }
     // The session may have moved on (a push) while git ran: the same staleness rule.
-    const settled = resolveScopeOids(session, parsedScope);
-    if (settled.base !== revs.base || settled.head !== revs.head) {
+    const settled = resolvedScope(session, resolved.scope);
+    if (settled.left !== revs.base || settled.right !== revs.head) {
       throw new BadRequest(
-        `stale revisions: expected base ${revs.base}, head ${revs.head}, got base ${settled.base}, head ${settled.head}`,
+        `stale revisions: expected base ${revs.base}, head ${revs.head}, got base ${settled.left}, head ${settled.right}`,
       );
     }
 
@@ -3289,7 +3475,7 @@ export const startServer = async ({
       for (const ep of endpoints.values()) {
         const hasUnmark = ep.sideChanges.some((c) => !c.on);
         if (hasUnmark && store.isApproved(session.state, ep.filePath, ep.newBlob)) {
-          marks.materializeApprovalForFile(session, ep.filePath, parsedScope, diffFiles);
+          marks.materializeApprovalForFile(session, ep.filePath, resolved.scope, diffFiles);
           store.unapprove(session.state, ep.filePath, ep.newBlob);
         }
       }
@@ -3313,7 +3499,7 @@ export const startServer = async ({
 
       const headChanges: ViewedChange[] = [];
       const filesRollup: FileRollupResult[] = [];
-      const projected = marks.projectMarks(session, parsedScope, {
+      const projected = marks.projectMarks(session, resolved.scope, {
         diffFiles,
         renameLineage: lineage,
       });
@@ -3383,15 +3569,9 @@ export const startServer = async ({
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": (entry) => sessionPayload(entry),
 
-    "GET diff": ({ session }, ref, url) =>
+    "GET diff": ({ session }, ref, url, body, scopes) =>
       review.diffFor(session, {
-        ...parseCommitParam(
-          session.pr.commits,
-          session.head,
-          url.searchParams.get("commit"),
-          session.base,
-          sinceLookupFor(session),
-        ),
+        scope: scopeFor(session, scopes, "query.commit"),
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
@@ -3399,20 +3579,15 @@ export const startServer = async ({
 
     // Every file's change regions and line lengths for a scope: the folder
     // view's estimate of how tall never-rendered sections render.
-    "GET shape": ({ session }, ref, url): Promise<DiffShapePayload> =>
+    "GET shape": ({ session }, ref, url, body, scopes): Promise<DiffShapePayload> =>
       review.shapeFor(session, {
-        ...parseCommitParam(
-          session.pr.commits,
-          session.head,
-          url.searchParams.get("commit"),
-          session.base,
-        ),
+        scope: scopeFor(session, scopes, "query.commit"),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
 
     // Many files' diffs in one request (the idle prefetch's batch): for each
     // path exactly what GET diff?path= answers, from one git diff.
-    "POST diff/bulk": async (entry, ref, url, body): Promise<DiffBulkPayload> => {
+    "POST diff/bulk": async (entry, ref, url, body, scopes): Promise<DiffBulkPayload> => {
       if (!isRecord(body)) throw new BadRequest("expected { paths, context }");
       const paths = requireStringArray(body.paths, "paths");
       if (paths.length > MAX_DIFF_BULK_PATHS) {
@@ -3425,12 +3600,7 @@ export const startServer = async ({
       const context = requireContext(body.context === undefined ? null : String(body.context));
       return {
         diffs: await review.diffsFor(entry.session, {
-          ...parseCommitParam(
-            entry.session.pr.commits,
-            entry.session.head,
-            optionalString(body.commit, "commit") ?? null,
-            entry.session.base,
-          ),
+          scope: scopeFor(entry.session, scopes, "body.commit"),
           paths,
           context,
           ignoreWhitespace: body.ws === "hide",
@@ -3438,8 +3608,8 @@ export const startServer = async ({
       };
     },
 
-    "GET moves": async ({ session }, ref, url): Promise<MovesResponse> => {
-      const { base, head } = resolveScopeOids(session, url.searchParams.get("commit"));
+    "GET moves": async ({ session }, ref, url, body, scopes): Promise<MovesResponse> => {
+      const { left: base, right: head } = scopeFor(session, scopes, "query.commit");
       return await moveService.getMoves({
         repoDir: session.dir,
         baseRev: base,
@@ -3447,22 +3617,29 @@ export const startServer = async ({
         // The service cannot infer this: it sees a directory, not a pull request. Without
         // it the published event carries number 0, which no client will ever match.
         prRef: { owner: ref.owner, repo: ref.repo, number: ref.number },
-        scopeParam: url.searchParams.get("commit") ?? "head",
+        // The client's own spelling: it matches abbreviated since events by it.
+        scopeParam: scopes.raw["query.commit"] ?? "head",
       });
     },
 
-    "GET moves/compare": async ({ session }, ref, url): Promise<MoveComparisonResponse> => {
+    "GET moves/compare": async (
+      { session },
+      ref,
+      url,
+      body,
+      scopes,
+    ): Promise<MoveComparisonResponse> => {
       const id = url.searchParams.get("id");
       const base = url.searchParams.get("base");
       const head = url.searchParams.get("head");
       if (!id || !base || !head) {
         throw new BadRequest("id, base, and head query parameters are required");
       }
-      const resolved = resolveScopeOids(session, url.searchParams.get("commit"));
+      const { left: baseRev, right: headRev } = scopeFor(session, scopes, "query.commit");
       return await moveService.getMoveComparison({
         repoDir: session.dir,
-        baseRev: resolved.base,
-        headRev: resolved.head,
+        baseRev,
+        headRev,
         id,
         expectedBase: base,
         expectedHead: head,
@@ -3472,30 +3649,10 @@ export const startServer = async ({
     // One route for both multi-commit scopes: `?from=&to=` is the rail's
     // commit span (`from^..to`), `?since=` the last-review anchor
     // (`since..head`, exclusive) — same payload, same client-side cache.
-    "GET range": ({ session }, ref, url) => {
-      const since = url.searchParams.get("since");
-      if (since === null) {
-        return review.rangeView(
-          session,
-          requireRange(
-            session.pr.commits,
-            url.searchParams.get("from"),
-            url.searchParams.get("to"),
-          ),
-        );
-      }
-      const range = requireSince(
-        session.pr.commits,
-        session.head,
-        since,
-        session.base,
-        sinceLookupFor(session),
-      );
-      return review.rangeView(
-        session,
-        range,
-        sinceResolutionOf(session, range.reviewed ?? range.from),
-      );
+    "GET range": ({ session }, ref, url, body, scopes) => {
+      const resolved = scopes.resolved["query.since"] ?? scopes.resolved["query.from+to"];
+      if (!resolved) throw new BadRequest("from and to are required");
+      return review.rangeView(session, resolved);
     },
 
     "GET blame": (entry, ref, url): BlamePayload => {
@@ -4114,11 +4271,15 @@ export const startServer = async ({
      * Served from memory while the completed-checks fingerprint is unchanged;
      * fetches from GitHub via GraphQL when completed runs change.
      */
-    "GET annotations": async ({ session }, ref, url): Promise<CheckAnnotationsPayload> => {
-      const scopeParam = url.searchParams.get("scope");
-      const scope = scopeParam && scopeParam.length > 0 ? scopeParam : "head";
-      const resolved = resolveScopeOids(session, scopeParam ?? undefined);
-      const R = resolved.head;
+    "GET annotations": async (
+      { session },
+      ref,
+      url,
+      body,
+      scopes,
+    ): Promise<CheckAnnotationsPayload> => {
+      const scope = scopes.raw["query.scope"] ?? "head";
+      const R = scopeFor(session, scopes, "query.scope").right;
 
       // One commit's own check runs and annotations, cached against the rollup
       // that describes that very commit (see `annotationRollupFor`).
@@ -4501,45 +4662,43 @@ export const startServer = async ({
       return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
     },
 
-    "GET marks": ({ session }, ref, url): MarksPayload => {
-      const parsedScope = parseScopeCommitParam(
-        session.pr.commits,
-        session.head,
-        url.searchParams.get("scope"),
-        session.base,
-        sinceLookupFor(session),
-      );
-      const revs = resolveScopeOids(session, parsedScope);
-      const projected = marks.projectMarks(session, parsedScope);
+    "GET marks": ({ session }, ref, url, body, scopes): MarksPayload => {
+      const resolved = scopeFor(session, scopes, "query.scope");
+      const projected = marks.projectMarks(session, resolved);
       return {
-        base: revs.base,
-        head: revs.head,
+        base: resolved.left,
+        head: resolved.right,
         coverage: marks.serializeCoverage(projected),
         staleCount: marks.staleMarksCount(session),
       };
     },
 
-    "POST marks/batch": (entry, ref, url, body): Promise<MarkBatchResponse> => {
+    "POST marks/batch": (entry, ref, url, body, scopes): Promise<MarkBatchResponse> => {
       const batch = asMarkBatchBody(body);
-      return handleMarksBatch(entry, ref, batch);
+      return handleMarksBatch(entry, ref, batch, scopeFor(entry.session, scopes, "body.scope"));
     },
 
-    "POST marks": (entry, ref, url, body): Promise<MarkBatchResponse> => {
+    "POST marks": (entry, ref, url, body, scopes): Promise<MarkBatchResponse> => {
       const single = asMarkBody(body);
-      return handleMarksBatch(entry, ref, {
-        expectedBase: single.expectedBase,
-        expectedHead: single.expectedHead,
-        scope: single.scope,
-        changes: [
-          {
-            path: single.path,
-            side: single.side,
-            start: single.start,
-            end: single.end,
-            on: single.on,
-          },
-        ],
-      });
+      return handleMarksBatch(
+        entry,
+        ref,
+        {
+          expectedBase: single.expectedBase,
+          expectedHead: single.expectedHead,
+          scope: single.scope,
+          changes: [
+            {
+              path: single.path,
+              side: single.side,
+              start: single.start,
+              end: single.end,
+              on: single.on,
+            },
+          ],
+        },
+        scopeFor(entry.session, scopes, "body.scope"),
+      );
     },
   };
 
@@ -5120,7 +5279,7 @@ export const startServer = async ({
           throw new BadRequest(`invalid path: ${path}`);
         }
         try {
-          await prepareSince(entry.session, url, body);
+          await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
           const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
           const buf = git.rawBlob(rev, path, entry.session.dir);
           if (buf === null) {
@@ -5140,12 +5299,17 @@ export const startServer = async ({
           throw error;
         }
       }
-      const prRoute = scoped && prRoutes[`${req.method} ${scoped.tail}`];
+      const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
+      const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
         const entry = await openTracked(scoped.ref);
         try {
-          await prepareSince(entry.session, url, body);
-          return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
+          const scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
+          return sendJson(
+            res,
+            200,
+            (await prRoute(entry, scoped.ref, url, body, scopes)) ?? { ok: true },
+          );
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
           throw error;
@@ -5300,5 +5464,6 @@ export const startServer = async ({
     const { spawn } = await import("node:child_process");
     spawn("open", [address], { stdio: "ignore", detached: true }).unref();
   }
+  serverSessions.set(server, sessions);
   return server;
 };

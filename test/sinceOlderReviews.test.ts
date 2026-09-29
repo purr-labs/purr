@@ -1,6 +1,6 @@
 // `since:` links resolve against EVERY submitted review, not only the 100
 // most recent (design 2026-09-24 §7): when an oid misses the reviews already
-// known, `ensureSinceForRequest` pages one page further back, on demand, and
+// known, `ensureScopesForRequest` pages one page further back, on demand, and
 // only when a page actually remains.
 
 import { test } from "node:test";
@@ -15,8 +15,8 @@ import {
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
 import { BadRequest, requireSince } from "../src/scope.ts";
-import { sinceLookupFor, sinceResolutionOf } from "../src/sinceBaseline.ts";
-import { ensureSinceForRequest } from "../src/server.ts";
+import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
+import { resolvedScope } from "../src/scopeResolver.ts";
 
 /** One page of `reviews(last:100,before:...)`, GitHub's own shape. */
 const OLDER_REVIEWS_RESPONSE = (
@@ -27,12 +27,9 @@ const OLDER_REVIEWS_RESPONSE = (
     data: { repository: { pullRequest: { reviews: { pageInfo, nodes } } } },
   });
 
-void test("an oid only on an older page resolves once ensureSinceForRequest pages for it, making exactly one extra GraphQL call and updating session.reviewCommits and session.reviewCommitsBefore", async (t) => {
-  resetConnectivity();
-  t.after(resetConnectivity);
+const olderReviewsSession = (t: import("node:test").TestContext) => {
   const root = tmpDir(t, "purr-since-older-reviews-");
   const s2 = buildSinceScenarios(root)[1]!;
-  // Empty reviewCommits: the reviewed commit is a miss until paging finds it.
   const session = sessionFor(root, s2, []);
   session.reviewCommitsBefore = "cursor-1";
 
@@ -48,23 +45,52 @@ void test("an oid only on an older page resolves once ensureSinceForRequest page
     ),
   );
 
-  await ensureSinceForRequest(session, new URL(`http://x/?since=${s2.reviewed}`), null);
+  return { session, gh, olderReviewOid: s2.reviewed };
+};
+
+void test("an oid only on an older page resolves once ensureScopesForRequest pages for it, making exactly one extra GraphQL call and updating session.reviewCommits and session.reviewCommitsBefore", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { session, gh, olderReviewOid } = olderReviewsSession(t);
+
+  await ensureScopesForRequest(
+    session,
+    new URL(`http://x/?since=${olderReviewOid}`),
+    null,
+    ALL_SCOPE_PARAMS,
+  );
 
   assert.equal(gh.calls().length, 1, "exactly one extra GraphQL call");
-  assert.deepEqual(session.reviewCommits, [s2.reviewed]);
+  assert.deepEqual(session.reviewCommits, [olderReviewOid]);
   assert.equal(session.reviewCommitsBefore, "cursor-2");
   assert.ok(
-    sinceResolutionOf(session, s2.reviewed),
-    "ensureSinceForRequest resolved the now-known oid",
+    resolvedScope(session, `since:${olderReviewOid}`),
+    "ensureScopesForRequest resolved the now-known oid",
   );
   const range = requireSince(
     session.pr.commits,
     session.head,
-    s2.reviewed,
+    olderReviewOid,
     session.base,
-    sinceLookupFor(session),
+    session.reviewCommits ?? [],
   );
-  assert.equal(range.reviewed, s2.reviewed);
+  assert.equal(range.from, olderReviewOid);
+});
+
+void test("abbreviated since pages older reviews", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { session, olderReviewOid } = olderReviewsSession(t);
+  await ensureScopesForRequest(
+    session,
+    new URL(`http://x/?since=${olderReviewOid.slice(0, 7)}`),
+    undefined,
+    ALL_SCOPE_PARAMS,
+  );
+  assert.equal(
+    resolvedScope(session, `since:${olderReviewOid.slice(0, 7)}`).reviewed,
+    olderReviewOid,
+  );
 });
 
 void test("a second request for another missing oid, once paging has already completed (reviewCommitsBefore is null), makes NO GraphQL call and the oid stays unresolved", async (t) => {
@@ -78,7 +104,12 @@ void test("a second request for another missing oid, once paging has already com
 
   const gh = installFakeGh(t, { defaultDeny: true });
 
-  await ensureSinceForRequest(session, new URL(`http://x/?since=${s1.reviewed}`), null);
+  await ensureScopesForRequest(
+    session,
+    new URL(`http://x/?since=${s1.reviewed}`),
+    null,
+    ALL_SCOPE_PARAMS,
+  );
 
   assert.equal(gh.calls().length, 0, "no network at all once paging is known to be done");
   // Never a known candidate (not a PR commit, the base, or a known review
@@ -90,13 +121,13 @@ void test("a second request for another missing oid, once paging has already com
         session.head,
         s1.reviewed,
         session.base,
-        sinceLookupFor(session),
+        session.reviewCommits ?? [],
       ),
     BadRequest,
   );
 });
 
-void test("ensureSinceForRequest never pages older reviews while offline", async (t) => {
+void test("ensureScopesForRequest never pages older reviews while offline", async (t) => {
   resetConnectivity();
   t.after(resetConnectivity);
   reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
@@ -109,7 +140,12 @@ void test("ensureSinceForRequest never pages older reviews while offline", async
 
   const gh = installFakeGh(t, { defaultDeny: true });
 
-  await ensureSinceForRequest(session, new URL(`http://x/?since=${s1.reviewed}`), null);
+  await ensureScopesForRequest(
+    session,
+    new URL(`http://x/?since=${s1.reviewed}`),
+    null,
+    ALL_SCOPE_PARAMS,
+  );
 
   assert.equal(gh.calls().length, 0, "offline: no gh call at all");
   assert.equal(session.reviewCommitsBefore, "cursor-1", "left untouched");
@@ -137,8 +173,8 @@ void test("two concurrent requests missing the same oid share one paging run: on
 
   const url = new URL(`http://x/?since=${s2.reviewed}`);
   await Promise.all([
-    ensureSinceForRequest(session, url, null),
-    ensureSinceForRequest(session, url, null),
+    ensureScopesForRequest(session, url, null, ALL_SCOPE_PARAMS),
+    ensureScopesForRequest(session, url, null, ALL_SCOPE_PARAMS),
   ]);
 
   assert.equal(gh.calls().length, 1, "one shared paging run, not one per request");
@@ -176,8 +212,8 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
   );
 
   await Promise.all([
-    ensureSinceForRequest(session, new URL(`http://x/?since=${oidA}`), null),
-    ensureSinceForRequest(session, new URL(`http://x/?since=${oidB}`), null),
+    ensureScopesForRequest(session, new URL(`http://x/?since=${oidA}`), null, ALL_SCOPE_PARAMS),
+    ensureScopesForRequest(session, new URL(`http://x/?since=${oidB}`), null, ALL_SCOPE_PARAMS),
   ]);
 
   assert.equal(
@@ -185,8 +221,8 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
     2,
     "exactly two paging calls total: one per page actually needed",
   );
-  assert.ok(sinceResolutionOf(session, oidA), "oidA resolved off the first page");
-  assert.ok(sinceResolutionOf(session, oidB), "oidB resolved off the second page");
+  assert.ok(resolvedScope(session, `since:${oidA}`), "oidA resolved off the first page");
+  assert.ok(resolvedScope(session, `since:${oidB}`), "oidB resolved off the second page");
   assert.deepEqual(new Set(session.reviewCommits), new Set([oidA, oidB]));
   assert.equal(session.reviewCommitsBefore, null);
 });

@@ -42,7 +42,7 @@ const lineMaps = fixture.lineMaps as Record<string, LineMapPayload>;
 const session: AnchorSession = {
   base: fixture.session.base,
   head: fixture.session.head,
-  commits: fixture.session.commits,
+  commits: fixture.session.commits.map((c: any) => ({ ...c, left: c.left ?? "mock" })),
   // oxlint-disable-next-line no-unsafe-type-assertion -- only path/oldPath are read
   headFiles: fixture.session.headFiles as AnchorSession["headFiles"],
   sinceRevs: [],

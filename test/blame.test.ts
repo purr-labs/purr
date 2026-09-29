@@ -351,6 +351,9 @@ void test("review.isKnownPath accepts head files, commit-only files, oldPath, an
       body: "",
       reviewedCount: 0,
       checks: null,
+      left: "parent",
+      baseline: "exact" as const,
+      resolution: "r-x",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

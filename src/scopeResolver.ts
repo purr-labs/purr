@@ -1,0 +1,678 @@
+// One resolver for every scope (design 2026-09-28 §2): the only code that
+// turns a scope into its two sides. Endpoints come from the parent map, left
+// sides from the one (X, Y) pair cache in prRelative.ts; a since scope is a
+// thin record on top (R's availability, status, the pruned-R recovery). The
+// head scope and a one-parent commit resolve synchronously and are never
+// cached. The server is the only owner (AGENTS.md §5).
+
+import type { ScopeBaseline, ScopeBaselineReason, SinceStatus } from "@purr/api-types";
+import { formatScope, parseScope, type Scope } from "@purr/scope";
+
+import * as connectivity from "./connectivity.ts";
+import { createHash } from "node:crypto";
+
+import * as git from "./git.ts";
+import { parentEntryOf, invalidateParentMap } from "./parentMap.ts";
+import {
+  defaultPrRelativeDeps,
+  dropPrRelative,
+  ensurePrRelative,
+  putPrRelative,
+  computePrRelativeResolution,
+  type PrRelativeResolution,
+  type PrRelativeSession,
+} from "./prRelative.ts";
+import { parseSinceScope, resolveSince } from "./range.ts";
+import { BadRequest, requireCommit, requireRange } from "./scope.ts";
+
+export interface ScopeSession extends PrRelativeSession {
+  head: string;
+  pr: { commits: readonly { oid: string }[] };
+  reviewCommits?: readonly string[];
+}
+
+export interface ResolvedScope {
+  scope: Scope;
+  left: string;
+  right: string;
+  baseline: ScopeBaseline;
+  reason?: ScopeBaselineReason;
+  status?: SinceStatus;
+  reviewed?: string;
+  basePoint: string | null;
+  leftCommits: ReadonlyMap<string, string>;
+  paths: ReadonlySet<string>;
+}
+
+/**
+ * A resolved scope's identity (design 2026-09-29 §0): an opaque token of its
+ * two sides, baseline and reason. Clients compare tokens with `===` to learn
+ * whether a view moved; what counts as a move is decided here only.
+ */
+export const resolutionOf = (r: ResolvedScope): string =>
+  createHash("sha1")
+    .update(`${r.left}\u0000${r.right}\u0000${r.baseline}\u0000${r.reason ?? ""}`)
+    .digest("hex")
+    .slice(0, 16);
+
+export interface ScopeDeps {
+  mergeTree: typeof git.mergeTreeWriteTree;
+  fetchOid: (oid: string, dir: string) => Promise<boolean>;
+  isOnline: () => boolean;
+  /** The clock for `FETCH_RETRY_MS`; `Date.now` when absent. */
+  now?: () => number;
+}
+
+export const defaultScopeDeps: ScopeDeps = {
+  mergeTree: defaultPrRelativeDeps.mergeTree,
+  fetchOid: git.fetchOid,
+  isOnline: connectivity.isOnline,
+};
+
+/**
+ * A since R that couldn't be loaded: the scope falls back to the whole PR,
+ * so every left side is the base's own blob.
+ */
+export const unavailableSince = (
+  session: ScopeSession,
+  reviewed: string,
+  reason: ScopeBaselineReason,
+) => {
+  const changed = git.filesInRange(session.base, session.head, session.dir);
+  const status: SinceStatus = reviewed === session.head ? "at-head" : "changes";
+  return {
+    reviewed,
+    from: session.base,
+    baseline: "unavailable" as const,
+    reason,
+    status,
+    leftCommits: new Map(
+      changed
+        .filter((file) => file.status !== "added")
+        .map((file) => [file.oldPath, session.base] as const),
+    ),
+    paths: new Set(changed.flatMap((file) => [file.path, file.oldPath])),
+  };
+};
+
+/**
+ * One re-fetch of a since R that went missing under a readable left. Offline
+ * or on a depth-limited clone it isn't tried; `offline` says which, so a
+ * degraded result knows whether it may come due again.
+ */
+export const recoverReviewed = async (
+  session: ScopeSession,
+  reviewed: string,
+  deps: ScopeDeps,
+): Promise<{ fetched: boolean; offline: boolean }> => {
+  if (git.depthLimited(session.dir)) return { fetched: false, offline: false };
+  if (!deps.isOnline()) return { fetched: false, offline: true };
+  return { fetched: await deps.fetchOid(reviewed, session.dir), offline: false };
+};
+
+/** A cached scope was read before it was ensured — a server bug, never user input. */
+export class ScopeNotResolvedError extends Error {
+  constructor(scope: Scope) {
+    super(`scope ${formatScope(scope)} was not resolved before use`);
+  }
+}
+
+/**
+ * A cached result's state (design 2026-09-29 §2). Exactly one holds at a
+ * time, and only the transition functions below assign it.
+ * - `pending`: a computation with nothing servable (awaited by readers).
+ * - `settled`: final for the session (an `unavailable` one may come due).
+ * - `provisional`: reason `shallow`, re-resolved when history completes.
+ * - `retrying`: a retry or R recovery is running; `previous` is served.
+ * - `degraded`: R is gone after a re-fetch attempt; the baseline stands.
+ */
+export type EntryState =
+  | { kind: "pending"; promise: Promise<ResolvedScope> }
+  | { kind: "settled"; value: ResolvedScope; at: number }
+  | { kind: "provisional"; value: ResolvedScope; at: number }
+  | { kind: "retrying"; previous: ResolvedScope; promise: Promise<ResolvedScope> }
+  | { kind: "degraded"; value: ResolvedScope; at: number; offline: boolean };
+
+interface Entry {
+  scope: Scope;
+  x: string;
+  y: string;
+  state: EntryState;
+}
+
+/** How long a since R that GitHub wouldn't serve stays failed before one more fetch. */
+export const FETCH_RETRY_MS = 5 * 60 * 1000;
+
+const nowOf = (deps: ScopeDeps): number => (deps.now ?? Date.now)();
+
+/** What readers get from an entry: nothing while `pending`. */
+const valueOf = (entry: Entry): ResolvedScope | undefined => {
+  switch (entry.state.kind) {
+    case "pending":
+      return undefined;
+    case "retrying":
+      return entry.state.previous;
+    default:
+      return entry.state.value;
+  }
+};
+
+const promiseOf = (entry: Entry): Promise<ResolvedScope> =>
+  entry.state.kind === "pending" || entry.state.kind === "retrying"
+    ? entry.state.promise
+    : Promise.resolve(entry.state.value);
+
+/** The state a computed value lands in. */
+const landed = (value: ResolvedScope, at: number): EntryState =>
+  value.reason === "shallow" ? { kind: "provisional", value, at } : { kind: "settled", value, at };
+
+/**
+ * Whether an entry is due to be resolved again: an `unavailable` result once
+ * purr is back online after `offline`, or `FETCH_RETRY_MS` after a failed
+ * fetch; a `degraded` one lost while offline, once back online. A running
+ * retry is never due.
+ */
+const isDue = (entry: Entry, deps: ScopeDeps): boolean => {
+  const state = entry.state;
+  if (!deps.isOnline()) return false;
+  if (state.kind === "degraded") return state.offline;
+  if (state.kind !== "settled" || state.value.baseline !== "unavailable") return false;
+  if (state.value.reason === "offline") return true;
+  return state.value.reason === "fetch" && nowOf(deps) - state.at >= FETCH_RETRY_MS;
+};
+
+/** The scopes whose results are due to be resolved again (`isDue`). */
+export const dueScopes = (session: ScopeSession, deps: ScopeDeps = defaultScopeDeps): Scope[] =>
+  [...(entries.get(session)?.values() ?? [])]
+    .filter((entry) => isDue(entry, deps))
+    .map((entry) => entry.scope);
+
+/** Whether `scope` has a servable result that is not due to be resolved again. */
+export const isSettledScope = (
+  session: ScopeSession,
+  scope: Scope,
+  deps: ScopeDeps = defaultScopeDeps,
+): boolean => {
+  const entry = entries.get(session)?.get(formatScope(scope));
+  return entry !== undefined && valueOf(entry) !== undefined && !isDue(entry, deps);
+};
+
+/** A scope's state, for tests and diagnostics; undefined when nothing is cached. */
+export const entryStateOf = (session: ScopeSession, scope: Scope): EntryState["kind"] | undefined =>
+  entries.get(session)?.get(formatScope(validateScope(session, scope)))?.state.kind;
+
+const entries = new WeakMap<ScopeSession, Map<string, Entry>>();
+
+const entriesOf = (session: ScopeSession): Map<string, Entry> => {
+  let map = entries.get(session);
+  if (!map) {
+    map = new Map();
+    entries.set(session, map);
+  }
+  return map;
+};
+
+const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
+const EMPTY_SET: ReadonlySet<string> = new Set();
+
+const toScope = (raw: Scope | string | null | undefined): Scope => {
+  if (raw === null || raw === undefined || raw === "") return { kind: "head" };
+  if (typeof raw !== "string") return raw;
+  const parsed = parseScope(raw);
+  if (parsed) return parsed;
+  const since = parseSinceScope(raw);
+  if (since !== null) return { kind: "since", oid: since };
+  if (raw.startsWith("since:")) throw new BadRequest("since scope must be since:<hex oid>");
+  if (raw.includes(".."))
+    throw new BadRequest("commit range must be two full 40-hex oids as from..to");
+  throw new BadRequest("commit must name a commit of this pull request");
+};
+
+/** Membership and canonical form; an abbreviated since oid expands to R. */
+export const validateScope = (session: ScopeSession, scope: Scope): Scope => {
+  const commits = session.pr.commits;
+  switch (scope.kind) {
+    case "head":
+      return scope;
+    case "commit":
+      return { kind: "commit", oid: requireCommit(commits, scope.oid) };
+    case "range": {
+      const range = requireRange(commits, scope.from, scope.to);
+      return { kind: "range", from: range.from, to: range.to };
+    }
+    case "since": {
+      const range = resolveSince(
+        commits,
+        session.head,
+        scope.oid,
+        session.base,
+        session.reviewCommits ?? [],
+      );
+      if (!range) {
+        throw new BadRequest(
+          "since must name (or uniquely abbreviate) a commit or review commit of this pull request",
+        );
+      }
+      return { kind: "since", oid: range.from };
+    }
+  }
+  throw new BadRequest("Invalid scope kind");
+};
+
+/** Design 2026-09-28 §2: each scope's (X, Y), and whether it can ever replay. */
+export const endpointsOf = (
+  session: ScopeSession,
+  scope: Scope,
+): { x: string; y: string; cached: boolean } => {
+  switch (scope.kind) {
+    case "head":
+      return { x: session.base, y: session.head, cached: false };
+    case "commit": {
+      // A shallow boundary's parent is only missing: it resolves (and
+      // re-resolves when history completes) like a merge, never as a root.
+      const { parents, shallow } = parentEntryOf(session, scope.oid);
+      return {
+        x: parents[0] ?? git.EMPTY_TREE_SHA,
+        y: scope.oid,
+        cached: parents.length > 1 || shallow,
+      };
+    }
+    case "range": {
+      const { parents } = parentEntryOf(session, scope.from);
+      return { x: parents[0] ?? git.EMPTY_TREE_SHA, y: scope.to, cached: true };
+    }
+    case "since":
+      return { x: scope.oid, y: session.head, cached: true };
+  }
+  throw new BadRequest("Invalid scope kind");
+};
+
+const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
+  scope,
+  left: x,
+  right: y,
+  baseline: "exact",
+  basePoint: null,
+  leftCommits: EMPTY_MAP,
+  paths: EMPTY_SET,
+});
+
+const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
+  scope,
+  left: pair.left,
+  right: pair.y,
+  baseline: pair.baseline,
+  ...(pair.reason === undefined ? {} : { reason: pair.reason }),
+  basePoint: pair.basePoint,
+  leftCommits: pair.leftCommits,
+  paths: pair.paths,
+});
+
+type PairOf = (x: string, y: string) => Promise<PrRelativeResolution>;
+
+/** Since-specific steps (2026-09-24 §4): fetch a missing R, then read the pair (R, head). */
+const sinceRecord = async (
+  session: ScopeSession,
+  scope: Scope & { kind: "since" },
+  deps: ScopeDeps,
+  pairOf: PairOf,
+): Promise<ResolvedScope> => {
+  const reviewed = scope.oid;
+  const shallow = git.depthLimited(session.dir);
+  let present = git.hasCommit(reviewed, session.dir);
+  if (!present && !shallow && deps.isOnline()) present = await deps.fetchOid(reviewed, session.dir);
+  if (!present) {
+    const reason: ScopeBaselineReason = shallow ? "shallow" : deps.isOnline() ? "fetch" : "offline";
+    const u = unavailableSince(session, reviewed, reason);
+    return {
+      scope,
+      left: u.from,
+      right: session.head,
+      baseline: "unavailable",
+      reason,
+      status: u.status,
+      reviewed,
+      basePoint: null,
+      leftCommits: u.leftCommits,
+      paths: u.paths,
+    };
+  }
+  const pair = await pairOf(reviewed, session.head);
+  const real = pair.baseline === "exact" || pair.baseline === "replayed";
+  const status: SinceStatus =
+    reviewed === session.head ? "at-head" : real && pair.paths.size === 0 ? "unchanged" : "changes";
+  return { ...fromPair(scope, pair), status, reviewed };
+};
+
+const computeEntry = (
+  session: ScopeSession,
+  scope: Scope,
+  x: string,
+  y: string,
+  deps: ScopeDeps,
+  pairOf: PairOf,
+): Promise<ResolvedScope> =>
+  scope.kind === "since"
+    ? sinceRecord(session, scope, deps, pairOf)
+    : pairOf(x, y).then((pair) => fromPair(scope, pair));
+
+const cachedPair =
+  (session: ScopeSession, deps: ScopeDeps): PairOf =>
+  (x, y) =>
+    ensurePrRelative(session, x, y, { mergeTree: deps.mergeTree });
+
+/**
+ * `pending` for a scope with no entry: the computation runs, then lands as
+ * `settled` or `provisional`; a throw removes the entry.
+ */
+const begin = (
+  session: ScopeSession,
+  map: Map<string, Entry>,
+  key: string,
+  scope: Scope,
+  x: string,
+  y: string,
+  deps: ScopeDeps,
+): Promise<ResolvedScope> => {
+  // The callbacks run after `entry` is initialized: `.then` never calls back synchronously.
+  const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
+    (value) => {
+      if (map.get(key) === entry) entry.state = landed(value, nowOf(deps));
+      return value;
+    },
+    (error: unknown) => {
+      if (map.get(key) === entry) map.delete(key);
+      throw error;
+    },
+  );
+  const entry: Entry = { scope, x, y, state: { kind: "pending", promise } };
+  map.set(key, entry);
+  return promise;
+};
+
+/**
+ * `retrying` for a due entry: the previous answer is served while the scope
+ * resolves again; the new value lands as usual. A throw puts the previous
+ * answer back as `settled`, with a fresh settle time (so a failed fetch
+ * waits out its cooldown again).
+ */
+const beginRetry = (
+  session: ScopeSession,
+  map: Map<string, Entry>,
+  key: string,
+  entry: Entry,
+  previous: ResolvedScope,
+  deps: ScopeDeps,
+): Promise<ResolvedScope> => {
+  const { scope, x, y } = entry;
+  const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
+    (value) => {
+      if (map.get(key) === retrying) retrying.state = landed(value, nowOf(deps));
+      return value;
+    },
+    (error: unknown) => {
+      if (map.get(key) === retrying)
+        retrying.state = { kind: "settled", value: previous, at: nowOf(deps) };
+      throw error;
+    },
+  );
+  const retrying: Entry = { scope, x, y, state: { kind: "retrying", previous, promise } };
+  map.set(key, retrying);
+  return promise;
+};
+
+export const ensureScope = (
+  session: ScopeSession,
+  raw: Scope,
+  deps: ScopeDeps = defaultScopeDeps,
+): Promise<ResolvedScope> => {
+  const scope = validateScope(session, raw);
+  const { x, y, cached } = endpointsOf(session, scope);
+  if (!cached) return Promise.resolve(syncResolved(scope, x, y));
+  const map = entriesOf(session);
+  const key = formatScope(scope);
+  const existing = map.get(key);
+  if (!existing) return begin(session, map, key, scope, x, y, deps);
+  const previous = valueOf(existing);
+  if (previous !== undefined && isDue(existing, deps)) {
+    return beginRetry(session, map, key, existing, previous, deps);
+  }
+  return promiseOf(existing);
+};
+
+/** A since result that diffs from R itself (exact, or approximate at R). */
+const ownLeft = (value: ResolvedScope): boolean =>
+  value.reviewed !== undefined && value.left === value.reviewed && value.baseline !== "unavailable";
+
+/**
+ * One batched presence check (spec deviation 2) over the resolved entries
+ * `scopes` name, then ensure each. Missing objects (design 2026-09-29 §2):
+ * - a replayed tree T: the pair and every entry reading it go back to
+ *   `pending` (removed, then recomputed: deterministic, same tree);
+ * - R as its own left: the same, recomputed (or honestly `unavailable`);
+ * - R under a readable left: `retrying` (still served) for one re-fetch,
+ *   then back to its state, or `degraded`.
+ */
+export const ensureScopes = async (
+  session: ScopeSession,
+  scopes: readonly Scope[],
+  deps: ScopeDeps = defaultScopeDeps,
+): Promise<void> => {
+  const map = entriesOf(session);
+  const named: Entry[] = [];
+  for (const raw of scopes) {
+    let scope: Scope;
+    try {
+      scope = validateScope(session, raw);
+    } catch {
+      continue; // the handler answers 400 with its own message
+    }
+    const entry = map.get(formatScope(scope));
+    if (entry && valueOf(entry)) named.push(entry);
+  }
+  const checks = new Set<string>();
+  for (const entry of named) {
+    const value = valueOf(entry);
+    if (!value || entry.state.kind === "retrying") continue;
+    if (value.baseline === "replayed" || ownLeft(value)) checks.add(value.left);
+    if (
+      value.reviewed !== undefined &&
+      value.left !== value.reviewed &&
+      value.baseline !== "unavailable" &&
+      entry.state.kind !== "degraded"
+    ) {
+      checks.add(value.reviewed);
+    }
+  }
+  const missing = git.missingObjects([...checks], session.dir);
+  for (const entry of named) {
+    const value = valueOf(entry);
+    const state = entry.state;
+    if (!value || state.kind === "retrying" || state.kind === "pending") continue;
+    const key = formatScope(entry.scope);
+    if (value.baseline === "replayed" && missing.has(value.left)) {
+      dropPrRelative(session, entry.x, entry.y);
+      for (const [other, sibling] of map)
+        if (valueOf(sibling)?.left === value.left) map.delete(other);
+      continue;
+    }
+    if (ownLeft(value) && missing.has(value.left)) {
+      map.delete(key);
+      continue;
+    }
+    if (value.reviewed !== undefined && missing.has(value.reviewed)) {
+      recoverMissingReviewed(session, map, key, entry, state, value, deps);
+    }
+  }
+  for (const raw of scopes) {
+    try {
+      validateScope(session, raw);
+    } catch {
+      continue;
+    }
+    await ensureScope(session, raw, deps);
+  }
+};
+
+/**
+ * R went missing under a readable left: `retrying` while one re-fetch runs,
+ * then the state it had (R is back), or `degraded` with the `leftCommits`
+ * that named R dropped.
+ */
+const recoverMissingReviewed = (
+  session: ScopeSession,
+  map: Map<string, Entry>,
+  key: string,
+  entry: Entry,
+  was: Exclude<EntryState, { kind: "pending" } | { kind: "retrying" }>,
+  value: ResolvedScope,
+  deps: ScopeDeps,
+): void => {
+  const reviewed = value.reviewed!;
+  const promise = recoverReviewed(session, reviewed, deps).then(
+    ({ fetched, offline }) => {
+      if (map.get(key) !== recovering) return valueOf(recovering)!;
+      if (fetched) {
+        recovering.state = was;
+        return value;
+      }
+      const leftCommits = new Map([...value.leftCommits].filter(([, oid]) => oid !== reviewed));
+      const degraded = { ...value, leftCommits };
+      recovering.state = { kind: "degraded", value: degraded, at: nowOf(deps), offline };
+      return degraded;
+    },
+    (error: unknown) => {
+      if (map.get(key) === recovering) recovering.state = was;
+      throw error;
+    },
+  );
+  const recovering: Entry = { ...entry, state: { kind: "retrying", previous: value, promise } };
+  map.set(key, recovering);
+};
+
+export const resolvedScope = (
+  session: ScopeSession,
+  raw: Scope | string | null | undefined,
+): ResolvedScope => {
+  const scope = validateScope(session, toScope(raw));
+  const { x, y, cached } = endpointsOf(session, scope);
+  if (!cached) return syncResolved(scope, x, y);
+  const entry = entries.get(session)?.get(formatScope(scope));
+  const value = entry ? valueOf(entry) : undefined;
+  if (!value) throw new ScopeNotResolvedError(scope);
+  return value;
+};
+
+export const resolvedScopesOf = (session: ScopeSession): ResolvedScope[] =>
+  [...(entries.get(session)?.values() ?? [])].flatMap((entry) => {
+    const value = valueOf(entry);
+    return value ? [value] : [];
+  });
+
+export const knownScopeRevs = (session: ScopeSession): Set<string> => {
+  const revs = new Set<string>();
+  for (const entry of entries.get(session)?.values() ?? []) {
+    const r = valueOf(entry);
+    if (!r) continue;
+    if (r.reviewed !== undefined) {
+      // A degraded R is gone: a read at it would fail in git, so it's refused.
+      if (entry.state.kind !== "degraded") revs.add(r.reviewed);
+      revs.add(r.left);
+      continue;
+    }
+    if (r.baseline === "replayed") revs.add(r.left);
+    if (r.basePoint !== null && [...r.leftCommits.values()].includes(r.basePoint))
+      revs.add(r.basePoint);
+  }
+  return revs;
+};
+
+/** Revision-only reads name a left or R directly; re-ensure the scopes that produced them. */
+export const ensureScopeRevs = async (
+  session: ScopeSession,
+  revs: Iterable<string>,
+  deps: ScopeDeps = defaultScopeDeps,
+): Promise<void> => {
+  const wanted = new Set(revs);
+  if (wanted.size === 0) return;
+  const scopes = resolvedScopesOf(session)
+    .filter((r) => wanted.has(r.left) || (r.reviewed !== undefined && wanted.has(r.reviewed)))
+    .map((r) => r.scope);
+  if (scopes.length > 0) await ensureScopes(session, scopes, deps);
+};
+
+export const hasProvisionalScopes = (session: ScopeSession): boolean =>
+  [...(entries.get(session)?.values() ?? [])].some((entry) => entry.state.kind === "provisional");
+
+/**
+ * History completed but its re-resolution failed: every provisional result
+ * settles as `approximate` with `reason`, so the "may update" note gives way
+ * and the work isn't retried on every request. Returns the results that moved.
+ */
+export const settleProvisionalAs = (
+  session: ScopeSession,
+  reason: ScopeBaselineReason,
+  deps: ScopeDeps = defaultScopeDeps,
+): ResolvedScope[] => {
+  const moved: ResolvedScope[] = [];
+  for (const entry of entries.get(session)?.values() ?? []) {
+    if (entry.state.kind !== "provisional") continue;
+    const value: ResolvedScope = { ...entry.state.value, baseline: "approximate", reason };
+    entry.state = { kind: "settled", value, at: nowOf(deps) };
+    moved.push(value);
+  }
+  return moved;
+};
+
+export const reresolveScopes = async (
+  session: ScopeSession,
+  when: (resolved: ResolvedScope) => boolean,
+  deps: ScopeDeps = defaultScopeDeps,
+): Promise<ResolvedScope[]> => {
+  const map = entries.get(session);
+  if (!map) return [];
+  const selected = [...map.entries()].filter(([, entry]) => {
+    const value = valueOf(entry);
+    return value !== undefined && entry.state.kind !== "retrying" && when(value);
+  });
+  if (selected.length === 0) return [];
+  invalidateParentMap(session);
+
+  const pairs = new Map<string, Promise<PrRelativeResolution>>();
+  // Filled as each pair settles, so the swap below can install them without awaiting.
+  const settled = new Map<string, PrRelativeResolution>();
+  const offCache: PairOf = (x, y) => {
+    const key = `${x}\u0000${y}`;
+    let pending = pairs.get(key);
+    if (!pending) {
+      pending = computePrRelativeResolution(session, x, y, { mergeTree: deps.mergeTree }).then(
+        (pair) => {
+          settled.set(key, pair);
+          return pair;
+        },
+      );
+      pairs.set(key, pending);
+    }
+    return pending;
+  };
+  const next = await Promise.all(
+    selected.map(async ([key, entry]) => {
+      const { x, y } = endpointsOf(session, entry.scope);
+      const value = await computeEntry(session, entry.scope, x, y, deps, offCache);
+      return { key, entry, x, y, value };
+    }),
+  );
+
+  // The swap: nothing below awaits.
+  for (const { entry } of next) dropPrRelative(session, entry.x, entry.y);
+  for (const pair of settled.values()) putPrRelative(session, pair);
+  const moved: ResolvedScope[] = [];
+  for (const { key, entry, x, y, value } of next) {
+    const before = valueOf(entry);
+    map.set(key, { scope: entry.scope, x, y, state: landed(value, nowOf(deps)) });
+    // A reason alone counts: a "shallow" note that becomes "conflict" at the
+    // same left must still clear the "may update" note wherever it shows.
+    if (!before || resolutionOf(value) !== resolutionOf(before)) moved.push(value);
+  }
+  return moved;
+};

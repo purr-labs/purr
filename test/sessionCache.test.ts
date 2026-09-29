@@ -81,7 +81,7 @@ const fakeLastReview: LastReviewPayload = {
   submittedAt: "2026-08-30T00:00:00Z",
   state: "APPROVED",
   status: "at-head",
-  baseline: "exact",
+  baseline: "exact" as const,
   baseChanged: false,
 };
 

@@ -15,7 +15,8 @@ import { execFileSync } from "node:child_process";
 import { parseRangeScope, resolveRange } from "../src/range.ts";
 import { diffFor, rangeView, setFileReviewed } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
-import { parseCommitParam, requireRange } from "../src/server.ts";
+import { requireRange } from "../src/server.ts";
+import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
 import { blobAt } from "../src/git.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -110,12 +111,13 @@ void test("resolveRange normalizes a reversed pair and rejects unknown oids", ()
   assert.equal(resolveRange(commits, "d".repeat(40), c), null);
 });
 
-void test("rangeView of the middle span lists exactly that span's files", (t) => {
+void test("rangeView of the middle span lists exactly that span's files", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // c1..c2 = everything those two commits introduced: a.ts, b.ts, c.ts.
-  const view = rangeView(session, { from: c1, to: c2 });
+  await ensureScope(session, { kind: "range", from: c1, to: c2 });
+  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
   assert.deepEqual(
     view.files.map((file) => [file.path, file.status]),
     [
@@ -125,42 +127,47 @@ void test("rangeView of the middle span lists exactly that span's files", (t) =>
     ],
   );
   // c2..c3 must NOT include a.ts — only c1 touched it.
-  const tail = rangeView(session, { from: c2, to: c3 });
+  await ensureScope(session, { kind: "range", from: c2, to: c3 });
+  const tail = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
   assert.deepEqual(
     tail.files.map((file) => file.path),
     ["b.ts", "c.ts"],
   );
 });
 
-void test("rangeView resolves blobs at the range's END commit, like a single-commit scope", (t) => {
+void test("rangeView resolves blobs at the range's END commit, like a single-commit scope", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const view = rangeView(session, { from: c1, to: c2 });
+  await ensureScope(session, { kind: "range", from: c1, to: c2 });
+  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
   const b = view.files.find((file) => file.path === "b.ts");
   assert.equal(b?.blob, blobAt(c2, "b.ts", root));
   // c3 rewrote b.ts, so the range's blob is NOT the head blob.
   assert.notEqual(b?.blob, blobAt(c3, "b.ts", root));
 });
 
-void test("reviewed state in a range view keys by the blob at `to`", (t) => {
+void test("rangeView reads the file's reviewed state at the range's END blob", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // Approving at commit c2 marks the same blob the c1..c2 range shows.
   setFileReviewed(session, { path: "b.ts", commit: c2, reviewed: true });
-  const view = rangeView(session, { from: c1, to: c2 });
+  await ensureScope(session, { kind: "range", from: c1, to: c2 });
+  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   // The c2..c3 range ends at c3, whose b.ts blob is different — unreviewed.
-  const tail = rangeView(session, { from: c2, to: c3 });
+  await ensureScope(session, { kind: "range", from: c2, to: c3 });
+  const tail = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
   assert.equal(tail.files.find((file) => file.path === "b.ts")?.reviewed, false);
 });
 
-void test("range churn is the span's combined diff, collapsing intermediate rewrites", (t) => {
+void test("range churn is the span's combined diff, collapsing intermediate rewrites", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const view = rangeView(session, { from: c2, to: c3 });
+  await ensureScope(session, { kind: "range", from: c2, to: c3 });
+  const view = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
   const b = view.files.find((file) => file.path === "b.ts");
   // b.ts was rewritten twice within the span, but the combined c1..c3 diff
   // is a single one-line change — not the two commits' churn summed.
@@ -177,13 +184,18 @@ void test("diffFor with a range produces the combined from^..to diff", async (t)
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const combined = await diffFor(session, { range: { from: c1, to: c2 } });
+  await ensureScope(session, { kind: "range", from: c1, to: c2 });
+  const combined = await diffFor(session, { scope: resolvedScope(session, `${c1}..${c2}`) });
   assert.deepEqual(
     combined.files.map((file) => file.displayPath),
     ["a.ts", "b.ts", "c.ts"],
   );
   // Path-scoped, the range diff shows b.ts going 1 → 2 in one hunk.
-  const one = await diffFor(session, { range: { from: c1, to: c2 }, path: "b.ts" });
+  await ensureScope(session, { kind: "range", from: c1, to: c2 });
+  const one = await diffFor(session, {
+    scope: resolvedScope(session, `${c1}..${c2}`),
+    path: "b.ts",
+  });
   const lines = one.files[0]?.hunks[0]?.lines.map((line) => `${line.type}:${line.text}`);
   assert.deepEqual(lines, ["del:export const b = 1;", "add:export const b = 2;"]);
 });
@@ -192,8 +204,6 @@ void test("diffFor with a range produces the combined from^..to diff", async (t)
 
 const [A, B, C] = ["a".repeat(40), "b".repeat(40), "c".repeat(40)];
 const COMMITS = [{ oid: A }, { oid: B }, { oid: C }];
-/** The PR head, the `since:` scope's implicit far end. */
-const HEAD = C;
 
 void test("requireRange normalizes a from-after-to pair to PR order", () => {
   assert.deepEqual(requireRange(COMMITS, C, A), { from: A, to: C });
@@ -204,20 +214,4 @@ void test("requireRange rejects missing params and unknown commits with a 400", 
   assert.throws(() => requireRange(COMMITS, A, null), /to must be a string/);
   assert.throws(() => requireRange(COMMITS, A, "d".repeat(40)), /must name commits/);
   assert.throws(() => requireRange(COMMITS, "not-an-oid", C), /must name commits/);
-});
-
-void test("parseCommitParam passes single commits through untouched", () => {
-  assert.deepEqual(parseCommitParam(COMMITS, HEAD, null), {});
-  assert.deepEqual(parseCommitParam(COMMITS, HEAD, ""), {});
-  assert.deepEqual(parseCommitParam(COMMITS, HEAD, B), { commit: B });
-});
-
-void test("parseCommitParam parses, validates, and normalizes the range form", () => {
-  assert.deepEqual(parseCommitParam(COMMITS, HEAD, `${A}..${B}`), { range: { from: A, to: B } });
-  assert.deepEqual(parseCommitParam(COMMITS, HEAD, `${C}..${A}`), { range: { from: A, to: C } });
-  assert.throws(() => parseCommitParam(COMMITS, HEAD, "abc..def"), /two full 40-hex oids/);
-  assert.throws(
-    () => parseCommitParam(COMMITS, HEAD, `${A}..${"d".repeat(40)}`),
-    /must name commits/,
-  );
 });

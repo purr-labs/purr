@@ -655,26 +655,29 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 
-  const hidden = await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true });
+  const { resolvedScope } = await import("../src/scopeResolver.ts");
+  const scope = resolvedScope(fakeSession, null);
+
+  const hidden = await diffFor(fakeSession, { scope, path: "a.ts", ignoreWhitespace: true });
   assert.deepEqual(hidden.files, []);
   assert.equal(hidden.whitespaceOnly, true, "the reindent is real, but entirely whitespace");
 
-  const shown = await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false });
+  const shown = await diffFor(fakeSession, { scope, path: "a.ts", ignoreWhitespace: false });
   assert.equal(shown.files.length, 1);
   assert.equal(shown.whitespaceOnly, false);
 
-  const untouched = await diffFor(fakeSession, { path: "b.ts", ignoreWhitespace: true });
+  const untouched = await diffFor(fakeSession, { scope, path: "b.ts", ignoreWhitespace: true });
   assert.deepEqual(untouched.files, []);
   assert.equal(untouched.whitespaceOnly, false, "no changes at all, not whitespace hidden");
 
   // Toggling back and forth on the same session never leaks state between
   // the two variants — each call recomputes from its own git invocation.
   assert.deepEqual(
-    (await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: true })).files,
+    (await diffFor(fakeSession, { scope, path: "a.ts", ignoreWhitespace: true })).files,
     [],
   );
   assert.equal(
-    (await diffFor(fakeSession, { path: "a.ts", ignoreWhitespace: false })).files.length,
+    (await diffFor(fakeSession, { scope, path: "a.ts", ignoreWhitespace: false })).files.length,
     1,
   );
 });
@@ -696,10 +699,12 @@ void test("shapeFor names each file's change regions and counts its changed line
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
-  const shape = await shapeFor(fakeSession, { ignoreWhitespace: false });
+  const { resolvedScope } = await import("../src/scopeResolver.ts");
+  const scope = resolvedScope(fakeSession, null);
+  const shape = await shapeFor(fakeSession, { scope, ignoreWhitespace: false });
   const file = shape.files.find((entry) => entry.path === "a.ts");
   assert.ok(file, "a.ts has a shape");
-  const exact = (await diffFor(fakeSession, { path: "a.ts", context: 0 })).files[0]!;
+  const exact = (await diffFor(fakeSession, { scope, path: "a.ts", context: 0 })).files[0]!;
   const regions = exact.hunks.flatMap((hunk) => [
     hunk.oldStart,
     hunk.lines.filter((line) => line.type === "del").length,
@@ -715,7 +720,7 @@ void test("shapeFor names each file's change regions and counts its changed line
     changed.length,
   );
   // The whitespace-only reindent has no shape at all with whitespace hidden.
-  const hidden = await shapeFor(fakeSession, { ignoreWhitespace: true });
+  const hidden = await shapeFor(fakeSession, { scope, ignoreWhitespace: true });
   assert.equal(
     hidden.files.find((entry) => entry.path === "a.ts"),
     undefined,
@@ -737,9 +742,11 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
+  const { resolvedScope } = await import("../src/scopeResolver.ts");
+  const scope = resolvedScope(fakeSession, null);
   for (const run of [
-    () => diffFor(fakeSession, { path: "a.ts" }),
-    () => diffsFor(fakeSession, { paths: ["a.ts", "b.ts"] }),
+    () => diffFor(fakeSession, { scope, path: "a.ts" }),
+    () => diffsFor(fakeSession, { scope, paths: ["a.ts", "b.ts"] }),
   ]) {
     let ranMeanwhile = false;
     setImmediate(() => {
@@ -763,19 +770,21 @@ void test("diffsFor answers each path exactly as diffFor does for that path alon
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
+  const { resolvedScope } = await import("../src/scopeResolver.ts");
+  const scope = resolvedScope(fakeSession, null);
   for (const ignoreWhitespace of [true, false]) {
     for (const context of [3, 100000]) {
       const paths = ["a.ts", "b.ts"];
       assert.deepEqual(
-        await diffsFor(fakeSession, { paths, context, ignoreWhitespace }),
+        await diffsFor(fakeSession, { scope, paths, context, ignoreWhitespace }),
         await Promise.all(
-          paths.map((path) => diffFor(fakeSession, { path, context, ignoreWhitespace })),
+          paths.map((path) => diffFor(fakeSession, { scope, path, context, ignoreWhitespace })),
         ),
         `ws ${ignoreWhitespace ? "hidden" : "shown"}, context ${context}`,
       );
     }
   }
-  assert.deepEqual(await diffsFor(fakeSession, { paths: [] }), []);
+  assert.deepEqual(await diffsFor(fakeSession, { scope, paths: [] }), []);
 });
 
 void test("diffFor detects renames without changes and with changes when queried by new path", async (t) => {
@@ -813,7 +822,10 @@ void test("diffFor detects renames without changes and with changes when queried
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 
-  const pureDiff = await diffFor(fakeSession, { path: "pure-renamed.ts" });
+  const { resolvedScope } = await import("../src/scopeResolver.ts");
+  const scope = resolvedScope(fakeSession, null);
+
+  const pureDiff = await diffFor(fakeSession, { scope, path: "pure-renamed.ts" });
   assert.equal(pureDiff.files.length, 1);
   assert.equal(pureDiff.files[0]!.status, "renamed");
   assert.equal(pureDiff.files[0]!.oldPath, "pure.ts");
@@ -822,7 +834,7 @@ void test("diffFor detects renames without changes and with changes when queried
   assert.equal(pureDiff.files[0]!.additions, 0);
   assert.equal(pureDiff.files[0]!.deletions, 0);
 
-  const modDiff = await diffFor(fakeSession, { path: "modified-renamed.ts" });
+  const modDiff = await diffFor(fakeSession, { scope, path: "modified-renamed.ts" });
   assert.equal(modDiff.files.length, 1);
   assert.equal(modDiff.files[0]!.status, "renamed");
   assert.equal(modDiff.files[0]!.oldPath, "modified.ts");

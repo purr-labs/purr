@@ -51,7 +51,13 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
-import { sessionKey, useBoot as useBootQuery, useClone, useReview, useSession } from "./queries.ts";
+import {
+  cachedSession,
+  useBoot as useBootQuery,
+  useClone,
+  useReview,
+  useSession,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import {
@@ -88,7 +94,7 @@ const followWithinPr = (next: ReturnType<typeof parseHash>): void => {
   const scope = next.commit ?? "head";
   if (scope !== state.scope) switchScope(scope);
   if (next.view && next.view !== state.view) setView(next.view);
-  const session = state.pr ? queryClient.getQueryData<SessionPayload>(sessionKey(state.pr)) : null;
+  const session = state.pr ? cachedSession(queryClient, state.pr) : undefined;
   if (!state.booted || !session) return;
   const { valid, validDir } = placesIn(session, useUi.getState());
   const dir = validDir(next.dir);

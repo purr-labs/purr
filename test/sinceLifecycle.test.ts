@@ -18,7 +18,7 @@ import type {
   LastReviewPayload,
   RangeViewPayload,
   SessionPayload,
-  SinceBaselineChangedEvent,
+  ScopeBaselineChangedEvent,
 } from "@purr/api-types";
 
 import { tmpDir } from "./helpers/tmp.ts";
@@ -55,7 +55,7 @@ interface Fixture {
   /** Another reviewer's review commit, force-pushed away: in the clone, on no ref, not a PR commit. */
   otherReview: string;
   api: string;
-  published: SinceBaselineChangedEvent[];
+  published: ScopeBaselineChangedEvent[];
   complete: (dir: string) => void;
 }
 
@@ -146,9 +146,9 @@ const restoredServer = async (
       };
     },
   };
-  const published: SinceBaselineChangedEvent[] = [];
+  const published: ScopeBaselineChangedEvent[] = [];
   const eventBroker = new EventBroker();
-  eventBroker.publishSinceBaselineChanged = (event) => {
+  eventBroker.publishScopeBaselineChanged = (event) => {
     published.push(event);
   };
   const server: Server = await startServer({
@@ -195,15 +195,19 @@ void test("a session the completion notification could not fix reconciles on its
   assert.equal(session.lastReview?.baseline, "replayed", "the since entry follows the clone");
   const after = await get<RangeViewPayload>(`${f.api}/range?since=${f.reviewed}`);
   assert.equal(after.baseline, "replayed");
-  assert.deepEqual(f.published, [
-    {
-      owner: f.fixture.owner,
-      repo: f.fixture.repo,
-      number: f.fixture.number,
-      scope: `since:${f.reviewed}`,
-      from: after.from,
-    },
-  ]);
+  assert.deepEqual(
+    f.published.filter((p) => p.scope.startsWith("since:")),
+    [
+      {
+        owner: f.fixture.owner,
+        repo: f.fixture.repo,
+        number: f.fixture.number,
+        scope: `since:${f.reviewed}`,
+        from: after.from,
+        resolution: after.resolution,
+      },
+    ],
+  );
 });
 
 void test("a restored session rebuilds its since entry from the resolver, not the disk snapshot", async (t) => {

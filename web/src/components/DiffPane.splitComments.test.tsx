@@ -326,6 +326,7 @@ const deleteSession = makeSession({
       files: [makeFile(PATH, { blob: `blob-at-${oid}` })],
       reviewedCount: 0,
       checks: null,
+      baseline: "exact" as const,
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

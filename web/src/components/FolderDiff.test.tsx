@@ -7,14 +7,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import {
-  checkAnnotationsKey,
-  marksKey,
-  movesKey,
-  notesKey,
-  reviewKey,
-  sessionKey,
-} from "../queries.ts";
+import { checkAnnotationsKey, marksKey, movesKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyAnnotations,
@@ -30,6 +23,7 @@ import {
   makeSession,
   makeThread,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
 import { setActivePanel, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
@@ -89,7 +83,7 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 
 const renderFolder = (review: ReviewPayload = emptyReview, onCommit?: () => void): void => {
   const session = folderSession();
-  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  seedSession(queryClient, fixtureRef, session);
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
@@ -411,7 +405,7 @@ describe("FolderDiff", () => {
     // After a push the file's diff is another document: its height was the
     // old head's, and the placeholder goes back to an estimate.
     act(() => {
-      queryClient.setQueryData(sessionKey(fixtureRef), { ...folderSession(), head: "pushed" });
+      seedSession(queryClient, fixtureRef, { ...folderSession(), head: "pushed" });
     });
     await waitFor(() =>
       expect(other.querySelector<HTMLElement>(".file-section-placeholder")!.style.height).not.toBe(
@@ -494,7 +488,7 @@ describe("FolderDiff", () => {
     useUi.setState({
       panels: { panels: [{ id: "p1", path: "src/widget.ts", dir: "src" }], active: "p1" },
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -617,7 +611,7 @@ const hugeFirstSession = (): SessionPayload =>
   });
 
 const renderHugeFirst = (review: ReviewPayload = emptyReview): void => {
-  queryClient.setQueryData(sessionKey(fixtureRef), hugeFirstSession());
+  seedSession(queryClient, fixtureRef, hugeFirstSession());
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
   seedDiff("src/huge.ts");
@@ -762,7 +756,7 @@ describe("FolderDiff in an inactive panel", () => {
   it("a section click writes to ITS panel, never the (still) active one", () => {
     // Dockview activates a panel on focus, which fires AFTER mousedown — at
     // mousedown time p2 is still the active panel and must not be touched.
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -807,7 +801,7 @@ describe("FolderDiff scroll retention across panel-tab switches", () => {
       path: "src/widget.ts",
       dir: "src",
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -831,7 +825,7 @@ describe("FolderDiff scroll retention across panel-tab switches", () => {
 
 describe("folder view j/k section navigation", () => {
   beforeEach(() => {
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     resetUi({
       scope: "head",
       dir: "src",
@@ -878,7 +872,7 @@ describe("folder view section order agrees with j/k under size sort", () => {
   // scrolling non-monotonically. "View all" (`dir: ""`) reaches this trivially, since
   // it spans every directory.
   beforeEach(() => {
-    queryClient.setQueryData(sessionKey(fixtureRef), interleavedSession());
+    seedSession(queryClient, fixtureRef, interleavedSession());
     resetUi({
       scope: "head",
       dir: "",
@@ -1002,7 +996,7 @@ describe("FolderDiff range-scope loading", () => {
 
   const renderFolderAt = (session: SessionWithRanges, dir = "src"): void => {
     resetUi({ scope: RANGE, dir, path: null, booted: true, view: "unified" });
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
@@ -1030,7 +1024,17 @@ describe("FolderDiff range-scope loading", () => {
     // falsy/empty check, see FolderDiff.tsx) is what tells the two apart.
     const session: SessionWithRanges = {
       ...makeSession(),
-      ranges: { [RANGE]: { from: "aaaa11", to: "cccc33", files: [], churn: emptyChurn } },
+      ranges: {
+        [RANGE]: {
+          from: "aaaa11",
+          to: "cccc33",
+          left: "fake-left",
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
+          files: [],
+          churn: emptyChurn,
+        },
+      },
     };
     renderFolderAt(session);
     expect(screen.getByText(/No files under/)).toBeTruthy();
@@ -1051,7 +1055,7 @@ describe("FolderDiff range-scope loading", () => {
         makeFile("src/reverted.png", { additions: 1, deletions: 1, survivesToHead: false }),
       ],
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/reverted.png");
@@ -1072,7 +1076,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
       view: "unified",
       context: 3,
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -1109,7 +1113,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
       booted: true,
       view: "unified",
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -1129,7 +1133,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
       booted: true,
       view: "unified",
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), folderSession());
+    seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     seedDiff("src/widget.ts");
@@ -1180,7 +1184,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
         }),
       ],
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithRename);
+    seedSession(queryClient, fixtureRef, sessionWithRename);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     resetUi({
@@ -1200,7 +1204,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
   it("folder view with several files renders the limited banner exactly once, while single-file view still renders it", () => {
     const session = folderSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
@@ -1262,7 +1266,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
   it("folder view renders the loading state exactly once", () => {
     const session = folderSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
@@ -1299,7 +1303,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
   it("folder view renders the error state exactly once", async () => {
     const session = folderSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
@@ -1343,7 +1347,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
 
   it("folder view renders the in-progress complete: false state exactly once", () => {
     const session = folderSession();
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);

@@ -111,9 +111,11 @@ export interface PrCommitRef {
 
 /**
  * Whether `rev` is one of the PR's own revisions — its base, its head, one of
- * its commits, or a commit's parent (`<oid>^`): the revisions purr serves
- * line maps and blame for, and so the ones a thread's anchor may name. The
- * client asks it of the session payload; the server validates requests with it.
+ * its commits, or a commit's first parent (`<oid>^`, or its oid when the
+ * commit's parents are known — the left side a commit or range scope names):
+ * the revisions purr serves line maps and blame for, and so the ones a
+ * thread's anchor may name. The client asks it of the session payload; the
+ * server validates requests with it.
  * `extra`: the session's since baselines (R and T, design 2026-09-24 §7),
  * exact matches only — never `<tree>^`.
  */
@@ -123,9 +125,10 @@ export const isPrRev = (
   extra?: Iterable<string>,
 ): boolean => {
   if (rev === pr.base || rev === pr.head) return true;
-  if (extra && new Set(extra).has(rev)) return true;
+  // A scan, not a Set: callers ask per thread per render, and `extra` is short.
+  if (extra) for (const known of extra) if (known === rev) return true;
   const oid = rev.endsWith("^") ? rev.slice(0, -1) : rev;
-  return pr.commits.some((commit) => commit.oid === oid);
+  return pr.commits.some((commit) => commit.oid === oid || commit.parents?.[0] === rev);
 };
 
 /**

@@ -10,9 +10,9 @@ import {
   renderWithData,
   resetUi,
   withTruncatedElements,
+  seedSession,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import { useUi } from "../store.ts";
@@ -227,7 +227,7 @@ describe("JumpBar wrap toggle", () => {
 describe("JumpBar folder-view toggle", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => queryClient.clear());
@@ -286,6 +286,9 @@ const rangeCommit = (oid: string) => ({
   files: [],
   reviewedCount: 0,
   checks: null,
+  left: "parent",
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: emptyChurn,
 });
 
@@ -299,6 +302,9 @@ describe("JumpBar commit-range scope", () => {
       [RANGE]: {
         from: "aaaa11",
         to: "cccc33",
+        left: "fake-left",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         files: [makeFile("src/widget.ts")],
         churn: {
           handwritten: { additions: 5, deletions: 2 },
@@ -352,7 +358,7 @@ describe("JumpBar Base UI menus", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts" });
-    queryClient.setQueryData(sessionKey(fixtureRef), testSession);
+    seedSession(queryClient, fixtureRef, testSession);
   });
 
   afterEach(() => queryClient.clear());

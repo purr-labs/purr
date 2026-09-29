@@ -2,15 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { BlamePayload, ClonePayload, HistoryPayload, Side } from "@purr/api-types";
 
-import { sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
   fixtureRef,
+  makeCommit,
   makeFile,
   makeSession,
   renderWithData,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
@@ -31,6 +32,9 @@ const session = makeSession({
       files: [makeFile("src/widget.ts")],
       reviewedCount: 0,
       checks: null,
+      left: "c1oid^",
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: emptyChurn,
     },
   ],
@@ -126,7 +130,7 @@ const open = (
   extra: Parameters<typeof resetUi>[0] = {},
 ): void => {
   resetUi({ blamePanelOpen: true, blameTarget: target, ...extra });
-  queryClient.setQueryData(sessionKey(fixtureRef), session);
+  seedSession(queryClient, fixtureRef, session);
 };
 
 /**
@@ -373,7 +377,9 @@ const sessionWithSinceView = ({
     "since:cafe11": {
       from,
       to: "headoid",
+      left: "fake-left",
       baseline: "replayed",
+      resolution: "fixture-replayed",
       files: [
         {
           ...makeFile("a.ts", { oldPath: "a.ts" }),
@@ -411,6 +417,66 @@ describe("BlameSection on a since scope's left side", () => {
     );
     expect(document.body.textContent).not.toContain("no blame for a replayed baseline");
     expect(document.body.textContent).toContain("Loading…");
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
+  });
+});
+
+describe("BlameSection on a replayed commit scope's left side", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("uses leftCommit (never the tree oid) for blame on a replayed commit scope with leftCommit", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetch(requests));
+    const replayedCommitSession = makeSession({
+      commits: [
+        makeCommit({
+          oid: "m100000000000000000000000000000000000000",
+          left: "tree_oid_000000000000000000000000000000",
+          baseline: "replayed",
+          resolution: "fixture-replayed",
+          files: [
+            {
+              ...makeFile("a.ts", { oldPath: "a.ts" }),
+              leftCommit: "c1_oid_000000000000000000000000000000",
+            },
+          ],
+        }),
+      ],
+    });
+    resetUi({ scope: "m100000000000000000000000000000000000000" });
+    renderWithData(
+      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
+      { session: replayedCommitSession },
+    );
+
+    await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+    const blameReq = requests.find((u) => u.includes("/blame"))!;
+    expect(paramOf(blameReq, "rev")).toBe("c1_oid_000000000000000000000000000000");
+    expect(paramOf(blameReq, "rev")).not.toBe("tree_oid_000000000000000000000000000000");
+  });
+
+  it("explains instead of requesting blame with the tree oid on a replayed commit file without leftCommit", () => {
+    const spy = vi.spyOn(globalThis, "fetch");
+    const replayedCommitSession = makeSession({
+      commits: [
+        makeCommit({
+          oid: "m100000000000000000000000000000000000000",
+          left: "tree_oid_000000000000000000000000000000",
+          baseline: "replayed",
+          resolution: "fixture-replayed",
+          files: [makeFile("a.ts", { oldPath: "a.ts" })],
+        }),
+      ],
+    });
+    resetUi({ scope: "m100000000000000000000000000000000000000" });
+    renderWithData(
+      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
+      { session: replayedCommitSession },
+    );
+
+    expect(document.body.textContent).toContain("no blame for a replayed baseline");
     expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
   });
 });

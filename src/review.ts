@@ -1,3 +1,15 @@
+import { parentEntryOf } from "./parentMap.ts";
+import {
+  endpointsOf,
+  ensureScope,
+  knownScopeRevs,
+  resolutionOf,
+  resolvedScope,
+  resolvedScopesOf,
+  type ScopeDeps,
+  defaultScopeDeps,
+  type ResolvedScope,
+} from "./scopeResolver.ts";
 // The shared review model. Both the web UI and the TUI drive this; neither owns
 // any state logic of its own.
 
@@ -10,19 +22,12 @@ import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
-import type { CommitRange } from "./range.ts";
 import * as marks from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
+import { baseChangedSince } from "./baseChange.ts";
+
 import * as viewedSync from "./viewedSync.ts";
-import {
-  defaultSinceDeps,
-  ensureSinceResolution,
-  knownSinceRevs,
-  SinceNotResolvedError,
-  sinceResolutionsOf,
-  type SinceDeps,
-  type SinceResolution,
-} from "./sinceBaseline.ts";
+import { prRelativeResolutionsOf } from "./prRelative.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
   ChecksRollupPayload,
@@ -107,13 +112,8 @@ export interface Session {
 
 /** Options for producing a diff scoped to the session. */
 export interface DiffForOptions {
-  commit?: string;
-  /**
-   * A validated commit range (see `src/range.ts`): diffs `from^..to`, or
-   * `from..to` for an `exclusiveFrom` range (the since-my-review scope).
-   * Wins over `commit`.
-   */
-  range?: CommitRange;
+  /** The resolved scope (src/scopeResolver.ts); its two sides are the diff. */
+  scope: ResolvedScope;
   path?: string;
   context?: number;
   /** Hides whitespace-only changes (`git diff -w`); cached separately from the default. */
@@ -211,14 +211,18 @@ const buildSession = async (
 };
 
 /** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
-export const openSession = (target?: string): Promise<Session> => {
+export const openSession = async (target?: string): Promise<Session> => {
   const pr = github.pullRequest(target);
   const repo = github.currentRepo();
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = git.gitOrNull("rev-parse", "--show-toplevel")?.trim() || process.cwd();
   // The cwd is the user's own clone by construction — never purr's cache, so
   // never a directory purr will run a fetch job in.
-  return buildSession(repo, pr, dir, false);
+  const session = await buildSession(repo, pr, dir, false);
+  // `commitViews` reads every merge commit's resolved scope synchronously.
+  // `sessions.ts` warms beside its GitHub calls; this caller has none.
+  await warmMergeCommits(session);
+  return session;
 };
 
 /** Options for opening a PR against an explicit repo and clone directory. */
@@ -391,7 +395,11 @@ type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
   files: FileShape[];
 };
 
-const commitShapeCache = new WeakMap<Session, CommitShape[]>();
+export const commitShapeCache = new WeakMap<Session, CommitShape[]>();
+
+export const invalidateCommitShapes = (session: Session): void => {
+  commitShapeCache.delete(session);
+};
 
 export const commitShapes = (session: Session): CommitShape[] => {
   const cached = commitShapeCache.get(session);
@@ -400,7 +408,14 @@ export const commitShapes = (session: Session): CommitShape[] => {
   const { pr, dir } = session;
   const shapes = (pr.commits ?? []).map((commit) => {
     const meta = git.commitMeta(commit.oid, dir);
-    const changed = git.filesInCommit(commit.oid, dir);
+
+    const { parents } = parentEntryOf(session, commit.oid);
+    const resolved = resolvedScope(session, { kind: "commit", oid: commit.oid });
+    const left = resolved.left;
+    const baseline = resolved.baseline;
+    const baselineReason = resolved.reason;
+
+    const changed = git.filesInRange(left, commit.oid, dir);
     const blobs = git.blobsAt(
       commit.oid,
       changed.map((file) => file.path),
@@ -408,9 +423,9 @@ export const commitShapes = (session: Session): CommitShape[] => {
     );
     let numstats: git.FileNumstat[];
     try {
-      numstats = git.numstatInRange(`${commit.oid}^`, commit.oid, dir);
+      numstats = git.numstatInRange(left, commit.oid, dir);
     } catch (err) {
-      if (git.hasCommit(commit.oid, dir) && git.commitParents(commit.oid, dir).length === 0) {
+      if (git.hasCommit(commit.oid, dir) && parents.length === 0) {
         numstats = git.numstatInRange(git.EMPTY_TREE_SHA, commit.oid, dir);
       } else {
         throw err;
@@ -420,21 +435,28 @@ export const commitShapes = (session: Session): CommitShape[] => {
     const files: FileShape[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
       const info = churnInfo[file.path] ?? ZERO_CHURN;
+      // A replayed merge's left side is tree T: blame and commit-anchored
+      // comments need the commit holding that blob, as range views carry.
+      const leftCommit = resolved.leftCommits.get(file.oldPath ?? file.path);
       return {
         ...file,
         blob,
         additions: info.additions,
         deletions: info.deletions,
         generated: info.generated,
+        ...(leftCommit === undefined ? {} : { leftCommit }),
       };
     });
     return {
       ...meta,
       files,
       churn: buildChurnPayload(numstats, churnInfo),
+      left,
+      baseline,
+      baselineReason,
+      resolution: resolutionOf(resolved),
     };
   });
-
   commitShapeCache.set(session, shapes);
   return shapes;
 };
@@ -480,7 +502,7 @@ export const commitViews = (session: Session): CommitView[] => {
           ),
       );
     const projected = hasUnapprovedMarks
-      ? marks.projectMarks(session, { commit: shape.oid })
+      ? marks.projectMarks(session, { kind: "commit", oid: shape.oid })
       : null;
 
     const files = shape.files.map((file) => {
@@ -584,10 +606,11 @@ export const headShape = (session: Session): { files: FileShape[]; churn: ChurnP
 /** Applies `session.state`'s current reviewed verdicts onto a cached
  * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
  * spawns involved. */
+import type { Scope } from "@purr/scope";
 const applyReviewed = (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
-  commitOrRange?: { commit?: string; range?: CommitRange },
+  scope?: Scope,
 ): {
   files: FileView[];
   churn: ChurnPayload;
@@ -616,7 +639,7 @@ const applyReviewed = (
   }
 
   const hasMarks = (session.state.marks?.length ?? 0) > 0;
-  const projected = hasMarks ? marks.projectMarks(session, commitOrRange) : null;
+  const projected = hasMarks ? marks.projectMarks(session, scope ?? { kind: "head" }) : null;
 
   return {
     files: shape.files.map((file) => {
@@ -657,13 +680,13 @@ const viewBetween = (
   session: Session,
   base: string,
   rev: string,
-  commitOrRange?: { commit?: string; range?: CommitRange },
+  options?: { scope?: Scope },
 ): { files: FileView[]; churn: ChurnPayload } => {
   const shape =
     base === session.base && rev === session.head
       ? headShape(session)
       : viewShapeBetween(session.dir, base, rev);
-  return applyReviewed(session, shape, commitOrRange);
+  return applyReviewed(session, shape, options?.scope);
 };
 
 /** The cumulative diff's files, reviewed against the blob each has at head,
@@ -689,48 +712,38 @@ export const headView = (session: Session): FileView[] =>
  * replayed tree (which has no commit of its own). A since range without its
  * resolution is a server bug, never an implicit cache read.
  */
-export const rangeView = (
-  session: Session,
-  range: CommitRange,
-  resolution?: SinceResolution,
-): RangeViewPayload => {
-  if (range.reviewed !== undefined && resolution === undefined) {
-    throw new SinceNotResolvedError(range.reviewed);
-  }
-  const view = viewBetween(
-    session,
-    range.exclusiveFrom === true ? range.from : `${range.from}^`,
-    range.to,
-    { range },
-  );
-  if (!resolution) return { from: range.from, to: range.to, ...view };
+export const rangeView = (session: Session, resolved: ResolvedScope): RangeViewPayload => {
+  const view = viewBetween(session, resolved.left, resolved.right, { scope: resolved.scope });
   return {
-    from: range.from,
-    to: range.to,
-    baseline: resolution.baseline,
-    sinceRevs: [...knownSinceRevs(session)],
+    from: resolved.scope.kind === "range" ? resolved.scope.from : resolved.left,
+    to: resolved.right,
+    left: resolved.left,
+    baseline: resolved.baseline,
+    ...(resolved.reason === undefined ? {} : { baselineReason: resolved.reason }),
+    resolution: resolutionOf(resolved),
+    sinceRevs: [...knownScopeRevs(session)],
+    ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }),
     files: view.files.map((file) => {
-      const leftCommit = resolution.leftCommits.get(file.oldPath ?? file.path);
+      const leftCommit = resolved.leftCommits.get(file.oldPath ?? file.path);
       return leftCommit === undefined ? file : { ...file, leftCommit };
     }),
     churn: view.churn,
   };
 };
 
-/** The since entry for the viewer's review (design 2026-09-24 §4, §6). */
 export const lastReviewPayloadFor = async (
   session: Session,
   review: github.ViewerReview,
   baseChanged: boolean,
-  deps: SinceDeps = defaultSinceDeps,
+  deps: ScopeDeps = defaultScopeDeps,
 ): Promise<LastReviewPayload> => {
-  const resolved = await ensureSinceResolution(session, review.oid, deps);
+  const resolved = await ensureScope(session, { kind: "since", oid: review.oid }, deps);
   return {
-    reviewedOid: resolved.reviewed,
-    reviewedShort: git.shortOid(resolved.reviewed, session.dir) ?? resolved.reviewed.slice(0, 7),
+    reviewedOid: resolved.reviewed!,
+    reviewedShort: git.shortOid(resolved.reviewed!, session.dir) ?? resolved.reviewed!.slice(0, 7),
     submittedAt: review.submittedAt,
     state: review.state,
-    status: resolved.status,
+    status: resolved.status!,
     baseline: resolved.baseline,
     ...(resolved.reason === undefined ? {} : { baselineReason: resolved.reason }),
     baseChanged,
@@ -749,22 +762,36 @@ export const attachLastReview = async (
   previousViewerLogin?: string,
   previousReviewCommits?: string[],
   previousReviewCommitsBefore?: string | null,
-  deps: SinceDeps = defaultSinceDeps,
+  deps: ScopeDeps = defaultScopeDeps,
 ): Promise<void> => {
+  // The since entry is one row of the session: a failure resolving it drops
+  // the row, never the whole session build (or a review submit's reply).
+  const payloadOrNull = async (
+    review: github.ViewerReview,
+    baseChanged: boolean,
+  ): Promise<LastReviewPayload | null> => {
+    try {
+      return await lastReviewPayloadFor(session, review, baseChanged, deps);
+    } catch (error) {
+      if (error instanceof git.RepoMissingError) throw error;
+      console.error(
+        `purr: since my review could not be resolved: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      return null;
+    }
+  };
   const carried = async (): Promise<LastReviewPayload | null | undefined> =>
     previous
-      ? lastReviewPayloadFor(
-          session,
+      ? payloadOrNull(
           { oid: previous.reviewedOid, submittedAt: previous.submittedAt, state: previous.state },
           previous.baseChanged,
-          deps,
         )
       : previous;
   const carry = async (): Promise<void> => {
-    session.lastReview = await carried();
     session.viewerLogin = previousViewerLogin ?? session.viewerLogin;
     session.reviewCommits = previousReviewCommits ?? session.reviewCommits;
     session.reviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
+    session.lastReview = await carried();
   };
   if (!connectivity.isOnline()) return carry();
   let lookup: github.ViewerReviewLookup;
@@ -774,15 +801,31 @@ export const attachLastReview = async (
     return carry();
   }
   session.viewerLogin = lookup.login;
-  session.reviewCommits = lookup.reviewCommits;
-  session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+  // Re-attaching the same session (a review submit) keeps what it already
+  // paged in: a PR's review commits stay its review commits, and paging
+  // resumes past them rather than spending the page budget on them again.
+  const known = session.reviewCommits;
+  if (known === undefined || session.reviewCommitsBefore === undefined) {
+    session.reviewCommits = lookup.reviewCommits;
+    session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+  } else {
+    // Only when the fresh first page reaches what it knew: past a page of
+    // new reviews, the old cursor would skip the ones in between.
+    const joined = lookup.reviewCommits.some((oid) => known.includes(oid));
+    session.reviewCommits = [...new Set([...lookup.reviewCommits, ...known])];
+    if (!joined) session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+  }
   const review = lookup.review;
   const baseChanged =
     review !== null &&
-    lookup.baseChangedAt.some((at) => Date.parse(at) > Date.parse(review.submittedAt));
-  session.lastReview = review
-    ? await lastReviewPayloadFor(session, review, baseChanged, deps)
-    : null;
+    (await baseChangedSince(
+      session,
+      review.oid,
+      review.submittedAt,
+      lookup.baseChanges,
+      lookup.baseTip,
+    ));
+  session.lastReview = review ? await payloadOrNull(review, baseChanged) : null;
 };
 
 /**
@@ -867,6 +910,7 @@ export const churnBreakdown = (session: Session): ChurnPayload => headShape(sess
  * never appeared anywhere in this PR before spawning any git command on it.
  */
 export const isKnownPath = (session: Session, commits: CommitView[], path: string): boolean => {
+  if (prRelativeResolutionsOf(session).some((r) => r.paths.has(path))) return true;
   const inHead = headView(session).some((file) => file.path === path || file.oldPath === path);
   if (inHead) return true;
   if (
@@ -876,7 +920,7 @@ export const isKnownPath = (session: Session, commits: CommitView[], path: strin
   ) {
     return true;
   }
-  if (sinceResolutionsOf(session).some((resolution) => resolution.paths.has(path))) return true;
+  if (resolvedScopesOf(session).some((resolution) => resolution.paths.has(path))) return true;
   return false;
 };
 
@@ -1244,17 +1288,14 @@ const renameLookupCache = new WeakMap<Session, Map<string, ReadonlyMap<string, R
 const renameLookupFor = (
   session: Session,
   span: [string, string],
-  commit?: string,
 ): ReadonlyMap<string, RenameEntry> => {
   const isHeadSpan = span[0] === session.base && span[1] === session.head;
-  const key = isHeadSpan ? "head" : commit ? `commit:${commit}` : `${span[0]}..${span[1]}`;
+  const key = isHeadSpan ? "head" : `${span[0]}..${span[1]}`;
   const cached = renameLookupCache.get(session)?.get(key);
   if (cached) return cached;
   const files = isHeadSpan
     ? headShape(session).files
-    : commit
-      ? git.filesInCommit(commit, session.dir)
-      : git.filesInRange(span[0], span[1], session.dir);
+    : git.filesInRange(span[0], span[1], session.dir);
   const lookup = buildRenameLookup(files);
   let perSession = renameLookupCache.get(session);
   if (!perSession) {
@@ -1277,12 +1318,11 @@ const renameLookupFor = (
 export const resolveDiffPaths = (
   session: Session,
   span: [string, string],
-  commit?: string,
   path?: string,
 ): string[] | undefined => {
   if (!path) return undefined;
   try {
-    const match = renameLookupFor(session, span, commit).get(path);
+    const match = renameLookupFor(session, span).get(path);
     if (match?.oldPath && match.oldPath !== match.path) {
       return [match.oldPath, match.path];
     }
@@ -1301,28 +1341,20 @@ export const resolveDiffPaths = (
  */
 export const diffFor = async (
   session: Session,
-  { commit, range, path, context, ignoreWhitespace }: DiffForOptions,
+  { scope, path, context, ignoreWhitespace }: DiffForOptions,
 ): Promise<DiffResponse> => {
   // One file's diff is the one-path case of `diffsFor`; only the whole PR's
   // (no path) is its own: nothing to tell whitespace-only apart for.
   if (path !== undefined) {
-    const [own] = await diffsFor(session, {
-      paths: [path],
-      commit,
-      range,
-      context,
-      ignoreWhitespace,
-    });
+    const [own] = await diffsFor(session, { scope, paths: [path], context, ignoreWhitespace });
     return own ?? { files: [], whitespaceOnly: false };
   }
-  const span = diffSpan(session, commit, range);
+  const span = spanOf(scope);
   const files = await withSideBlobs(
     git.parseDiff(
       await git.rawDiffAsync({
-        base: session.base,
-        head: session.head,
-        commit,
-        range,
+        base: span[0],
+        head: span[1],
         context,
         dir: session.dir,
         ignoreWhitespace,
@@ -1334,33 +1366,26 @@ export const diffFor = async (
   return { files, whitespaceOnly: false };
 };
 
-// Symbolic `<oid>^` is deliberate here: this goes straight to git as an argument
-// and never leaves the process, so resolving it first would only buy a spawn per
-// diff request. See the exemption note in @purr/scope — the rule there is about
-// revisions used as identity, which these are not.
-const diffSpan = (
-  session: Session,
-  commit: string | undefined,
-  range: CommitRange | undefined,
-): [string, string] =>
-  range
-    ? [range.exclusiveFrom ? range.from : `${range.from}^`, range.to]
-    : commit
-      ? [`${commit}^`, commit]
-      : [session.base, session.head];
+/**
+ * A scope's two diff sides, as the resolver settled them (a replayed left is
+ * tree T). Every reader diffs these, never a symbolic `<oid>^`: a range or a
+ * merge commit across a merge from the base would otherwise show the base's
+ * changes.
+ */
+const spanOf = (scope: ResolvedScope): [string, string] => [scope.left, scope.right];
 
 const shapeCache = new WeakMap<Session, Map<string, Promise<DiffShapePayload>>>();
 
 /**
  * Every file's change regions and changed-line lengths across a scope, from
  * one `git diff -U0` (see `DiffShapeFile`). Kept per session and span: the
- * span's revs are commits, so the answer never changes.
+ * span's revs are commits or trees, so the answer never changes.
  */
 export const shapeFor = (
   session: Session,
-  { commit, range, ignoreWhitespace }: Omit<DiffForOptions, "path" | "context">,
+  { scope, ignoreWhitespace }: Omit<DiffForOptions, "path" | "context">,
 ): Promise<DiffShapePayload> => {
-  const span = diffSpan(session, commit, range);
+  const span = spanOf(scope);
   const key = `${span[0]}..${span[1]}|${ignoreWhitespace ? "w" : "-"}`;
   let perSession = shapeCache.get(session);
   if (!perSession) {
@@ -1371,10 +1396,8 @@ export const shapeFor = (
   if (cached) return cached;
   const shape = git
     .rawDiffAsync({
-      base: session.base,
-      head: session.head,
-      commit,
-      range,
+      base: span[0],
+      head: span[1],
       context: 0,
       dir: session.dir,
       ignoreWhitespace,
@@ -1424,9 +1447,8 @@ const touching = (files: DiffFile[], names: string[]): DiffFile[] =>
 export const diffsFor = async (
   session: Session,
   {
+    scope,
     paths,
-    commit,
-    range,
     context,
     ignoreWhitespace,
   }: Omit<DiffForOptions, "path"> & {
@@ -1434,15 +1456,13 @@ export const diffsFor = async (
   },
 ): Promise<DiffResponse[]> => {
   if (paths.length === 0) return [];
-  const span = diffSpan(session, commit, range);
-  const spans = paths.map((path) => resolveDiffPaths(session, span, commit, path) ?? [path]);
+  const span = spanOf(scope);
+  const spans = paths.map((path) => resolveDiffPaths(session, span, path) ?? [path]);
   const parse = async (only: string[], hide: boolean | undefined): Promise<DiffFile[]> =>
     git.parseDiff(
       await git.rawDiffAsync({
-        base: session.base,
-        head: session.head,
-        commit,
-        range,
+        base: span[0],
+        head: span[1],
         paths: only,
         context,
         dir: session.dir,
@@ -1673,14 +1693,14 @@ export const toggleFile = (
   const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
-  const scope = commit ? { commit } : undefined;
+  const scope: Scope | undefined = commit ? { kind: "commit", oid: commit } : undefined;
 
   let isCurrentlyReviewed = false;
   if (commit) {
     if (store.isApproved(session.state, path, blob)) {
       isCurrentlyReviewed = true;
     } else if ((session.state.marks?.length ?? 0) > 0) {
-      const fileCov = marks.projectMarks(session, { commit }).get(path);
+      const fileCov = marks.projectMarks(session, { kind: "commit", oid: commit }).get(path);
       if (fileCov) {
         const cShape = commitShapes(session).find((c) => c.oid === commit);
         const fShape = cShape?.files.find((f) => f.path === path);
@@ -1719,7 +1739,7 @@ export const setFileReviewed = (
   const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
   const rev = commit ?? session.head;
   const blob = git.blobAt(rev, path, session.dir);
-  const scope = commit ? { commit } : undefined;
+  const scope: Scope | undefined = commit ? { kind: "commit", oid: commit } : undefined;
   if (reviewed) {
     store.approve(session.state, path, blob);
     marks.clearMarksForFileInScope(session, path, scope);
@@ -1875,4 +1895,33 @@ export const migrateLocalDrafts = async (session: Session): Promise<void> => {
       `could not migrate local drafts for ${session.repo}#${session.pr.number} (kept locally): ${message}`,
     );
   }
+};
+
+export const warmMergeCommits = async (
+  session: Session,
+  deps: ScopeDeps = defaultScopeDeps,
+  limit = 4,
+): Promise<void> => {
+  // Merge commits, and any commit at a shallow boundary (`endpointsOf`).
+  const merges = session.pr.commits.filter(
+    (c) => endpointsOf(session, { kind: "commit", oid: c.oid }).cached,
+  );
+  const pool = new Set<Promise<unknown>>();
+  // Every warm-up settles before the first failure is thrown: stopping at it
+  // would leave the others' rejections unhandled.
+  const failures: unknown[] = [];
+  for (const c of merges) {
+    await new Promise((resolve) => setImmediate(resolve));
+    const promise = ensureScope(session, { kind: "commit", oid: c.oid }, deps)
+      .catch((error: unknown) => {
+        failures.push(error);
+      })
+      .finally(() => {
+        pool.delete(promise);
+      });
+    pool.add(promise);
+    if (pool.size >= limit) await Promise.race(pool);
+  }
+  await Promise.all(pool);
+  if (failures.length > 0) throw failures[0];
 };

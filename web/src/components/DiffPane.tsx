@@ -54,6 +54,8 @@ import type {
   ReviewThreadPayload,
   SessionPayload,
   Side,
+  ScopeBaseline,
+  ScopeBaselineReason,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
@@ -115,7 +117,8 @@ import {
   useSuggestionAnchor,
   type SuggestionAnchor,
 } from "./SuggestionDiff.tsx";
-import { Tooltip } from "./Tooltip.tsx";
+import { ShallowNoteText, Tooltip, useShallowNote } from "./BaselineNote.tsx";
+import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { isPrAuthor } from "../lib/author.ts";
 import { pairedLines, splitPairs } from "../lib/diff.ts";
@@ -216,14 +219,7 @@ import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
-import {
-  formatScope,
-  parseScope,
-  scopeChipLabel,
-  scopeRevs,
-  type SessionWithRanges,
-} from "../lib/scope.ts";
-import { useCachedQuery } from "../lib/useCachedQuery.ts";
+import { formatScope, parseScope, rangeViewOf, scopeChipLabel, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import {
@@ -237,8 +233,9 @@ import {
   startGutterDrag,
 } from "../lib/gutterDrag.ts";
 import {
+  cachedSession,
+  useCachedSession,
   prefetchDiff,
-  sessionKey,
   useBlobLines,
   useCheckAnnotations,
   useDiff,
@@ -1545,7 +1542,7 @@ const useCommentAnchor = (
   // `awaitsSinceBaseline`); the query waits rather than failing, and its key
   // changes once the baseline is in. Cache-only: the composer must not become
   // the session's observer (and so its fetcher).
-  const session = useCachedQuery<SessionWithRanges>(pr ? sessionKey(pr) : ["session", "none"]).data;
+  const session = useCachedSession(pr);
   const pending = awaitsSinceBaseline(session, scope, target.side);
   const query = useQuery({
     ...commentAnchorQuery(pr ?? NO_PR, scope, file, target),
@@ -5703,18 +5700,63 @@ export const FileDiffBody = memo(function FileDiffBody({
 import { copyPanelScrollMemory, scrollMemory } from "../lib/panels.ts";
 export { copyPanelScrollMemory };
 
-const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
+const BaselineMarker = ({
+  baseline,
+  reason,
+  baseRefName,
+}: {
+  baseline?: ScopeBaseline;
+  reason?: ScopeBaselineReason;
+  baseRefName: string;
+}): ReactNode => {
+  const shallow = useShallowNote(baseline === "approximate" ? reason : undefined, baseRefName);
+  return (
+    <>
+      {baseline === "replayed" && (
+        <>
+          {" "}
+          <PrRelativeIcon baseRefName={baseRefName} />
+        </>
+      )}
+      {baseline === "approximate" && (
+        <>
+          {" · "}
+          {shallow ? (
+            <ShallowNoteText note={shallow} />
+          ) : (
+            <Tooltip content={reason ? BASELINE_REASON_TEXT[reason] : undefined}>
+              <span>may include changes from the base</span>
+            </Tooltip>
+          )}
+        </>
+      )}
+    </>
+  );
+};
+
+export const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
   const session = useSession().data;
   const parsed = parseScope(scope);
+  const baseRefName = session?.pr.baseRefName ?? "the base branch";
   const since = parsed?.kind === "since" ? parsed.oid : null;
   if (since !== null) {
     const commit = session?.commits.find((c) => c.oid === since);
     const short = commit?.short ?? since.slice(0, 7);
+    const rangeView = rangeViewOf(session, scope);
+    const baseline =
+      rangeView?.baseline ??
+      (session?.lastReview?.reviewedOid === since ? session?.lastReview?.baseline : undefined);
+    const baselineReason =
+      rangeView?.baselineReason ??
+      (session?.lastReview?.reviewedOid === since
+        ? session?.lastReview?.baselineReason
+        : undefined);
     return (
       <div className="scope-context-banner">
         <span>
           Showing changes since <strong>{short}</strong> → Latest (HEAD) · Earlier code on left,
           latest on right
+          <BaselineMarker baseline={baseline} reason={baselineReason} baseRefName={baseRefName} />
         </span>
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
           Back to All changes
@@ -5722,12 +5764,45 @@ const ScopeContextBanner = ({ scope }: { scope: string }): ReactNode => {
       </div>
     );
   }
-  const commit = session?.commits.find((c) => c.oid === scope);
+  if (parsed?.kind === "range") {
+    const fromCommit = session?.commits.find((c) => c.oid === parsed.from);
+    const toCommit = session?.commits.find((c) => c.oid === parsed.to);
+    const fromShort = fromCommit?.short ?? parsed.from.slice(0, 7);
+    const toShort = toCommit?.short ?? parsed.to.slice(0, 7);
+    const rangeView = rangeViewOf(session, scope);
+    return (
+      <div className="scope-context-banner">
+        <span>
+          <Tooltip content={`changes from ${fromShort}'s parent to ${toShort}`}>
+            <span tabIndex={0}>
+              Showing changes from <strong>{fromShort}</strong> to <strong>{toShort}</strong>
+            </span>
+          </Tooltip>
+          <BaselineMarker
+            baseline={rangeView?.baseline}
+            reason={rangeView?.baselineReason}
+            baseRefName={baseRefName}
+          />
+        </span>
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => switchScope("head")}>
+          Back to All changes
+        </button>
+      </div>
+    );
+  }
+  const commit = session?.commits.find(
+    (c) => c.oid === scope || (parsed?.kind === "commit" && c.oid === parsed.oid),
+  );
   if (commit && commit.oid !== session?.head) {
     return (
       <div className="scope-context-banner">
         <span>
           Viewing historical commit <strong>{commit.short}</strong>: {commit.subject}
+          <BaselineMarker
+            baseline={commit.baseline}
+            reason={commit.baselineReason}
+            baseRefName={baseRefName}
+          />
         </span>
         <button
           type="button"
@@ -5859,9 +5934,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const prefetchFiles = useCallback(
     (files: readonly FileView[]): void => {
       const uiState = useUi.getState();
-      const sessionData = uiState.pr
-        ? queryClient.getQueryData<SessionPayload>(sessionKey(uiState.pr))
-        : null;
+      const sessionData = uiState.pr ? cachedSession(queryClient, uiState.pr) : undefined;
       if (!prefetchQueue || !uiState.pr || !sessionData) return;
       prefetchQueue.want(
         prefetchOwner,

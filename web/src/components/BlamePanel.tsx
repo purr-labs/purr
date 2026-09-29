@@ -187,8 +187,8 @@ export const BlameSection = ({
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
   const revs = session ? scopeRevs(session, scope) : null;
-  const since = parseScope(scope)?.kind === "since";
-  const leftRev = since ? leftCommitOf(session, scope, path) : (revs?.base ?? null);
+  const isHead = scope === "head" || parseScope(scope)?.kind === "head";
+  const leftRev = isHead ? (revs?.base ?? null) : leftCommitOf(session, scope, path);
   const rev = side === "LEFT" ? leftRev : (revs?.head ?? null);
   const enabled = line !== null && rev !== null;
   const query = useBlame(path, rev, line, line, enabled);
@@ -201,8 +201,8 @@ export const BlameSection = ({
       </div>
     );
   }
-  if (side === "LEFT" && since && leftRev === null) {
-    // Which commit holds the left side is only known once the since view (and
+  if (side === "LEFT" && !isHead && leftRev === null) {
+    // Which commit holds the left side is only known once the view (and
     // with it the baseline) has loaded; until then it is not "no blame".
     if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;
     return <div className="blame-line-empty">no blame for a replayed baseline</div>;

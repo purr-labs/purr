@@ -25,7 +25,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
-import { ensureSinceResolution } from "../src/sinceBaseline.ts";
+import { ensureScope } from "../src/scopeResolver.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -1638,7 +1638,7 @@ void test("materializeApprovalForFile resolves a rename against the SCOPE, not h
     dir: root,
   };
 
-  await ensureSinceResolution(session, c1Oid);
+  await ensureScope(session, { kind: "since", oid: c1Oid });
   const { oldBlob } = materializeApprovalForFile(session, "new.ts", `since:${c1Oid}`);
 
   // Nothing CHANGED between the anchor and head — only the path moved — so

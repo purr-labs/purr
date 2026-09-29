@@ -13,6 +13,7 @@ import type { ReactElement, ReactNode } from "react";
 import type {
   HighlightPayload,
   NotesPayload,
+  RangeViewPayload,
   ReviewPayload,
   SessionPayload,
 } from "@purr/api-types";
@@ -32,23 +33,29 @@ import {
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
 import { selectFile, switchScope } from "../actions.ts";
+import type { SessionWithRanges } from "../lib/scope.ts";
+import { COALESCE_WINDOW_MS, handleScopeBaselineChanged } from "../lib/events.ts";
 import {
   emptyAnnotations,
+  emptyChurn,
   emptyMarks,
   emptyNotes,
   emptyReview,
   fixtureRef,
   makeComment,
+  makeCommit,
   makeConversationComment,
   makeFileThread,
   makeNote,
   makeNotes,
+  makeRangeView,
   makeReview,
   makeFile,
   makeSession,
   makeThread,
   renderWithData,
   resetUi,
+  seedSession,
 } from "../test/fixtures.tsx";
 import {
   closePanelById,
@@ -58,7 +65,13 @@ import {
   setWrap,
   useUi,
 } from "../store.ts";
-import { cleanupGutterDrag, CommentBody, DiffPane, openComposer } from "./DiffPane.tsx";
+import {
+  cleanupGutterDrag,
+  CommentBody,
+  DiffPane,
+  openComposer,
+  ScopeContextBanner,
+} from "./DiffPane.tsx";
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
@@ -111,7 +124,7 @@ const renderDiffPane = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(sessionKey(fixtureRef), session);
+  seedSession(client, fixtureRef, session);
   client.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(notesKey(fixtureRef), notes);
   client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
@@ -173,7 +186,7 @@ describe("DiffPane single-file loading", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     // The diff query itself is deliberately left unseeded — its fetch hangs
@@ -601,7 +614,7 @@ describe("DiffPane notes", () => {
     // `createNote` reads the session off the actions module's own query
     // client singleton (imperative reads/writes, not the render tree's), so
     // it needs seeding independently of `renderDiffPane`'s per-test client.
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -839,7 +852,7 @@ describe("DiffPane comment editing", () => {
     });
     // The edit actions read the active PR's review off the actions module's
     // own query-client singleton, same as `createNote` above.
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -1084,7 +1097,7 @@ describe("DiffPane comment affordances", () => {
       booted: true,
       view: "unified",
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -1390,7 +1403,7 @@ describe("DiffPane delete confirmation", () => {
       booted: true,
       view: "unified",
     });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => {
@@ -3222,7 +3235,7 @@ describe("DiffPane scroll memory keyed by content", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     for (const scope of ["head", "c1oid"]) {
@@ -3237,7 +3250,7 @@ describe("DiffPane scroll memory keyed by content", () => {
 
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
 
   afterEach(() => queryClient.clear());
@@ -3430,6 +3443,124 @@ describe("DiffPane scroll memory keyed by content", () => {
     expect(spy).toHaveBeenCalled();
     spy.mockRestore();
   });
+
+  const RANGE_FROM = "a".repeat(40);
+  const RANGE_TO = "b".repeat(40);
+  const RANGE = `${RANGE_FROM}..${RANGE_TO}`;
+  const OLD_LEFT = "old-left-sha";
+  const NEW_LEFT = "new-left-sha";
+
+  const rangeViewOf = (overrides: Partial<RangeViewPayload> = {}): RangeViewPayload => ({
+    from: RANGE_FROM,
+    to: RANGE_TO,
+    left: OLD_LEFT,
+    baseline: "approximate",
+    resolution: "fixture-approximate",
+    baselineReason: "shallow",
+    files: [makeFile("src/widget.ts")],
+    churn: emptyChurn,
+    ...overrides,
+  });
+
+  let activeClient: QueryClient | undefined;
+
+  const stubApi = (routes: Record<string, unknown>): ReturnType<typeof vi.fn> => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      for (const [pattern, resp] of Object.entries(routes)) {
+        if (url.includes(pattern)) {
+          if (resp instanceof Response) return resp;
+          return new Response(JSON.stringify(resp));
+        }
+      }
+      if (url.includes("/session")) {
+        const cached = activeClient?.getQueryData<SessionWithRanges>(sessionKey(fixtureRef));
+        return new Response(JSON.stringify(cached ?? makeSession()));
+      }
+      if (url.includes("/marks")) return new Response(JSON.stringify(emptyMarks));
+      if (url.includes("/moves")) return new Response(JSON.stringify([]));
+      if (url.includes("/annotations")) return new Response(JSON.stringify(emptyAnnotations));
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  };
+
+  const renderRangeScope = (rangeOverrides: Partial<RangeViewPayload> = {}): QueryClient => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    activeClient = client;
+    const session: SessionWithRanges = {
+      ...makeSession({
+        clone: { managed: true, history: "shallow" },
+      }),
+      ranges: {
+        [RANGE]: rangeViewOf(rangeOverrides),
+      },
+    };
+    seedSession(client, fixtureRef, session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(["diff", prKey, RANGE, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+    resetUi({ scope: RANGE, path: "src/widget.ts", hideWhitespace: true, booted: true });
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+    return client;
+  };
+
+  it("keeps the reader's place when a shallow range view updates in place", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = renderRangeScope({
+        baseline: "approximate",
+        resolution: "fixture-approximate",
+        baselineReason: "shallow",
+        left: OLD_LEFT,
+      });
+      // The refetches the event makes: the new range view, then the scope's
+      // diffs, with the same file content (a merged-in base change the
+      // provisional view didn't show would be a different fixture; here the
+      // content is the same so any movement is the update's own fault).
+      stubApi({
+        [`/range?from=${RANGE_FROM}&to=${RANGE_TO}`]: rangeViewOf({
+          baseline: "replayed",
+          resolution: "fixture-replayed",
+          left: NEW_LEFT,
+        }),
+        "/diff?": DIFF_WITH_CONTEXT,
+      });
+      scrollTo(140);
+      act(() => useUi.setState({ focusLine: "RIGHT:8" }));
+      const focused = (): Element | null => scroller().querySelector('[data-line-key="RIGHT:8"]');
+      const before = focused();
+      const beforeTop = before?.getBoundingClientRect().top;
+
+      await act(async () => {
+        handleScopeBaselineChanged(
+          JSON.stringify({ ...fixtureRef, scope: RANGE, from: NEW_LEFT }),
+          client,
+        );
+        await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
+      });
+      // Every frame between the event and the refetch landing: the old
+      // content stays mounted, nothing blanks.
+      expect(focused()).toBe(before);
+      expect(client.getQueryData(["diff", prKey, RANGE, "src/widget.ts", 3, true])).toBeDefined();
+      await act(async () => {
+        await vi.runAllTimersAsync();
+      });
+
+      expect(scroller().scrollTop).toBe(140);
+      expect(focused()?.getBoundingClientRect().top).toBe(beforeTop);
+      expect(screen.queryByText("Downloading history. This view may update")).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 // #15 of the design spec, §5.2: `ConversationComment`/`TimelineReview`'s
@@ -3535,7 +3666,7 @@ const composerTextarea = (): HTMLTextAreaElement => {
 describe("DiffPane composer drafts survive a scope switch", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts", booted: true, hideWhitespace: true });
-    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(queryClient, fixtureRef, makeSession());
   });
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -3717,7 +3848,7 @@ describe("reverted file banner", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     client.setQueryData(movesKey(fixtureRef, "commit1", "commit1^", "commit1"), {
@@ -3782,8 +3913,8 @@ describe("adding comments on inactive left split panes in multiple split panes",
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     const session = makeSession();
-    client.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    seedSession(client, fixtureRef, session);
+    seedSession(queryClient, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
@@ -3969,7 +4100,7 @@ describe("adding comments on inactive left split panes in multiple split panes",
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
@@ -4229,5 +4360,80 @@ describe("CommentBody renders long bodies in full", () => {
     renderWithData(<CommentBody text={longBody} />);
     expect(document.body.textContent).not.toContain("# Heading");
     expect(document.body.textContent).not.toContain("show all");
+  });
+});
+
+const hover = (element: Element): void => {
+  vi.useFakeTimers();
+  fireEvent.mouseEnter(element);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+};
+
+describe("ScopeContextBanner", () => {
+  beforeEach(() => resetUi());
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it("shows the range endpoint tooltip and the replayed tooltip for a replayed range scope", () => {
+    const fromSha = "a".repeat(40);
+    const toSha = "b".repeat(40);
+    const scope = `${fromSha}..${toSha}`;
+    const session = {
+      ...makeSession({
+        commits: [
+          makeCommit({ oid: fromSha, short: "aaaaaaa" }),
+          makeCommit({ oid: toSha, short: "bbbbbbb" }),
+        ],
+      }),
+      ranges: {
+        [scope]: {
+          ...makeRangeView({ from: fromSha, to: toSha }),
+          baseline: "replayed" as const,
+          resolution: "fixture-replayed",
+        },
+      },
+    };
+    const { container } = renderWithData(<ScopeContextBanner scope={scope} />, { session });
+
+    // Check replayed icon and tooltip
+    const icon = container.querySelector('[data-pr-relative="replayed"]');
+    expect(icon).not.toBeNull();
+    hover(icon!);
+    expect(document.body.textContent).toContain(
+      "Only this PR's changes. Changes merged in from main are hidden.",
+    );
+
+    // Check endpoint tooltip
+    const rangeText = screen.getByText(/Showing changes from/);
+    hover(rangeText);
+    expect(document.body.textContent).toContain("changes from aaaaaaa's parent to bbbbbbb");
+  });
+
+  it("shows the approximate note for an approximate range scope", () => {
+    const fromSha = "a".repeat(40);
+    const toSha = "b".repeat(40);
+    const scope = `${fromSha}..${toSha}`;
+    const session = {
+      ...makeSession({
+        commits: [
+          makeCommit({ oid: fromSha, short: "aaaaaaa" }),
+          makeCommit({ oid: toSha, short: "bbbbbbb" }),
+        ],
+      }),
+      ranges: {
+        [scope]: {
+          ...makeRangeView({ from: fromSha, to: toSha }),
+          baseline: "approximate" as const,
+          resolution: "fixture-approximate",
+          baselineReason: "conflict" as const,
+        },
+      },
+    };
+    const { container } = renderWithData(<ScopeContextBanner scope={scope} />, { session });
+    expect(container.querySelectorAll('[data-pr-relative="replayed"]').length).toBe(0);
+    expect(container.textContent).toContain("may include changes from the base");
   });
 });

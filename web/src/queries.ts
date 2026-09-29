@@ -37,6 +37,7 @@ import type {
   PrIdentitiesPayload,
   PrInvolvement,
   PrRefPayload,
+  RangeViewPayload,
   PrStatusPayload,
   RecentPrsPayload,
   ReviewPayload,
@@ -47,7 +48,7 @@ import type {
   UserProfilePayload,
 } from "@purr/api-types";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { notifyManager } from "@tanstack/react-query";
 
@@ -57,7 +58,13 @@ import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
 import { parsePrRefKey, prRefKey } from "./lib/prRef.ts";
-import { formatScope, parseScope, HEAD_SCOPE } from "./lib/scope.ts";
+import {
+  fetchedScopeQuery,
+  formatScope,
+  parseScope,
+  HEAD_SCOPE,
+  type SessionWithRanges,
+} from "./lib/scope.ts";
 import { nextMovesRequestSeq, tagMovesResponse } from "./lib/moveContext.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { stackGroupKey, stackMembers } from "./lib/tabGroups.ts";
@@ -73,7 +80,7 @@ export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
 /**
  * The `owner/repo#number` string every PR-scoped query key embeds instead of
  * a raw ref object — exported so a query-key predicate (events.ts's
- * `handleSinceBaselineChanged`) can match on the same identity every key
+ * `handleScopeBaselineChanged`) can match on the same identity every key
  * factory here already uses, rather than duplicating the format.
  */
 export const prKey = ({ owner, repo, number }: PrRefPayload): string =>
@@ -268,12 +275,282 @@ export const useCommentLinkContext = (): CommentLinkContext => {
   );
 };
 
-export const useSession = (): UseQueryResult<SessionPayload> => {
+/**
+ * The raw `/range` fetch for a fetched scope (a commit range, or "since my
+ * last review"); `null` for any other scope. The view query below is the
+ * ordinary way in.
+ */
+export const fetchRangeView = (
+  ref: PrRefPayload,
+  scope: string,
+): Promise<RangeViewPayload> | null => {
+  const query = fetchedScopeQuery(scope);
+  if (query === null) return null;
+  return api<RangeViewPayload>(`${prPath(ref)}/range?${query}`);
+};
+
+/**
+ * A fetched scope's view is its own query (design 2026-09-29 §1), keyed by
+ * PR and scope only: `/range` answers at the server's current head, and the
+ * payload names its resolution. A stable key keeps the old view on screen
+ * while a refetch runs.
+ */
+export const rangeViewKey = (ref: PrRefPayload, scope: string) =>
+  ["range", prKey(ref), scope] as const;
+
+const rangeViewsKey = (ref: PrRefPayload) => ["range", prKey(ref)] as const;
+
+/** A PR's local writes into its views that are still in flight (`holdRangeViewFetches`). */
+interface ViewHold {
+  count: number;
+  /** Views whose fetch a hold stopped: asked again once the last write settles. */
+  stopped: Set<string>;
+  settled: Promise<void>;
+  settle: () => void;
+}
+
+const viewHolds = new Map<string, ViewHold>();
+
+/**
+ * The longest a view fetch waits on local writes: a write whose request
+ * stalls must not freeze its PR's views. A view that goes ahead is at worst
+ * as stale as it was before holds existed.
+ */
+const VIEW_HOLD_MAX_MS = 10_000;
+
+/** Waits until no local write holds `ref`'s views, or `VIEW_HOLD_MAX_MS` has passed. */
+const viewsSettled = async (ref: PrRefPayload): Promise<void> => {
+  if (!viewHolds.has(prKey(ref))) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<void>((resolve) => (timer = setTimeout(resolve, VIEW_HOLD_MAX_MS)));
+  for (let hold = viewHolds.get(prKey(ref)); hold; hold = viewHolds.get(prKey(ref))) {
+    const timedOut = await Promise.race([hold.settled.then(() => false), expired.then(() => true)]);
+    if (timedOut) break;
+  }
+  clearTimeout(timer);
+};
+
+/** Drops every view hold (between tests: a write left pending must not hold the next test's views). */
+export const resetViewHolds = (): void => {
+  for (const hold of viewHolds.values()) hold.settle();
+  viewHolds.clear();
+};
+
+export const rangeViewQuery = (ref: PrRefPayload, scope: string) => ({
+  queryKey: rangeViewKey(ref, scope),
+  queryFn: async ({ signal }: { signal?: AbortSignal } = {}): Promise<RangeViewPayload> => {
+    // A view asked for during a local write is asked after it: the server's
+    // answer then includes the write.
+    await viewsSettled(ref);
+    if (signal?.aborted) throw new Error("view fetch stopped");
+    const fetch = fetchRangeView(ref, scope);
+    if (fetch === null) throw new Error(`not a fetched scope: ${scope}`);
+    return fetch;
+  },
+  staleTime: Infinity,
+  retry: false,
+  retryOnMount: false,
+});
+
+/**
+ * Whether a view failed with nothing to show: its query's error state is the
+ * record (a view that errors while it still holds data keeps showing it).
+ */
+export const rangeViewFailed = (client: QueryClient, ref: PrRefPayload, scope: string): boolean => {
+  const state = client.getQueryState(rangeViewKey(ref, scope));
+  return state?.status === "error" && state.data === undefined;
+};
+
+/**
+ * `rangeViewFailed` for a component, read from the cache without an observer
+ * (an observer would install its own `queryFn` on the shared view query; see
+ * `lib/useCachedQuery.ts`).
+ */
+export const useRangeViewFailed = (ref: PrRefPayload | null, scope: string | null): boolean => {
+  const view = useCachedQuery<RangeViewPayload>(
+    ref !== null && scope !== null ? rangeViewKey(ref, scope) : ["range", "none"],
+  );
+  return view.isError && view.data === undefined;
+};
+
+/**
+ * Holds `ref`'s views for a local write into them: every view fetch in flight
+ * is stopped (a response asked for before the write can't land over it), and
+ * any asked while the hold lasts waits for it. Holds overlap: the views are
+ * asked again, as of the server's answer after every write, when the LAST
+ * one is released. Returns the release.
+ */
+export const holdRangeViewFetches = (client: QueryClient, ref: PrRefPayload): (() => void) => {
+  const key = prKey(ref);
+  let hold = viewHolds.get(key);
+  if (hold === undefined) {
+    let resolve: (() => void) | undefined;
+    const settled = new Promise<void>((done) => (resolve = done));
+    hold = { count: 0, stopped: new Set(), settled, settle: () => resolve?.() };
+    viewHolds.set(key, hold);
+  }
+  const current = hold;
+  current.count += 1;
+  for (const query of client
+    .getQueryCache()
+    .findAll({ queryKey: rangeViewsKey(ref), fetchStatus: "fetching" })) {
+    if (typeof query.queryKey[2] === "string") current.stopped.add(query.queryKey[2]);
+  }
+  void client.cancelQueries({ queryKey: rangeViewsKey(ref), fetchStatus: "fetching" });
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    current.count -= 1;
+    if (current.count > 0) return;
+    viewHolds.delete(key);
+    current.settle();
+    for (const scope of current.stopped) {
+      void client.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {});
+    }
+  };
+};
+
+/** Every view of `ref` the cache holds data for, by scope string. */
+export const cachedRangeViews = (
+  client: QueryClient,
+  ref: PrRefPayload,
+): Record<string, RangeViewPayload> => {
+  const views: Record<string, RangeViewPayload> = {};
+  for (const query of client.getQueryCache().findAll({ queryKey: rangeViewsKey(ref) })) {
+    const scope = query.queryKey[2];
+    const data = client.getQueryData<RangeViewPayload>(query.queryKey);
+    if (typeof scope === "string" && data !== undefined) views[scope] = data;
+  }
+  return views;
+};
+
+/**
+ * The session as readers see it: the server's payload plus its cached views,
+ * composed on read and never stored (a session refetch can't drop a view).
+ * Known revisions are the union across the PR: the server's set is
+ * session-wide, and thread placement is per thread.
+ */
+export const composeSession = (
+  session: SessionPayload | undefined,
+  views: Record<string, RangeViewPayload>,
+): SessionWithRanges | undefined => {
+  if (!session) return undefined;
+  const sinceRevs = new Set(session.sinceRevs);
+  for (const view of Object.values(views))
+    for (const rev of view.sinceRevs ?? []) sinceRevs.add(rev);
+  return { ...session, ranges: views, sinceRevs: [...sinceRevs] };
+};
+
+/** `ref`'s session as readers see it, from the cache: the stored payload plus its cached views. */
+export const cachedSession = (
+  client: QueryClient,
+  ref: PrRefPayload,
+): SessionWithRanges | undefined =>
+  composeSession(
+    client.getQueryData<SessionPayload>(sessionKey(ref)),
+    cachedRangeViews(client, ref),
+  );
+
+/**
+ * Refreshes every view of `ref` after a server session payload: in-flight
+ * fetches are cancelled (they'd answer for the old state) and every view is
+ * refetched, observed or not, keeping its data on screen until the new data
+ * lands. Local optimistic patches never call this.
+ */
+export const refreshRangeViews = (client: QueryClient, ref: PrRefPayload): void => {
+  const scopes = client
+    .getQueryCache()
+    .findAll({ queryKey: rangeViewsKey(ref) })
+    .flatMap((query) => (typeof query.queryKey[2] === "string" ? [query.queryKey[2]] : []));
+  void client.cancelQueries({ queryKey: rangeViewsKey(ref) }).then(() =>
+    Promise.all(
+      // Each through its own definition: a view written by a local patch
+      // carries no query function of its own. `staleTime: 0` forces the
+      // fetch; the query keeps its data until the new data lands.
+      scopes.map((scope) =>
+        client.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {}),
+      ),
+    ),
+  );
+};
+
+/** A server session payload lands: stored as is (no views), and the views refreshed. */
+export const adoptServerSession = (
+  client: QueryClient,
+  ref: PrRefPayload,
+  payload: SessionPayload,
+): void => {
+  const { ranges: _ranges, ...plain } = payload as SessionWithRanges;
+  client.setQueryData(sessionKey(ref), plain);
+  refreshRangeViews(client, ref);
+};
+
+/** The session query's fetch: the payload, with the PR's views refreshed beside it. */
+export const fetchSession = async (
+  ref: PrRefPayload,
+  client: QueryClient = queryClient,
+  { views = true }: { views?: boolean } = {},
+): Promise<SessionPayload> => {
+  const fresh = await api<SessionPayload>(`${prPath(ref)}/session`);
+  if (views) refreshRangeViews(client, ref);
+  return fresh;
+};
+
+/**
+ * The cached views of `ref`, as a stable object that changes exactly when a
+ * view's data does (a view lands, refetches, or is written).
+ */
+const NO_VIEWS: Record<string, RangeViewPayload> = {};
+
+const useRangeViews = (ref: PrRefPayload | null): Record<string, RangeViewPayload> => {
+  const client = useQueryClient();
+  const last = useRef<Record<string, RangeViewPayload>>(NO_VIEWS);
+  const subscribe = useCallback(
+    (notify: () => void) =>
+      client.getQueryCache().subscribe((event) => {
+        const key = event.query.queryKey;
+        if (ref !== null && key[0] === "range" && key[1] === prKey(ref)) notify();
+      }),
+    [client, ref],
+  );
+  // The same object until some view's data changes identity, so readers
+  // memoized on the session re-run exactly when a view lands or moves.
+  const read = useCallback(() => {
+    if (ref === null) return NO_VIEWS;
+    const views = cachedRangeViews(client, ref);
+    const previous = last.current;
+    const scopes = Object.keys(views);
+    const same =
+      scopes.length === Object.keys(previous).length &&
+      scopes.every((scope) => views[scope] === previous[scope]);
+    if (!same) last.current = views;
+    return last.current;
+  }, [client, ref]);
+  return useSyncExternalStore(subscribe, read, read);
+};
+
+/**
+ * `ref`'s session with its views, read from the cache without becoming the
+ * session's observer (see `lib/useCachedQuery.ts`).
+ */
+export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | undefined => {
+  const session = useCachedQuery<SessionPayload>(ref ? sessionKey(ref) : ["session", "none"]).data;
+  return composeSession(session, useRangeViews(ref));
+};
+
+export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const pr = useRoutedPr();
+  const views = useRangeViews(pr);
+  const select = useCallback(
+    (session: SessionPayload): SessionWithRanges => composeSession(session, views)!,
+    [views],
+  );
   return useQuery({
     queryKey: pr ? sessionKey(pr) : ["session", "none"],
     enabled: pr !== null,
-    queryFn: () => api<SessionPayload>(`${prPath(pr!)}/session`),
+    queryFn: ({ client }) => fetchSession(pr!, client),
+    select,
   });
 };
 

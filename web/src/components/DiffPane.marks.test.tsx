@@ -860,6 +860,9 @@ describe("DiffPane marks shading & interactions", () => {
       [rangeScope]: {
         from: "c1oid",
         to: "c2oid",
+        left: "fake-left",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: emptyChurn,
         files: [{ ...session.headFiles[0]!, reviewed: false }],
       },

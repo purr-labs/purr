@@ -2,7 +2,7 @@ import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
-  sinceBaselineChangedEventSchema,
+  scopeBaselineChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
   type RangeViewPayload,
@@ -10,11 +10,20 @@ import {
 } from "@purr/api-types";
 import { sameScope } from "@purr/scope";
 import type { QueryClient } from "@tanstack/react-query";
-import { fetchRangeView, supersedeRangeFetches } from "../actions.ts";
+import { scopeViewMoved } from "../actions.ts";
 import { queryClient } from "../queryClient.ts";
-import { checkAnnotationsPrefix, movesKey, prKey, sessionKey } from "../queries.ts";
+import {
+  checkAnnotationsPrefix,
+  fetchSession,
+  movesKey,
+  prKey,
+  rangeViewKey,
+  rangeViewQuery,
+  sessionKey,
+} from "../queries.ts";
+import { installViewReaction } from "./viewReaction.ts";
 import { parsePrRefKey } from "./prRef.ts";
-import { parseScope, type SessionWithRanges } from "./scope.ts";
+import { parseScope } from "./scope.ts";
 import { useUi } from "../store.ts";
 
 /**
@@ -161,97 +170,70 @@ export const handleCheckAnnotationsUpdated = (
 const sinceCoalesceKey = (ref: PrRefPayload, scope: string): string =>
   `${prKey(ref)}\u0000${scope}`;
 
-/**
- * Whether a scope string names the since scope of reviewed commit `reviewed`:
- * the canonical `since:<R>`, or an abbreviated deep link `since:<prefix of R>`
- * that the server resolved to R (it only accepts a UNIQUE prefix among its
- * candidates, and R is one, so an accepted prefix of R can only mean R).
- */
-export const namesSinceOf =
-  (reviewed: string) =>
-  (scope: string): boolean => {
-    if (scope === `since:${reviewed}`) return true;
-    const parsed = parseScope(scope);
-    return parsed?.kind === "since" && reviewed.startsWith(parsed.oid);
-  };
-
-/** Whether a scope string is any since scope — every one of them, for a reconcile. */
-const isSinceScope = (scope: string): boolean => parseScope(scope)?.kind === "since";
-
-/** Every cached range view of `ref`'s session whose scope `matches`. */
-const cachedRangesMatching = (
+/** Every view query of `ref`, with its data (undefined while its first fetch is in flight). */
+const viewQueriesOf = (
   currentQueryClient: QueryClient,
   ref: PrRefPayload,
-  matches: (scope: string) => boolean,
-): { scope: string; view: RangeViewPayload }[] => {
-  const session = currentQueryClient.getQueryData<SessionWithRanges>(sessionKey(ref));
-  return Object.entries(session?.ranges ?? {})
-    .filter(([scope]) => matches(scope))
-    .map(([scope, view]) => ({ scope, view }));
+): { scope: string; view: RangeViewPayload | undefined }[] =>
+  currentQueryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["range", prKey(ref)] })
+    .flatMap((query) => {
+      const scope = query.queryKey[2];
+      return typeof scope === "string"
+        ? [{ scope, view: currentQueryClient.getQueryData<RangeViewPayload>(query.queryKey) }]
+        : [];
+    });
+
+/**
+ * Asks for a view again: its fetch in flight is cancelled (it would answer
+ * for the old resolution) and a new one runs, the old data staying on screen
+ * until the answer lands. The view-moved reaction does the rest.
+ */
+const refetchView = (currentQueryClient: QueryClient, ref: PrRefPayload, scope: string): void => {
+  void currentQueryClient
+    .cancelQueries({ queryKey: rangeViewKey(ref, scope), exact: true })
+    .then(() => currentQueryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }))
+    .catch(() => {});
 };
 
-/**
- * Drops everything a PR derived from the since baselines `matches` selects —
- * the scope's cached range view and any in-flight fetch of it, its diffs,
- * bulk diffs, marks, moves and composer anchors, and the session's own since
- * entry — so all of it is asked again, like a refresh does (design
- * 2026-09-24 §5, §9).
- *
- * In-flight requests are fenced out, not just re-asked: a range fetch is
- * discarded when it lands (`supersedeRangeFetches`), and every matching query
- * is CANCELLED before it is RESET (not merely invalidated) — invalidation
- * alone keeps the cached data around, so a since view left showing the OLD
- * baseline while its refetch is in flight (or fails outright, e.g. offline)
- * would otherwise sit there indefinitely, beside a rail that already
- * describes the new one. `resetQueries` puts each matching query back to its
- * initial (no-data) state and lets an observed one refetch; an unobserved one
- * simply has nothing until it's asked for again. Cancelling first, as
- * before, still stops a response requested against the old baseline from
- * landing afterwards.
- *
- * Scoped by the PR's `prKey(ref)` string (every PR-scoped key embeds it) and
- * the scope strings `matches` accepts, plus the PR's session query itself
- * (`sessionKey(ref)`), since the since entry lives in the session payload and
- * carries no scope component of its own. A query for a DIFFERENT scope of the
- * same PR (e.g. `head`), or for a different PR, is left alone.
- */
-export const dropSinceViews = (
+/** The session's query function, asking for its views again or not. */
+const sessionFetch =
+  (ref: PrRefPayload, views: boolean) =>
+  ({ client }: { client: QueryClient }): Promise<SessionPayload> =>
+    fetchSession(ref, client, { views });
+
+/** Asks for the session again (its since entry and merge-commit rows live there), and with it its views unless `views` is false. */
+const refetchSession = (
   currentQueryClient: QueryClient,
   ref: PrRefPayload,
-  matches: (scope: string) => boolean,
+  { views = true }: { views?: boolean } = {},
 ): void => {
-  supersedeRangeFetches(ref, matches);
-  const session = currentQueryClient.getQueryData<SessionWithRanges>(sessionKey(ref));
-  const stale = Object.keys(session?.ranges ?? {}).filter(matches);
-  if (session?.ranges && stale.length > 0) {
-    const ranges = Object.fromEntries(
-      Object.entries(session.ranges).filter(([scope]) => !stale.includes(scope)),
-    );
-    currentQueryClient.setQueryData(sessionKey(ref), { ...session, ranges });
-  }
-  const target = prKey(ref);
-  const filter = {
-    predicate: (query: { queryKey: readonly unknown[] }): boolean =>
-      query.queryKey.includes(target) &&
-      query.queryKey.some((part) => typeof part === "string" && matches(part)),
-  };
-  void currentQueryClient.cancelQueries(filter);
-  void currentQueryClient.invalidateQueries({ queryKey: sessionKey(ref), exact: true });
-  void currentQueryClient.resetQueries(filter);
+  void currentQueryClient
+    .cancelQueries({ queryKey: sessionKey(ref), exact: true })
+    .then(() =>
+      currentQueryClient.fetchQuery({
+        queryKey: sessionKey(ref),
+        queryFn: sessionFetch(ref, views),
+        staleTime: 0,
+      }),
+    )
+    .catch(() => {});
 };
 
 /**
- * Handles `since-baseline-changed` (design 2026-09-24 §5): a since scope's
- * baseline moved under the same head, so everything derived from the old one
- * is dropped and asked again (`dropSinceViews`) — for the event's
- * `since:<R>` and every abbreviated spelling of it (`namesSinceOf`).
- *
- * A duplicate (or already-applied) event is a no-op: when every cached range
- * view the scope matches already carries the event's `from`, there is
- * nothing stale to drop — a spurious drop would flash a diff that never
- * actually changed.
+ * Handles `scope-baseline-changed` (design 2026-09-29 §1): a scope's
+ * resolution moved under the same head. The event carries the server's new
+ * resolution token; a cached view (or merge-commit view) that already has it
+ * makes the event a no-op, so a duplicate never flashes anything. Otherwise
+ * the matching views are asked again: the exact scope, every since view the
+ * server resolved to the same reviewed commit (an abbreviated link), and
+ * every since view still in flight (it has no `reviewed` to match on yet).
+ * The session is asked again too when its own rows moved (a merge commit, or
+ * the viewer's last review). The view-moved reaction refreshes diffs and
+ * decorations once the new data lands.
  */
-export const handleSinceBaselineChanged = (
+export const handleScopeBaselineChanged = (
   data: string,
   currentQueryClient = queryClient,
 ): boolean => {
@@ -261,10 +243,9 @@ export const handleSinceBaselineChanged = (
   } catch {
     return false;
   }
-  const parsed = sinceBaselineChangedEventSchema.safeParse(raw);
+  const parsed = scopeBaselineChangedEventSchema.safeParse(raw);
   if (!parsed.success) return false;
-  const { owner, repo, number, scope, from } = parsed.data;
-  const reviewed = parseScope(scope)?.kind === "since" ? scope.slice("since:".length) : null;
+  const { owner, repo, number, scope, resolution } = parsed.data;
   const ref: PrRefPayload = { owner, repo, number };
   const key = sinceCoalesceKey(ref, scope);
   const existing = sinceCoalesceTimers.get(key);
@@ -273,11 +254,35 @@ export const handleSinceBaselineChanged = (
     key,
     setTimeout(() => {
       sinceCoalesceTimers.delete(key);
-      const matches =
-        reviewed === null ? (other: string) => other === scope : namesSinceOf(reviewed);
-      const stale = cachedRangesMatching(currentQueryClient, ref, matches);
-      if (stale.length > 0 && stale.every(({ view }) => view.from === from)) return;
-      dropSinceViews(currentQueryClient, ref, matches);
+      const target = parseScope(scope);
+      const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(ref));
+      if (target?.kind === "commit") {
+        const view = session?.commits?.find((c) => c.oid === target.oid);
+        if (view?.resolution !== resolution) refetchSession(currentQueryClient, ref);
+        return;
+      }
+      const reviewed = target?.kind === "since" ? target.oid : null;
+      const views = viewQueriesOf(currentQueryClient, ref);
+      const matching = views.filter(
+        ({ scope: other, view }) =>
+          other === scope || (reviewed !== null && view?.reviewed === reviewed),
+      );
+      const stale = matching.filter(({ view }) => view?.resolution !== resolution);
+      const inFlight =
+        reviewed === null
+          ? []
+          : views.filter(
+              ({ scope: other, view }) => view === undefined && other.startsWith("since:"),
+            );
+      for (const each of new Set([...stale, ...inFlight].map((v) => v.scope)))
+        refetchView(currentQueryClient, ref, each);
+      const lastReviewMoved =
+        reviewed !== null &&
+        session?.lastReview?.reviewedOid === reviewed &&
+        (stale.length > 0 || matching.length === 0);
+      // The views this event names are asked above; the session is asked for
+      // its own summary of the review.
+      if (lastReviewMoved) refetchSession(currentQueryClient, ref, { views: false });
     }, COALESCE_WINDOW_MS),
   );
   return true;
@@ -287,57 +292,59 @@ export const handleSinceBaselineChanged = (
  * Whether a cached session's since baselines may still change without a
  * refresh: built on a clone whose history was incomplete, or with a since
  * entry that fell back for that reason. Only those can be re-resolved by the
- * server (design 2026-09-24 §5), so only those can have missed an event.
+ * same server (design 2026-09-24 §5), so only those can have missed an event.
  */
-const sinceProvisional = (session: SessionWithRanges): boolean =>
+const sinceProvisional = (session: SessionPayload): boolean =>
   session.clone.history === "shallow" || session.lastReview?.baselineReason === "shallow";
 
 /**
- * After a reconnect: every cached PR session whose since baselines were
- * provisional may have missed a `since-baseline-changed` while the stream was
- * down. Rather than dropping every one of that PR's since views blindly (which
- * flashes a diff that never actually changed), each cached since range view is
- * re-fetched with the same request `ensureRangeView` would make
- * (`fetchRangeView`, actions.ts) and compared against the cached `from`: only
- * a scope whose baseline actually moved is dropped and asked again. A fetch
- * that fails (still offline, say) leaves that one scope untouched — the next
- * reconnect or refresh tries again.
+ * After a reconnect: every cached PR session `which` selects (by default the
+ * provisional ones, which may have missed a `scope-baseline-changed` while
+ * the stream was down) is asked again, and with it every one of its views.
+ * Nothing is dropped: a view that actually moved comes back with a new
+ * resolution token and the view-moved reaction refreshes it in place; one
+ * that didn't changes nothing. A fetch that fails (still offline, say) keeps
+ * what was there — the next reconnect or refresh tries again.
  */
-export const reconcileSinceViews = (currentQueryClient: QueryClient): void => {
+export const reconcileSinceViews = (
+  currentQueryClient: QueryClient,
+  which: (session: SessionPayload) => boolean = sinceProvisional,
+): void => {
   for (const query of currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] })) {
     const [, key] = query.queryKey;
     const ref = typeof key === "string" ? parsePrRefKey(key) : null;
-    const session = currentQueryClient.getQueryData<SessionWithRanges>(query.queryKey);
-    if (!ref || !session || !sinceProvisional(session)) continue;
-    for (const { scope } of cachedRangesMatching(currentQueryClient, ref, isSinceScope)) {
-      const fetch = fetchRangeView(ref, scope);
-      if (fetch === null) continue;
-      fetch
-        .then((fresh) => {
-          // Re-reads the CURRENT cache here, at resolution time — not the
-          // snapshot `cachedRangesMatching` took above, before this fetch
-          // even started. A `since-baseline-changed` event can land and be
-          // fully applied (drop, then a fresh re-fetch elsewhere adopts the
-          // new view) while this fetch is still in flight; comparing against
-          // that stale snapshot would then see a "difference" that is really
-          // just this fetch catching up to what already happened, and wrongly
-          // drop the view a moment after it was correctly re-adopted. Nothing
-          // to compare against — the scope was dropped and hasn't been
-          // re-adopted yet — is also a no-op: there's no CURRENT view to have
-          // gone stale.
-          const current = cachedRangesMatching(
-            currentQueryClient,
-            ref,
-            (other) => other === scope,
-          )[0]?.view;
-          if (current === undefined || current.from === fresh.from) return;
-          dropSinceViews(currentQueryClient, ref, (other) => other === scope);
-        })
-        .catch(() => {
-          // Left untouched; the next reconnect or refresh tries again.
-        });
-    }
+    const session = currentQueryClient.getQueryData<SessionPayload>(query.queryKey);
+    if (!ref || !session || !which(session)) continue;
+    refetchSession(currentQueryClient, ref);
   }
+};
+
+/** The server process the stream last announced (`hello`), or null before the first. */
+let lastBootId: string | null = null;
+
+export const resetBootIdForTests = (): void => {
+  lastBootId = null;
+};
+
+/**
+ * Handles `hello`, sent as each stream opens with the server's boot id. A
+ * changed id means the server restarted and lost the resolutions behind
+ * every cached view (a line map or blame against a replayed left would be
+ * refused), so the settled sessions' views are re-asked too; the
+ * provisional ones already are, on every reconnect.
+ */
+export const handleEventsHello = (data: string, currentQueryClient = queryClient): void => {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(data);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || !("bootId" in parsed)) return;
+  const bootId = String(parsed.bootId);
+  const restarted = lastBootId !== null && lastBootId !== bootId;
+  lastBootId = bootId;
+  if (restarted) reconcileSinceViews(currentQueryClient, (session) => !sinceProvisional(session));
 };
 
 /**
@@ -372,6 +379,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
     if (typeof EventSource === "undefined") return undefined;
 
     const es = new EventSource(url);
+    const stopReaction = installViewReaction(queryClient, scopeViewMoved);
 
     const onMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
@@ -385,9 +393,13 @@ export const usePurrEvents = (url = "/api/events"): void => {
       }
     };
 
+    const onHello = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleEventsHello(e.data);
+    };
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
-        handleSinceBaselineChanged(e.data);
+        handleScopeBaselineChanged(e.data);
       }
     };
 
@@ -399,16 +411,19 @@ export const usePurrEvents = (url = "/api/events"): void => {
 
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
-    es.addEventListener("since-baseline-changed", onSinceMessage);
+    es.addEventListener("scope-baseline-changed", onSinceMessage);
+    es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
     return () => {
       resetEventsCoalescingForTests();
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
-      es.removeEventListener("since-baseline-changed", onSinceMessage);
+      es.removeEventListener("scope-baseline-changed", onSinceMessage);
+      es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();
+      stopReaction();
     };
   }, [url]);
 };

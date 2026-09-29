@@ -28,6 +28,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { addNote, listSessions, load, save, ABSENT_BLOB, type ReviewState } from "../src/state.ts";
 import * as store from "../src/state.ts";
 import * as marks from "../src/marks.ts";
+import { resolvedScope } from "../src/scopeResolver.ts";
 import * as git from "../src/git.ts";
 import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { DiffFile, LineMapPayload } from "@purr/api-types";
@@ -749,7 +750,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 1. Requesting the renamed file by its new path in commit scope
   const commitDiff = await diffFor(session, {
-    commit: head,
+    scope: resolvedScope(session, head),
     path: "fulfillment/orders.ts",
   });
   assert.equal(commitDiff.files.length, 1);
@@ -765,7 +766,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 2. Requesting a rename-only file by its new path
   const renameOnlyDiff = await diffFor(session, {
-    commit: head,
+    scope: resolvedScope(session, head),
     path: "fulfillment/renameOnly.ts",
   });
   assert.equal(renameOnlyDiff.files.length, 1);
@@ -777,6 +778,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 3. Requesting the renamed file in head scope (without commit param)
   const headDiff = await diffFor(session, {
+    scope: resolvedScope(session, null),
     path: "fulfillment/orders.ts",
   });
   assert.equal(headDiff.files.length, 1);
@@ -817,8 +819,8 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   const blob = (rev: string, path: string): string =>
     shell(root, `git rev-parse ${rev}:${path}`).trim();
   for (const diff of await Promise.all([
-    diffFor(session, {}),
-    diffFor(session, { commit: head }),
+    diffFor(session, { scope: resolvedScope(session, null) }),
+    diffFor(session, { scope: resolvedScope(session, head) }),
   ])) {
     const byPath = new Map(diff.files.map((file) => [file.displayPath, file]));
     assert.deepEqual(
@@ -1432,7 +1434,7 @@ void test("resolveDiffPaths caches a span's lookup per session", (t) => {
   const span: [string, string] = [c1Oid, headOid];
 
   assert.deepEqual(
-    resolveDiffPaths(session, span, undefined, "new.ts"),
+    resolveDiffPaths(session, span, "new.ts"),
     ["old.ts", "new.ts"],
     "the rename resolves inside the c1..head span",
   );
@@ -1443,11 +1445,11 @@ void test("resolveDiffPaths caches a span's lookup per session", (t) => {
   rmSync(join(root, ".git"), { recursive: true, force: true });
 
   assert.deepEqual(
-    resolveDiffPaths(session, span, undefined, "new.ts"),
+    resolveDiffPaths(session, span, "new.ts"),
     ["old.ts", "new.ts"],
     "the cached span lookup answers without spawning git again",
   );
   // A different span was never cached, so it degrades to the fallback rather
   // than borrowing this span's answer.
-  assert.deepEqual(resolveDiffPaths(session, [baseOid, c1Oid], undefined, "new.ts"), ["new.ts"]);
+  assert.deepEqual(resolveDiffPaths(session, [baseOid, c1Oid], "new.ts"), ["new.ts"]);
 });

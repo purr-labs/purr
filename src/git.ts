@@ -245,40 +245,122 @@ export const isAncestor = (ancestor: string, rev: string, dir?: string): boolean
 export type MergeTreeResult =
   | { kind: "clean"; tree: string }
   | { kind: "conflict" }
+  | { kind: "unsupported" }
+  | { kind: "no-write-tree" }
   | { kind: "error"; message: string };
 
 /**
- * `git merge-tree --write-tree base rev` (git >= 2.38), async so a large merge
- * never blocks the server. Exit 0 is a clean merge whose first stdout line is
- * the tree; exit 1 is a conflicted merge; anything else (an unknown revision,
- * a git too old to know `--write-tree`) is an error. Writes only loose tree
- * and blob objects — never a ref, never the index or worktree.
+ * Whether this process's git accepts `-X` on `merge-tree` (git 2.43+):
+ * undefined until the first `favorOurs` attempt answers.
+ */
+let mergeTreeFavorOursSupported: boolean | undefined;
+
+export const resetMergeTreeCapabilityForTests = (): void => {
+  mergeTreeFavorOursSupported = undefined;
+};
+
+/**
+ * `git merge-tree --write-tree [-X ours] ours theirs` (git >= 2.38), async.
+ * Exit 0 is a clean merge whose first stdout line is the tree. Exit 1 plus a
+ * tree oid on stdout is a conflicted merge — with `-X ours` that means a
+ * STRUCTURAL conflict (modify/delete, rename/rename, directory/file, mode,
+ * submodule), since content conflicts resolve to `ours`. A git that rejects
+ * `-X` answers `unsupported` once; the capability is then cached and later
+ * calls run without `-X`. Anything else is an error. Writes only loose
+ * objects — never a ref, the index or the worktree.
  */
 export const mergeTreeWriteTree = async (
-  base: string,
-  rev: string,
+  ours: string,
+  theirs: string,
   dir?: string,
+  options: { favorOurs?: boolean } = {},
 ): Promise<MergeTreeResult> => {
+  const favorOurs = options.favorOurs === true && mergeTreeFavorOursSupported !== false;
+  const args = ["merge-tree", "--write-tree", ...(favorOurs ? ["-X", "ours"] : []), ours, theirs];
   try {
-    const { stdout } = await execFileAsync(
-      "git",
-      inDir(dir, ["merge-tree", "--write-tree", base, rev]),
-      gitSpawnOptions(),
-    );
+    const { stdout } = await execFileAsync("git", inDir(dir, args), gitSpawnOptions());
+    if (favorOurs) mergeTreeFavorOursSupported = true;
     const tree = stdout.split("\n")[0]?.trim() ?? "";
     return /^[0-9a-f]{40}$/.test(tree)
       ? { kind: "clean", tree }
       : { kind: "error", message: `unexpected merge-tree output: ${tree}` };
   } catch (error) {
+    const stderr = isRecord(error) && typeof error.stderr === "string" ? error.stderr : "";
+    if (/unknown option [`']write-tree'/.test(stderr)) return { kind: "no-write-tree" };
+    if (
+      favorOurs &&
+      mergeTreeFavorOursSupported === undefined &&
+      /unknown (switch|option)/.test(stderr)
+    ) {
+      mergeTreeFavorOursSupported = false;
+      return { kind: "unsupported" };
+    }
     if (
       isRecord(error) &&
       error.code === 1 &&
       typeof error.stdout === "string" &&
       /^[0-9a-f]{40}$/.test(error.stdout.split("\n")[0]?.trim() ?? "")
     ) {
+      if (favorOurs) mergeTreeFavorOursSupported = true;
       return { kind: "conflict" };
     }
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+/**
+ * `git commit-tree tree -p …` with a fixed identity, dates and message, so
+ * the same inputs always give the same commit and a clone with no
+ * configured identity still works. Writes one loose object, never a ref.
+ */
+export const commitTree = (
+  tree: string,
+  parents: readonly string[],
+  dir?: string,
+): string | null => {
+  const options = gitSpawnOptions();
+  try {
+    const oid = execFileSync(
+      "git",
+      inDir(dir, [
+        "-c",
+        "user.name=purr",
+        "-c",
+        "user.email=purr@localhost",
+        "commit-tree",
+        tree,
+        ...parents.flatMap((parent) => ["-p", parent]),
+        "-m",
+        "purr virtual merge base",
+      ]),
+      {
+        ...options,
+        env: {
+          ...options.env,
+          GIT_AUTHOR_NAME: "purr",
+          GIT_AUTHOR_EMAIL: "purr@localhost",
+          GIT_COMMITTER_NAME: "purr",
+          GIT_COMMITTER_EMAIL: "purr@localhost",
+          GIT_AUTHOR_DATE: "@0 +0000",
+          GIT_COMMITTER_DATE: "@0 +0000",
+        },
+      },
+    ).trim();
+    return /^[0-9a-f]{40}$/.test(oid) ? oid : null;
+  } catch {
+    return null;
+  }
+};
+
+/** `git merge-base --all a b` — every best common ancestor; empty when unrelated or unknown. */
+export const mergeBasesAll = (a: string, b: string, dir?: string): string[] => {
+  try {
+    return (gitOrNull(...inDir(dir, ["merge-base", "--all", a, b])) ?? "")
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => /^[0-9a-f]{40}$/.test(line));
+  } catch {
+    return [];
   }
 };
 
@@ -290,14 +372,25 @@ export const mergeTreeWriteTree = async (
  */
 export const fetchOid = (oid: string, dir: string): Promise<boolean> =>
   fetchQueue.runExclusive(dir, {}, async () => {
-    try {
-      await execFileAsync(
+    // FETCH_HEAD is how purr's ref-less clones name the PR head (deepen's
+    // commit count reads it), so this side fetch must not overwrite it.
+    // `--no-write-fetch-head` is git 2.29+; an older git fetches without it.
+    const fetch = (extra: string[]) =>
+      execFileAsync(
         "git",
-        inDir(dir, ["fetch", "--quiet", "--no-tags", "origin", oid]),
+        inDir(dir, ["fetch", "--quiet", "--no-tags", ...extra, "origin", oid]),
         gitSpawnOptions(),
       );
-    } catch {
-      return false;
+    try {
+      await fetch(["--no-write-fetch-head"]);
+    } catch (error) {
+      const stderr = error instanceof Error && "stderr" in error ? error.stderr : undefined;
+      if (typeof stderr !== "string" || !stderr.includes("no-write-fetch-head")) return false;
+      try {
+        await fetch([]);
+      } catch {
+        return false;
+      }
     }
     return hasCommit(oid, dir);
   });
@@ -326,15 +419,22 @@ export const isShallowRepository = (dir?: string): boolean =>
 export const cloneHistoryOf = (dir?: string): CloneHistory =>
   isShallowRepository(dir) ? "shallow" : "full";
 
+const shallowFilePaths = new Map<string, string>();
+
 /**
  * Absolute path of the clone's `shallow` file, whether or not it exists.
  * `--git-path` answers relative to the process's cwd, which `-C dir` has
  * already moved to `dir` — so a relative answer is relative to `dir`.
  */
 const shallowFilePath = (dir?: string): string | null => {
+  const key = dir ?? process.cwd();
+  const known = shallowFilePaths.get(key);
+  if (known !== undefined) return known;
   const path = gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"]))?.trim();
   if (!path) return null;
-  return isAbsolute(path) ? path : join(dir ?? process.cwd(), path);
+  const absolute = isAbsolute(path) ? path : join(key, path);
+  shallowFilePaths.set(key, absolute);
+  return absolute;
 };
 
 /**
@@ -363,7 +463,7 @@ export const shallowRoots = (dir?: string): Set<string> => {
 };
 
 /** A commit's parent oids, read straight off the object. */
-const parentsOf = (oid: string, runner: GitRunner, dir: string | undefined): string[] | null => {
+const rawParentsOf = (oid: string, runner: GitRunner, dir: string | undefined): string[] | null => {
   const body = runner.tryRun(inDir(dir, ["cat-file", "-p", oid]));
   if (body === null) return null;
   const parents: string[] = [];
@@ -405,12 +505,12 @@ export const ungraftReachableRoots = (
   const roots = [...shallowRoots(dir)];
   if (path === null || roots.length === 0) return { removed: 0, remaining: 0 };
   const present = presentObjects(
-    roots.flatMap((oid) => parentsOf(oid, runner, dir) ?? []),
+    roots.flatMap((oid) => rawParentsOf(oid, runner, dir) ?? []),
     runner,
     dir,
   );
   const keep = roots.filter((oid) => {
-    const parents = parentsOf(oid, runner, dir);
+    const parents = rawParentsOf(oid, runner, dir);
     // A real root (no parents at all) stays; so does one whose parents purr
     // genuinely does not have. Unreadable means leave it alone.
     if (parents === null || parents.length === 0) return true;
@@ -780,6 +880,10 @@ export const mergeBaseOf = (a: string, b: string, dir?: string): string | null =
 export const shortOid = (rev: string, dir?: string): string | null =>
   gitOrNull(...inDir(dir, ["rev-parse", "--short", rev]))?.trim() || null;
 
+/** The tree oid of a commit, or null when it is unknown locally. */
+export const treeOf = (rev: string, dir?: string): string | null =>
+  gitOrNull(...inDir(dir, ["rev-parse", `${rev}^{tree}`]))?.trim() || null;
+
 export const blobAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`]))?.trim() ?? ABSENT_BLOB;
 
@@ -820,6 +924,50 @@ const parseBlobs = (paths: string[], stdout: string): BlobMap => {
       return [path, /^[0-9a-f]{40}$/.test(line) ? line : ABSENT_BLOB];
     }),
   );
+};
+
+/**
+ * Parents of many commits in one spawn (`rev-list --no-walk=unsorted
+ * --parents --stdin`). A shallow boundary prints no parents, like a root.
+ * rev-list refuses the whole batch when one oid is unknown, so a failed batch
+ * falls back to one call per oid; oids git doesn't have are left out.
+ */
+export const parentsOf = (oids: readonly string[], dir?: string): Map<string, string[]> => {
+  const result = new Map<string, string[]>();
+  if (oids.length === 0) return result;
+  const read = (input: readonly string[]): string | null => {
+    const run = spawnSync(
+      "git",
+      inDir(dir, ["rev-list", "--no-walk=unsorted", "--parents", "--stdin"]),
+      { ...gitSpawnOptions(), input: `${input.join("\n")}\n` },
+    );
+    return run.status === 0 ? (run.stdout ?? "") : null;
+  };
+  const parse = (stdout: string): void => {
+    for (const line of stdout.split("\n")) {
+      const [oid, ...parents] = line.trim().split(/\s+/).filter(Boolean);
+      if (oid !== undefined && /^[0-9a-f]{40}$/.test(oid)) result.set(oid, parents);
+    }
+  };
+  const batch = read(oids);
+  if (batch !== null) parse(batch);
+  else for (const oid of oids) parse(read([oid]) ?? "");
+  return result;
+};
+
+/** The oids among `oids` that are not in the object store, in one `cat-file --batch-check`. */
+export const missingObjects = (oids: readonly string[], dir?: string): Set<string> => {
+  if (oids.length === 0) return new Set();
+  const run = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
+    ...gitSpawnOptions(),
+    input: `${oids.join("\n")}\n`,
+  });
+  const missing = new Set<string>();
+  for (const line of (run.stdout ?? "").split("\n")) {
+    const match = /^([0-9a-f]{40}) missing$/.exec(line.trim());
+    if (match?.[1]) missing.add(match[1]);
+  }
+  return missing;
 };
 
 /** A blob's content, by oid, without blocking the event loop. */

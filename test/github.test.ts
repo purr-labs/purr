@@ -22,6 +22,7 @@ import {
   stackFromAlias,
   viewedStates,
   viewedStatesAsync,
+  mergedHeadOf,
 } from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
 import { computeReviewers, deriveLifecycle } from "../src/reviewState.ts";
@@ -899,4 +900,30 @@ void test("pullRequestStatusFor fills each latest review's commit from gh's revi
   assert.deepEqual(status.latestReviews[0]?.commit, { oid: "c1" });
   assert.equal(computeReviewers([], status.latestReviews, "aaa")[0]?.stale, true);
   assert.equal("reviews" in status, false);
+});
+
+const merged = (headRefOid: string, mergedAt: string) => ({ headRefOid, mergedAt });
+
+void test("mergedHeadOf answers with the PR merged from that branch at or before the retarget", async (t) => {
+  // A branch name can be reused: the older retarget must not get the newer
+  // merge's head, whatever GitHub last updated.
+  const gh = installRecordingGh(t);
+  const answer = JSON.stringify({
+    data: {
+      repository: {
+        pullRequests: {
+          nodes: [
+            merged("old-head", "2026-04-01T00:00:00Z"),
+            merged("older-head", "2026-03-01T00:00:00Z"),
+            merged("new-head", "2026-06-01T00:00:00Z"),
+          ],
+        },
+      },
+    },
+  });
+  for (let i = 0; i < 3; i++) gh.respondWhen("pullRequests(headRefName", answer);
+  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-05-01T00:00:00Z"), "old-head");
+  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-06-02T00:00:00Z"), "new-head");
+  // Retargeted before the lower layer merged: the first merge after it.
+  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-02-01T00:00:00Z"), "older-head");
 });

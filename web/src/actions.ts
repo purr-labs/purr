@@ -48,6 +48,7 @@ import type {
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
 
+import { isCancelledError } from "@tanstack/react-query";
 import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
@@ -139,6 +140,13 @@ import {
   prefetchFullDiff,
   prKey as prQueryKey,
   prPath,
+  adoptServerSession,
+  cachedRangeViews,
+  cachedSession,
+  holdRangeViewFetches,
+  rangeViewFailed,
+  rangeViewKey,
+  rangeViewQuery,
   retryFailedPlacementFetches,
   reviewKey,
   sessionKey,
@@ -291,16 +299,32 @@ export const updatePrDescription = async (body: string): Promise<boolean> => {
   }
 };
 
+/** The session as readers see it: the stored payload plus its cached views (never stored together). */
 const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
-  queryClient.getQueryData(sessionKey(ref));
+  cachedSession(queryClient, ref);
 
 const getSession = (): SessionWithRanges | undefined => {
   const pr = useUi.getState().pr;
   return pr ? getSessionFor(pr) : undefined;
 };
 
+/**
+ * A local patch of a composed session: the session is stored without its
+ * views (and with its own known revisions, not the composed union), and each
+ * view the patch changed is written to its own query. Never refreshes views:
+ * that is for server payloads (`adoptServerSession`).
+ */
 const setSessionFor = (ref: PrRefPayload, session: SessionWithRanges): void => {
-  queryClient.setQueryData(sessionKey(ref), session);
+  const { ranges, ...plain } = session;
+  const stored = queryClient.getQueryData<SessionPayload>(sessionKey(ref));
+  queryClient.setQueryData(sessionKey(ref), {
+    ...plain,
+    sinceRevs: stored?.sinceRevs ?? plain.sinceRevs,
+  });
+  const cached = cachedRangeViews(queryClient, ref);
+  for (const [scope, view] of Object.entries(ranges ?? {})) {
+    if (cached[scope] !== view) queryClient.setQueryData(rangeViewKey(ref, scope), view);
+  }
 };
 
 /**
@@ -380,16 +404,13 @@ const expandCreatedThreads = (
  * Test-only: drops every module-level latch in this file, for the same reason
  * `resetInflight` exists — one test's leftovers must not decide another test's
  * behavior. `reviewWrites`/`checksWrites` would make a later test's response
- * look stale (and so trigger a phantom refetch); `rangeFetches` would make a
- * scope refuse to fetch because a previous test "already was" fetching it;
- * `staleToastedEpoch` would swallow a stale-viewed toast a later test asserts
- * on. All five are latent today only because no two tests happen to collide yet.
+ * look stale (and so trigger a phantom refetch); `staleToastedEpoch` would
+ * swallow a stale-viewed toast a later test asserts on. All of them are latent today only because no two tests happen to collide yet.
  */
 export const resetActionLatches = (): void => {
   reviewWrites.clear();
   checksWrites.clear();
   marksWrites.clear();
-  rangeFetches.clear();
   staleToastedEpoch.clear();
   pendingResolve = null;
   blameClosedAt = 0;
@@ -638,6 +659,18 @@ export const returnToPrReview = (): void => {
  * memory (`lib/scopeMemory.ts`), and adopts the result. Reads `state.scope`, so
  * the scope must already be set.
  */
+/**
+ * A scope's view moved (its resolution token changed): when it is the active
+ * tab's current scope, the file set may have changed, so the selection is
+ * re-checked against it the way a landed view's is.
+ */
+export const scopeViewMoved = (prKeyString: string, scope: string): void => {
+  const { pr, scope: current, booted } = useUi.getState();
+  if (pr && prQueryKey(pr) === prKeyString && current === scope && booted) {
+    applyScopeMemory("current");
+  }
+};
+
 const applyScopeMemory = (prefer: ScopePreference): void => {
   const state = useUi.getState();
   const panels = resolvePanels(
@@ -788,15 +821,7 @@ export const selectCommit = (oid: string, extend = false): void => {
 };
 
 /**
- * In-flight range fetches, so re-renders can't double-fetch one range. Each
- * entry is its own fetch's token (the session it was asked against): a
- * response lands only while its token is still the entry, so dropping the
- * entry (`supersedeRangeFetches`) is what discards it.
- */
-const rangeFetches = new Map<string, { session: SessionWithRanges }>();
-
-/**
- * Discards every in-flight range fetch of `ref` whose scope `matches`: the
+ * Cancels every in-flight view fetch of `ref` whose scope `matches`: the
  * server replaced that scope's baseline after the request went out (design
  * 2026-09-24 §5), so its response describes a baseline that no longer exists.
  * The next `ensureRangeView` asks again.
@@ -805,10 +830,14 @@ export const supersedeRangeFetches = (
   ref: PrRefPayload,
   matches: (scope: string) => boolean,
 ): void => {
-  const prefix = scopeErrorKey(ref, "");
-  for (const key of rangeFetches.keys()) {
-    if (key.startsWith(prefix) && matches(key.slice(prefix.length))) rangeFetches.delete(key);
-  }
+  void queryClient.cancelQueries({
+    predicate: (query) =>
+      query.queryKey[0] === "range" &&
+      query.queryKey[1] === prQueryKey(ref) &&
+      typeof query.queryKey[2] === "string" &&
+      matches(query.queryKey[2]) &&
+      query.state.fetchStatus === "fetching",
+  });
 };
 
 /**
@@ -822,91 +851,47 @@ export const supersedeRangeFetches = (
  * where the current selection must survive rather than snap back to wherever
  * the scope was last left.
  */
-const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayload): void => {
-  const cached = getSessionFor(ref);
-  if (!cached) return;
-  // A since view carries the server's resolved since revisions (design
-  // 2026-09-24 §7), which this view's resolution may just have grown — e.g. a
-  // link naming another reviewer's force-pushed commit. The session payload
-  // only knew the set as of its own fetch.
-  const sinceRevs = payload.sinceRevs
-    ? { sinceRevs: [...new Set([...cached.sinceRevs, ...payload.sinceRevs])] }
-    : {};
-  setSessionFor(ref, { ...cached, ...sinceRevs, ranges: { ...cached.ranges, [scope]: payload } });
+/**
+ * A fetched view landed: when that scope is the active tab's current one,
+ * resolve its panel contents — the deferred step 3 of a `switchScope` that had
+ * no file list to resolve against yet. Which preference that switch asked for
+ * is remembered in `pendingResolve`; its ABSENCE means a plain load of a scope
+ * the user is already in, where the current selection must survive.
+ */
+const viewLanded = (ref: PrRefPayload, scope: string, _payload: RangeViewPayload): void => {
   const pending = takePendingResolve(prTabKey(ref), scope);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
     applyScopeMemory(pending ?? "current");
   }
 };
 
-/** The `scopeErrors` key for a fetched scope of a given PR tab. */
-export const scopeErrorKey = (ref: PrRefPayload, scope: string): string =>
-  `${prTabKey(ref)}|${scope}`;
-
-const markScopeError = (key: string, failed: boolean): void => {
-  useUi.setState((state) => {
-    if (state.scopeErrors.has(key) === failed) return state;
-    const next = new Set(state.scopeErrors);
-    if (failed) next.add(key);
-    else next.delete(key);
-    return { scopeErrors: next };
-  });
-};
-
-/**
- * The raw `/range` fetch for a fetched scope (a commit range, or "since my
- * last review"), with no caching or dedupe of its own. `null` for any other
- * scope. `ensureRangeView` is the ordinary way in; `reconcileSinceViews`
- * (events.ts) calls this directly to check a cached since view's baseline
- * against a fresh one without disturbing `ensureRangeView`'s in-flight
- * bookkeeping (design 2026-09-24 §5).
- */
-export const fetchRangeView = (
-  ref: PrRefPayload,
-  scope: string,
-): Promise<RangeViewPayload> | null => {
-  const query = fetchedScopeQuery(scope);
-  if (query === null) return null;
-  return api<RangeViewPayload>(prUrl(ref, `/range?${query}`));
-};
-
 /**
  * Ensures the fetched view for `scope` — a commit range, or "since my last
- * review" — is loaded into `ref`'s cached session; a no-op for every other
- * scope and for already-loaded views. A failure (unknown commits after a
- * refresh, a hand-edited deep link) drops the active tab back to "All changes"
- * rather than leaving a scope with no files.
+ * review" — is loaded into its query; a no-op for every other scope and for
+ * already-loaded views (the query dedupes a fetch in flight). A failure
+ * (unknown commits after a refresh, a hand-edited deep link) drops the active
+ * tab back to "All changes" rather than leaving a scope with no files.
  *
  * A failure for a scope that ISN'T on screen still can't toast — the rail
  * PREFETCHES the since view for its churn and counts, and a toast about a
  * scope the user isn't looking at is noise — but it must not be invisible
- * either, so it is recorded in `scopeErrors` and the rail entry renders its
- * own retry affordance. `retryScopeView` is that retry.
+ * either: the view query's error state is the record, and the rail entry
+ * renders its own retry affordance. `retryScopeView` is that retry.
  */
 export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
   if (fetchedScopeQuery(scope) === null) return;
-  const session = getSessionFor(ref);
-  if (!session || rangeViewOf(session, scope)) return;
-  const key = scopeErrorKey(ref, scope);
-  const sameHistory = (other: SessionWithRanges | undefined): boolean =>
-    other?.head === session.head && other.base === session.base;
-  if (sameHistory(rangeFetches.get(key)?.session) || useUi.getState().scopeErrors.has(key)) return;
-  const token = { session };
-  rangeFetches.set(key, token);
-  const isCurrent = (): boolean =>
-    rangeFetches.get(key) === token && sameHistory(getSessionFor(ref));
-  // Guards passed, so this is the moment (and only moment) the network
-  // request actually starts — `fetchRangeView` itself has no gating of its
-  // own, it just issues the request. `scope` already passed the same check
-  // `fetchRangeView` makes, so this can't actually be null.
-  const fetch = fetchRangeView(ref, scope);
-  if (fetch === null) return;
-  fetch
-    .then((payload) => {
-      if (isCurrent()) adoptRangeView(ref, scope, payload);
-    })
+  if (!queryClient.getQueryData(sessionKey(ref))) return;
+  if (queryClient.getQueryData(rangeViewKey(ref, scope)) !== undefined) return;
+  // A recorded failure waits for an explicit retry, never every re-render.
+  if (rangeViewFailed(queryClient, ref, scope)) return;
+  // A refresh cancels a fetch in flight and asks again: wait for that one.
+  const load = (): Promise<RangeViewPayload> =>
+    queryClient
+      .fetchQuery(rangeViewQuery(ref, scope))
+      .catch((error: unknown) => (isCancelledError(error) ? load() : Promise.reject(error)));
+  load()
+    .then((payload) => viewLanded(ref, scope, payload))
     .catch((error: unknown) => {
-      if (!isCurrent()) return;
       // The view will never arrive, so the switch that was waiting for it is
       // over: a later refetch of this same scope must read as a plain refetch,
       // not as a switch into it (which would yank the selection back to
@@ -915,19 +900,15 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
       if (isActive(ref) && useUi.getState().scope === scope) {
         toast(`Could not load commit range: ${message(error)}`);
         switchScope("head");
-        return;
       }
-      markScopeError(key, true);
-    })
-    .finally(() => {
-      if (rangeFetches.get(key) === token) rangeFetches.delete(key);
     });
 };
 
 /** Clears a fetched scope's recorded failure and asks for it again. */
 export const retryScopeView = (ref: PrRefPayload, scope: string): void => {
-  markScopeError(scopeErrorKey(ref, scope), false);
-  ensureRangeView(ref, scope);
+  void queryClient
+    .resetQueries({ queryKey: rangeViewKey(ref, scope), exact: true })
+    .then(() => ensureRangeView(ref, scope));
 };
 
 /**
@@ -1113,23 +1094,35 @@ const setReviewedFor = async (
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
+  // A view response asked for before this write must not land over it.
+  const releaseViews = holdRangeViewFetches(queryClient, pr);
   const cached = getSessionFor(pr);
+  // What the optimistic flip changed, per place, so the confirmation can put
+  // back the files whose blob the server didn't name.
+  const flipped = new Map<string, Pick<FileView, "reviewed" | "coverage">>();
 
   if (cached) {
     const session = structuredClone(cached);
-    const applyTo = (entry: FileView): void => {
-      if (entry.path === path) {
-        entry.reviewed = reviewed;
-        const churn = entry.additions + entry.deletions;
-        entry.coverage = { covered: reviewed ? churn : 0, total: churn };
-      }
-    };
-    session.headFiles.forEach(applyTo);
+    const applyTo =
+      (place: string) =>
+      (entry: FileView): void => {
+        if (entry.path === path) {
+          flipped.set(`${place}\u0000${entry.path}`, {
+            reviewed: entry.reviewed,
+            coverage: entry.coverage,
+          });
+          entry.reviewed = reviewed;
+          const churn = entry.additions + entry.deletions;
+          entry.coverage = { covered: reviewed ? churn : 0, total: churn };
+        }
+      };
+    session.headFiles.forEach(applyTo("head"));
     for (const commit of session.commits) {
-      commit.files.forEach(applyTo);
+      commit.files.forEach(applyTo(`commit:${commit.oid}`));
       commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
     }
-    for (const range of Object.values(session.ranges ?? {})) range.files.forEach(applyTo);
+    for (const [scope, range] of Object.entries(session.ranges ?? {}))
+      range.files.forEach(applyTo(`range:${scope}`));
     setSessionFor(pr, session);
   }
 
@@ -1157,20 +1150,32 @@ const setReviewedFor = async (
     if (currentCached) {
       const session = structuredClone(currentCached);
       session.summary = result.summary;
-      // The verdict is per blob, so every view showing that same blob flips with it.
-      const applyTo = (entry: FileView): void => {
-        if (entry.path === path && entry.blob === result.blob) {
-          entry.reviewed = reviewed;
-          const churn = entry.additions + entry.deletions;
-          entry.coverage = { covered: reviewed ? churn : 0, total: churn };
-        }
-      };
-      session.headFiles.forEach(applyTo);
+      // The verdict is per blob, so every view showing that same blob flips
+      // with it, and one showing another version of the file goes back to
+      // what it said before the optimistic flip.
+      const applyTo =
+        (place: string) =>
+        (entry: FileView): void => {
+          if (entry.path !== path) return;
+          if (entry.blob === result.blob) {
+            entry.reviewed = reviewed;
+            const churn = entry.additions + entry.deletions;
+            entry.coverage = { covered: reviewed ? churn : 0, total: churn };
+            return;
+          }
+          const prior = flipped.get(`${place}\u0000${entry.path}`);
+          if (prior) {
+            entry.reviewed = prior.reviewed;
+            entry.coverage = prior.coverage;
+          }
+        };
+      session.headFiles.forEach(applyTo("head"));
       for (const commit of session.commits) {
-        commit.files.forEach(applyTo);
+        commit.files.forEach(applyTo(`commit:${commit.oid}`));
         commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
       }
-      for (const range of Object.values(session.ranges ?? {})) range.files.forEach(applyTo);
+      for (const [scope, range] of Object.entries(session.ranges ?? {}))
+        range.files.forEach(applyTo(`range:${scope}`));
       setSessionFor(pr, session);
       void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
     }
@@ -1178,6 +1183,8 @@ const setReviewedFor = async (
   } catch (err) {
     if (cached) setSessionFor(pr, cached);
     throw err;
+  } finally {
+    releaseViews();
   }
 };
 
@@ -1221,7 +1228,7 @@ const bulkSetReviewedFor = async (
     commit: currentCommit(),
     reviewed,
   });
-  setSessionFor(pr, await api<SessionPayload>(prUrl(pr, "/session")));
+  adoptServerSession(queryClient, pr, await api<SessionPayload>(prUrl(pr, "/session")));
   void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
   toast(`Marked ${paths.length} file(s) ${reviewed ? "reviewed" : "unreviewed"}`);
   checkSyncStatus(syncStatusUrl, result.syncPaths);
@@ -1547,7 +1554,7 @@ export const commentAnchorQuery = (
     line: target.line,
     ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
   };
-  const cached = queryClient.getQueryData<SessionWithRanges>(sessionKey(pr));
+  const cached = getSessionFor(pr);
   const head = cached?.head ?? null;
   const base = cached ? scopeRevs(cached, scope).base : null;
   return {
@@ -1561,13 +1568,7 @@ export const commentAnchorQuery = (
       anchorTarget,
     ] as const,
     queryFn: async (): Promise<CommentAnchor | null> =>
-      resolveCommentAnchor(
-        pr,
-        queryClient.getQueryData<SessionWithRanges>(sessionKey(pr)),
-        scope,
-        anchorFile,
-        anchorTarget,
-      ),
+      resolveCommentAnchor(pr, getSessionFor(pr), scope, anchorFile, anchorTarget),
     staleTime: Infinity,
     retry: false,
   };
@@ -1608,13 +1609,7 @@ export const addCommentAt = (
     // A since scope's LEFT rows wait for its baseline (design 2026-09-24 §7):
     // posting now would number the line in a revision that isn't the one on
     // screen. The draft stays; the range view is usually already prefetched.
-    if (
-      awaitsSinceBaseline(
-        queryClient.getQueryData<SessionWithRanges>(sessionKey(pr)),
-        scope,
-        target.side,
-      )
-    ) {
+    if (awaitsSinceBaseline(getSessionFor(pr), scope, target.side)) {
       return refuse(BASELINE_PENDING_TOAST);
     }
     // The head scope needs no translation and posts synchronously, within the
@@ -1708,7 +1703,7 @@ export const NOT_AT_HEAD_FILE_TOAST =
 const fileHeadPath = (pr: PrRefPayload, scopePath: string): string | null => {
   const { scope } = useUi.getState();
   if (scope === "head") return scopePath;
-  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const session = getSessionFor(pr);
   if (!session) return null;
   const headPath = headPathOf(session, scope, scopePath);
   return session.headFiles.some((file) => file.path === headPath) ? headPath : null;
@@ -2547,6 +2542,8 @@ export const batchSetMarks = async (
 
   return runQueued(marksWriteKey(pr), async () => {
     const since = marksWriteSeq(pr);
+    // A view response asked for before this write must not land over it.
+    const releaseViews = holdRangeViewFetches(queryClient, pr);
     try {
       const res = await post<MarkBatchResponse>(prUrl(pr, "/marks/batch"), {
         scope,
@@ -2570,9 +2567,33 @@ export const batchSetMarks = async (
           });
         }
 
-        queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) => {
+        const filesMap = new Map(res.files.map((f) => [f.path, f]));
+        if (scope !== "head") {
+          // A FETCHED scope — a commit range, or "since my last review" —
+          // renders neither `headFiles` nor `commits`: `filesForScope`
+          // (lib/files.ts) routes it to its view's files, the only place the
+          // file tree's tri-state coverage checkbox reads a `coverage` from for
+          // that scope. Only THIS scope's view, by its exact key, unlike
+          // `setReviewedFor`'s sweep over every view: a whole-file verdict is
+          // per blob and so true in every view showing that blob, but
+          // `res.files[].coverage` was projected onto this scope's own
+          // revisions and means nothing against another range's.
+          queryClient.setQueryData(
+            rangeViewKey(pr, scope),
+            (view: RangeViewPayload | undefined) =>
+              view && {
+                ...view,
+                files: view.files.map((f) => {
+                  const updated = filesMap.get(f.path);
+                  return updated
+                    ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
+                    : f;
+                }),
+              },
+          );
+        }
+        queryClient.setQueryData(sessionKey(pr), (old: SessionPayload | undefined) => {
           if (!old) return old;
-          const filesMap = new Map(res.files.map((f) => [f.path, f]));
           if (scope === "head") {
             return {
               ...old,
@@ -2585,38 +2606,8 @@ export const batchSetMarks = async (
               summary: res.summary,
             };
           } else {
-            // A FETCHED scope — a commit range, or "since my last review" —
-            // renders neither `headFiles` nor `commits`: `filesForScope`
-            // (lib/files.ts) routes it to `ranges[scope].files`, which is the
-            // only place the file tree's tri-state coverage checkbox reads a
-            // `coverage` from for that scope. Updating just the two buckets
-            // below would leave a line marked in a since scope invisible in
-            // its own file tree until the next session refetch.
-            //
-            // Only THIS scope's range, unlike `setReviewedFor`'s sweep over
-            // every range: a whole-file verdict is per blob and so true in
-            // every view showing that blob, but `res.files[].coverage` was
-            // projected onto this scope's own revisions and means nothing
-            // against another range's.
-            const cachedRange = old.ranges?.[scope];
             return {
               ...old,
-              ...(cachedRange
-                ? {
-                    ranges: {
-                      ...old.ranges,
-                      [scope]: {
-                        ...cachedRange,
-                        files: cachedRange.files.map((f) => {
-                          const updated = filesMap.get(f.path);
-                          return updated
-                            ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
-                            : f;
-                        }),
-                      },
-                    },
-                  }
-                : {}),
               headFiles: old.headFiles.map((f) => {
                 const updated = filesMap.get(f.path);
                 if (updated?.headChanged) {
@@ -2653,6 +2644,8 @@ export const batchSetMarks = async (
       queryClient.setQueryData(currentMarksKey, prevMarks);
       queryClient.setQueryData(sessionKey(pr), prevSession);
       throw err;
+    } finally {
+      releaseViews();
     }
   });
 };
@@ -2667,7 +2660,7 @@ export const toggleLineMark = async (
   const pr = useUi.getState().pr;
   if (!pr) return;
   const scope = useUi.getState().scope ?? "head";
-  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const session = getSessionFor(pr);
   const isFileReviewed = session
     ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
       false)
@@ -2716,7 +2709,7 @@ export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void
   const pr = useUi.getState().pr;
   if (!pr) return;
   const scope = useUi.getState().scope ?? "head";
-  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const session = getSessionFor(pr);
   const isFileReviewed = session
     ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
       false)
@@ -3312,7 +3305,7 @@ const refreshPr = async (
     failureToast("Refresh failed", error);
     return;
   }
-  setSessionFor(pr, refreshed);
+  adoptServerSession(queryClient, pr, refreshed);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), {
@@ -3370,8 +3363,14 @@ const refreshPr = async (
   // Both diff-shaped caches: the panes' scoped diffs AND the review inbox's
   // full-context excerpts (their dedicated ["excerpt", …] keys never refetch
   // on their own — staleTime Infinity — so a refreshed head would otherwise
-  // leave excerpts slicing the old diff forever).
-  await queryClient.invalidateQueries({ queryKey: ["diff"] });
+  // leave excerpts slicing the old diff forever). Of the scoped diffs, only
+  // head's and failed ones: every other scope's diff follows its view's or
+  // commit's resolution token, and the view-moved reaction refreshes it when
+  // the refreshed session or view says it moved.
+  await queryClient.invalidateQueries({
+    queryKey: ["diff"],
+    predicate: (query) => query.queryKey[2] === "head" || query.state.status === "error",
+  });
   await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
   await queryClient.invalidateQueries({ queryKey: ["marks"] });
   // THIS PR's two placement lookups, which the panes cache forever (blobs are

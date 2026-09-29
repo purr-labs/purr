@@ -97,8 +97,12 @@ export const JumpBar = (): ReactNode => {
       // another reviewer's link are since scopes too).
       const oid = scope.slice("since:".length);
       const last = session.lastReview;
+      // Which review an abbreviated link names is the server's answer, on
+      // the loaded view; never a prefix match here.
+      const names = (reviewed: string): boolean =>
+        oid === reviewed || rangeViewOf(session, scope)?.reviewed === reviewed;
       const short =
-        last && last.reviewedOid.startsWith(oid)
+        last && names(last.reviewedOid)
           ? last.reviewedShort
           : (session.commits.find((commit) => commit.oid === oid)?.short ?? oid.slice(0, 7));
       return `Since my review · ${short}`;

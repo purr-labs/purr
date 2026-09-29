@@ -462,14 +462,6 @@ export interface UiState extends PrSnapshot {
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
   toast: string | null;
-  /**
-   * Fetched scopes (`/range`) whose view failed to load, keyed
-   * `<prTabKey>|<scope>` — the rail's since entry renders a visible
-   * "couldn't load, click to retry" state off this instead of an unexplained
-   * blank row, since that view is PREFETCHED and so can fail while the user is
-   * looking at a different scope entirely (no toast is appropriate there).
-   */
-  scopeErrors: ReadonlySet<string>;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
@@ -751,7 +743,6 @@ export const useUi = create<UiState>(() => ({
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
-  scopeErrors: new Set<string>(),
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
   hideWhitespace: saved.hideWhitespace ?? false,
   wrap: initialWrap(),

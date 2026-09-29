@@ -8,6 +8,8 @@ import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
 import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { resetEventsCoalescingForTests } from "../lib/events.ts";
 import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
+import { queryClient } from "../queryClient.ts";
+import { resetViewHolds } from "../queries.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -15,6 +17,14 @@ import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 process.env.TZ = "UTC";
 
 afterEach(cleanup);
+
+// Fetched views are their own queries (design 2026-09-29 §1): a session seeded
+// by the next test no longer replaces them, so one test's views are removed
+// before the next runs, as re-seeding the session used to do.
+beforeEach(() => {
+  queryClient.removeQueries({ queryKey: ["range"] });
+  resetViewHolds();
+});
 
 // The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND
 // WRITER: state changes queue a patch on a ~300ms debounce. Two things follow,

@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
+import type { SessionWithRanges } from "./scope.ts";
 import { linearCommits, makeFile, makeSession, makeThread } from "../test/fixtures.tsx";
 import {
   anchorSource,
@@ -38,6 +39,9 @@ const commit = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
   files,
   reviewedCount: 0,
   checks: null,
+  left: `${oid}^`,
+  baseline: "exact" as const,
+  resolution: "fixture-exact",
   churn: {
     handwritten: { additions: 0, deletions: 0 },
     generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -47,16 +51,33 @@ const commit = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
 
 // C1 adds "ten" at line 8 (blob b1); C2 deletes it (blob b2); C3 touches
 // another file only. Head = C3.
-const session = makeSession({
-  base: BASE,
-  head: HEAD,
-  commits: linearCommits(BASE, [
-    commit(C1, [makeFile(PATH, { blob: "b1" })]),
-    commit(C2, [makeFile(PATH, { blob: "b2" })]),
-    commit(C3, [makeFile("src/other.ts", { blob: "o3" })]),
-  ]),
-  headFiles: [makeFile(PATH, { blob: "b2" })],
-});
+const session: SessionWithRanges = {
+  ...makeSession({
+    base: BASE,
+    head: HEAD,
+    commits: linearCommits(BASE, [
+      commit(C1, [makeFile(PATH, { blob: "b1" })]),
+      commit(C2, [makeFile(PATH, { blob: "b2" })]),
+      commit(C3, [makeFile("src/other.ts", { blob: "o3" })]),
+    ]),
+    headFiles: [makeFile(PATH, { blob: "b2" })],
+  }),
+  ranges: {
+    [`${C2}..${C3}`]: {
+      from: C2,
+      to: C3,
+      left: `${C2}^`,
+      baseline: "exact",
+      resolution: "fixture-exact",
+      files: [],
+      churn: {
+        handwritten: { additions: 0, deletions: 0 },
+        generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
+        suffixes: [],
+      },
+    },
+  },
+};
 
 const ctx = (o: number, n: number, text: string): DiffLine => ({
   type: "context",
@@ -295,8 +316,8 @@ describe("a merge commit's parent is not simply the previous commit in the list"
       base: BASE,
       head: HEAD,
       commits: [
-        { ...commit(A, [makeFile(PATH, { blob: "bA" })]), parents: [BASE] },
-        { ...commit(B, [makeFile(PATH, { blob: "bB" })]), parents: [A] },
+        { ...commit(A, [makeFile(PATH, { blob: "bA" })]), parents: [BASE], left: BASE },
+        { ...commit(B, [makeFile(PATH, { blob: "bB" })]), parents: [A], left: A },
       ],
       headFiles: [makeFile(PATH, { blob: "bB" })],
     });

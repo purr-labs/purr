@@ -11,17 +11,6 @@ import { parseScope } from "@purr/scope";
 export interface CommitRange {
   from: string;
   to: string;
-  /**
-   * Set only by the `since:<oid>` scope: diff `from..to` instead of the range
-   * form's `from^..to`. A rail range means "everything these commits
-   * introduced", so it includes `from`'s own diff; "since my last review"
-   * means the opposite — `from` is the commit already reviewed, so its own
-   * changes must stay OUT. Encoding that as an exclusive endpoint keeps one
-   * downstream path (`git.rawDiff`, `review.rangeView`) for both scopes.
-   */
-  exclusiveFrom?: boolean;
-  /** Set by since scopes resolved through a baseline: the reviewed commit R (`from` is then T). */
-  reviewed?: string;
 }
 
 /** Parses `from..to` (two full 40-hex oids) using the shared @purr/scope parser. */
@@ -91,7 +80,7 @@ export const resolveSince = (
   const matches =
     exact === undefined ? candidates.filter((oid) => oid.startsWith(anchor)) : [exact];
   const from = matches.length === 1 ? matches[0] : undefined;
-  return from === undefined ? null : { from, to: head, exclusiveFrom: true };
+  return from === undefined ? null : { from, to: head };
 };
 
 export const resolveRange = (

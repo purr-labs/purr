@@ -18,6 +18,7 @@ const countingSession = (): { session: AnchorSession; reads: () => number } => {
   });
   const commits = Array.from({ length: 20 }, (_, i) => ({
     oid: (i + 1).toString(16).padStart(40, "0"),
+    left: "mock",
     files,
   }));
   const session: AnchorSession = {

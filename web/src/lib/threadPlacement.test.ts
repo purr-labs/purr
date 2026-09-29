@@ -60,6 +60,9 @@ const session = makeSession({
       files: [],
       reviewedCount: 0,
       checks: null,
+      left: `${C1}^`,
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -76,6 +79,9 @@ const session = makeSession({
       files: [],
       reviewedCount: 0,
       checks: null,
+      left: `${C2}^`,
+      baseline: "exact" as const,
+      resolution: "fixture-exact",
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -336,7 +342,17 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
     // The since view is loaded and its baseline is exact (T = R = C1).
     const withView = {
       ...session,
-      ranges: { [`since:${C1}`]: { from: C1, to: HEAD, files: [], churn: emptyChurn } },
+      ranges: {
+        [`since:${C1}`]: {
+          from: "fake-from",
+          to: HEAD,
+          left: C1,
+          baseline: "exact" as const,
+          resolution: "fixture-exact",
+          files: [],
+          churn: emptyChurn,
+        },
+      },
     };
     const sides = diffSides(withView, `since:${C1}`, sinceFile)!;
     const result = placeThreads([outdated], withView, sides, NONE, presentRows(sinceFile.hunks));
@@ -614,6 +630,9 @@ describe("lastTouchingCommit", () => {
         body: "",
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: {
           handwritten: { additions: 0, deletions: 0 },
           generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -630,6 +649,9 @@ describe("lastTouchingCommit", () => {
         body: "",
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: {
           handwritten: { additions: 0, deletions: 0 },
           generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -646,6 +668,9 @@ describe("lastTouchingCommit", () => {
         body: "",
         reviewedCount: 0,
         checks: null,
+        left: "parent",
+        baseline: "exact" as const,
+        resolution: "fixture-exact",
         churn: {
           handwritten: { additions: 0, deletions: 0 },
           generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

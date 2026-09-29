@@ -1,0 +1,258 @@
+// PR-relative left sides (design 2026-09-25 §1): the changes from X to Y
+// "in this PR" — what GitHub's Files changed view shows for a commit or a
+// commit range. X is replayed onto the base point Y was built on, with
+// content conflicts resolved to X's side; a clean merge from the base
+// therefore contributes nothing. The server is the only owner (AGENTS.md §5).
+
+import type { ScopeBaselineReason } from "@purr/api-types";
+
+import * as git from "./git.ts";
+import { ABSENT_BLOB } from "./state.ts";
+
+export type PrRelativeBaseline = "exact" | "replayed" | "approximate";
+
+export interface PrRelativeLeft {
+  x: string;
+  y: string;
+  left: string;
+  baseline: PrRelativeBaseline;
+  reason?: ScopeBaselineReason;
+  basePoint: string | null;
+  /** basePoint is a folded virtual merge base (spec §9.1), which no GitHub commit is. */
+  virtualBase?: true;
+}
+
+const reasonOf = (kind: "conflict" | "error" | "no-write-tree"): ScopeBaselineReason =>
+  kind === "conflict" ? "conflict" : kind === "no-write-tree" ? "git-version" : "git";
+
+/** Folds criss-cross merge bases into one virtual commit, as git's own merge does (spec §9.1). */
+export const foldBases = async (
+  bases: readonly string[],
+  dir: string,
+  deps: PrRelativeDeps,
+): Promise<
+  | { kind: "commit"; oid: string }
+  | { kind: "conflict" }
+  | { kind: "error"; reason: "git" | "git-version" }
+> => {
+  const [first, ...rest] = bases;
+  if (first === undefined) return { kind: "error", reason: "git" };
+  let acc = first;
+  for (const next of rest) {
+    const merged = await deps.mergeTree(acc, next, dir);
+    if (merged.kind === "conflict") return { kind: "conflict" };
+    if (merged.kind === "no-write-tree") return { kind: "error", reason: "git-version" };
+    if (merged.kind !== "clean") return { kind: "error", reason: "git" };
+    const oid = git.commitTree(merged.tree, [acc, next], dir);
+    if (oid === null) return { kind: "error", reason: "git" };
+    acc = oid;
+  }
+  return { kind: "commit", oid: acc };
+};
+
+export interface PrRelativeDeps {
+  mergeTree: typeof git.mergeTreeWriteTree;
+}
+
+export const defaultPrRelativeDeps: PrRelativeDeps = { mergeTree: git.mergeTreeWriteTree };
+
+/**
+ * A scope's left endpoint for a commit or a range starting at `from`: its
+ * first parent, or the empty tree when it has none. `shallowMissing` marks a
+ * parent the clone doesn't have — a shallow boundary commit (whose `%P` is
+ * empty, like a root's) or a listed parent that isn't local — so callers
+ * never treat it as a genuine root.
+ */
+const approximate = (
+  x: string,
+  y: string,
+  reason: ScopeBaselineReason,
+  basePoint: string | null,
+): PrRelativeLeft => ({
+  x,
+  y,
+  left: x,
+  baseline: "approximate",
+  reason,
+  basePoint,
+});
+
+/** Design 2026-09-25 §1 steps 1–4 and §4's fallbacks, uncached. */
+export const computePrRelativeLeft = async (
+  dir: string,
+  sessionBase: string,
+  x: string,
+  y: string,
+  deps: PrRelativeDeps = defaultPrRelativeDeps,
+  ownCommits: ReadonlySet<string> = new Set(),
+): Promise<PrRelativeLeft> => {
+  // On a depth-limited clone an empty-tree X may be a hidden parent, not a genuine root.
+  if (x === git.EMPTY_TREE_SHA) {
+    return git.depthLimited(dir)
+      ? approximate(x, y, "shallow", null)
+      : { x, y, left: x, baseline: "exact", basePoint: null };
+  }
+  if (!git.hasCommit(x, dir)) return approximate(x, y, "shallow", null);
+  const bases = git.mergeBasesAll(y, sessionBase, dir);
+  // On a depth-limited clone, the ancestor shortcut is sound on a truncated graph,
+  // but replay and base-point ambiguity are not: never replay or fetch there.
+  if (git.depthLimited(dir)) {
+    const basePoint = bases[0];
+    if (bases.length === 1 && basePoint !== undefined && git.isAncestor(basePoint, x, dir)) {
+      return { x, y, left: x, baseline: "exact", basePoint };
+    }
+    return approximate(x, y, "shallow", null);
+  }
+  if (bases.length === 0) return approximate(x, y, "git", null);
+  const external = bases.filter((b) => !ownCommits.has(b));
+  if (external.every((base) => git.isAncestor(base, x, dir))) {
+    return {
+      x,
+      y,
+      left: x,
+      baseline: "exact",
+      basePoint: external.length === 1 ? (external[0] ?? null) : null,
+    };
+  }
+  let basePoint = external[0] ?? null;
+  let virtualBase = false;
+  if (external.length > 1) {
+    const folded = await foldBases(external, dir, deps);
+    if (folded.kind === "conflict") return approximate(x, y, "history", null);
+    if (folded.kind === "error") return approximate(x, y, folded.reason, null);
+    basePoint = folded.oid;
+    virtualBase = true;
+  }
+  if (basePoint === null) return approximate(x, y, "git", null);
+  let merged = await deps.mergeTree(x, basePoint, dir, { favorOurs: true });
+  if (merged.kind === "unsupported") merged = await deps.mergeTree(x, basePoint, dir);
+  const virtual = virtualBase ? { virtualBase: true as const } : {};
+  if (merged.kind === "clean")
+    return { x, y, left: merged.tree, baseline: "replayed", basePoint, ...virtual };
+  if (merged.kind === "unsupported") return { ...approximate(x, y, "git", basePoint), ...virtual };
+  return { ...approximate(x, y, reasonOf(merged.kind), basePoint), ...virtual };
+};
+
+export interface PrRelativeResolution extends PrRelativeLeft {
+  /** Left path (`oldPath`) → a commit holding exactly T's blob (x, or basePoint). */
+  leftCommits: ReadonlyMap<string, string>;
+  /** Both sides' paths of left..y. */
+  paths: ReadonlySet<string>;
+}
+
+export interface PrRelativeSession {
+  dir: string;
+  base: string;
+  pr?: { commits: readonly { oid: string }[] };
+}
+
+const leftCommitsFor = (
+  session: PrRelativeSession,
+  x: string,
+  left: string,
+  basePoint: string | null,
+  changed: readonly git.FileChange[],
+): Map<string, string> => {
+  const leftPaths = changed.filter((file) => file.status !== "added").map((file) => file.oldPath);
+  const result = new Map<string, string>();
+  if (left === x || left === git.EMPTY_TREE_SHA) {
+    if (left !== git.EMPTY_TREE_SHA && x !== git.EMPTY_TREE_SHA) {
+      for (const path of leftPaths) result.set(path, x);
+    }
+    return result;
+  }
+  const atLeft = git.blobsAt(left, leftPaths, session.dir);
+  const atX = git.blobsAt(x, leftPaths, session.dir);
+  const atBase = basePoint !== null ? git.blobsAt(basePoint, leftPaths, session.dir) : {};
+  for (const path of leftPaths) {
+    const blob = atLeft[path] ?? ABSENT_BLOB;
+    if (blob === ABSENT_BLOB) continue;
+    if (blob === atX[path]) result.set(path, x);
+    else if (basePoint !== null && blob === atBase[path]) result.set(path, basePoint);
+  }
+  return result;
+};
+
+export const computePrRelativeResolution = async (
+  session: PrRelativeSession,
+  x: string,
+  y: string,
+  deps: PrRelativeDeps = defaultPrRelativeDeps,
+): Promise<PrRelativeResolution> => {
+  const prLeft = await computePrRelativeLeft(
+    session.dir,
+    session.base,
+    x,
+    y,
+    deps,
+    new Set(session.pr?.commits.map((c) => c.oid)),
+  );
+  const changed = git.filesInRange(prLeft.left, y, session.dir);
+  const leftCommits = leftCommitsFor(
+    session,
+    x,
+    prLeft.left,
+    prLeft.virtualBase ? null : prLeft.basePoint,
+    changed,
+  );
+  const paths = new Set(changed.flatMap((file) => [file.path, file.oldPath]));
+  return {
+    ...prLeft,
+    leftCommits,
+    paths,
+  };
+};
+
+interface Slot {
+  promise: Promise<PrRelativeResolution>;
+  value?: PrRelativeResolution;
+}
+
+const cache = new WeakMap<PrRelativeSession, Map<string, Slot>>();
+
+const slotsOf = (session: PrRelativeSession): Map<string, Slot> => {
+  let slots = cache.get(session);
+  if (!slots) {
+    slots = new Map();
+    cache.set(session, slots);
+  }
+  return slots;
+};
+
+export const ensurePrRelative = (
+  session: PrRelativeSession,
+  x: string,
+  y: string,
+  deps: PrRelativeDeps = defaultPrRelativeDeps,
+): Promise<PrRelativeResolution> => {
+  const slots = slotsOf(session);
+  const key = `${x}\u0000${y}`;
+  const existing = slots.get(key);
+  if (existing) return existing.promise;
+  const slot: Slot = { promise: computePrRelativeResolution(session, x, y, deps) };
+  slot.promise = slot.promise.then(
+    (value) => {
+      slot.value = value;
+      return value;
+    },
+    (error: unknown) => {
+      if (slots.get(key) === slot) slots.delete(key);
+      throw error;
+    },
+  );
+  slots.set(key, slot);
+  return slot.promise;
+};
+
+/** Installs an already-computed resolution (the synchronous swap, Task 6). */
+export const putPrRelative = (session: PrRelativeSession, value: PrRelativeResolution): void => {
+  slotsOf(session).set(`${value.x}\u0000${value.y}`, { promise: Promise.resolve(value), value });
+};
+
+/** Forgets one pair so the next ensure recomputes it (a pruned replayed tree). */
+export const dropPrRelative = (session: PrRelativeSession, x: string, y: string): void => {
+  cache.get(session)?.delete(`${x}\u0000${y}`);
+};
+
+export const prRelativeResolutionsOf = (session: PrRelativeSession): PrRelativeResolution[] =>
+  [...(cache.get(session)?.values() ?? [])].flatMap((slot) => (slot.value ? [slot.value] : []));
