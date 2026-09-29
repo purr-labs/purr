@@ -24,7 +24,7 @@ import {
   viewedStatesAsync,
 } from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
-import { deriveLifecycle } from "../src/reviewState.ts";
+import { computeReviewers, deriveLifecycle } from "../src/reviewState.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -783,4 +783,120 @@ void test("describeGhFailure with truncate: false does not cap length so rate-li
   // Default truncate caps length to 300
   const capped = describeGhFailure(err);
   assert.ok(capped.length <= 300);
+});
+
+/* ------------------------------------------- reviewer commits (staleness)
+ *
+ * `gh pr view --json latestReviews` never selects a review's commit: every
+ * entry comes back `commit: {"oid": ""}`, `id: ""` (verified live, gh 2.101).
+ * `reviews` does carry `commit{oid}` and rides the same GraphQL request, so
+ * the normalizer fills each latest review's commit from its `reviews` twin
+ * (same author, same `submittedAt`). Without it the reviewer strip's `stale`
+ * can never fire. The fake answers `reviews` ONLY when the `--json` list
+ * asks for it, so a field list that forgets it fails here too.
+ */
+const REVIEWED_AT = "2026-01-01T12:00:00Z";
+
+const fakeGhPrViewWithReviews = (t: TestContext, base: string): void => {
+  const raw: unknown = JSON.parse(base);
+  if (!isRecord(raw)) throw new Error("fixture must parse to an object");
+  raw.latestReviews = [
+    {
+      id: "",
+      author: { login: "bob" },
+      state: "APPROVED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "" },
+    },
+    {
+      id: "",
+      author: { login: "erin" },
+      state: "COMMENTED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "" },
+    },
+  ];
+  const withoutReviews = JSON.stringify(raw);
+  raw.reviews = [
+    {
+      id: "PRR_old",
+      author: { login: "bob" },
+      state: "COMMENTED",
+      submittedAt: "2026-01-01T00:00:00Z",
+      commit: { oid: "c0" },
+    },
+    {
+      id: "PRR_bob",
+      author: { login: "bob" },
+      state: "APPROVED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "c1" },
+    },
+  ];
+  installFakeGh(
+    t,
+    `if [ "$1 $2" != "pr view" ]; then exit 1; fi
+if printf '%s\\n' "$@" | tr ',' '\\n' | grep -qx reviews; then echo '${JSON.stringify(raw)}'; else echo '${withoutReviews}'; fi`,
+  );
+};
+
+void test("pullRequestFor fills each latest review's commit from gh's reviews, so an old review reads stale", (t) => {
+  fakeGhPrViewWithReviews(t, fullPrJson());
+  const pr = pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
+  // No `reviews` twin: honestly unknown, not an empty oid posing as a commit.
+  assert.equal(pr.latestReviews[1]?.commit, null);
+  assert.equal(computeReviewers([], pr.latestReviews, "aaa")[0]?.stale, true);
+  // The raw review list is only a lookup table — it must not ride the session
+  // (or its disk cache) as a field nothing else reads.
+  assert.equal("reviews" in pr, false);
+});
+
+void test("a latest review's own commit, when gh supplies one, is kept even with no reviews twin", (t) => {
+  const raw: unknown = JSON.parse(fullPrJson());
+  if (!isRecord(raw)) throw new Error("fixture must parse to an object");
+  raw.latestReviews = [
+    {
+      author: { login: "bob" },
+      state: "APPROVED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "c7" },
+    },
+  ];
+  raw.reviews = [];
+  installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
+  assert.deepEqual(pullRequestFor("o/r", 1).latestReviews[0]?.commit, { oid: "c7" });
+});
+
+void test("two reviews by one author in the same second join on state too", (t) => {
+  const raw: unknown = JSON.parse(fullPrJson());
+  if (!isRecord(raw)) throw new Error("fixture must parse to an object");
+  raw.latestReviews = [
+    { author: { login: "bob" }, state: "APPROVED", submittedAt: REVIEWED_AT, commit: { oid: "" } },
+  ];
+  // submittedAt has one-second resolution: an App reviewer can land two.
+  raw.reviews = [
+    {
+      author: { login: "bob" },
+      state: "APPROVED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "c1" },
+    },
+    {
+      author: { login: "bob" },
+      state: "COMMENTED",
+      submittedAt: REVIEWED_AT,
+      commit: { oid: "c2" },
+    },
+  ];
+  installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
+  assert.deepEqual(pullRequestFor("o/r", 1).latestReviews[0]?.commit, { oid: "c1" });
+});
+
+void test("pullRequestStatusFor fills each latest review's commit from gh's reviews, so the poll sees staleness", async (t) => {
+  fakeGhPrViewWithReviews(t, fullStatusJson());
+  const status = await pullRequestStatusFor("o/r", 1);
+  assert.deepEqual(status.latestReviews[0]?.commit, { oid: "c1" });
+  assert.equal(computeReviewers([], status.latestReviews, "aaa")[0]?.stale, true);
+  assert.equal("reviews" in status, false);
 });

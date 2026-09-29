@@ -89,7 +89,18 @@ const prJson = (headOid: string): string =>
       },
     ],
     reviewRequests: [],
+    // gh's real shape: `latestReviews` never carries the commit (always
+    // `{ oid: "" }`); the matching `reviews` entry does.
     latestReviews: [
+      {
+        id: "",
+        author: { login: "reviewer1" },
+        state: "CHANGES_REQUESTED",
+        submittedAt: "2026-08-31T00:00:00Z",
+        commit: { oid: "" },
+      },
+    ],
+    reviews: [
       {
         id: "PRR_1",
         author: { login: "reviewer1" },

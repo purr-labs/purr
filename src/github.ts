@@ -96,9 +96,22 @@ export interface GhReviewRequest {
   slug?: string;
 }
 
-/** One entry of `gh pr view --json latestReviews` — a reviewer's most recent review. */
+/**
+ * One entry of `gh pr view --json latestReviews` — a reviewer's most recent
+ * review. gh 2.101 never selects the commit (every raw entry is
+ * `commit: {"oid": ""}`, verified live), so `commit` here is the one gh
+ * supplied if it ever does, else what `withReviewCommits` filled in from
+ * `reviews`, or null when neither knows.
+ */
 export interface GhLatestReview {
-  id: string;
+  author: GhUser | null;
+  state: string;
+  submittedAt: string | null;
+  commit: { oid: string } | null;
+}
+
+/** One entry of `gh pr view --json reviews` — read only for its `commit`. */
+interface GhReview {
   author: GhUser | null;
   state: string;
   submittedAt: string | null;
@@ -369,6 +382,7 @@ const PR_FIELDS = [
   "statusCheckRollup",
   "reviewRequests",
   "latestReviews",
+  "reviews",
   "assignees",
   "updatedAt",
   "mergedAt",
@@ -393,7 +407,7 @@ const PR_FIELDS = [
  * can assert the poll actually asks for them — the guard this repo prefers
  * over grepping source text. */
 export const PR_STATUS_FIELDS =
-  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,state,isDraft,title,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt,mergeStateStatus,mergeable";
+  "headRefOid,updatedAt,statusCheckRollup,reviewRequests,latestReviews,reviews,state,isDraft,title,assignees,reviewDecision,baseRefName,mergedAt,mergedBy,mergeCommit,closedAt,mergeStateStatus,mergeable";
 
 /**
  * Every array-shaped field a `gh pr view` JSON blob is expected to carry —
@@ -446,14 +460,59 @@ const normalizeGhAuthor = (author: GhUser | null): GhUser | null => {
   return { ...author, login, url: `https://github.com/apps/${login}` };
 };
 
-const normalizePullRequest = (raw: PullRequest): PullRequest => ({
+/** The join key between a `latestReviews` entry and its `reviews` twin. The
+ * state is part of it because `submittedAt` has one-second resolution. */
+const reviewKey = (login: string, state: string, submittedAt: string): string =>
+  `${login}\n${state}\n${submittedAt}`;
+
+/**
+ * `latestReviews` with each entry's commit taken from its `reviews` twin — the
+ * same author's review with the same state and `submittedAt` — since gh's own
+ * `latestReviews` commit is empty (see `GhLatestReview`); a commit gh does
+ * supply is kept. That commit
+ * is what `computeReviewers`' `stale` and the poller's review-action diff key
+ * on. `reviews` rides the same GraphQL request as `latestReviews` (measured:
+ * still 1 point), so this costs no extra call. An entry with no twin gets
+ * `null` — unknown, never an empty oid posing as a commit.
+ */
+const withReviewCommits = (
+  latestReviews: GhLatestReview[] | undefined,
+  reviews: GhReview[] | undefined,
+): GhLatestReview[] => {
+  const commits = new Map(
+    orEmptyArray(reviews).flatMap((review) =>
+      review.author?.login && review.submittedAt && review.commit?.oid
+        ? [
+            [
+              reviewKey(review.author.login, review.state, review.submittedAt),
+              review.commit.oid,
+            ] as const,
+          ]
+        : [],
+    ),
+  );
+  return orEmptyArray(latestReviews).map((entry) => {
+    const oid =
+      entry.commit?.oid ||
+      (entry.author?.login && entry.submittedAt
+        ? commits.get(reviewKey(entry.author.login, entry.state, entry.submittedAt))
+        : undefined);
+    return { ...entry, commit: oid ? { oid } : null };
+  });
+};
+
+/** `gh pr view`'s raw answer: the normalized shape plus `reviews`, which is
+ * only a lookup table for `withReviewCommits` and never outlives parsing. */
+type WithRawReviews<T> = T & { reviews?: GhReview[] };
+
+const normalizePullRequest = ({ reviews, ...raw }: WithRawReviews<PullRequest>): PullRequest => ({
   ...raw,
   author: normalizeGhAuthor(raw.author),
   commits: orEmptyArray(raw.commits),
   files: orEmptyArray(raw.files),
   statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
   reviewRequests: orEmptyArray(raw.reviewRequests),
-  latestReviews: orEmptyArray(raw.latestReviews),
+  latestReviews: withReviewCommits(raw.latestReviews, reviews),
   assignees: orEmptyArray(raw.assignees),
   reviewDecision: orNull(raw.reviewDecision),
   mergedAt: orNull(raw.mergedAt),
@@ -462,11 +521,14 @@ const normalizePullRequest = (raw: PullRequest): PullRequest => ({
   closedAt: orNull(raw.closedAt),
 });
 
-const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus => ({
+const normalizePullRequestStatus = ({
+  reviews,
+  ...raw
+}: WithRawReviews<PullRequestStatus>): PullRequestStatus => ({
   ...raw,
   statusCheckRollup: orEmptyArray(raw.statusCheckRollup),
   reviewRequests: orEmptyArray(raw.reviewRequests),
-  latestReviews: orEmptyArray(raw.latestReviews),
+  latestReviews: withReviewCommits(raw.latestReviews, reviews),
   assignees: orEmptyArray(raw.assignees),
   reviewDecision: orNull(raw.reviewDecision),
   mergedAt: orNull(raw.mergedAt),
@@ -480,14 +542,22 @@ const normalizePullRequestStatus = (raw: PullRequestStatus): PullRequestStatus =
 export const pullRequest = (target?: string): PullRequest =>
   normalizePullRequest(
     target
-      ? ghJson<PullRequest>("pr", "view", target, "--json", PR_FIELDS)
-      : ghJson<PullRequest>("pr", "view", "--json", PR_FIELDS),
+      ? ghJson<WithRawReviews<PullRequest>>("pr", "view", target, "--json", PR_FIELDS)
+      : ghJson<WithRawReviews<PullRequest>>("pr", "view", "--json", PR_FIELDS),
   );
 
 /** A PR by explicit repo and number — works from any cwd, unlike `pullRequest`. */
 export const pullRequestFor = (repo: string, number: number): PullRequest =>
   normalizePullRequest(
-    ghJson<PullRequest>("pr", "view", String(number), "--repo", repo, "--json", PR_FIELDS),
+    ghJson<WithRawReviews<PullRequest>>(
+      "pr",
+      "view",
+      String(number),
+      "--repo",
+      repo,
+      "--json",
+      PR_FIELDS,
+    ),
   );
 
 /**
@@ -502,7 +572,7 @@ export const pullRequestStatusFor = async (
   number: number,
 ): Promise<PullRequestStatus> =>
   normalizePullRequestStatus(
-    await ghJsonAsync<PullRequestStatus>(
+    await ghJsonAsync<WithRawReviews<PullRequestStatus>>(
       "pr",
       "view",
       String(number),
@@ -2672,28 +2742,39 @@ interface PendingPage {
 }
 
 /**
- * One request behind the "since my last review" anchor, deliberately shaped to
- * agree with the header's reviewer strip rather than to be a second opinion:
+ * The request behind the "since my last review" anchor:
  *
  * - `viewer{login}` rides along (no separate call, and nothing memoized — a
  *   `gh auth switch` under a running server is picked up on the next session
  *   build, which a process-global login cache silently got wrong);
  * - `states:` lists EVERY state except PENDING, which is exactly what
- *   `latestReviews` (the strip's own source, already fetched by
- *   `gh pr view --json`) excludes. DISMISSED is included on purpose: the scope
- *   answers "what changed since I last looked", and a reviewer whose review
- *   the author dismissed still read that commit — dropping it strands them
- *   precisely when the PR churned enough to warrant the dismissal;
- * - `last:100` is one page, newest last. The viewer's own review being older
- *   than the 100 most recent reviews on a PR would make it far too stale to
- *   anchor anything, so paging further is pointless rather than merely
- *   expensive.
+ *   `latestReviews` (the header's reviewer strip) excludes. DISMISSED is
+ *   included on purpose: the scope answers "what changed since I last
+ *   looked", and a reviewer whose review the author dismissed still read that
+ *   commit — dropping it strands them precisely when the PR churned enough to
+ *   warrant the dismissal;
+ * - `last:100` is one page, newest last. When a full page holds none of the
+ *   viewer's reviews (a bot-heavy PR), `VIEWER_OWN_REVIEW_QUERY` asks for the
+ *   viewer's newest one by author, as GitHub's own "changes since your last
+ *   review" still finds it.
  */
+const VIEWER_REVIEWS_PAGE = 100;
+
 const VIEWER_REVIEWS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   viewer{login}
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
-      reviews(last:100,states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
+      reviews(last:${VIEWER_REVIEWS_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
+        nodes{state submittedAt viewerDidAuthor commit{oid}}
+      }
+    }
+  }
+}`;
+
+const VIEWER_OWN_REVIEW_QUERY = `query($owner:String!,$name:String!,$number:Int!,$login:String!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviews(last:10,author:$login,states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
         nodes{state submittedAt viewerDidAuthor commit{oid}}
       }
     }
@@ -2718,6 +2799,29 @@ interface ViewerReviewsPage {
   };
 }
 
+type ViewerReviewNode =
+  ViewerReviewsPage["data"]["repository"]["pullRequest"]["reviews"]["nodes"][number];
+
+interface ViewerOwnReviewPage {
+  data: { repository: { pullRequest: { reviews: { nodes: ViewerReviewNode[] } } } };
+}
+
+/** The newest of the viewer's reviews that names a commit, or null. */
+const newestViewerReview = (nodes: readonly ViewerReviewNode[]): ViewerReview | null => {
+  let review: ViewerReview | null = null;
+  for (const node of nodes) {
+    if (
+      node.viewerDidAuthor &&
+      node.commit?.oid &&
+      node.submittedAt &&
+      (!review || Date.parse(node.submittedAt) > Date.parse(review.submittedAt))
+    ) {
+      review = { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+    }
+  }
+  return review;
+};
+
 /** The viewer's newest submitted review on a PR, as GitHub reports it. */
 export interface ViewerReview {
   /** The commit the review was submitted against. */
@@ -2736,38 +2840,23 @@ export interface ViewerReviewLookup {
   review: ViewerReview | null;
 }
 
-/** A `latestReviews` entry usable as an anchor: the viewer's, with a commit. */
-const anchorFromLatest = (
-  latestReviews: readonly GhLatestReview[],
-  login: string,
-): ViewerReview | null => {
-  const mine = latestReviews.find((entry) => entry.author?.login === login);
-  return mine?.commit && mine.submittedAt
-    ? { oid: mine.commit.oid, submittedAt: mine.submittedAt, state: mine.state }
-    : null;
-};
-
 /**
  * The viewer's most recent submitted review on `repo#number`, or null when
  * they have never submitted one.
  *
- * `latestReviews` — already fetched by the session build, and what the
- * header's reviewer strip renders — SEEDS the answer, so the strip and this
- * scope cannot disagree about the viewer's own row. It is only a seed, never
- * the verdict: verified live against GitHub, it omits the PR author's own
- * self-reviews entirely (purr's whole stacked-PR workflow is self-review),
- * and it holds one review per reviewer, which is null-commit on some very old
- * reviews. So the query's own list is merged over it and the newest
- * `submittedAt` wins — a seed that has gone stale (the strip is built from a
- * cached `gh pr view`, so a review submitted since that fetch is missing from
- * it) loses to the review the query just returned. Ordering by `submittedAt`
- * rather than by list position also survives a review created early and
- * submitted late.
+ * The query's own list is the ONLY source. `latestReviews` (the header's
+ * reviewer strip, already fetched by `gh pr view`) looks like a cheaper seed
+ * but can never anchor anything: gh does not select the review's commit, so
+ * every entry reports `commit: { oid: "" }` (verified live, gh 2.101). Seeding
+ * from it anchored the scope on an empty oid — no PR commit — whenever the
+ * viewer wasn't the PR author, turning "since my review" into the whole PR.
+ * It also omits the PR author's own self-reviews entirely, which the query
+ * includes. The newest `submittedAt` wins rather than list position, which
+ * survives a review created early and submitted late.
  */
 export const viewerLastReview = async (
   repo: string,
   number: number,
-  latestReviews: readonly GhLatestReview[] = [],
 ): Promise<ViewerReviewLookup> => {
   const { owner, name } = splitRepo(repo);
   const page = await ghGraphqlAsync<ViewerReviewsPage>(VIEWER_REVIEWS_QUERY, {
@@ -2776,16 +2865,21 @@ export const viewerLastReview = async (
     number,
   });
   const login = page.data.viewer.login;
-  const fromStrip = anchorFromLatest(latestReviews, login);
-  let review = fromStrip;
-  for (const node of page.data.repository.pullRequest.reviews.nodes) {
-    if (
-      node.viewerDidAuthor &&
-      node.commit &&
-      node.submittedAt &&
-      (!review || Date.parse(node.submittedAt) > Date.parse(review.submittedAt))
-    ) {
-      review = { oid: node.commit.oid, submittedAt: node.submittedAt, state: node.state };
+  const nodes = page.data.repository.pullRequest.reviews.nodes;
+  let review = newestViewerReview(nodes);
+  if (!review && nodes.length >= VIEWER_REVIEWS_PAGE) {
+    // Ten, not one: the newest may name no commit, as on the first page.
+    // A failure here keeps the login the first call already has.
+    try {
+      const own = await ghGraphqlAsync<ViewerOwnReviewPage>(VIEWER_OWN_REVIEW_QUERY, {
+        owner,
+        name,
+        number,
+        login,
+      });
+      review = newestViewerReview(own.data.repository.pullRequest.reviews.nodes);
+    } catch {
+      review = null;
     }
   }
   return { login, review };

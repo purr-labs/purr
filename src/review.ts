@@ -762,11 +762,7 @@ export const attachLastReview = async (
     return;
   }
   try {
-    const lookup = await github.viewerLastReview(
-      session.repo,
-      session.pr.number,
-      session.pr.latestReviews,
-    );
+    const lookup = await github.viewerLastReview(session.repo, session.pr.number);
     session.viewerLogin = lookup.login;
     session.lastReview = resolveLastReview(session, lookup.review);
   } catch {

@@ -20,7 +20,6 @@ import type { GhLatestReview, GhReviewRequest } from "../src/github.ts";
 const request = (login: string): GhReviewRequest => ({ __typename: "User", login });
 
 const review = (overrides: Partial<GhLatestReview> = {}): GhLatestReview => ({
-  id: "PRR_1",
   author: { login: "alice" },
   state: "APPROVED",
   submittedAt: "2026-08-31T00:00:00Z",

@@ -131,13 +131,17 @@ const REVIEWS_RESPONSE = (nodes: WireReviewNode[], login = "octocat") =>
     },
   });
 
-/** A `latestReviews` entry as `gh pr view --json latestReviews` reports it. */
-const latestReview = (login: string, oid: string | null, state = "APPROVED") => ({
+/**
+ * A `latestReviews` entry exactly as `gh pr view --json latestReviews` reports
+ * it: gh never selects the review's commit, so `commit` is always the zero
+ * value `{ oid: "" }` (verified live, gh 2.101, on every PR checked).
+ */
+const latestReview = (login: string, state = "APPROVED", submittedAt = "2026-08-31T09:00:00Z") => ({
   id: `PRR_${login}`,
   author: { login },
   state,
-  submittedAt: "2026-08-31T09:00:00Z",
-  commit: oid === null ? null : { oid },
+  submittedAt,
+  commit: { oid: "" },
 });
 
 /* ------------------------------------------------------ the GraphQL query */
@@ -175,32 +179,37 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
   assert.match(query, /commit\{oid\}/);
 });
 
-void test("viewerLastReview prefers the reviewer strip when its review is newer", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respondWhen(
-    "reviews(last:100",
-    REVIEWS_RESPONSE([reviewNode({ submittedAt: "2026-08-30T10:00:00Z" })]),
-  );
-  const lookup = await viewerLastReview("octo/purr", 7, [
-    latestReview("someone-else", "e".repeat(40)),
-    latestReview("octocat", "a".repeat(40), "APPROVED"),
-  ]);
-  assert.deepEqual(lookup, {
-    login: "octocat",
-    review: {
-      oid: "a".repeat(40),
-      submittedAt: "2026-08-31T09:00:00Z",
-      state: "APPROVED",
-    },
-  });
-});
-
-void test("attachLastReview advances past stale latestReviews after submission", async (t) => {
+void test("attachLastReview diffs from the reviewed commit when the strip lists the review", async (t) => {
   resetConnectivity();
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  session.pr.latestReviews = [latestReview("octocat", c1)];
+  session.pr.latestReviews = [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")];
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED", commit: { oid: c1 } })]),
+  );
+
+  // The strip holds the SAME review with gh's empty commit oid. Seeding from
+  // it anchored the scope on "" — no PR commit — so every non-author reviewer
+  // got the whole PR (the base fallback) instead of the since-diff.
+  await attachLastReview(session);
+
+  assert.equal(session.lastReview?.reviewedOid, c1);
+  assert.equal(session.lastReview?.status, "changes");
+  assert.equal(session.lastReview?.anchor, "exact");
+  assert.equal(session.lastReview?.sinceOid, c1);
+});
+
+void test("attachLastReview anchors on the query's newest review, never the reviewer strip's", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  // The strip still lists the older review (it lags a fresh submission); the
+  // anchor reads only the query, so it moves to c3 regardless.
+  session.pr.latestReviews = [latestReview("octocat")];
   const gh = installFakeGh(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })]));
 
@@ -217,7 +226,7 @@ void test("viewerLastReview falls back to its own list for a self-review", async
   // Verified live: GitHub omits the PR author's own reviews from
   // `latestReviews` entirely, and purr's stacked workflow is self-review — so
   // an empty strip must not mean "no review". DISMISSED still anchors.
-  const { review } = await viewerLastReview("octo/purr", 7, []);
+  const { review } = await viewerLastReview("octo/purr", 7);
   assert.equal(review?.oid, "f".repeat(40));
   assert.equal(review?.state, "DISMISSED");
 });
@@ -234,14 +243,92 @@ void test("viewerLastReview ignores other people's reviews and walks back past a
       reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
     ]),
   );
-  const { review } = await viewerLastReview("octo/purr", 7, [latestReview("octocat", null)]);
+  const { review } = await viewerLastReview("octo/purr", 7);
   assert.equal(review?.oid, "1".repeat(40));
+});
+
+void test("viewerLastReview asks by author when the viewer's review is older than the last 100", async (t) => {
+  const gh = installFakeGh(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondWhen(
+    "author:$login",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviews: {
+              nodes: [reviewNode({ commit: { oid: "3".repeat(40) }, state: "APPROVED" })],
+            },
+          },
+        },
+      },
+    }),
+  );
+  const { login, review } = await viewerLastReview("octo/purr", 7);
+  assert.equal(login, "octocat");
+  assert.equal(review?.oid, "3".repeat(40));
+  assert.equal(review?.state, "APPROVED");
+  const queries = gh.calls().filter((args) => args.some((arg) => arg.startsWith("query=")));
+  assert.equal(queries.length, 2);
+  assert.ok(queries[1]?.includes("login=octocat"), "the second query names the viewer");
+});
+
+const ownReviews = (nodes: WireReviewNode[]) =>
+  JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes } } } } });
+
+void test("the by-author fallback walks back past a review with no commit", async (t) => {
+  const gh = installFakeGh(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
+  gh.respondWhen(
+    "author:$login",
+    ownReviews([
+      reviewNode({ commit: { oid: "4".repeat(40) }, submittedAt: "2026-08-01T00:00:00Z" }),
+      reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
+    ]),
+  );
+  const { review } = await viewerLastReview("octo/purr", 7);
+  assert.equal(review?.oid, "4".repeat(40));
+  // The fake answers whatever it's asked; GitHub answers only what `last:`
+  // allows, so the query must ask for more than the newest one.
+  const query = gh
+    .calls()
+    .flatMap((args) => args.filter((arg) => arg.includes("author:$login")))
+    .join("");
+  const asked = Number(/reviews\(last:(\d+),author/.exec(query)?.[1] ?? 0);
+  assert.ok(asked > 1, `asks for ${asked}`);
+});
+
+void test("a failed by-author fallback still names the viewer", async (t) => {
+  const gh = installFakeGh(t);
+  const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others, "new-login"));
+  gh.respondWhen("author:$login", "!error");
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.equal(lookup.login, "new-login");
+  assert.equal(lookup.review, null);
+});
+
+void test("a full page holding the viewer's usable review makes no second call", async (t) => {
+  const gh = installFakeGh(t);
+  const nodes = Array.from({ length: 99 }, () => reviewNode({ viewerDidAuthor: false }));
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([...nodes, reviewNode()]));
+  assert.equal((await viewerLastReview("octo/purr", 7)).review?.oid, "f".repeat(40));
+  assert.equal(gh.calls().filter((args) => args.some((arg) => arg.startsWith("query="))).length, 1);
+});
+
+void test("viewerLastReview makes no second call when the page is not full", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
+  await viewerLastReview("octo/purr", 7);
+  assert.equal(gh.calls().filter((args) => args.some((arg) => arg.startsWith("query="))).length, 1);
 });
 
 void test("viewerLastReview reports no prior review of the viewer's as null, still naming the viewer", async (t) => {
   const gh = installFakeGh(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
-  assert.deepEqual(await viewerLastReview("octo/purr", 7, []), {
+  assert.deepEqual(await viewerLastReview("octo/purr", 7), {
     login: "octocat",
     review: null,
   });
