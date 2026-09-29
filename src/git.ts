@@ -1,12 +1,17 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { promisify } from "node:util";
 
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
+
+const execFileAsync = promisify(execFile);
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -217,6 +222,85 @@ export const hasCommit = (oid: string, dir?: string): boolean => {
     return false;
   }
 };
+
+/** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
+export const hasObject = (oid: string, dir?: string): boolean => {
+  try {
+    return gitOrNull(...inDir(dir, ["cat-file", "-e", oid])) !== null;
+  } catch {
+    return false;
+  }
+};
+
+/** `git merge-base --is-ancestor` — false (never a throw) for unknown revisions. */
+export const isAncestor = (ancestor: string, rev: string, dir?: string): boolean => {
+  try {
+    return gitOrNull(...inDir(dir, ["merge-base", "--is-ancestor", ancestor, rev])) !== null;
+  } catch {
+    return false;
+  }
+};
+
+/** What an in-memory `git merge-tree --write-tree` produced. */
+export type MergeTreeResult =
+  | { kind: "clean"; tree: string }
+  | { kind: "conflict" }
+  | { kind: "error"; message: string };
+
+/**
+ * `git merge-tree --write-tree base rev` (git >= 2.38), async so a large merge
+ * never blocks the server. Exit 0 is a clean merge whose first stdout line is
+ * the tree; exit 1 is a conflicted merge; anything else (an unknown revision,
+ * a git too old to know `--write-tree`) is an error. Writes only loose tree
+ * and blob objects — never a ref, never the index or worktree.
+ */
+export const mergeTreeWriteTree = async (
+  base: string,
+  rev: string,
+  dir?: string,
+): Promise<MergeTreeResult> => {
+  try {
+    const { stdout } = await execFileAsync(
+      "git",
+      inDir(dir, ["merge-tree", "--write-tree", base, rev]),
+      gitSpawnOptions(),
+    );
+    const tree = stdout.split("\n")[0]?.trim() ?? "";
+    return /^[0-9a-f]{40}$/.test(tree)
+      ? { kind: "clean", tree }
+      : { kind: "error", message: `unexpected merge-tree output: ${tree}` };
+  } catch (error) {
+    if (
+      isRecord(error) &&
+      error.code === 1 &&
+      typeof error.stdout === "string" &&
+      /^[0-9a-f]{40}$/.test(error.stdout.split("\n")[0]?.trim() ?? "")
+    ) {
+      return { kind: "conflict" };
+    }
+    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+  }
+};
+
+/**
+ * Fetches one commit by oid from `origin` into a FULL clone, holding the
+ * clone's fetch-queue lane like every other fetch. True when the commit is
+ * present afterwards. Never call this on a depth-limited clone: a plain
+ * fetch there walks to the root commit (see `fetchPullRequestShallow`).
+ */
+export const fetchOid = (oid: string, dir: string): Promise<boolean> =>
+  fetchQueue.runExclusive(dir, {}, async () => {
+    try {
+      await execFileAsync(
+        "git",
+        inDir(dir, ["fetch", "--quiet", "--no-tags", "origin", oid]),
+        gitSpawnOptions(),
+      );
+    } catch {
+      return false;
+    }
+    return hasCommit(oid, dir);
+  });
 
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
 export const remoteRepoOf = (dir: string): string | null => {

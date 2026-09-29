@@ -11,7 +11,7 @@ import { X } from "lucide-react";
 import type { HistoryEntry, Side } from "@purr/api-types";
 
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
-import { scopeRevs } from "../lib/scope.ts";
+import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useBlame, useHistory, useSession } from "../queries.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
@@ -168,8 +168,10 @@ const Timestamp = ({ iso }: { iso: string }): ReactNode => (
 
 /** The blamed line's commit — who wrote it, and when. Empty until a gutter
  * line's Blame button has been clicked (the header's History button alone
- * opens the panel with no line target). */
-const BlameSection = ({
+ * opens the panel with no line target). Exported for direct rendering in
+ * tests — `BlamePanel` itself only takes `onClose`, reading its target from
+ * the store. */
+export const BlameSection = ({
   path,
   side,
   line,
@@ -185,7 +187,9 @@ const BlameSection = ({
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
   const revs = session ? scopeRevs(session, scope) : null;
-  const rev = side === "LEFT" ? (revs?.base ?? null) : (revs?.head ?? null);
+  const since = parseScope(scope)?.kind === "since";
+  const leftRev = since ? leftCommitOf(session, scope, path) : (revs?.base ?? null);
+  const rev = side === "LEFT" ? leftRev : (revs?.head ?? null);
   const enabled = line !== null && rev !== null;
   const query = useBlame(path, rev, line, line, enabled);
 
@@ -196,6 +200,12 @@ const BlameSection = ({
         it.
       </div>
     );
+  }
+  if (side === "LEFT" && since && leftRev === null) {
+    // Which commit holds the left side is only known once the since view (and
+    // with it the baseline) has loaded; until then it is not "no blame".
+    if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;
+    return <div className="blame-line-empty">no blame for a replayed baseline</div>;
   }
   if (query.isPending) return <LoadingLine text="Loading…" className="empty" />;
   if (query.isError) {

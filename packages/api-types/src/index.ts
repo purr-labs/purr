@@ -97,6 +97,12 @@ export interface FileView {
   survivesToHead?: boolean;
   /** Changed-line coverage from projected marks in this scope. */
   coverage?: { covered: number; total: number };
+  /**
+   * since scopes only: a commit holding exactly this file's left-side blob —
+   * for blame and commit-anchored comments, never scope identity (design
+   * 2026-09-24 §7).
+   */
+  leftCommit?: string;
 }
 
 /**
@@ -661,64 +667,44 @@ export interface RangeViewPayload {
   to: string;
   files: FileView[];
   churn: ChurnPayload;
+  /** since scopes only: how `from` was obtained. */
+  baseline?: SinceBaseline;
+  /**
+   * since scopes only: the session's resolved since revisions (R and T) as of
+   * this view — `SessionPayload.sinceRevs`, refreshed by the resolution that
+   * produced this view, so a newly resolved R or T is known to the client's
+   * `isPrRev` without re-fetching the session (design 2026-09-24 §7).
+   */
+  sinceRevs?: string[];
 }
 
-/**
- * What the viewer's last review means for the "since my last review" scope —
- * ONE of these, never a combination (the states used to be independent
- * booleans, which let a force-push that dropped the reviewed commit report
- * `atHead` and so "no changes since your review", the exact opposite of the
- * truth):
- *
- * - `changes` — there is a diff to show, from `sinceOid` to head;
- * - `at-head` — the reviewed commit IS the PR head and is still in the PR:
- *   genuinely nothing new since the review;
- * - `dropped` — the reviewed commit is no longer in the PR (force-push) and
- *   the surviving history holds nothing after their fork point, so there is
- *   no "since" diff to offer. Never confusable with `at-head`.
- */
-export type LastReviewStatus = "changes" | "at-head" | "dropped";
+/** How the since scope's left side was obtained (design 2026-09-24 §4–5). */
+export type SinceBaseline = "exact" | "replayed" | "approximate" | "unavailable";
+/** Why a since baseline fell back — `approximate`/`unavailable` only. */
+export type SinceBaselineReason = "conflict" | "git" | "shallow" | "offline" | "fetch";
+/** Whether a since scope has anything to show (design §4 step 6). */
+export type SinceStatus = "changes" | "unchanged" | "at-head";
 
 /**
- * How `sinceOid` relates to the commit actually reviewed — only ever set on a
- * `changes` status, and what the rail entry uses to say how exact the diff is:
- *
- * - `exact` — `sinceOid` IS the reviewed commit;
- * - `ancestor` — the reviewed commit is gone; `sinceOid` is the nearest
- *   commit of this PR that both the reviewed and current history share;
- * - `base` — the reviewed commit is gone and shares no PR commit with the
- *   current history (a rebase onto a moved base is the common cause), so the
- *   diff is the PR base: honest ("everything in this PR is new to you"), just
- *   coarser than a true since-diff.
- */
-export type LastReviewAnchor = "exact" | "ancestor" | "base";
-
-/**
- * The viewer's most recent SUBMITTED review on this PR, the "changes since my
- * last review" scope's anchor. Absent (`null` on the session payload) when the
- * viewer has never submitted a review here — the feature is then simply not
- * offered, which is a state, not an error.
- *
- * `reviewedOid` is the commit GitHub says the review was submitted against;
- * `status` and `anchor` (above) say what could be resolved from it, and
- * `sinceOid` is non-null exactly when `status` is `changes`.
- *
- * The scope itself is spelled `since:<sinceOid>` (see `src/range.ts`), NOT a
- * baked-in `from..to` range, so the entry keeps meaning "since my review" as
- * new commits land under a shared deep link.
+ * The viewer's most recent SUBMITTED review on this PR and what the since
+ * scope resolved it to (design 2026-09-24 §4–6). `null` on the session payload
+ * when the viewer has never submitted a review here — the feature is then not
+ * offered, which is a state, not an error. The scope is always
+ * `since:<reviewedOid>`.
  */
 export interface LastReviewPayload {
   reviewedOid: string;
+  /** `reviewedOid` abbreviated, for the rail label. */
+  reviewedShort: string;
   submittedAt: string;
-  /** GitHub's review state: APPROVED, CHANGES_REQUESTED or COMMENTED. */
+  /** GitHub's review state: APPROVED, CHANGES_REQUESTED, COMMENTED or DISMISSED. */
   state: string;
-  status: LastReviewStatus;
-  /** The diff anchor — non-null if and only if `status` is `changes`. */
-  sinceOid: string | null;
-  /** `sinceOid`'s abbreviated form, for the rail entry's label. */
-  sinceShort: string | null;
-  /** How exact `sinceOid` is — non-null if and only if `status` is `changes`. */
-  anchor: LastReviewAnchor | null;
+  status: SinceStatus;
+  baseline: SinceBaseline;
+  /** Why the baseline fell back — `approximate`/`unavailable` only. */
+  baselineReason?: SinceBaselineReason;
+  /** The PR's base was retargeted or force-pushed after the review (design §4 step 5). */
+  baseChanged: boolean;
 }
 
 /**
@@ -868,6 +854,8 @@ export interface SessionPayload {
    */
   viewerLogin: string | null;
   clone: SessionClonePayload;
+  /** The since baselines this session resolved (R and T) — extra known revs for isPrRev (design 2026-09-24 §7). */
+  sinceRevs: string[];
 }
 
 /**
@@ -2434,7 +2422,10 @@ export interface CodeMove {
  * endpoint, which keeps one read path and makes events idempotent.
  * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
  */
-export type PurrEventName = "move-index-updated" | "check-annotations-updated";
+export type PurrEventName =
+  | "move-index-updated"
+  | "check-annotations-updated"
+  | "since-baseline-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2482,6 +2473,25 @@ export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdat
   },
 );
 
+/** Payload of `since-baseline-changed`: a since scope's baseline was re-resolved (design 2026-09-24 §5). */
+export interface SinceBaselineChangedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  /** The since scope string, `since:<reviewed>`. */
+  scope: string;
+  /** The new baseline T. */
+  from: string;
+}
+
+export const sinceBaselineChangedEventSchema: z.ZodType<SinceBaselineChangedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  scope: z.string(),
+  from: z.string(),
+});
+
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
   owner: z.string(),
@@ -2505,6 +2515,11 @@ type _CheckMoveIndexUpdatedEvent = _AssertEqual<
 type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
   CheckAnnotationsUpdatedEvent,
   z.infer<typeof checkAnnotationsUpdatedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckSinceBaselineChangedEvent = _AssertEqual<
+  SinceBaselineChangedEvent,
+  z.infer<typeof sinceBaselineChangedEventSchema>
 >;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */

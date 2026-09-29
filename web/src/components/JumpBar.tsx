@@ -92,8 +92,16 @@ export const JumpBar = (): ReactNode => {
   const commitSegmentLabel = (): string => {
     if (scope === "head") return "All changes";
     if (scope.startsWith("since:")) {
-      const sinceOid = scope.slice(6);
-      return `Since my review · ${sinceOid.slice(0, 7)}`;
+      // The selected scope's own commit: the last review's abbreviation only
+      // when that review is what this scope names ("Compare with HEAD" and
+      // another reviewer's link are since scopes too).
+      const oid = scope.slice("since:".length);
+      const last = session.lastReview;
+      const short =
+        last && last.reviewedOid.startsWith(oid)
+          ? last.reviewedShort
+          : (session.commits.find((commit) => commit.oid === oid)?.short ?? oid.slice(0, 7));
+      return `Since my review · ${short}`;
     }
     if (scope.includes("..")) {
       return scope;

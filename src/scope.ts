@@ -12,6 +12,7 @@ import {
 } from "@purr/scope";
 import * as git from "./git.ts";
 import { resolveRange, resolveSince, type CommitRange } from "./range.ts";
+import { sinceLookupFor, type SinceLookup } from "./sinceBaseline.ts";
 
 export class BadRequest extends Error {}
 
@@ -52,15 +53,18 @@ export const requireSince = (
   head: string,
   oid: unknown,
   base?: string,
+  lookup?: SinceLookup,
 ): CommitRange => {
   if (typeof oid !== "string") {
     throw new BadRequest("since must be a string");
   }
-  const range = resolveSince(commits, head, oid, base);
+  const range = resolveSince(commits, head, oid, base, lookup?.candidates ?? []);
   if (!range) {
-    throw new BadRequest("since must name (or uniquely abbreviate) a commit of this pull request");
+    throw new BadRequest(
+      "since must name (or uniquely abbreviate) a commit or review commit of this pull request",
+    );
   }
-  return range;
+  return lookup ? { ...range, from: lookup.fromOf(range.from), reviewed: range.from } : range;
 };
 
 export const parseScopeCommitParam = (
@@ -68,6 +72,7 @@ export const parseScopeCommitParam = (
   head: string,
   raw: string | null | undefined,
   base?: string,
+  lookup?: SinceLookup,
 ): { commit?: string; range?: CommitRange } => {
   if (!raw || raw === HEAD_SCOPE) return {};
   const scope = parseScope(raw);
@@ -88,7 +93,7 @@ export const parseScopeCommitParam = (
     case "range":
       return { range: requireRange(commits, scope.from, scope.to) };
     case "since":
-      return { range: requireSince(commits, head, scope.oid, base) };
+      return { range: requireSince(commits, head, scope.oid, base, lookup) };
     default:
       return {};
   }
@@ -99,8 +104,9 @@ export const parseCommitParam = (
   head: string,
   raw: string | null | undefined,
   base?: string,
+  lookup?: SinceLookup,
 ): { commit?: string; range?: CommitRange } => {
-  return parseScopeCommitParam(commits, head, raw, base);
+  return parseScopeCommitParam(commits, head, raw, base, lookup);
 };
 
 /**
@@ -143,7 +149,13 @@ export const resolveScopeOids = (
         break;
       }
       case "since": {
-        const range = requireSince(commits, session.head, scope.oid, session.base);
+        const range = requireSince(
+          commits,
+          session.head,
+          scope.oid,
+          session.base,
+          sinceLookupFor(session),
+        );
         rawHead = range.to;
         rawBase = range.from;
         break;

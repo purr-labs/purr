@@ -25,6 +25,7 @@ const countingSession = (): { session: AnchorSession; reads: () => number } => {
     head: commits.at(-1)!.oid,
     headFiles: [],
     commits,
+    sinceRevs: [],
   };
   return { session, reads: () => reads };
 };

@@ -111,7 +111,7 @@ describe("annotations on deleted rows", () => {
     const placements = placeAnnotations(
       [{ annotation, sourceRev: HEAD, provenance: "head" }],
       session,
-      diffSides(session, C2, c2File),
+      diffSides(session, C2, c2File)!,
       headToC2,
       presentRows(c2File.hunks),
     );

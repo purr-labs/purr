@@ -45,6 +45,7 @@ import type {
   DiffHunk,
   DiffLine,
   LineMapPayload,
+  RangeViewPayload,
   ReviewThreadPayload,
   SessionPayload,
   Side,
@@ -87,7 +88,7 @@ export interface AnchorCommit {
 }
 
 /** The session facts the anchor rule needs. */
-export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles"> & {
+export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles" | "sinceRevs"> & {
   commits: readonly AnchorCommit[];
 };
 
@@ -265,7 +266,7 @@ export const anchorSource = (
       // next push moves it. A commit the PR no longer has means head.
       const rev =
         // `typeof`: a review payload cached before `commit` existed has none.
-        typeof thread.commit === "string" && isPrRev(session, thread.commit)
+        typeof thread.commit === "string" && isPrRev(session, thread.commit, session.sinceRevs)
           ? thread.commit
           : session.head;
       return {
@@ -296,7 +297,7 @@ export const anchorSource = (
     thread.side === "RIGHT" &&
     thread.originalCommit !== null &&
     thread.originalLine !== null &&
-    isPrRev(session, thread.originalCommit)
+    isPrRev(session, thread.originalCommit, session.sinceRevs)
   ) {
     return {
       rev: thread.originalCommit,
@@ -372,7 +373,10 @@ export const unplaceableReason = (
   // blob is unknowable, while a thread GitHub reports as current (`isOutdated`
   // false) with `line: null` simply has no old-side line to place.
   if (thread.side === "LEFT") return thread.isOutdated ? "left-outdated" : "left-no-line";
-  if (thread.originalCommit !== null && !isPrRev(session, thread.originalCommit)) {
+  if (
+    thread.originalCommit !== null &&
+    !isPrRev(session, thread.originalCommit, session.sinceRevs)
+  ) {
     return "original-gone";
   }
   return "not-in-blob";
@@ -384,16 +388,23 @@ export interface DiffSides {
   right: BlobRef | null;
 }
 
-/** The blobs a scope's diff of `file` has on each side (see `scopeRevs`). */
+/**
+ * The blobs a scope's diff of `file` has on each side (see `scopeRevs`), or
+ * null while a since scope's left side (its baseline T) is still unresolved:
+ * nothing can be placed against a side that is not known yet — a RIGHT
+ * anchor the diff deletes lands on the left too — so every placement waits,
+ * exactly as it does before the session loads.
+ */
 export const diffSides = (
-  session: AnchorSession,
+  session: AnchorSession & { ranges?: Record<string, RangeViewPayload> },
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath">,
-): DiffSides => {
-  const revs = scopeRevs(session, scope);
+): DiffSides | null => {
+  const { base, head } = scopeRevs(session, scope);
+  if (base === null) return null;
   return {
-    left: file.oldPath === null ? null : { rev: revs.base, path: file.oldPath },
-    right: file.path === null ? null : { rev: revs.head, path: file.path },
+    left: file.oldPath === null ? null : { rev: base, path: file.oldPath },
+    right: file.path === null ? null : { rev: head, path: file.path },
   };
 };
 

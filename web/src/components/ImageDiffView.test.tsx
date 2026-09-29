@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { DiffFile } from "@purr/api-types";
 import { ImageDiffView, isImageFilename, isSvgFilename } from "./ImageDiffView.tsx";
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { emptyChurn, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { NO_PLACE_KEEPING, PlaceKeeperContext, type PlaceKeeper } from "../lib/placeKeeper.ts";
 
 const makeImageFile = (overrides?: Partial<DiffFile>): DiffFile => ({
@@ -83,6 +84,31 @@ describe("ImageDiffView", () => {
     );
     expect(afterImg.getAttribute("src")).toContain(
       "/api/pr/octo/purr/7/raw?path=assets%2Flogo.png&rev=head",
+    );
+  });
+
+  it("a since scope's before image waits for its baseline, then reads it (never another rev)", () => {
+    resetUi({ booted: true, pr: fixtureRef });
+    const scope = `since:${"cafe".repeat(10)}`;
+    const file = makeImageFile();
+    const { rerender } = render(<ImageDiffView file={file} scope={scope} session={session} />);
+    // No view yet: T is unknown, so no request names any other revision.
+    expect(screen.getByAltText("Before: assets/logo.png").getAttribute("src")).toBeNull();
+    const withView: SessionWithRanges = {
+      ...session,
+      ranges: {
+        [scope]: {
+          from: "tree00",
+          to: "head-sha",
+          baseline: "replayed",
+          files: [],
+          churn: emptyChurn,
+        },
+      },
+    };
+    rerender(<ImageDiffView file={file} scope={scope} session={withView} />);
+    expect(screen.getByAltText("Before: assets/logo.png").getAttribute("src")).toContain(
+      "&rev=tree00",
     );
   });
 

@@ -340,7 +340,7 @@ const titleSession = (): SessionPayload =>
         churn: emptyChurn,
       },
     ],
-    lastReview: makeLastReview({ reviewedOid: "c1oid", sinceOid: "c1oid" }),
+    lastReview: makeLastReview({ reviewedOid: "c1oid" }),
   });
 
 describe("PrDock panel titles across scope changes (bug #10)", () => {
@@ -380,7 +380,7 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
       ...makeSession({
         headFiles: [makeFile("src/widget.ts"), makeFile("src/other.ts"), makeFile("README.md")],
         commits: [hexCommit("aaaa11", "src/widget.ts"), hexCommit("bbbb22", "src/other.ts")],
-        lastReview: makeLastReview({ reviewedOid: "aaaa11", sinceOid: "aaaa11" }),
+        lastReview: makeLastReview({ reviewedOid: "aaaa11" }),
       }),
       // Both fetched scopes' views, so their file lists resolve at once.
       ranges: {

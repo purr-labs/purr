@@ -2753,10 +2753,17 @@ interface PendingPage {
  *   looked", and a reviewer whose review the author dismissed still read that
  *   commit — dropping it strands them precisely when the PR churned enough to
  *   warrant the dismissal;
- * - `last:100` is one page, newest last. When a full page holds none of the
- *   viewer's reviews (a bot-heavy PR), `VIEWER_OWN_REVIEW_QUERY` asks for the
- *   viewer's newest one by author, as GitHub's own "changes since your last
- *   review" still finds it.
+ * - `last:100` is one PAGE, newest last — the viewer's session-open cost, not
+ *   a hard cutoff. `pageInfo` rides along so a `since:` oid that names an
+ *   older review's commit (not among these 100) can page further, on demand,
+ *   only when one actually misses (`github.olderReviewCommits`, design §7).
+ *   When a full page holds none of the viewer's reviews (a bot-heavy PR),
+ *   `VIEWER_OWN_REVIEW_QUERY` asks for the viewer's newest one by author, as
+ *   GitHub's own "changes since your last review" still finds it;
+ * - `timelineItems` with base-change events ride along (design §4 step 5): the
+ *   `createdAt` list feeds the subsequent check for whether the PR's base
+ *   moved since the review;
+ * - All authors' review commits appear: `since:` links' candidates (design §7).
  */
 const VIEWER_REVIEWS_PAGE = 100;
 
@@ -2765,7 +2772,11 @@ const VIEWER_REVIEWS_QUERY = `query($owner:String!,$name:String!,$number:Int!){
   repository(owner:$owner,name:$name){
     pullRequest(number:$number){
       reviews(last:${VIEWER_REVIEWS_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
+        pageInfo{hasPreviousPage startCursor}
         nodes{state submittedAt viewerDidAuthor commit{oid}}
+      }
+      timelineItems(last:50,itemTypes:[BASE_REF_CHANGED_EVENT,BASE_REF_FORCE_PUSHED_EVENT]){
+        nodes{__typename ... on BaseRefChangedEvent{createdAt} ... on BaseRefForcePushedEvent{createdAt}}
       }
     }
   }
@@ -2787,12 +2798,16 @@ interface ViewerReviewsPage {
     repository: {
       pullRequest: {
         reviews: {
+          pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
           nodes: {
             state: string;
             submittedAt: string | null;
             viewerDidAuthor: boolean;
             commit: { oid: string } | null;
           }[];
+        };
+        timelineItems?: {
+          nodes: ({ __typename?: string; createdAt?: string } | null)[];
         };
       };
     };
@@ -2822,6 +2837,75 @@ const newestViewerReview = (nodes: readonly ViewerReviewNode[]): ViewerReview | 
   return review;
 };
 
+/** One page of `reviews`, newest last — `github.olderReviewCommits`'s answer. */
+export interface OlderReviewCommitsPage {
+  /** Every node's commit oid on this page (deduplicated), same filter as `reviewCommits`. */
+  commits: string[];
+  /** The next `before` cursor to page further back, or `null` when this page reached the start. */
+  before: string | null;
+}
+
+/**
+ * One page further back than `viewerLastReview`'s first page (or a previous
+ * call to this), for a `since:` oid that misses against the reviews already
+ * known (design 2026-09-24 §7). `before` is the previous page's
+ * `reviewCommitsBefore` — always a page this session has not seen, since the
+ * cursor only ever moves backward (older).
+ */
+const OLDER_REVIEWS_QUERY = `query($owner:String!,$name:String!,$number:Int!,$before:String!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){
+      reviews(last:100,before:$before,states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
+        pageInfo{hasPreviousPage startCursor}
+        nodes{submittedAt commit{oid}}
+      }
+    }
+  }
+}`;
+
+interface OlderReviewsPage {
+  data: {
+    repository: {
+      pullRequest: {
+        reviews: {
+          pageInfo?: { hasPreviousPage: boolean; startCursor: string | null };
+          nodes: { submittedAt: string | null; commit: { oid: string } | null }[];
+        };
+      };
+    };
+  };
+}
+
+/**
+ * Pages one page further back than the reviews `viewerLastReview` already
+ * knows about, for a `since:` oid that names an older review's commit
+ * (design 2026-09-24 §7) — `ensureSinceForRequest` (server.ts) calls this only
+ * when an oid misses and a page is known to remain (`reviewCommitsBefore`).
+ */
+export const olderReviewCommits = async (
+  repo: string,
+  number: number,
+  before: string,
+): Promise<OlderReviewCommitsPage> => {
+  const { owner, name } = splitRepo(repo);
+  const page = await ghGraphqlAsync<OlderReviewsPage>(OLDER_REVIEWS_QUERY, {
+    owner,
+    name,
+    number,
+    before,
+  });
+  const reviews = page.data.repository.pullRequest.reviews;
+  const commits = [
+    ...new Set(
+      reviews.nodes.flatMap((node) =>
+        node.submittedAt && node.commit?.oid ? [node.commit.oid] : [],
+      ),
+    ),
+  ];
+  const info = reviews.pageInfo;
+  return { commits, before: info?.hasPreviousPage ? (info.startCursor ?? null) : null };
+};
+
 /** The viewer's newest submitted review on a PR, as GitHub reports it. */
 export interface ViewerReview {
   /** The commit the review was submitted against. */
@@ -2838,6 +2922,18 @@ export interface ViewerReview {
 export interface ViewerReviewLookup {
   login: string;
   review: ViewerReview | null;
+  /** Every submitted review's commit, any author — the since links' candidates (design §7). */
+  reviewCommits: string[];
+  /**
+   * The cursor to page older reviews with (`olderReviewCommits`), or `null`
+   * when this page already reached the start — a `since:` oid that still
+   * misses is unresolvable (design §7). `pageInfo` absent (older fixtures,
+   * or a gh version that omits it) reads as `null` too: there's nothing to
+   * page with, so paging is skipped rather than attempted with a bad cursor.
+   */
+  reviewCommitsBefore: string | null;
+  /** When the PR's base was retargeted or force-pushed (design §4 step 5). */
+  baseChangedAt: string[];
 }
 
 /**
@@ -2882,7 +2978,25 @@ export const viewerLastReview = async (
       review = null;
     }
   }
-  return { login, review };
+  const reviewCommits = [
+    ...new Set(
+      nodes.flatMap((node) => (node.submittedAt && node.commit?.oid ? [node.commit.oid] : [])),
+    ),
+  ];
+  const baseChangedAt = (page.data.repository.pullRequest.timelineItems?.nodes ?? []).flatMap(
+    (node) => (node?.createdAt ? [node.createdAt] : []),
+  );
+  const reviewsInfo = page.data.repository.pullRequest.reviews.pageInfo;
+  const reviewCommitsBefore = reviewsInfo?.hasPreviousPage
+    ? (reviewsInfo.startCursor ?? null)
+    : null;
+  return {
+    login,
+    review,
+    reviewCommits,
+    reviewCommitsBefore,
+    baseChangedAt,
+  };
 };
 
 /**

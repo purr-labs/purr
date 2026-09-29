@@ -20,6 +20,8 @@ export interface CommitRange {
    * downstream path (`git.rawDiff`, `review.rangeView`) for both scopes.
    */
   exclusiveFrom?: boolean;
+  /** Set by since scopes resolved through a baseline: the reviewed commit R (`from` is then T). */
+  reviewed?: string;
 }
 
 /** Parses `from..to` (two full 40-hex oids) using the shared @purr/scope parser. */
@@ -63,20 +65,27 @@ export const sinceScope = (oid: string): string => `since:${oid}`;
  * the anchor itself (it is already reviewed).
  *
  * The anchor must name — exactly, or by unique abbreviation — a commit of this
- * PR, or the PR's `base` (the "your review predates a rebase, so all of it is
- * new to you" fallback `resolveLastReview` produces). Anything else is
- * rejected (null) rather than diffed against an arbitrary rev, and an
- * ambiguous abbreviation is rejected too rather than silently picking one.
+ * PR, the PR's `base` (the "your review predates a rebase, so all of it is
+ * new to you" fallback `lastReviewPayloadFor` produces), or any submitted
+ * review's commit (`extra`, design 2026-09-24 §7) — a since link may name a
+ * review that itself named a commit no longer on the PR (e.g. after a
+ * rebase). Anything else is rejected (null) rather than diffed against an
+ * arbitrary rev, and an ambiguous abbreviation is rejected too rather than
+ * silently picking one.
  */
 export const resolveSince = (
   commits: readonly { oid: string }[],
   head: string,
   anchor: string,
   base?: string,
+  extra: readonly string[] = [],
 ): CommitRange | null => {
   const candidates = [
-    ...commits.map((commit) => commit.oid),
-    ...(base === undefined ? [] : [base]),
+    ...new Set([
+      ...commits.map((commit) => commit.oid),
+      ...(base === undefined ? [] : [base]),
+      ...extra,
+    ]),
   ];
   const exact = candidates.find((oid) => oid === anchor);
   const matches =

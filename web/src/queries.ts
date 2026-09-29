@@ -70,7 +70,14 @@ import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts
 export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
   `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;
 
-const prKey = ({ owner, repo, number }: PrRefPayload): string => `${owner}/${repo}#${number}`;
+/**
+ * The `owner/repo#number` string every PR-scoped query key embeds instead of
+ * a raw ref object — exported so a query-key predicate (events.ts's
+ * `handleSinceBaselineChanged`) can match on the same identity every key
+ * factory here already uses, rather than duplicating the format.
+ */
+export const prKey = ({ owner, repo, number }: PrRefPayload): string =>
+  `${owner}/${repo}#${number}`;
 
 export const sessionKey = (ref: PrRefPayload) => ["session", prKey(ref)] as const;
 export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;

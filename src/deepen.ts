@@ -483,6 +483,12 @@ export interface Deepener {
    * the storage design exists to avoid.
    */
   stopAll: () => void;
+  /**
+   * Subscribes to "a clone's history completed" (design 2026-09-24 §5) —
+   * fired right after `onCloneComplete`, once per clone that finishes. Returns
+   * an unsubscribe function.
+   */
+  onComplete: (listener: (dir: string) => void) => () => void;
 }
 
 /**
@@ -607,6 +613,7 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     });
 
   const jobs = new Map<string, Job>();
+  const completeListeners = new Set<(dir: string) => void>();
   const stamp = (): string => new Date(now()).toISOString();
   /**
    * Every point where a clone's history state CHANGES, announced once. The
@@ -751,6 +758,15 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       console.error(
         `purr: post-deepen sweep failed: ${error instanceof Error ? error.message : String(error)}`,
       );
+    }
+    for (const listener of completeListeners) {
+      try {
+        listener(dir);
+      } catch (error) {
+        console.error(
+          `purr: onComplete listener failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
     }
   };
 
@@ -1058,6 +1074,13 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
         invalidateReads(dir);
         notifyTransition(dir);
       }
+    },
+
+    onComplete: (listener) => {
+      completeListeners.add(listener);
+      return () => {
+        completeListeners.delete(listener);
+      };
     },
   };
 };

@@ -14,11 +14,13 @@ import type {
   CheckAnnotationsUpdatedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
+  SinceBaselineChangedEvent,
 } from "@purr/api-types";
 
 export type PurrEventPayloadMap = {
   "move-index-updated": MoveIndexUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
+  "since-baseline-changed": SinceBaselineChangedEvent;
 };
 
 export interface EventConnection {
@@ -158,6 +160,10 @@ export class EventBroker {
 
   publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
     this.broadcast("check-annotations-updated", event);
+  }
+
+  publishSinceBaselineChanged(event: SinceBaselineChangedEvent): void {
+    this.broadcast("since-baseline-changed", event);
   }
 
   close(): void {

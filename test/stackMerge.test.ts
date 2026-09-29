@@ -16,7 +16,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { openSessionFor, resolveLastReview } from "../src/review.ts";
+import { lastReviewPayloadFor, openSessionFor } from "../src/review.ts";
 import * as state from "../src/state.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -84,7 +84,7 @@ const prJson = (opts: { baseRefName: string; headRefOid: string; commitOids: str
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
-void test("cascade rebase: reviewed marks survive, range narrows to one commit, since-anchor falls back to base", async (t) => {
+void test("cascade rebase: reviewed marks survive, range narrows to one commit, since baseline replays onto the new base", async (t) => {
   isolateState(t);
   const gh = installFakeGh(t);
   const root = tmpDir(t, "purr-stackmerge-");
@@ -185,18 +185,23 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     "the pre-cascade approval must still cover the post-cascade blob",
   );
 
-  // (d) resolveLastReview, given the OLD (rewritten-away) head as the
-  // reviewed commit, falls back to the base — "everything is new" — because
-  // the old commit's merge-base with the new head is neither the new head
-  // nor a commit the rebuilt session's commit list carries.
-  const fallback = resolveLastReview(rebuilt, {
-    oid: layer2C,
-    submittedAt: "2026-09-01T00:00:00Z",
-    state: "APPROVED",
-  });
-  assert.equal(fallback?.status, "changes");
-  assert.equal(fallback?.anchor, "base");
-  assert.equal(fallback?.sinceOid, rebuilt.base, "the since-anchor falls back to the new base");
+  // (d) the since entry for a review of the OLD (rewritten-away) head: the
+  // cascade rebased layer 2 onto the squash of layer 1, so the reviewed tree
+  // replays onto the new base — the diff is what the author changed, not
+  // the whole PR. Here the author changed nothing (the cascade was a pure
+  // retarget, and the rebase kept an IDENTICAL tree, asserted above as
+  // `layer2C2`'s tree === `layer2C`'s tree), so the replayed left side and
+  // the new head end up with no diff between them at all: "unchanged",
+  // not "changes" — the whole point of replaying onto the new base instead
+  // of reporting "everything in this PR is new to you".
+  const since = await lastReviewPayloadFor(
+    rebuilt,
+    { oid: layer2C, submittedAt: "2026-09-01T00:00:00Z", state: "APPROVED" },
+    true,
+  );
+  assert.equal(since.baseline, "replayed");
+  assert.equal(since.status, "unchanged");
+  assert.equal(since.baseChanged, true);
 });
 
 void test("cascade rebase on a MANAGED shallow clone: the shallow file stays internally consistent", async (t) => {

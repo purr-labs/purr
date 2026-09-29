@@ -50,14 +50,14 @@ export {
 };
 
 /**
- * The since scope this session actually offers, or null when there is nothing
- * to show: no prior review of the viewer's, a review whose commit no longer
- * resolves (force-push), or a review submitted at the current head.
+ * The since scope this session offers, or null when there is nothing to
+ * show (no prior review of the viewer's, nothing new, or a review at head).
+ * Always spelled with the reviewed commit itself (design 2026-09-24 §7).
  */
 export const sinceScopeOf = (session: SessionPayload | undefined): string | null => {
   const last = session?.lastReview;
-  if (!last || last.status !== "changes" || last.sinceOid === null) return null;
-  return formatScope({ kind: "since", oid: last.sinceOid });
+  if (!last || last.status !== "changes") return null;
+  return formatScope({ kind: "since", oid: last.reviewedOid });
 };
 
 /**
@@ -97,16 +97,44 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
   rangeViewOf(session, scope)?.files ?? [];
 
 /**
+ * The commit that holds exactly a since-scope file's left-side blob (design
+ * 2026-09-24 §7) — for blame and commit-anchored comments only, never scope
+ * identity. Null outside since scopes, before the view loads, or when no
+ * commit holds that content (a replayed-only blob).
+ */
+export const leftCommitOf = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  leftPath: string,
+): string | null =>
+  rangeViewOf(session, scope)?.files.find(
+    (file) => file.oldPath === leftPath || file.path === leftPath,
+  )?.leftCommit ?? null;
+
+/**
  * Resolves the two revs a scope's diff spans for Blame gutter and line-map resolution.
  * Note: base derived here is for git blame and rev-parse; cross-boundary network requests
  * (like marks batch writes) must take the server's own base rather than recomputing.
+ *
+ * For a since scope, the base is the server-resolved baseline T (design
+ * 2026-09-24 §7), which only that scope's range view carries —
+ * `session.ranges[scope].from`. Until the view has loaded (or after a
+ * baseline change dropped it) the base is `null`: unresolved, never a guess.
+ * The reviewed oid in the scope string is NOT the left side once the replay
+ * ran, so a left-side line read against it could name a different line.
+ * Every left-side consumer waits for a non-null base.
  */
 export const scopeRevs = (
-  session: Pick<SessionPayload, "base" | "head"> & { commits: readonly { oid: string }[] },
+  session: Pick<SessionPayload, "base" | "head"> & {
+    commits: readonly { oid: string }[];
+    ranges?: Record<string, RangeViewPayload>;
+  },
   scope: string,
-): { base: string; head: string } => {
+): { base: string | null; head: string } => {
   const parsed = parseScope(scope);
-  if (parsed?.kind === "since") return { base: parsed.oid, head: session.head };
+  if (parsed?.kind === "since") {
+    return { base: session.ranges?.[scope]?.from ?? null, head: session.head };
+  }
   if (parsed?.kind === "range") return { base: `${parsed.from}^`, head: parsed.to };
   if (parsed?.kind === "commit") {
     const isKnown = session.commits.some((commit) => commit.oid === parsed.oid);

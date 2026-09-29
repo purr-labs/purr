@@ -77,12 +77,12 @@ const fakePullRequest = (repo: string, number: number): PullRequest => ({
 
 const fakeLastReview: LastReviewPayload = {
   reviewedOid: "0000000000000000000000000000000000000000",
+  reviewedShort: "0000000",
   submittedAt: "2026-08-30T00:00:00Z",
   state: "APPROVED",
   status: "at-head",
-  sinceOid: null,
-  sinceShort: null,
-  anchor: null,
+  baseline: "exact",
+  baseChanged: false,
 };
 
 const makeFakeSession = (
@@ -167,7 +167,11 @@ void test("saveSession and loadSession round-trip session data and review payloa
     ],
   ]);
 
-  const session = makeFakeSession("octo/widget", 7, cloneDir, { commitChecks: fakeChecks });
+  const session = makeFakeSession("octo/widget", 7, cloneDir, {
+    commitChecks: fakeChecks,
+    reviewCommits: ["a".repeat(40)],
+    reviewCommitsBefore: "cursor-before",
+  });
 
   const fakeReview: ReviewPayload = {
     pending: null,
@@ -214,10 +218,42 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.equal(restored.session.dir, cloneDir);
   assert.equal(restored.session.viewerLogin, "viewer");
   assert.deepEqual(restored.session.lastReview, session.lastReview);
+  assert.deepEqual(restored.session.reviewCommits, ["a".repeat(40)]);
+  assert.equal(restored.session.reviewCommitsBefore, "cursor-before");
   assert.ok(restored.session.commitChecks instanceof Map);
   assert.equal(restored.session.commitChecks.size, 1);
   assert.deepEqual(restored.session.state, savedState);
   assert.deepEqual(restored.reviewPayload, fakeReview);
+});
+
+void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const cloneDir = tmpDir(t, "purr-repo-");
+  const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+  };
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
+  sessionCache.saveSession(ref, session, undefined, deps);
+  assert.equal(sessionCache.loadSession(ref, deps)?.session.reviewCommitsBefore, null);
+
+  // Simulate a cache file written before `reviewCommitsBefore` existed: the
+  // key is simply absent from the JSON, not present-and-null.
+  const file = sessionCache.sessionCacheFile(ref, deps);
+  const raw: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
+  delete raw.reviewCommitsBefore;
+  writeFileSync(file, JSON.stringify(raw));
+  assert.equal(sessionCache.loadSession(ref, deps)?.session.reviewCommitsBefore, undefined);
 });
 
 void test("loadSession returns null when clone directory does not exist", (t) => {
@@ -296,6 +332,11 @@ void test("loadSession returns null for corrupt JSON or mismatched version", (t)
 
   // 3. Version mismatch returns null
   writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
+  assert.equal(sessionCache.loadSession(ref, deps), null);
+
+  // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
+  assert.equal(sessionCache.CACHE_VERSION, 2);
+  writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
   assert.equal(sessionCache.loadSession(ref, deps), null);
 });
 

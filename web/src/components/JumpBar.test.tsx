@@ -5,6 +5,7 @@ import {
   emptyChurn,
   fixtureRef,
   makeFile,
+  makeLastReview,
   makeSession,
   renderWithData,
   resetUi,
@@ -418,5 +419,29 @@ describe("JumpBar Base UI menus", () => {
     if (checkbox instanceof HTMLInputElement) {
       expect(checkbox.checked).toBe(false);
     }
+  });
+});
+
+describe("JumpBar's since-scope label", () => {
+  const session = makeSession({
+    commits: [
+      ...makeSession().commits,
+      { ...makeSession().commits[0]!, oid: "c2oid", short: "c2oid00", subject: "second" },
+    ],
+    lastReview: makeLastReview({ reviewedOid: "c1oid", reviewedShort: "c1oid00" }),
+  });
+
+  it("names the selected since scope's commit, not the viewer's last review", () => {
+    // "Compare with HEAD" on c2oid: a since scope that is not the last review's.
+    resetUi({ scope: "since:c2oid", path: "src/widget.ts" });
+    renderWithData(<JumpBar />, { session });
+    expect(screen.getByText("Since my review · c2oid00")).toBeTruthy();
+    expect(screen.queryByText("Since my review · c1oid00")).toBeNull();
+  });
+
+  it("uses the last review's abbreviation when the scope is that review's", () => {
+    resetUi({ scope: "since:c1oid", path: "src/widget.ts" });
+    renderWithData(<JumpBar />, { session });
+    expect(screen.getByText("Since my review · c1oid00")).toBeTruthy();
   });
 });

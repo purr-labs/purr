@@ -7,6 +7,7 @@ import {
   fetchedScopeQuery,
   formatScope,
   isFetchedScope,
+  leftCommitOf,
   parseScope,
   rangeFilesOf,
   scopeIndexSpan,
@@ -14,6 +15,7 @@ import {
   rangeViewOf,
   scopeRevs,
   sinceScopeOf,
+  type SessionWithRanges,
 } from "./scope.ts";
 import { emptyChurn, makeFile, makeLastReview, makeSession } from "../test/fixtures.tsx";
 import { movesKey } from "../queries.ts";
@@ -117,7 +119,9 @@ describe("scopeRevs (which revs Blame resolves a line at)", () => {
     expect(scopeRevs(session, "head")).toEqual({ base: "base-sha", head: "head-sha" });
     expect(scopeRevs(session, oidB)).toEqual({ base: `${oidB}^`, head: oidB });
     expect(scopeRevs(session, `${oidA}..${oidC}`)).toEqual({ base: `${oidA}^`, head: oidC });
-    expect(scopeRevs(session, `since:${oidB}`)).toEqual({ base: oidB, head: "head-sha" });
+    // A since scope's base is its baseline T, carried only by its view:
+    // unresolved (null) until that loads, never the reviewed oid.
+    expect(scopeRevs(session, `since:${oidB}`)).toEqual({ base: null, head: "head-sha" });
 
     // Fallbacks
     expect(scopeRevs(session, "not-a-real-oid")).toEqual({ base: "base-sha", head: "head-sha" });
@@ -158,34 +162,17 @@ describe("the since scope (changes since my last review)", () => {
     expect(extendScopeTo(COMMITS, `since:${"f".repeat(40)}`, oidC)).toBe(oidC);
   });
 
-  it("offers the scope only when the session has a usable, non-head anchor", () => {
-    expect(sinceScopeOf(makeSession())).toBeNull();
-    expect(sinceScopeOf(undefined)).toBeNull();
-    expect(sinceScopeOf(makeSession({ lastReview: makeLastReview() }))).toBe("since:c1oid");
+  it("sinceScopeOf offers since:<reviewedOid> only when there are changes", () => {
     expect(
-      sinceScopeOf(
-        makeSession({
-          lastReview: makeLastReview({
-            status: "dropped",
-            sinceOid: null,
-            sinceShort: null,
-            anchor: null,
-          }),
-        }),
-      ),
+      sinceScopeOf(makeSession({ lastReview: makeLastReview({ reviewedOid: "abcd12" }) })),
+    ).toBe("since:abcd12");
+    expect(
+      sinceScopeOf(makeSession({ lastReview: makeLastReview({ status: "unchanged" }) })),
     ).toBeNull();
     expect(
-      sinceScopeOf(
-        makeSession({
-          lastReview: makeLastReview({
-            status: "at-head",
-            sinceOid: null,
-            sinceShort: null,
-            anchor: null,
-          }),
-        }),
-      ),
+      sinceScopeOf(makeSession({ lastReview: makeLastReview({ status: "at-head" }) })),
     ).toBeNull();
+    expect(sinceScopeOf(makeSession({ lastReview: null }))).toBeNull();
   });
 
   it("shares the fetched-view cache with range scopes", () => {
@@ -193,6 +180,29 @@ describe("the since scope (changes since my last review)", () => {
     const session = { ...makeSession(), ranges: { "since:c1oid": view } };
     expect(rangeViewOf(session, "since:c1oid")).toBe(view);
     expect(rangeFilesOf(session, "since:c1oid")).toEqual(view.files);
+  });
+
+  it("scopeRevs uses the fetched since view's from (T), and nothing before it loads", () => {
+    const session: SessionWithRanges = {
+      ...makeSession({ head: "h" }),
+      ranges: { "since:abcd12": { from: "tree00", to: "h", files: [], churn: emptyChurn } },
+    };
+    expect(scopeRevs(session, "since:abcd12")).toEqual({ base: "tree00", head: "h" });
+    // Not the reviewed oid: after a replay a line of R is not a line of T.
+    expect(scopeRevs(makeSession({ head: "h" }), "since:abcd12")).toEqual({
+      base: null,
+      head: "h",
+    });
+  });
+
+  it("leftCommitOf reads the server's per-file provenance, by path or oldPath", () => {
+    const file = { ...makeFile("new.ts", { oldPath: "old.ts" }), leftCommit: "rrr" };
+    const session: SessionWithRanges = {
+      ...makeSession(),
+      ranges: { "since:abcd12": { from: "tree00", to: "h", files: [file], churn: emptyChurn } },
+    };
+    expect(leftCommitOf(session, "since:abcd12", "old.ts")).toBe("rrr");
+    expect(leftCommitOf(session, "since:abcd12", "other.ts")).toBeNull();
   });
 });
 

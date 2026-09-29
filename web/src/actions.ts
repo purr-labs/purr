@@ -107,6 +107,7 @@ import {
   fetchedScopeQuery,
   formatScope,
   isFetchedScope,
+  leftCommitOf,
   parseScope,
   rangeViewOf,
   scopeRevs,
@@ -136,6 +137,7 @@ import {
   lineMapKey,
   mergeBoxKey,
   prefetchFullDiff,
+  prKey as prQueryKey,
   prPath,
   retryFailedPlacementFetches,
   reviewKey,
@@ -785,8 +787,29 @@ export const selectCommit = (oid: string, extend = false): void => {
   switchScope(session ? extendScopeTo(session.commits, useUi.getState().scope, oid) : oid);
 };
 
-/** In-flight range fetches, so re-renders can't double-fetch one range. */
-const rangeFetches = new Map<string, SessionWithRanges>();
+/**
+ * In-flight range fetches, so re-renders can't double-fetch one range. Each
+ * entry is its own fetch's token (the session it was asked against): a
+ * response lands only while its token is still the entry, so dropping the
+ * entry (`supersedeRangeFetches`) is what discards it.
+ */
+const rangeFetches = new Map<string, { session: SessionWithRanges }>();
+
+/**
+ * Discards every in-flight range fetch of `ref` whose scope `matches`: the
+ * server replaced that scope's baseline after the request went out (design
+ * 2026-09-24 §5), so its response describes a baseline that no longer exists.
+ * The next `ensureRangeView` asks again.
+ */
+export const supersedeRangeFetches = (
+  ref: PrRefPayload,
+  matches: (scope: string) => boolean,
+): void => {
+  const prefix = scopeErrorKey(ref, "");
+  for (const key of rangeFetches.keys()) {
+    if (key.startsWith(prefix) && matches(key.slice(prefix.length))) rangeFetches.delete(key);
+  }
+};
 
 /**
  * Merges a fetched range view into the cached session and, when that range is
@@ -802,7 +825,14 @@ const rangeFetches = new Map<string, SessionWithRanges>();
 const adoptRangeView = (ref: PrRefPayload, scope: string, payload: RangeViewPayload): void => {
   const cached = getSessionFor(ref);
   if (!cached) return;
-  setSessionFor(ref, { ...cached, ranges: { ...cached.ranges, [scope]: payload } });
+  // A since view carries the server's resolved since revisions (design
+  // 2026-09-24 §7), which this view's resolution may just have grown — e.g. a
+  // link naming another reviewer's force-pushed commit. The session payload
+  // only knew the set as of its own fetch.
+  const sinceRevs = payload.sinceRevs
+    ? { sinceRevs: [...new Set([...cached.sinceRevs, ...payload.sinceRevs])] }
+    : {};
+  setSessionFor(ref, { ...cached, ...sinceRevs, ranges: { ...cached.ranges, [scope]: payload } });
   const pending = takePendingResolve(prTabKey(ref), scope);
   if (isActive(ref) && useUi.getState().scope === scope && useUi.getState().booted) {
     applyScopeMemory(pending ?? "current");
@@ -824,6 +854,23 @@ const markScopeError = (key: string, failed: boolean): void => {
 };
 
 /**
+ * The raw `/range` fetch for a fetched scope (a commit range, or "since my
+ * last review"), with no caching or dedupe of its own. `null` for any other
+ * scope. `ensureRangeView` is the ordinary way in; `reconcileSinceViews`
+ * (events.ts) calls this directly to check a cached since view's baseline
+ * against a fresh one without disturbing `ensureRangeView`'s in-flight
+ * bookkeeping (design 2026-09-24 §5).
+ */
+export const fetchRangeView = (
+  ref: PrRefPayload,
+  scope: string,
+): Promise<RangeViewPayload> | null => {
+  const query = fetchedScopeQuery(scope);
+  if (query === null) return null;
+  return api<RangeViewPayload>(prUrl(ref, `/range?${query}`));
+};
+
+/**
  * Ensures the fetched view for `scope` — a commit range, or "since my last
  * review" — is loaded into `ref`'s cached session; a no-op for every other
  * scope and for already-loaded views. A failure (unknown commits after a
@@ -837,18 +884,24 @@ const markScopeError = (key: string, failed: boolean): void => {
  * own retry affordance. `retryScopeView` is that retry.
  */
 export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
-  const query = fetchedScopeQuery(scope);
-  if (query === null) return;
+  if (fetchedScopeQuery(scope) === null) return;
   const session = getSessionFor(ref);
   if (!session || rangeViewOf(session, scope)) return;
   const key = scopeErrorKey(ref, scope);
   const sameHistory = (other: SessionWithRanges | undefined): boolean =>
     other?.head === session.head && other.base === session.base;
-  if (sameHistory(rangeFetches.get(key)) || useUi.getState().scopeErrors.has(key)) return;
-  rangeFetches.set(key, session);
+  if (sameHistory(rangeFetches.get(key)?.session) || useUi.getState().scopeErrors.has(key)) return;
+  const token = { session };
+  rangeFetches.set(key, token);
   const isCurrent = (): boolean =>
-    rangeFetches.get(key) === session && sameHistory(getSessionFor(ref));
-  api<RangeViewPayload>(prUrl(ref, `/range?${query}`))
+    rangeFetches.get(key) === token && sameHistory(getSessionFor(ref));
+  // Guards passed, so this is the moment (and only moment) the network
+  // request actually starts — `fetchRangeView` itself has no gating of its
+  // own, it just issues the request. `scope` already passed the same check
+  // `fetchRangeView` makes, so this can't actually be null.
+  const fetch = fetchRangeView(ref, scope);
+  if (fetch === null) return;
+  fetch
     .then((payload) => {
       if (isCurrent()) adoptRangeView(ref, scope, payload);
     })
@@ -867,7 +920,7 @@ export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
       markScopeError(key, true);
     })
     .finally(() => {
-      if (rangeFetches.get(key) === session) rangeFetches.delete(key);
+      if (rangeFetches.get(key) === token) rangeFetches.delete(key);
     });
 };
 
@@ -1315,15 +1368,43 @@ export interface CommentAnchor {
 
 /** The blob a composer row's line is numbered in, on the scope's diff. */
 const composerBlob = (
-  session: SessionPayload,
+  session: SessionWithRanges,
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath">,
   side: Side,
 ): BlobRef | null => {
   const revs = scopeRevs(session, scope);
   if (side === "RIGHT") return file.path === null ? null : { rev: revs.head, path: file.path };
+  if (revs.base === null) throw new BaselinePendingError();
   return file.oldPath === null ? null : { rev: revs.base, path: file.oldPath };
 };
+
+/** The refusal while a since scope's left side (its baseline, design 2026-09-24 §7) is still loading. */
+export const BASELINE_PENDING_TOAST =
+  "This scope's left side is still loading — try again in a moment";
+
+/**
+ * A LEFT row of a since scope whose range view (the only carrier of its
+ * baseline T) has not loaded: its line is numbered in T, which nothing on
+ * the client knows yet, so no anchor can be computed — thrown rather than
+ * answered, so no refusal is ever cached for it.
+ */
+export class BaselinePendingError extends Error {
+  constructor() {
+    super(BASELINE_PENDING_TOAST);
+  }
+}
+
+/** Whether a composer target on `side` must wait for `scope`'s since baseline (see `BaselinePendingError`). */
+export const awaitsSinceBaseline = (
+  session: SessionWithRanges | undefined,
+  scope: string,
+  side: Side,
+): boolean =>
+  side === "LEFT" &&
+  session !== undefined &&
+  parseScope(scope)?.kind === "since" &&
+  scopeRevs(session, scope).base === null;
 
 /**
  * The rev a commit-anchored comment is posted at, for a scope row's blob:
@@ -1353,7 +1434,7 @@ const anchorRevOf = (session: SessionPayload, rev: string): string | null =>
  */
 export const resolveCommentAnchor = (
   pr: PrRefPayload,
-  session: SessionPayload | undefined,
+  session: SessionWithRanges | undefined,
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
   target: { side: Side; line: number; startLine?: number },
@@ -1373,7 +1454,10 @@ export const resolveCommentAnchor = (
   const from = composerBlob(session, scope, file, target.side);
   if (!from) return null;
   const atCommit = (): CommentAnchor | null => {
-    const commit = anchorRevOf(session, from.rev);
+    const leftCommit = target.side === "LEFT" ? leftCommitOf(session, scope, from.path) : null;
+    const commit =
+      anchorRevOf(session, from.rev) ??
+      (leftCommit !== null && anchorRevOf(session, leftCommit) !== null ? leftCommit : null);
     return commit === null
       ? null
       : { path: from.path, side: "RIGHT", line: target.line, ...range, commit };
@@ -1463,13 +1547,23 @@ export const commentAnchorQuery = (
     line: target.line,
     ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
   };
-  const head = queryClient.getQueryData<SessionPayload>(sessionKey(pr))?.head ?? null;
+  const cached = queryClient.getQueryData<SessionWithRanges>(sessionKey(pr));
+  const head = cached?.head ?? null;
+  const base = cached ? scopeRevs(cached, scope).base : null;
   return {
-    queryKey: ["comment-anchor", pr, head, scope, anchorFile, anchorTarget] as const,
+    queryKey: [
+      "comment-anchor",
+      prQueryKey(pr),
+      head,
+      base,
+      scope,
+      anchorFile,
+      anchorTarget,
+    ] as const,
     queryFn: async (): Promise<CommentAnchor | null> =>
       resolveCommentAnchor(
         pr,
-        queryClient.getQueryData<SessionPayload>(sessionKey(pr)),
+        queryClient.getQueryData<SessionWithRanges>(sessionKey(pr)),
         scope,
         anchorFile,
         anchorTarget,
@@ -1511,6 +1605,18 @@ export const addCommentAt = (
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
       });
     };
+    // A since scope's LEFT rows wait for its baseline (design 2026-09-24 §7):
+    // posting now would number the line in a revision that isn't the one on
+    // screen. The draft stays; the range view is usually already prefetched.
+    if (
+      awaitsSinceBaseline(
+        queryClient.getQueryData<SessionWithRanges>(sessionKey(pr)),
+        scope,
+        target.side,
+      )
+    ) {
+      return refuse(BASELINE_PENDING_TOAST);
+    }
     // The head scope needs no translation and posts synchronously, within the
     // click's own tick — see `resolveCommentAnchor`.
     if (scope === "head") {

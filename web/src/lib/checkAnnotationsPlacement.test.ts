@@ -105,7 +105,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, "head", diffFile);
+    const sides = diffSides(session, "head", diffFile)!;
 
     const annotation = makeAnnotation({ startLine: 10, endLine: 10, level: "FAILURE" });
     const item = { annotation, sourceRev: HEAD, provenance: null };
@@ -121,7 +121,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, "head", diffFile);
+    const sides = diffSides(session, "head", diffFile)!;
 
     const annotation = makeAnnotation({ startLine: 8, endLine: 10, level: "WARNING" });
     const item = { annotation, sourceRev: HEAD, provenance: null };
@@ -139,7 +139,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, "head", diffFile);
+    const sides = diffSides(session, "head", diffFile)!;
 
     const a1 = makeAnnotation({ id: "a1", startLine: 10, endLine: 10, level: "WARNING" });
     const a2 = makeAnnotation({ id: "a2", startLine: 10, endLine: 10, level: "FAILURE" });
@@ -155,7 +155,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 25 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, C1, diffFile);
+    const sides = diffSides(session, C1, diffFile)!;
 
     const annotation = makeAnnotation({ startLine: 10, endLine: 10 });
     const anchor = annotationAnchor(annotation, HEAD);
@@ -188,7 +188,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, C1, diffFile);
+    const sides = diffSides(session, C1, diffFile)!;
 
     const annotation = makeAnnotation({ startLine: 10, endLine: 10 });
     // Line was deleted or absent in C1
@@ -219,7 +219,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 10 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, "head", diffFile);
+    const sides = diffSides(session, "head", diffFile)!;
 
     // Annotation on line 50 (exists in file, but not rendered in this diff)
     const annotation = makeAnnotation({ startLine: 50, endLine: 50 });
@@ -246,7 +246,7 @@ describe("CI check annotations placement", () => {
     const lines = Array.from({ length: 10 }, (_, i) => ctx(i + 1, i + 1));
     const diffFile = file(lines);
     const present = presentRows(diffFile.hunks);
-    const sides = diffSides(session, "head", diffFile);
+    const sides = diffSides(session, "head", diffFile)!;
     const range = makeAnnotation({ id: "range", startLine: 48, endLine: 50 });
     const single = makeAnnotation({ id: "single", startLine: 60, endLine: 60 });
     const result = placeAnnotations(

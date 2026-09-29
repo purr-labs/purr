@@ -60,6 +60,7 @@ import { useQuery } from "@tanstack/react-query";
 
 import {
   addCommentAt,
+  awaitsSinceBaseline,
   commentAnchorQuery,
   commentRefusal,
   type CommentAnchor,
@@ -215,7 +216,14 @@ import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
-import { formatScope, parseScope, scopeChipLabel, scopeRevs } from "../lib/scope.ts";
+import {
+  formatScope,
+  parseScope,
+  scopeChipLabel,
+  scopeRevs,
+  type SessionWithRanges,
+} from "../lib/scope.ts";
+import { useCachedQuery } from "../lib/useCachedQuery.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import {
@@ -1533,9 +1541,15 @@ const useCommentAnchor = (
   target: ComposerTarget,
 ): CommentAnchor | null | undefined => {
   const isHead = scope === "head";
+  // A since scope's LEFT rows have no anchor until its baseline loads (see
+  // `awaitsSinceBaseline`); the query waits rather than failing, and its key
+  // changes once the baseline is in. Cache-only: the composer must not become
+  // the session's observer (and so its fetcher).
+  const session = useCachedQuery<SessionWithRanges>(pr ? sessionKey(pr) : ["session", "none"]).data;
+  const pending = awaitsSinceBaseline(session, scope, target.side);
   const query = useQuery({
     ...commentAnchorQuery(pr ?? NO_PR, scope, file, target),
-    enabled: pr !== null && !isHead,
+    enabled: pr !== null && !isHead && !pending,
   });
   if (!isHead) return query.data;
   return {

@@ -300,7 +300,13 @@ export const createOpenFn =
     // other — run together rather than sequentially, so a session build/refresh
     // pays for the slower of the calls, not their sum.
     await Promise.all([
-      review.attachLastReview(session, previous?.lastReview, previous?.viewerLogin),
+      review.attachLastReview(
+        session,
+        previous?.lastReview,
+        previous?.viewerLogin,
+        previous?.reviewCommits,
+        previous?.reviewCommitsBefore,
+      ),
       review.attachCommitChecks(session, previous?.commitChecks),
       review.importViewedStates(session),
     ]);

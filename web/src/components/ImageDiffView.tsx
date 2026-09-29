@@ -1,8 +1,8 @@
 import { useRef, useState, type CSSProperties, type ReactNode } from "react";
-import type { DiffFile, SessionPayload } from "@purr/api-types";
+import type { DiffFile } from "@purr/api-types";
 import { cx } from "../lib/cx.ts";
 import { PLACEHOLDER_ATTRIBUTE, usePlaceBlock } from "../lib/placeKeeper.ts";
-import { scopeRevs } from "../lib/scope.ts";
+import { scopeRevs, type SessionWithRanges } from "../lib/scope.ts";
 import { openLightbox, useUi, type SvgDiffViewMode } from "../store.ts";
 import { Segmented, type SegmentedOption } from "../ui/Segmented/Segmented.tsx";
 import { Spinner } from "./Spinner.tsx";
@@ -70,7 +70,8 @@ export const ZOOM_OPTIONS: ReadonlyArray<SegmentedOption<ImageZoomMode>> = [
 export interface ImageDiffViewProps {
   file: DiffFile;
   scope: string;
-  session?: SessionPayload;
+  /** With its loaded range views: a since scope's left side comes from one. */
+  session?: SessionWithRanges;
   svgMode?: SvgDiffViewMode;
   onSvgModeChange?: (mode: SvgDiffViewMode) => void;
 }
@@ -144,7 +145,10 @@ export const ImageDiffView = ({
   const canToggleRaw = isSvg && (!file.binary || file.hunks.length > 0);
 
   const revs = session ? scopeRevs(session, scope) : null;
-  const baseRev = revs?.base ?? "base";
+  // A since scope's left side is its baseline T (design 2026-09-24 §7), which
+  // is unknown (null) until the scope's view loads: no before-image request
+  // until then — the pane shows its loading state, never another revision.
+  const baseRev = revs ? revs.base : "base";
   const headRev = revs?.head ?? "head";
   const prOwner = pr?.owner ?? "";
   const prRepo = pr?.repo ?? "";
@@ -158,7 +162,7 @@ export const ImageDiffView = ({
     !beforeLoaded && !afterLoaded && ((hasBefore && !beforeError) || (hasAfter && !afterError));
 
   const beforeUrl =
-    hasBefore && pr
+    hasBefore && pr && baseRev !== null
       ? `/api/pr/${prOwner}/${prRepo}/${String(prNumber)}/raw?path=${encodeURIComponent(file.oldPath!)}&rev=${encodeURIComponent(baseRev)}`
       : null;
 

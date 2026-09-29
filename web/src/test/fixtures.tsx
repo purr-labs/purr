@@ -215,18 +215,19 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   // pill's count wording; tests opt into a known viewer explicitly.
   viewerLogin: null,
   clone: { managed: false, history: "full" },
+  sinceRevs: [],
   ...overrides,
 });
 
 /** The viewer's last submitted review, defaulting to a usable since anchor. */
 export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): LastReviewPayload => ({
   reviewedOid: "c1oid",
+  reviewedShort: "c1oid00",
   submittedAt: "2026-08-30T12:00:00Z",
   state: "COMMENTED",
   status: "changes",
-  sinceOid: "c1oid",
-  sinceShort: "c1oid00",
-  anchor: "exact",
+  baseline: "exact",
+  baseChanged: false,
   ...overrides,
 });
 

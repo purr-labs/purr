@@ -21,6 +21,16 @@ import {
   requireSince,
   resolveScopeOids,
 } from "./scope.ts";
+import { resolveSince, parseSinceScope } from "./range.ts";
+import {
+  ensureSinceResolution,
+  ensureSinceRevs,
+  invalidateSinceResolutions,
+  sinceLookupFor,
+  sinceResolutionOf,
+  sinceResolutionsOf,
+  knownSinceRevs,
+} from "./sinceBaseline.ts";
 import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
@@ -131,6 +141,7 @@ import type {
   SearchResponse,
   SessionPayload,
   Side,
+  SinceBaselineChangedEvent,
   StoragePayload,
   StoragePolicy,
   SubmitEvent,
@@ -558,7 +569,13 @@ export const requireKnownRev = (session: Session, raw: string | null): string =>
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
   // The same rule the client's placement asks of the session (@purr/scope).
-  if (isPrRev({ base: session.base, head: session.head, commits: session.pr.commits }, raw)) {
+  if (
+    isPrRev(
+      { base: session.base, head: session.head, commits: session.pr.commits },
+      raw,
+      knownSinceRevs(session),
+    )
+  ) {
     return raw;
   }
   throw new BadRequest("rev must be a commit of this pull request");
@@ -1338,6 +1355,7 @@ const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload 
   // an unmanaged, complete clone — the state that offers no download action
   // and annotates nothing.
   clone: session.clone ?? { managed: false, history: "full" },
+  sinceRevs: [...knownSinceRevs(session)],
 });
 
 /**
@@ -2062,6 +2080,240 @@ const withStackTrunkLifecycle = (
 /** The key a server's last-announced completed-run fingerprint is stored under, per PR and commit. */
 const fingerprintKey = (ref: PrRef, commit: string): string => `${refKey(ref)}@${commit}`;
 
+/** Every since: oid a PR request carries (query params and a JSON body's scope). */
+export const sinceOidsOfRequest = (url: URL, body: unknown): string[] => {
+  const raw = [
+    url.searchParams.get("commit"),
+    url.searchParams.get("scope"),
+    url.searchParams.has("since") ? `since:${url.searchParams.get("since") ?? ""}` : null,
+    isRecord(body) && typeof body.scope === "string" ? body.scope : null,
+  ];
+  return raw.flatMap((value) => {
+    const oid = value ? parseSinceScope(value) : null;
+    return oid ? [oid] : [];
+  });
+};
+
+/**
+ * A hard ceiling on how many pages one `since:` miss will page back through
+ * (design 2026-09-24 §7) — 2,000 reviews deep is far past anything a real PR
+ * has, so this only guards against an unbounded loop if GitHub ever answered
+ * `hasPreviousPage: true` forever.
+ */
+const MAX_OLDER_REVIEW_PAGES = 20;
+
+/**
+ * One in-flight older-reviews PAGE FETCH per session (design 2026-09-24 §7):
+ * concurrent requests that each miss (the same or a different) `since:` oid
+ * while a page is already in flight share that ONE fetch rather than each
+ * racing GitHub with their own. The entry is removed the instant its fetch
+ * settles, so the NEXT page (needed by a caller whose oid is still missing)
+ * starts a fresh run rather than reusing a finished one.
+ */
+const olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
+
+/**
+ * Every page fetched so far, this session — shared across every request,
+ * concurrent or sequential, so the `MAX_OLDER_REVIEW_PAGES` cap is a TOTAL
+ * budget per session rather than one per caller. Once it is spent, further
+ * pages are refused with no network at all.
+ */
+const olderReviewPagesFetched = new WeakMap<Session, number>();
+
+/**
+ * Fetches ONE page of older submitted reviews (`github.olderReviewCommits`)
+ * starting at `before`, merges its commits into `session.reviewCommits` and
+ * advances `session.reviewCommitsBefore`. `before` is the caller's already-
+ * validated cursor — `ensureSinceForRequest` is the only caller, and it only
+ * calls this once it has confirmed `session.reviewCommitsBefore` IS a string,
+ * so there is exactly one place that decides whether paging even starts.
+ *
+ * Returns whether a page actually landed: `false` for a GitHub failure (swallowed
+ * silently — `ensureSinceForRequest`'s caller still 400s, same as an oid that
+ * was simply never a review's commit) or for the per-session cap already being
+ * spent. `ensureSinceForRequest` uses this to know when to stop asking for
+ * another page, rather than tracking the cap itself.
+ *
+ * Single-flighted PER PAGE, not per oid or per caller: this only ever pages
+ * ONE page per call, so two callers wanting the SAME next page share its
+ * fetch, and a caller whose own oid needs a LATER page simply calls again
+ * once the shared one lands — see `ensureSinceForRequest`'s loop.
+ */
+const pageOlderReviews = (session: Session, before: string): Promise<boolean> => {
+  const existing = olderReviewsInFlight.get(session);
+  if (existing) return existing;
+  const fetched = olderReviewPagesFetched.get(session) ?? 0;
+  if (fetched >= MAX_OLDER_REVIEW_PAGES) return Promise.resolve(false);
+  const run = (async (): Promise<boolean> => {
+    let older: { commits: string[]; before: string | null };
+    try {
+      older = await github.olderReviewCommits(session.repo, session.pr.number, before);
+    } catch {
+      return false;
+    }
+    olderReviewPagesFetched.set(session, fetched + 1);
+    const known = new Set(session.reviewCommits ?? []);
+    const merged = [...(session.reviewCommits ?? [])];
+    for (const commit of older.commits) {
+      if (!known.has(commit)) {
+        known.add(commit);
+        merged.push(commit);
+      }
+    }
+    session.reviewCommits = merged;
+    session.reviewCommitsBefore = older.before;
+    return true;
+  })();
+  olderReviewsInFlight.set(session, run);
+  void run.finally(() => {
+    if (olderReviewsInFlight.get(session) === run) olderReviewsInFlight.delete(session);
+  });
+  return run;
+};
+
+/**
+ * Resolves every since baseline a request names BEFORE its handler runs, so
+ * the sync scope code downstream (`requireSince` with a lookup) only ever
+ * reads the cache. An oid that isn't a valid candidate is skipped here and
+ * 400s in the handler, with the handler's own message.
+ *
+ * A miss pages older reviews (design 2026-09-24 §7) one page at a time,
+ * re-checking `resolveSince` after each, only while there is a concrete
+ * cursor to page from (`reviewCommitsBefore` is a STRING) and the network is
+ * reachable. `null` means paging already reached the start, so a further miss
+ * costs no network; `undefined` means no page has ever been fetched for this
+ * session (never resolved online yet) — "unknown, may page" once the next
+ * successful session build/refresh learns a real cursor, but nothing to page
+ * with right now, so this request just 400s as before.
+ *
+ * Looping (rather than a single page) matters when two DIFFERENT oids miss
+ * concurrently: a shared page fetch might resolve one caller's oid but not
+ * the other's, and that other caller must keep paging on its own rather than
+ * giving up once the page it happened to share came back — `pageOlderReviews`
+ * single-flights per PAGE, not per request, so this loop is what lets it
+ * reach a later page. `pageOlderReviews` returning `false` (a failure, or the
+ * per-session cap spent) is what stops it — never an unbounded loop, since
+ * that cap is shared and finite.
+ */
+export const ensureSinceForRequest = async (
+  session: Session,
+  url: URL,
+  body: unknown,
+): Promise<void> => {
+  for (const oid of sinceOidsOfRequest(url, body)) {
+    let range = resolveSince(
+      session.pr.commits,
+      session.head,
+      oid,
+      session.base,
+      session.reviewCommits ?? [],
+    );
+    while (!range) {
+      const before = session.reviewCommitsBefore;
+      if (typeof before !== "string" || !connectivity.isOnline()) break;
+      const fetchedPage = await pageOlderReviews(session, before);
+      if (!fetchedPage) break;
+      range = resolveSince(
+        session.pr.commits,
+        session.head,
+        oid,
+        session.base,
+        session.reviewCommits ?? [],
+      );
+    }
+    if (range) await ensureSinceResolution(session, range.from);
+  }
+};
+
+/** Splits `owner/name` on its first `/`. Local git only; never a validation gate. */
+const splitOwnerRepo = (repo: string): { owner: string; name: string } => {
+  const slash = repo.indexOf("/");
+  return slash === -1
+    ? { owner: repo, name: "" }
+    : { owner: repo.slice(0, slash), name: repo.slice(slash + 1) };
+};
+
+/** The event that tells clients a since scope's baseline moved (design 2026-09-24 §5). */
+const sinceChangedEvent = (
+  session: Session,
+  reviewed: string,
+  from: string,
+): SinceBaselineChangedEvent => {
+  const { owner, name } = splitOwnerRepo(session.repo);
+  return { owner, repo: name, number: session.pr.number, scope: `since:${reviewed}`, from };
+};
+
+/**
+ * Brings one session's since state in line with its clone (design 2026-09-24
+ * §5, §9). Run before every PR request, and for every open session on a
+ * clone whose history just completed, so no path depends on catching the one
+ * completion notification:
+ *
+ * - a session whose since entry was never resolved here (restored from the
+ *   disk cache, where the resolver starts empty) re-derives that entry from
+ *   the resolver instead of trusting the snapshot, which may predate the
+ *   clone's history completing;
+ * - once `historyComplete(dir)`, baselines that fell back for lack of
+ *   history (`shallow`) are re-resolved, the since entry is refreshed, and
+ *   clients are told — including for a session that was still opening when
+ *   the completion fired.
+ *
+ * Local git only, apart from the resolver's own one-time fetch of a missing R.
+ */
+export const reconcileSinceBaselines = async (
+  session: Session,
+  historyComplete: (dir: string) => boolean,
+  publish: (event: SinceBaselineChangedEvent) => void,
+): Promise<void> => {
+  const provisional = sinceResolutionsOf(session).some((r) => r.reason === "shallow");
+  const dropped =
+    provisional && historyComplete(session.dir)
+      ? invalidateSinceResolutions(session, (r) => r.reason === "shallow")
+      : [];
+  const last = session.lastReview;
+  if (last && sinceResolutionOf(session, last.reviewedOid) === undefined) {
+    const rebuilt = await review.lastReviewPayloadFor(
+      session,
+      { oid: last.reviewedOid, submittedAt: last.submittedAt, state: last.state },
+      last.baseChanged,
+    );
+    session.lastReview = rebuilt;
+    const moved =
+      rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
+    if (moved && !dropped.some((old) => old.reviewed === last.reviewedOid)) {
+      const resolved = sinceResolutionOf(session, last.reviewedOid);
+      if (resolved) publish(sinceChangedEvent(session, last.reviewedOid, resolved.from));
+    }
+  }
+  for (const old of dropped) {
+    const fresh = await ensureSinceResolution(session, old.reviewed);
+    if (fresh.reason !== "shallow") publish(sinceChangedEvent(session, old.reviewed, fresh.from));
+  }
+};
+
+/**
+ * Design 2026-09-24 §5: when a clone's history completes, every open session
+ * on it re-resolves the since baselines that fell back for lack of history,
+ * then refreshes its since entry and tells the client (`reconcileSinceBaselines`).
+ */
+export const resolveShallowBaselines = async (
+  sessions: readonly Session[],
+  dir: string,
+  publish: (event: SinceBaselineChangedEvent) => void,
+): Promise<void> => {
+  for (const session of sessions) {
+    if (session.dir !== dir) continue;
+    await reconcileSinceBaselines(session, () => true, publish);
+  }
+};
+
+/** The revisions a revision-only read names (`rev`, `from`, `to`) — since R/T among them get re-ensured. */
+const revParamsOf = (url: URL): string[] =>
+  ["rev", "from", "to"].flatMap((name) => {
+    const value = url.searchParams.get(name);
+    return value ? [value] : [];
+  });
+
 export const startServer = async ({
   initial = null,
   port = 0,
@@ -2115,6 +2367,48 @@ export const startServer = async ({
   // real protected set (storage.ts's own `createStorageJanitor` doc
   // explains why attachment can't happen any earlier than this).
   storage?.attachSessions(sessions);
+
+  // Design 2026-09-24 §5: a shallow clone's since baselines are provisional
+  // until its history completes, then every open session on that clone
+  // re-resolves and the client is told. `completedHistories` lets every later
+  // request reconcile a session the notification missed (one still opening
+  // when it fired) without asking git on every request.
+  const completedHistories = new Set<string>();
+  const historyComplete = (dir: string): boolean =>
+    completedHistories.has(dir) && !git.depthLimited(dir);
+  const publishSinceChanged = (event: SinceBaselineChangedEvent): void =>
+    eventBroker.publishSinceBaselineChanged(event);
+  /**
+   * What every PR request needs from the since resolver before its handler
+   * reads it synchronously: the session reconciled with its clone, every
+   * since scope the request names resolved, and every since R/T it names
+   * directly present again (regenerated or re-fetched after a gc).
+   */
+  const prepareSince = async (session: Session, url: URL, body: unknown): Promise<void> => {
+    try {
+      await reconcileSinceBaselines(session, historyComplete, publishSinceChanged);
+    } catch (error) {
+      if (error instanceof git.RepoMissingError) throw error;
+      // Best-effort: a failed refresh keeps the previous since entry.
+      console.error(
+        `purr: since baseline reconcile failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+    await ensureSinceForRequest(session, url, body);
+    await ensureSinceRevs(session, revParamsOf(url));
+  };
+  const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
+    completedHistories.add(dir);
+    const openSessions = sessions.openRefs().flatMap((ref) => {
+      const session = sessions.peek?.(ref);
+      return session ? [session] : [];
+    });
+    void resolveShallowBaselines(openSessions, dir, publishSinceChanged).catch((error: unknown) => {
+      console.error(
+        `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
+  });
 
   /** Per (PR, commit): the completed-run fingerprint last announced. Owned by this server; cleared on close. */
   const lastCompletedFingerprints = new Map<string, string>();
@@ -2838,6 +3132,7 @@ export const startServer = async ({
       session.head,
       batch.scope ?? null,
       session.base,
+      sinceLookupFor(session),
     );
     const revs = resolveScopeOids(session, parsedScope);
 
@@ -3095,6 +3390,7 @@ export const startServer = async ({
           session.head,
           url.searchParams.get("commit"),
           session.base,
+          sinceLookupFor(session),
         ),
         path: url.searchParams.get("path") || undefined,
         context: requireContext(url.searchParams.get("context")),
@@ -3178,15 +3474,27 @@ export const startServer = async ({
     // (`since..head`, exclusive) — same payload, same client-side cache.
     "GET range": ({ session }, ref, url) => {
       const since = url.searchParams.get("since");
+      if (since === null) {
+        return review.rangeView(
+          session,
+          requireRange(
+            session.pr.commits,
+            url.searchParams.get("from"),
+            url.searchParams.get("to"),
+          ),
+        );
+      }
+      const range = requireSince(
+        session.pr.commits,
+        session.head,
+        since,
+        session.base,
+        sinceLookupFor(session),
+      );
       return review.rangeView(
         session,
-        since === null
-          ? requireRange(
-              session.pr.commits,
-              url.searchParams.get("from"),
-              url.searchParams.get("to"),
-            )
-          : requireSince(session.pr.commits, session.head, since, session.base),
+        range,
+        sinceResolutionOf(session, range.reviewed ?? range.from),
       );
     },
 
@@ -3647,7 +3955,13 @@ export const startServer = async ({
       // "since my review" anchor is stale the moment this returns. Re-resolve
       // it here (best-effort inside `attachLastReview`) rather than leaving
       // the rail entry pointing at the previous review until the next refresh.
-      await review.attachLastReview(session, session.lastReview);
+      await review.attachLastReview(
+        session,
+        session.lastReview,
+        session.viewerLogin,
+        session.reviewCommits,
+        session.reviewCommitsBefore,
+      );
       return { state: result.state, url: result.url };
     },
 
@@ -4193,6 +4507,7 @@ export const startServer = async ({
         session.head,
         url.searchParams.get("scope"),
         session.base,
+        sinceLookupFor(session),
       );
       const revs = resolveScopeOids(session, parsedScope);
       const projected = marks.projectMarks(session, parsedScope);
@@ -4804,8 +5119,9 @@ export const startServer = async ({
         if (path.includes("..")) {
           throw new BadRequest(`invalid path: ${path}`);
         }
-        const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
         try {
+          await prepareSince(entry.session, url, body);
+          const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
           const buf = git.rawBlob(rev, path, entry.session.dir);
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
@@ -4828,6 +5144,7 @@ export const startServer = async ({
       if (scoped && prRoute) {
         const entry = await openTracked(scoped.ref);
         try {
+          await prepareSince(entry.session, url, body);
           return sendJson(res, 200, (await prRoute(entry, scoped.ref, url, body)) ?? { ok: true });
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
@@ -4962,6 +5279,7 @@ export const startServer = async ({
   // see `installShutdownHandlers`. This hook still covers every OTHER way a
   // server is stopped (a test's own close, an embedder's).
   if (deepen) server.on("close", () => deepen.stopAll());
+  if (unsubscribeShallowRefresh) server.on("close", unsubscribeShallowRefresh);
   server.on("close", unsubscribeReplay);
   server.on("close", () => void moveService.terminate());
   server.on("close", () => void highlightService.stop());

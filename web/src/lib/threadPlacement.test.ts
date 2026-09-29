@@ -6,7 +6,13 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
-import { makeFile, makeFileThread, makeSession, makeThread } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  makeFile,
+  makeFileThread,
+  makeSession,
+  makeThread,
+} from "../test/fixtures.tsx";
 import { excerptAround } from "./inbox.ts";
 import {
   anchorSource,
@@ -162,7 +168,7 @@ const place = (
   diff: DiffFile,
   lookup: LineMapLookup,
 ) =>
-  placeThreads(threads, session, diffSides(session, scope, diff), lookup, presentRows(diff.hunks));
+  placeThreads(threads, session, diffSides(session, scope, diff)!, lookup, presentRows(diff.hunks));
 
 describe("H1 — head-relative line numbers are never applied to a commit scope's numbering", () => {
   const thread = makeThread({ id: "T", line: 10, side: "RIGHT" });
@@ -172,11 +178,11 @@ describe("H1 — head-relative line numbers are never applied to a commit scope'
     expect(threadsAt(result.groups, "RIGHT", 10).map((t) => t.id)).toEqual(["T"]);
     expect(rowText(headFile, "RIGHT", 10)).toBe("ten — the commented line");
     expect(result.pending).toEqual([]);
-    expect(lineMapRequests([thread], session, diffSides(session, "head", headFile))).toEqual([]);
+    expect(lineMapRequests([thread], session, diffSides(session, "head", headFile)!)).toEqual([]);
   });
 
   it("commit scope: the thread waits for the head→commit blob map, then lands on the SAME CONTENT (line 8), not line 10", () => {
-    const sides = diffSides(session, C1, c1File);
+    const sides = diffSides(session, C1, c1File)!;
     expect(sides).toEqual({
       left: { rev: `${C1}^`, path: "src/widget.ts" },
       right: { rev: C1, path: "src/widget.ts" },
@@ -247,7 +253,7 @@ describe("H2 — a LEFT thread is numbered at the PR BASE; a commit scope's left
   });
 
   it("commit scope: asks for base→parent and maps onto the parent's numbering", () => {
-    const sides = diffSides(session, C1, c1File);
+    const sides = diffSides(session, C1, c1File)!;
     expect(lineMapRequests([left], session, sides)).toEqual([
       { from: { rev: BASE, path: "src/old.ts" }, to: { rev: `${C1}^`, path: "src/widget.ts" } },
     ]);
@@ -327,11 +333,23 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
       ctx(8, 10, "ten — the commented line"),
       ctx(9, 11, "eleven"),
     ]);
-    const result = place([outdated], `since:${C1}`, sinceFile, NONE);
+    // The since view is loaded and its baseline is exact (T = R = C1).
+    const withView = {
+      ...session,
+      ranges: { [`since:${C1}`]: { from: C1, to: HEAD, files: [], churn: emptyChurn } },
+    };
+    const sides = diffSides(withView, `since:${C1}`, sinceFile)!;
+    const result = placeThreads([outdated], withView, sides, NONE, presentRows(sinceFile.hunks));
     expect(threadsAt(result.groups, "LEFT", 8).map((t) => t.id)).toEqual(["O"]);
     expect(result.byId.get("O")?.side).toBe("LEFT");
     expect(result.byId.get("O")?.line).toBe(8);
     expect(rowText(sinceFile, "LEFT", 8)).toBe("ten — the commented line");
+  });
+
+  it("since scope before its view loads: no sides, so nothing is placed against a guessed left side", () => {
+    // Without the view the baseline T is unknown; the reviewed oid in the
+    // scope string is not the left side once the replay ran.
+    expect(diffSides(session, `since:${C1}`, headFile)).toBeNull();
   });
 
   it("an outdated thread whose line map fails is recorded in failed and reasons as map-failed", () => {
@@ -373,7 +391,7 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
       originalCommit: "dead000000000000000000000000000000000000",
     });
     expect(anchorSource(gone, session)).toBeNull();
-    expect(lineMapRequests([gone], session, diffSides(session, "head", headFile))).toEqual([]);
+    expect(lineMapRequests([gone], session, diffSides(session, "head", headFile)!)).toEqual([]);
     const result = place([gone], "head", headFile, NONE);
     expect(result.pending).toEqual([]);
     expect(result.groups.size).toBe(0);
@@ -526,13 +544,13 @@ describe("H6 — rows hidden by context or whitespace: HIDDEN (to be expanded ar
 describe("H7 — renames: sides are looked up by the blob's OWN path on each side", () => {
   it("a deleted file (path null) has no RIGHT side; an added file (oldPath null) has no LEFT side", () => {
     const deleted = file([del(1, "gone")], { path: null, displayPath: "src/widget.ts" });
-    const sides: DiffSides = diffSides(session, "head", deleted);
+    const sides: DiffSides = diffSides(session, "head", deleted)!;
     expect(sides.right).toBeNull();
     expect(sides.left).toEqual({ rev: BASE, path: "src/widget.ts" });
     const onRight = makeThread({ id: "T", line: 1, side: "RIGHT" });
     expect(place([onRight], "head", deleted, NONE).unplaced.map((t) => t.id)).toEqual(["T"]);
     const added = file([add(1, "new")], { oldPath: null });
-    expect(diffSides(session, "head", added).left).toBeNull();
+    expect(diffSides(session, "head", added)!.left).toBeNull();
   });
 });
 
@@ -573,13 +591,13 @@ describe("H9 — files and blobs the scope does not contain", () => {
     const result = place([fileThread], C1, c1File, NONE);
     expect(result.groups.size).toBe(0);
     expect(result.unplaced).toEqual([]);
-    expect(lineMapRequests([fileThread], session, diffSides(session, C1, c1File))).toEqual([]);
+    expect(lineMapRequests([fileThread], session, diffSides(session, C1, c1File)!)).toEqual([]);
   });
 
   it("lineMapRequests dedupes identical blob pairs across threads", () => {
     const a = makeThread({ id: "A", line: 10 });
     const b = makeThread({ id: "B", line: 11 });
-    expect(lineMapRequests([a, b], session, diffSides(session, C1, c1File))).toHaveLength(1);
+    expect(lineMapRequests([a, b], session, diffSides(session, C1, c1File)!)).toHaveLength(1);
   });
 });
 

@@ -23,8 +23,8 @@ import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
 import {
   attachLastReview,
   diffFor,
+  lastReviewPayloadFor,
   rangeView,
-  resolveLastReview,
   setFileReviewed,
 } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -122,12 +122,22 @@ const reviewNode = (overrides: Partial<WireReviewNode> = {}): WireReviewNode => 
   ...overrides,
 });
 
-/** The one GraphQL response behind the anchor: viewer login + non-PENDING reviews. */
-const REVIEWS_RESPONSE = (nodes: WireReviewNode[], login = "octocat") =>
+/** The one GraphQL response behind the anchor: viewer login + non-PENDING reviews + base-change events. */
+const REVIEWS_RESPONSE = (
+  nodes: WireReviewNode[],
+  login = "octocat",
+  timeline: { __typename: string; createdAt: string }[] = [],
+  pageInfo?: { hasPreviousPage: boolean; startCursor: string | null },
+) =>
   JSON.stringify({
     data: {
       viewer: { login },
-      repository: { pullRequest: { reviews: { nodes } } },
+      repository: {
+        pullRequest: {
+          reviews: { ...(pageInfo ? { pageInfo } : {}), nodes },
+          timelineItems: { nodes: timeline },
+        },
+      },
     },
   });
 
@@ -161,6 +171,9 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
       submittedAt: "2026-08-31T10:00:00Z",
       state: "CHANGES_REQUESTED",
     },
+    reviewCommits: ["f".repeat(40)],
+    reviewCommitsBefore: null,
+    baseChangedAt: [],
   });
 
   const queries = gh
@@ -177,6 +190,42 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
   assert.match(query, /viewer\{login\}/);
   assert.match(query, /viewerDidAuthor/);
   assert.match(query, /commit\{oid\}/);
+  assert.match(query, /pageInfo\{hasPreviousPage startCursor\}/);
+});
+
+void test("viewerLastReview reports a cursor to page older reviews with, only when GitHub says there IS an older page", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode()], "octocat", [], {
+      hasPreviousPage: true,
+      startCursor: "cursor-abc",
+    }),
+  );
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.equal(lookup.reviewCommitsBefore, "cursor-abc");
+});
+
+void test("viewerLastReview reports no cursor when GitHub says this page reached the start", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode()], "octocat", [], {
+      hasPreviousPage: false,
+      startCursor: "cursor-abc",
+    }),
+  );
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.equal(lookup.reviewCommitsBefore, null);
+});
+
+void test("viewerLastReview reports no cursor when the response carries no pageInfo at all (older fixtures)", async (t) => {
+  const gh = installFakeGh(t);
+  // No fourth argument: REVIEWS_RESPONSE omits `pageInfo` from the wire body
+  // entirely, exactly like a response gh returned before this field existed.
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode()]));
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.equal(lookup.reviewCommitsBefore, null);
 });
 
 void test("attachLastReview diffs from the reviewed commit when the strip lists the review", async (t) => {
@@ -198,8 +247,7 @@ void test("attachLastReview diffs from the reviewed commit when the strip lists 
 
   assert.equal(session.lastReview?.reviewedOid, c1);
   assert.equal(session.lastReview?.status, "changes");
-  assert.equal(session.lastReview?.anchor, "exact");
-  assert.equal(session.lastReview?.sinceOid, c1);
+  assert.equal(session.lastReview?.baseline, "exact");
 });
 
 void test("attachLastReview anchors on the query's newest review, never the reviewer strip's", async (t) => {
@@ -217,7 +265,6 @@ void test("attachLastReview anchors on the query's newest review, never the revi
 
   assert.equal(session.lastReview?.reviewedOid, c3);
   assert.equal(session.lastReview?.status, "at-head");
-  assert.equal(session.lastReview?.sinceOid, null);
 });
 
 void test("viewerLastReview falls back to its own list for a self-review", async (t) => {
@@ -331,7 +378,45 @@ void test("viewerLastReview reports no prior review of the viewer's as null, sti
   assert.deepEqual(await viewerLastReview("octo/purr", 7), {
     login: "octocat",
     review: null,
+    reviewCommits: ["f".repeat(40)],
+    reviewCommitsBefore: null,
+    baseChangedAt: [],
   });
+});
+
+void test("viewerLastReview returns every author's review commit, deduplicated", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: "1".repeat(40) } }),
+      reviewNode({ viewerDidAuthor: false, commit: { oid: "2".repeat(40) } }),
+      reviewNode({ viewerDidAuthor: false, commit: { oid: "1".repeat(40) } }),
+      reviewNode({ commit: null }),
+    ]),
+  );
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.deepEqual(lookup.reviewCommits, ["1".repeat(40), "2".repeat(40)]);
+});
+
+void test("viewerLastReview returns base-change timeline timestamps from the same request", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode()], "octocat", [
+      { __typename: "BaseRefChangedEvent", createdAt: "2026-09-01T00:00:00Z" },
+      { __typename: "BaseRefForcePushedEvent", createdAt: "2026-09-02T00:00:00Z" },
+    ]),
+  );
+  const lookup = await viewerLastReview("octo/purr", 7);
+  assert.deepEqual(lookup.baseChangedAt, ["2026-09-01T00:00:00Z", "2026-09-02T00:00:00Z"]);
+  const query =
+    gh
+      .calls()
+      .flat()
+      .find((arg) => arg.startsWith("query=")) ?? "";
+  assert.match(query, /itemTypes:\[BASE_REF_CHANGED_EVENT,BASE_REF_FORCE_PUSHED_EVENT\]/);
+  assert.equal(gh.calls().length, 1, "no extra request");
 });
 
 /* ----------------------------------------------------- the scope's spelling */
@@ -372,7 +457,7 @@ void test("the since scope's params validate like every other scope", () => {
   assert.throws(() => parseCommitParam(commits, c, "since:zz"), /since:<hex oid>/);
   assert.throws(
     () => parseCommitParam(commits, c, `since:${"d".repeat(40)}`),
-    /must name \(or uniquely abbreviate\) a commit of this pull request/,
+    /must name \(or uniquely abbreviate\) a commit or review commit of this pull request/,
   );
   assert.throws(() => requireSince(commits, c, null), /since must be a string/);
 });
@@ -394,114 +479,68 @@ void test("a single-commit scope is validated against the PR's commits too", () 
 
 /* ------------------------------------------------------------- resolution */
 
-void test("resolveLastReview anchors on the reviewed commit when it is still a PR commit", (t) => {
+void test("lastReviewPayloadFor carries the resolver's verdict and the base-change flag", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const resolved = resolveLastReview(session, {
-    oid: c1,
+  const payload = await lastReviewPayloadFor(
+    session,
+    { oid: c1, submittedAt: "2026-08-31T10:00:00Z", state: "APPROVED" },
+    true,
+  );
+  assert.deepEqual(payload, {
+    reviewedOid: c1,
+    reviewedShort: shell(root, `git rev-parse --short ${c1}`).trim(),
     submittedAt: "2026-08-31T10:00:00Z",
-    state: "COMMENTED",
+    state: "APPROVED",
+    status: "changes",
+    baseline: "exact",
+    baseChanged: true,
   });
-  assert.equal(resolved?.reviewedOid, c1);
-  assert.equal(resolved?.status, "changes");
-  assert.equal(resolved?.sinceOid, c1);
-  assert.equal(resolved?.anchor, "exact");
-  assert.equal(resolved?.sinceShort, c1.slice(0, resolved.sinceShort?.length));
 });
 
-void test("resolveLastReview with no prior review is null (feature absent, not an error)", (t) => {
-  isolateState(t);
+void test("attachLastReview sets baseChanged only for base changes after the review", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  assert.equal(resolveLastReview(session, null), null);
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE(
+      [reviewNode({ commit: { oid: c1 }, submittedAt: "2026-08-31T10:00:00Z" })],
+      "octocat",
+      [{ __typename: "BaseRefChangedEvent", createdAt: "2026-08-30T00:00:00Z" }],
+    ),
+  );
+  await attachLastReview(session);
+  assert.equal(
+    session.lastReview?.baseChanged,
+    false,
+    "a retarget BEFORE the review doesn't count",
+  );
+  assert.deepEqual(session.reviewCommits, [c1]);
 });
 
-void test("a review submitted at head is at-head — nothing new since it", (t) => {
-  isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture(t);
-  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const resolved = resolveLastReview(session, {
-    oid: c3,
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "APPROVED",
-  });
-  assert.equal(resolved?.status, "at-head");
-  // Nothing to diff from, and nothing that could read as a force-push.
-  assert.equal(resolved?.sinceOid, null);
-  assert.equal(resolved?.anchor, null);
-});
-
-void test("a force-pushed-away review commit falls back to its nearest surviving ancestor", (t) => {
-  isolateState(t);
-  const { root, base, c1, c2, c3, orphan } = buildFixture(t);
-  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const resolved = resolveLastReview(session, {
-    oid: orphan,
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "COMMENTED",
-  });
-  // The review's own commit is gone from the PR; c1 (the merge base with the
-  // rewritten head) is the closest commit both histories still share.
-  assert.equal(resolved?.reviewedOid, orphan);
-  assert.equal(resolved?.status, "changes");
-  assert.equal(resolved?.sinceOid, c1);
-  assert.equal(resolved?.anchor, "ancestor");
-});
-
-// THE BLOCKER: the author force-pushes BACK, dropping the commits the review
-// covered. The merge base is then the head itself, which the old
-// independent-booleans payload reported as `{rebased: true, atHead: true}` —
-// and the rail, checking atHead first, told the reviewer nothing had changed.
-void test("a force-push that DROPS the reviewed commits is 'dropped', never 'nothing changed'", (t) => {
-  isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture(t);
-  // PR was c1,c2,c3 and the viewer reviewed c3; the author force-pushed back
-  // to c2, so the PR is now c1,c2 and head is c2.
-  const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
-  const resolved = resolveLastReview(session, {
-    oid: c3,
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "APPROVED",
-  });
-  assert.equal(resolved?.status, "dropped");
-  assert.notEqual(resolved?.status, "at-head");
-  // No anchor is offered: there is nothing after the fork point to diff.
-  assert.equal(resolved?.sinceOid, null);
-  assert.equal(resolved?.anchor, null);
-  assert.equal(resolved?.reviewedOid, c3);
-});
-
-void test("a rebase onto a moved base anchors on the PR base — coarse but honest", (t) => {
-  isolateState(t);
-  const { root, base, c2, c3, orphan } = buildFixture(t);
-  // c1 is no longer a PR commit, so the merge base (c1) names nothing the PR
-  // knows — the shape of a rebase onto an updated base, where the merge base
-  // is an upstream commit. `base..head` is "all changes", which is the honest
-  // answer for a reviewer whose review applies to none of this history.
-  const session = fakeSession(root, base, c3, [{ oid: c2 }, { oid: c3 }]);
-  const resolved = resolveLastReview(session, {
-    oid: orphan,
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "COMMENTED",
-  });
-  assert.equal(resolved?.status, "changes");
-  assert.equal(resolved?.sinceOid, base);
-  assert.equal(resolved?.anchor, "base");
-});
-
-void test("a review commit whose object isn't even fetchable also anchors on the base", (t) => {
-  isolateState(t);
-  const { root, base, c1, c2, c3 } = buildFixture(t);
-  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  const resolved = resolveLastReview(session, {
-    oid: "d".repeat(40),
-    submittedAt: "2026-08-31T10:00:00Z",
-    state: "COMMENTED",
-  });
-  assert.equal(resolved?.status, "changes");
-  assert.equal(resolved?.sinceOid, base);
-  assert.equal(resolved?.anchor, "base");
+void test("attachLastReview sets baseChanged for a base change after the review", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  const gh = installFakeGh(t);
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE(
+      [reviewNode({ commit: { oid: c1 }, submittedAt: "2026-08-31T10:00:00Z" })],
+      "octocat",
+      [
+        { __typename: "BaseRefChangedEvent", createdAt: "2026-08-30T00:00:00Z" },
+        { __typename: "BaseRefForcePushedEvent", createdAt: "2026-09-01T00:00:00Z" },
+      ],
+    ),
+  );
+  await attachLastReview(session);
+  assert.equal(session.lastReview?.baseChanged, true, "a force-push of the base AFTER the review");
 });
 
 /* -------------------------------------------------- attaching to a session */
@@ -522,17 +561,17 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await attachLastReview(session, {
     reviewedOid: c1,
+    reviewedShort: c1.slice(0, 7),
     submittedAt: "2026-08-31T10:00:00Z",
     state: "APPROVED",
     status: "at-head",
-    sinceOid: null,
-    sinceShort: null,
-    anchor: null,
+    baseline: "exact",
+    baseChanged: false,
   });
   assert.deepEqual(gh.calls(), [], "offline: no gh call at all, so no network timeout");
   assert.equal(session.lastReview?.status, "changes");
-  assert.equal(session.lastReview?.sinceOid, c1);
-  assert.equal(session.lastReview?.anchor, "exact");
+  assert.equal(session.lastReview?.reviewedOid, c1);
+  assert.equal(session.lastReview?.baseline, "exact");
 });
 
 void test("attachLastReview re-resolves a carried anchor the new history no longer has", async (t) => {
@@ -542,20 +581,20 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
   installFakeGh(t).respond("!error:kaboom"); // an API failure, not a network one
   const { root, base, c1, c2, c3 } = buildFixture(t);
   // The PR was force-pushed back to c2 while gh was failing; the carried
-  // payload's `sinceOid` (c3) is no longer a PR commit, and handing it to the
-  // client would 400 every `/range?since=` it triggers.
+  // payload's reviewed commit (c3) is no longer a PR commit, but it is still
+  // local, and c2 (the new head) is still its ancestor — so the resolver
+  // still finds an exact answer, just against the new history.
   const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
   await attachLastReview(session, {
     reviewedOid: c3,
+    reviewedShort: c3.slice(0, 7),
     submittedAt: "2026-08-31T10:00:00Z",
     state: "APPROVED",
     status: "changes",
-    sinceOid: c3,
-    sinceShort: c3.slice(0, 7),
-    anchor: "exact",
+    baseline: "exact",
+    baseChanged: false,
   });
-  assert.equal(session.lastReview?.status, "dropped");
-  assert.equal(session.lastReview?.sinceOid, null);
+  assert.equal(session.lastReview?.baseline, "exact");
 });
 
 /* --------------------------------------------------------- range assembly */

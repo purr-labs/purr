@@ -14,6 +14,15 @@ import type { CommitRange } from "./range.ts";
 import * as marks from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import * as viewedSync from "./viewedSync.ts";
+import {
+  defaultSinceDeps,
+  ensureSinceResolution,
+  knownSinceRevs,
+  SinceNotResolvedError,
+  sinceResolutionsOf,
+  type SinceDeps,
+  type SinceResolution,
+} from "./sinceBaseline.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
   ChecksRollupPayload,
@@ -29,7 +38,6 @@ import type {
   FileReviewResult,
   FileView,
   NotePayload,
-  LastReviewAnchor,
   LastReviewPayload,
   BlobLinesPayload,
   LineMapPayload,
@@ -65,6 +73,17 @@ export interface Session {
    * session over a failed refetch, same as `lastReview`.
    */
   viewerLogin?: string;
+  /** Every submitted review's commit on this PR (any author) — `since:` link candidates. */
+  reviewCommits?: string[];
+  /**
+   * The cursor to page older reviews with when a `since:` oid misses
+   * `reviewCommits` (design 2026-09-24 §7, `server.ensureSinceForRequest`).
+   * `null` once paging has reached the start — a further miss then costs no
+   * network. `undefined` means "unknown, may page": never successfully
+   * resolved (built offline), or carried from a cache written before this
+   * field existed — both must be treated as "try paging", not as "done".
+   */
+  reviewCommitsBefore?: string | null;
   /**
    * Every PR commit's own raw check contexts, keyed by oid (see
    * `github.commitChecksRollups`) — `commitViews` normalizes each entry
@@ -660,115 +679,110 @@ export const headView = (session: Session): FileView[] =>
  * `to`, mirroring how a single-commit scope resolves at its own commit.
  * `range` must already be validated against the PR's commit list (see
  * `resolveRange` in `src/range.ts`).
- */
-export const rangeView = (session: Session, range: CommitRange): RangeViewPayload => ({
-  from: range.from,
-  to: range.to,
-  ...viewBetween(session, range.exclusiveFrom === true ? range.from : `${range.from}^`, range.to, {
-    range,
-  }),
-});
-
-/**
- * Resolves the viewer's last submitted review into the session's own history.
- * Every case ends in exactly one `LastReviewStatus`, and the two "the branch
- * was rewritten" outcomes can never masquerade as "nothing changed":
  *
- * - the reviewed commit is still a PR commit: `at-head` when it IS the head
- *   (genuinely nothing new — stated explicitly rather than as an empty diff),
- *   `changes`/`exact` otherwise;
- * - it is gone (force-push), but the two histories still share a PR commit:
- *   that shared commit anchors the diff (`changes`/`ancestor`). This is only
- *   the *approximate* answer — the reviewed commit's own content is gone, so
- *   nothing can diff against exactly what was reviewed — and the rail says so;
- * - it is gone and the shared commit is the head itself (the author force-
- *   pushed BACK, dropping everything the review covered): `dropped`. There is
- *   nothing after the fork point to show, and claiming `at-head` here is
- *   precisely the lie this status exists to prevent;
- * - it is gone and the histories share no PR commit at all — the common
- *   rebase-onto-a-moved-base case, where the merge base is an upstream commit
- *   — or its object isn't even fetchable: the PR base anchors the diff
- *   (`changes`/`base`). `base..head` is "all changes", which is honest for a
- *   reviewer whose review no longer applies to any of this history, just
- *   coarser than a true since-diff. Patch-id matching could sometimes do
- *   better (find the rebased twin of the reviewed commit) but costs a
- *   `git patch-id` pass over both histories on every session build for a
- *   heuristic answer, so it is deliberately not attempted.
+ * `resolution` is a since scope's baseline (design 2026-09-24 §7), and is
+ * REQUIRED for one (`range.reviewed` set): it adds `baseline` to the payload,
+ * the session's resolved since revisions (`sinceRevs`, so a client learns a
+ * newly resolved R and T with the view that introduced them) and, per file,
+ * `leftCommit` — the commit whose blob is genuinely this file's left side,
+ * for blame and commit-anchored comments to resolve against instead of the
+ * replayed tree (which has no commit of its own). A since range without its
+ * resolution is a server bug, never an implicit cache read.
  */
-export const resolveLastReview = (
+export const rangeView = (
   session: Session,
-  review: github.ViewerReview | null,
-): LastReviewPayload | null => {
-  if (!review) return null;
-  const base = { reviewedOid: review.oid, submittedAt: review.submittedAt, state: review.state };
-  const changes = (sinceOid: string, anchor: LastReviewAnchor): LastReviewPayload => ({
-    ...base,
-    status: "changes",
-    sinceOid,
-    sinceShort: git.shortOid(sinceOid, session.dir),
-    anchor,
-  });
-  const isPrCommit = (oid: string): boolean =>
-    session.pr.commits.some((commit) => commit.oid === oid);
-  if (isPrCommit(review.oid)) {
-    return review.oid === session.head
-      ? { ...base, status: "at-head", sinceOid: null, sinceShort: null, anchor: null }
-      : changes(review.oid, "exact");
+  range: CommitRange,
+  resolution?: SinceResolution,
+): RangeViewPayload => {
+  if (range.reviewed !== undefined && resolution === undefined) {
+    throw new SinceNotResolvedError(range.reviewed);
   }
-  // The reviewed commit is no longer in the PR — a force-push.
-  const shared = git.mergeBaseOf(review.oid, session.head, session.dir);
-  if (shared !== null && shared === session.head) {
-    return { ...base, status: "dropped", sinceOid: null, sinceShort: null, anchor: null };
-  }
-  if (shared !== null && isPrCommit(shared)) return changes(shared, "ancestor");
-  return changes(session.base, "base");
+  const view = viewBetween(
+    session,
+    range.exclusiveFrom === true ? range.from : `${range.from}^`,
+    range.to,
+    { range },
+  );
+  if (!resolution) return { from: range.from, to: range.to, ...view };
+  return {
+    from: range.from,
+    to: range.to,
+    baseline: resolution.baseline,
+    sinceRevs: [...knownSinceRevs(session)],
+    files: view.files.map((file) => {
+      const leftCommit = resolution.leftCommits.get(file.oldPath ?? file.path);
+      return leftCommit === undefined ? file : { ...file, leftCommit };
+    }),
+    churn: view.churn,
+  };
+};
+
+/** The since entry for the viewer's review (design 2026-09-24 §4, §6). */
+export const lastReviewPayloadFor = async (
+  session: Session,
+  review: github.ViewerReview,
+  baseChanged: boolean,
+  deps: SinceDeps = defaultSinceDeps,
+): Promise<LastReviewPayload> => {
+  const resolved = await ensureSinceResolution(session, review.oid, deps);
+  return {
+    reviewedOid: resolved.reviewed,
+    reviewedShort: git.shortOid(resolved.reviewed, session.dir) ?? resolved.reviewed.slice(0, 7),
+    submittedAt: review.submittedAt,
+    state: review.state,
+    status: resolved.status,
+    baseline: resolved.baseline,
+    ...(resolved.reason === undefined ? {} : { baselineReason: resolved.reason }),
+    baseChanged,
+  };
 };
 
 /**
- * Attaches `resolveLastReview`'s verdict to the session. Two ways this stays
- * honest rather than merely non-failing:
- *
- * - offline it never calls `gh` at all (the same fast path `reviewPayload`
- *   takes — a session open must not block on three network timeouts);
- * - when the lookup can't run or fails, the previous answer is RE-RESOLVED
- *   against this session's history rather than copied. The old payload was
- *   computed against the old commit list, so copying it could report "no
- *   changes since your review" after three new commits landed, or hand the
- *   client a `sinceOid` this PR no longer has (which `/range?since=` then
- *   400s). `resolveLastReview` is pure, so re-running it is free.
+ * Attaches the viewer's since entry to the session. Offline, or when the
+ * lookup fails, the previous entry is RE-RESOLVED against this session (a
+ * copied payload would describe the old history) and the previous review
+ * commits are carried — both are still true of the PR, only possibly stale.
  */
 export const attachLastReview = async (
   session: Session,
   previous?: LastReviewPayload | null,
   previousViewerLogin?: string,
+  previousReviewCommits?: string[],
+  previousReviewCommitsBefore?: string | null,
+  deps: SinceDeps = defaultSinceDeps,
 ): Promise<void> => {
-  const carried = (): LastReviewPayload | null | undefined =>
+  const carried = async (): Promise<LastReviewPayload | null | undefined> =>
     previous
-      ? resolveLastReview(session, {
-          oid: previous.reviewedOid,
-          submittedAt: previous.submittedAt,
-          state: previous.state,
-        })
+      ? lastReviewPayloadFor(
+          session,
+          { oid: previous.reviewedOid, submittedAt: previous.submittedAt, state: previous.state },
+          previous.baseChanged,
+          deps,
+        )
       : previous;
-  // The viewer's login can't be re-resolved without the lookup, but unlike a
-  // stale `sinceOid` it can't go wrong against a new commit list either — a
-  // login only changes on `gh auth switch`, which the next SUCCESSFUL lookup
-  // picks up. `session.viewerLogin` itself is the fallback for the re-attach
-  // path (POST review/submit re-runs this on the same session object).
-  const carriedLogin = (): string | undefined => previousViewerLogin ?? session.viewerLogin;
-  if (!connectivity.isOnline()) {
-    session.lastReview = carried();
-    session.viewerLogin = carriedLogin();
-    return;
-  }
+  const carry = async (): Promise<void> => {
+    session.lastReview = await carried();
+    session.viewerLogin = previousViewerLogin ?? session.viewerLogin;
+    session.reviewCommits = previousReviewCommits ?? session.reviewCommits;
+    session.reviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
+  };
+  if (!connectivity.isOnline()) return carry();
+  let lookup: github.ViewerReviewLookup;
   try {
-    const lookup = await github.viewerLastReview(session.repo, session.pr.number);
-    session.viewerLogin = lookup.login;
-    session.lastReview = resolveLastReview(session, lookup.review);
+    lookup = await github.viewerLastReview(session.repo, session.pr.number);
   } catch {
-    session.lastReview = carried();
-    session.viewerLogin = carriedLogin();
+    return carry();
   }
+  session.viewerLogin = lookup.login;
+  session.reviewCommits = lookup.reviewCommits;
+  session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+  const review = lookup.review;
+  const baseChanged =
+    review !== null &&
+    lookup.baseChangedAt.some((at) => Date.parse(at) > Date.parse(review.submittedAt));
+  session.lastReview = review
+    ? await lastReviewPayloadFor(session, review, baseChanged, deps)
+    : null;
 };
 
 /**
@@ -855,9 +869,15 @@ export const churnBreakdown = (session: Session): ChurnPayload => headShape(sess
 export const isKnownPath = (session: Session, commits: CommitView[], path: string): boolean => {
   const inHead = headView(session).some((file) => file.path === path || file.oldPath === path);
   if (inHead) return true;
-  return commits.some((commit) =>
-    commit.files.some((file) => file.path === path || file.oldPath === path),
-  );
+  if (
+    commits.some((commit) =>
+      commit.files.some((file) => file.path === path || file.oldPath === path),
+    )
+  ) {
+    return true;
+  }
+  if (sinceResolutionsOf(session).some((resolution) => resolution.paths.has(path))) return true;
+  return false;
 };
 
 /** Options for `blameFor`: an inclusive, already-bounded 1-based line range. */
@@ -978,9 +998,19 @@ export const lineMapFor = (session: Session, options: LineMapOptions): LineMapPa
     options.toPath,
     session.dir,
   );
-  capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
+  // An `absent` answer from a revision whose object is gone (a pruned since
+  // baseline, design 2026-09-24 §9) is a missing object, not a missing file:
+  // never cached, so the next request — after the resolver regenerates it —
+  // gets the real map.
+  if (result.status !== "absent" || revsPresent(session, options.fromRev, options.toRev)) {
+    capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
+  }
   return result;
 };
+
+/** Whether every one of `revs` names an object this session's clone holds. */
+const revsPresent = (session: Session, ...revs: string[]): boolean =>
+  revs.every((rev) => git.hasObject(rev, session.dir));
 
 /** Options for `blobLinesFor`: an inclusive, already-bounded 1-based line range of one blob. */
 export interface BlobLinesOptions {
@@ -1012,7 +1042,11 @@ export const blobLinesFor = (session: Session, options: BlobLinesOptions): BlobL
   let all = cache.get(key);
   if (!all) {
     all = git.blobLineArray(git.fileContentAt(options.rev, options.path, session.dir));
-    capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
+    // Empty from a revision whose object is gone (a pruned since baseline) is
+    // not "absent file": left uncached, like `lineMapFor`'s absent.
+    if (all.length > 0 || revsPresent(session, options.rev)) {
+      capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
+    }
   }
   const to = Math.min(options.to, all.length);
   const empty = to < options.from;

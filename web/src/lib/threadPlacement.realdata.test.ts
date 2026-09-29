@@ -45,6 +45,7 @@ const session: AnchorSession = {
   commits: fixture.session.commits,
   // oxlint-disable-next-line no-unsafe-type-assertion -- only path/oldPath are read
   headFiles: fixture.session.headFiles as AnchorSession["headFiles"],
+  sinceRevs: [],
 };
 const lookup: LineMapLookup = (from, to) =>
   lineMaps[`${from.rev}:${from.path}->${to.rev}:${to.path}`];
@@ -57,7 +58,7 @@ const rowText = (diff: DiffFile, side: Side, line: number): string | undefined =
     .flatMap((hunk) => hunk.lines)
     .find((row) => (side === "RIGHT" ? row.newNumber : row.oldNumber) === line)?.text;
 const place = (ts: ReviewThreadPayload[], scope: string, diff: DiffFile) =>
-  placeThreads(ts, session, diffSides(session, scope, diff), lookup, presentRows(diff.hunks));
+  placeThreads(ts, session, diffSides(session, scope, diff)!, lookup, presentRows(diff.hunks));
 
 describe("real data: cli/cli#14104", () => {
   const live = thread("PRRT_kwDODKw3uc6X3bCc"); // "We need one more test case…", head 1025 (1019–1025)

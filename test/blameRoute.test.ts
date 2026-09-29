@@ -7,14 +7,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { ensureSinceResolution } from "../src/sinceBaseline.ts";
+import { isKnownPath } from "../src/review.ts";
 import type {
   BlamePayload,
   BlobPayload,
@@ -75,6 +78,43 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
   };
   assert.equal(requireKnownRev(session, "commit-oid^"), "commit-oid^");
   assert.throws(() => requireKnownRev(session, "unknown-oid^"), /commit of this pull request/);
+});
+
+void test("requireKnownRev accepts the session's since baselines (R and T) and rejects an unrelated tree", async (t) => {
+  const root = tmpDir(t, "purr-known-rev-since-");
+  const s2 = buildSinceScenarios(root)[1]!;
+  const session = sessionFor(root, s2, [s2.reviewed]);
+  const resolved = await ensureSinceResolution(session, s2.reviewed);
+  assert.equal(requireKnownRev(session, resolved.from), resolved.from);
+  assert.equal(requireKnownRev(session, s2.reviewed), s2.reviewed);
+  const unrelated = execFileSync("git", ["-C", root, "write-tree"], { encoding: "utf8" }).trim();
+  assert.throws(
+    () => requireKnownRev(session, unrelated),
+    /rev must be a commit of this pull request/,
+  );
+});
+
+void test("isKnownPath accepts a path that exists only in a since view", async (t) => {
+  const root = tmpDir(t, "purr-known-path-since-");
+  const sh = (command: string): string =>
+    execFileSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8" }).trim();
+  const commit = (message: string): string => {
+    sh(`git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+    return sh("git rev-parse HEAD");
+  };
+  sh("git init -q -b main");
+  writeFileSync(join(root, "a.txt"), "a\n");
+  const init = commit("init");
+  sh("git checkout -q -b pr");
+  writeFileSync(join(root, "obsolete.ts"), "export {};\n");
+  const reviewed = commit("add obsolete");
+  rmSync(join(root, "obsolete.ts"));
+  const head = commit("drop obsolete");
+  const session = sessionFor(root, { base: init, head }, [reviewed]);
+  assert.equal(isKnownPath(session, [], "obsolete.ts"), false, "unknown before resolution");
+  await ensureSinceResolution(session, reviewed);
+  assert.equal(isKnownPath(session, [], "obsolete.ts"), true);
+  assert.equal(isKnownPath(session, [], "never-existed.ts"), false);
 });
 
 void test("requireKnownPath: rejects a path this PR never touched", () => {

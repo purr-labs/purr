@@ -12,8 +12,9 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
+import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
-import { BlamePanel } from "./BlamePanel.tsx";
+import { BlamePanel, BlameSection } from "./BlamePanel.tsx";
 
 const session = makeSession({
   repo: "octo/purr",
@@ -109,6 +110,11 @@ const routedFetch = (
 /** Pulls out one query param from a recorded request URL. */
 const paramOf = (url: string, key: string): string | null =>
   new URL(url, "http://x").searchParams.get(key);
+
+/** The URL a real `fetch` spy call was made with, whatever form it was given
+ * (a bare string, a `URL`, or a `Request`). */
+const requestUrl = (input: RequestInfo | URL): string =>
+  typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -345,6 +351,67 @@ describe("BlamePanel", () => {
     const link = screen.getByRole("link", { name: "before1" });
     expect(link.getAttribute("href")).toBe("https://github.com/octo/purr/commit/before-pr-oid");
     expect(link.getAttribute("target")).toBe("_blank");
+  });
+});
+
+/* --------------------------------------- since-review replay (left side) */
+
+/** A session offering `since:cafe11`'s loaded range view — the replayed
+ * baseline (`from`) and, optionally, the file's left-side provenance
+ * (`leftCommit`), same shape `actions.test.ts` builds for the same feature.
+ * The oid is lowercase-hex (unlike this file's usual "c1oid"), because
+ * `scope.ts`'s `parseScope` requires `since:<hex>` to be all `[0-9a-f]`. */
+const sessionWithSinceView = ({
+  from,
+  leftCommit,
+}: {
+  from: string;
+  leftCommit?: string;
+}): SessionWithRanges => ({
+  ...makeSession({ head: "headoid" }),
+  ranges: {
+    "since:cafe11": {
+      from,
+      to: "headoid",
+      baseline: "replayed",
+      files: [
+        {
+          ...makeFile("a.ts", { oldPath: "a.ts" }),
+          ...(leftCommit ? { leftCommit } : {}),
+        },
+      ],
+      churn: emptyChurn,
+    },
+  },
+});
+
+describe("BlameSection on a since scope's left side", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("a LEFT line in a since scope without leftCommit explains instead of requesting blame", () => {
+    const spy = vi.spyOn(globalThis, "fetch");
+    resetUi({ scope: "since:cafe11" });
+    renderWithData(
+      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
+      { session: sessionWithSinceView({ from: "tree00" }) },
+    );
+    expect(document.body.textContent).toContain("no blame for a replayed baseline");
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
+  });
+
+  it("before the since view loads it is still loading, not 'no blame' — and requests nothing", () => {
+    const spy = vi.spyOn(globalThis, "fetch");
+    resetUi({ scope: "since:cafe11" });
+    const { ranges: _none, ...withoutView } = sessionWithSinceView({ from: "tree00" });
+    renderWithData(
+      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
+      { session: withoutView },
+    );
+    expect(document.body.textContent).not.toContain("no blame for a replayed baseline");
+    expect(document.body.textContent).toContain("Loading…");
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
   });
 });
 

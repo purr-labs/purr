@@ -25,6 +25,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
+import { ensureSinceResolution } from "../src/sinceBaseline.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -1586,7 +1587,7 @@ void test("clearMarksForFileInScope clears LEFT marks on renamed file", (t) => {
   );
 });
 
-void test("materializeApprovalForFile resolves a rename against the SCOPE, not head", (t) => {
+void test("materializeApprovalForFile resolves a rename against the SCOPE, not head", async (t) => {
   // A file added AFTER the PR base and renamed later is NOT a rename in the
   // base..head shape — it is a plain add of the new path. Resolving the diff
   // pathspec from `headShape` therefore hands `git diff` only the new path
@@ -1637,6 +1638,7 @@ void test("materializeApprovalForFile resolves a rename against the SCOPE, not h
     dir: root,
   };
 
+  await ensureSinceResolution(session, c1Oid);
   const { oldBlob } = materializeApprovalForFile(session, "new.ts", `since:${c1Oid}`);
 
   // Nothing CHANGED between the anchor and head — only the path moved — so

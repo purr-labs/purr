@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   CheckAnnotationPayload,
   CheckAnnotationsPayload,
+  LineMapPayload,
   MergeRequestBody,
   MergeResultPayload,
   PrChecksPayload,
@@ -16,7 +17,10 @@ import type {
 
 import {
   addComment,
+  addCommentAt,
   addConversationComment,
+  BASELINE_PENDING_TOAST,
+  BaselinePendingError,
   addReviewer,
   CLONE_BUSY_REFRESH_TOAST,
   cycleContext,
@@ -49,6 +53,8 @@ import {
   refresh,
   removeReviewer,
   replyToThreadFromInbox,
+  resolveCommentAnchor,
+  commentAnchorQuery,
   resolveThreadFromInbox,
   SAVED_OFFLINE_TOAST,
   selectCommit,
@@ -101,6 +107,7 @@ import {
   resetUi,
 } from "./test/fixtures.tsx";
 import type { SessionWithRanges } from "./lib/scope.ts";
+import { anchorSource } from "./lib/threadPlacement.ts";
 import {
   closePanelById,
   effectiveContext,
@@ -1126,11 +1133,7 @@ describe("since-my-review scope", () => {
         rangeCommit("cccc33", "src/c.ts"),
       ],
       headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
-      lastReview: makeLastReview({
-        reviewedOid: "aaaa11",
-        sinceOid: "aaaa11",
-        sinceShort: "aaaa11",
-      }),
+      lastReview: makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11" }),
     }),
     ...overrides,
   });
@@ -1299,6 +1302,196 @@ describe("since-my-review scope", () => {
       expect(session?.ranges?.[SINCE]).toBeDefined();
     });
     expect(useUi.getState().scopeErrors.size).toBe(0);
+  });
+});
+
+// A lowercase-hex reviewed oid, unlike the fixtures' usual "c1oid": scope.ts's
+// `parseScope` requires `since:<hex>` to be all `[0-9a-f]`, and these tests
+// need `since:cafe11` to actually parse as a since scope (rather than fall
+// back to the unrecognized-scope case) for the replayed-baseline lookup under
+// test to run at all.
+const sessionWithSinceView = ({
+  from,
+  leftCommit,
+}: {
+  from: string;
+  leftCommit?: string;
+}): SessionWithRanges => ({
+  ...makeSession({
+    commits: [
+      {
+        oid: "cafe11",
+        short: "cafe11",
+        author: "octocat",
+        date: "2026-08-30",
+        subject: "add widget core",
+        body: "",
+        files: [makeFile("a.ts")],
+        reviewedCount: 0,
+        checks: null,
+        churn: emptyChurn,
+      },
+    ],
+    head: "headoid",
+  }),
+  ranges: {
+    "since:cafe11": {
+      from,
+      to: "headoid",
+      baseline: "replayed",
+      files: [
+        {
+          ...makeFile("a.ts", { oldPath: "a.ts" }),
+          ...(leftCommit ? { leftCommit } : {}),
+        },
+      ],
+      churn: emptyChurn,
+    },
+  },
+});
+
+/** Stubs `fetch` so the composer's line-map lookup (`fetchLineMap`) resolves
+ * with `payload` — the same fetch-spy mechanism every other test in this
+ * file uses (`vi.stubGlobal("fetch", ...)`), just answering every request
+ * with one fixed line-map result regardless of URL. */
+const mockLineMap = (payload: Partial<LineMapPayload> & Pick<LineMapPayload, "status">): void => {
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(() =>
+      Promise.resolve(
+        new Response(JSON.stringify({ hunks: [], ...payload } satisfies LineMapPayload)),
+      ),
+    ),
+  );
+};
+
+describe("resolveCommentAnchor / commentAnchorQuery read the replayed baseline (since-review replay)", () => {
+  const file = { path: "a.ts", oldPath: "a.ts", displayPath: "a.ts" };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("a LEFT row in a since scope whose line isn't at base anchors at leftCommit when it is a PR commit", async () => {
+    const session = sessionWithSinceView({ from: "tree00", leftCommit: "cafe11" });
+    mockLineMap({ status: "absent" });
+    const anchor = await resolveCommentAnchor(fixtureRef, session, "since:cafe11", file, {
+      side: "LEFT",
+      line: 3,
+    });
+    expect(anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 3, commit: "cafe11" });
+  });
+
+  it("commentAnchorQuery's key includes the since view's from, so a new baseline never reuses an anchor", () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithSinceView({ from: "tree00" }));
+    const a = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
+      side: "LEFT",
+      line: 3,
+    }).queryKey;
+    queryClient.setQueryData(sessionKey(fixtureRef), sessionWithSinceView({ from: "tree11" }));
+    const b = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
+      side: "LEFT",
+      line: 3,
+    }).queryKey;
+    expect(a).not.toEqual(b);
+  });
+});
+
+// Spec §7: left-side work waits for the since view, which alone carries the
+// baseline T — the reviewed oid in the scope string is not the left side once
+// the replay ran, so a LEFT line mapped against it can name the wrong line.
+describe("a since scope's left side waits for its baseline", () => {
+  const file = { path: "a.ts", oldPath: "a.ts", displayPath: "a.ts" };
+  const noView = (): SessionWithRanges => {
+    const { ranges: _none, ...session } = sessionWithSinceView({ from: "tree00" });
+    return session;
+  };
+
+  beforeEach(() => {
+    resetUi({ scope: "since:cafe11", path: "a.ts", booted: true });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("resolveCommentAnchor refuses to guess a LEFT row's anchor before the view loads", () => {
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    expect(() =>
+      resolveCommentAnchor(fixtureRef, noView(), "since:cafe11", file, { side: "LEFT", line: 3 }),
+    ).toThrow(BaselinePendingError);
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("the composer keeps the draft and says why, sending nothing", async () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), noView());
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    const outcome = await addCommentAt(file, { side: "LEFT", line: 3 }, "later");
+    expect(outcome).toEqual({ posted: false, reason: BASELINE_PENDING_TOAST });
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("a RIGHT row needs no baseline and is not held back", () => {
+    const anchor = resolveCommentAnchor(fixtureRef, noView(), "since:cafe11", file, {
+      side: "RIGHT",
+      line: 3,
+    });
+    expect(anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 3 });
+  });
+});
+
+const cachedSession = (): SessionWithRanges =>
+  queryClient.getQueryData<SessionWithRanges>(sessionKey(fixtureRef))!;
+
+// Spec §7: `sinceRevs` is the server's resolved set; a since view that
+// resolves a NEW R (another reviewer's force-pushed commit) must extend the
+// client's copy, or placement rejects that commit as gone.
+describe("a since view extends the session's known since revisions", () => {
+  /** Another reviewer's review commit, force-pushed off the PR. */
+  const OTHER = "0e1f".repeat(10);
+  const SINCE = `since:${OTHER}`;
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: null, booted: true });
+    resetActionLatches();
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+    resetActionLatches();
+  });
+
+  it("adopts the view's sinceRevs, so a thread on that commit is placeable", async () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ sinceRevs: [] }));
+    const thread = makeThread({
+      id: "T_other",
+      path: "src/widget.ts",
+      side: "RIGHT",
+      isOutdated: true,
+      line: null,
+      originalLine: 4,
+      originalCommit: OTHER,
+    });
+    expect(anchorSource(thread, cachedSession())).toBeNull();
+    vi.stubGlobal(
+      "fetch",
+      fakeFetchSpy({
+        "/range?since=": {
+          from: "tree00",
+          to: "head-sha",
+          baseline: "replayed",
+          sinceRevs: [OTHER, "tree00"],
+          files: [],
+          churn: emptyChurn,
+        },
+      }),
+    );
+    ensureRangeView(fixtureRef, SINCE);
+    await vi.waitFor(() => expect(cachedSession().ranges?.[SINCE]).toBeDefined());
+    expect(cachedSession().sinceRevs).toEqual([OTHER, "tree00"]);
+    expect(anchorSource(thread, cachedSession())?.rev).toBe(OTHER);
   });
 });
 

@@ -32,6 +32,7 @@ import {
   type MarkBatchResponse,
 } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "../src/git.ts";
+import { ensureSinceResolution } from "../src/sinceBaseline.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -167,7 +168,9 @@ void test("a malformed scope still yields the same 400 behaviour it does today",
     () => parseCommitParam(commits, c3, `since:${"9".repeat(40)}`, base),
     (err: unknown) =>
       err instanceof BadRequest &&
-      /since must name \(or uniquely abbreviate\) a commit of this pull request/.test(err.message),
+      /since must name \(or uniquely abbreviate\) a commit or review commit of this pull request/.test(
+        err.message,
+      ),
   );
 
   // Malformed range: contains ".." but endpoints are not 40-hex oids
@@ -209,7 +212,7 @@ void test("a malformed scope still yields the same 400 behaviour it does today",
  * 3. Unified Resolver OIDs Tests
  * -------------------------------------------------------------------------- */
 
-void test("the unified resolver returns real oids for head, commit, range and since scopes", (t) => {
+void test("the unified resolver returns real oids for head, commit, range and since scopes", async (t) => {
   const { base, c1, c2, c3, session } = buildFixture(t);
 
   // Head scope: both base and head are 40-hex oids
@@ -249,6 +252,7 @@ void test("the unified resolver returns real oids for head, commit, range and si
   assert.equal(revsReversed.head, c3);
 
   // Since scope: since:c1 (base is anchor c1, head is PR head c3)
+  await ensureSinceResolution(session, c1);
   const revsSince = resolveScopeOids(session, `since:${c1}`);
   assert.equal(isOid(revsSince.base), true);
   assert.equal(isOid(revsSince.head), true);
@@ -455,6 +459,13 @@ void test("isPrRev: the PR's base, head, own commits, and a PR commit's parent â
   for (const rev of ["base", "c2", "c1", "c1^", "c2^"]) assert.equal(isPrRev(pr, rev), true, rev);
   for (const rev of ["other", "other^", "base^", "c1^^"])
     assert.equal(isPrRev(pr, rev), false, rev);
+});
+
+void test("isPrRev accepts extra revs only when passed", () => {
+  const pr = { base: "b", head: "h", commits: [{ oid: "c" }] };
+  assert.equal(isPrRev(pr, "t"), false);
+  assert.equal(isPrRev(pr, "t", ["t"]), true);
+  assert.equal(isPrRev(pr, "t^", ["t"]), false);
 });
 
 void test("prCommitOf: a PR commit itself, or `<oid>^` resolved by its FIRST parent when that is a PR commit", () => {

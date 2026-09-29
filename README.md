@@ -194,13 +194,13 @@ with the merge box at the foot of it (`m` goes straight there).
   has a "Suggest a change" button that inserts the fence prefilled with the
   commented range's current text; Preview shows it as the same mini diff.
   Committing a suggestion stays on github.com (see Known gaps).
-- "Since my review" in the commit rail diffs everything that landed after the
-  last review you submitted — the scope tracks the PR's head, so a shared link
-  keeps meaning "since my review" as new commits arrive. When there is nothing
-  to show it says which: nothing new since your review, or (after a force-push)
-  that the commit you reviewed was pushed away, or that your review predates a
-  rebase so the diff is the whole PR. It never reports "no changes" for a
-  branch that was rewritten.
+- "Since my review" in the commit rail shows what the author changed after
+  the last review you submitted. Your reviewed version is replayed onto the
+  PR's current base, so merges from the base branch and rebases don't show up
+  as changes, and an amend or squash shows only what actually changed. The
+  scope names your reviewed commit, so a shared link keeps meaning "since that
+  review". When the replay can't run, the entry says so (it may include base
+  changes, or your reviewed commit couldn't be loaded) instead of guessing.
 - The Conversation pane interleaves review submissions, pushes, and
   force-pushes with the comments, so the discussion reads in order. It is a
   column beside the diff, not a destination that replaces it: you can read the

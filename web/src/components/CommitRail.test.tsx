@@ -305,6 +305,12 @@ describe("CommitRail commit-range selection", () => {
   });
 });
 
+/** The rail's commit rows: every row after "All changes", minus the since entry. */
+const commitRowsOf = (container: HTMLElement): HTMLElement[] =>
+  [...container.querySelectorAll<HTMLElement>(".commit")]
+    .filter((row) => !(row.textContent ?? "").includes("Since my review"))
+    .slice(1);
+
 /** The rail row for the since scope, or null when the rail doesn't offer one. */
 const sinceRow = (container: HTMLElement): HTMLElement | null =>
   [...container.querySelectorAll<HTMLElement>(".commit")].find((row) =>
@@ -314,11 +320,7 @@ const sinceRow = (container: HTMLElement): HTMLElement | null =>
 describe("CommitRail since-my-review entry", () => {
   /** A three-commit session whose viewer reviewed at the FIRST commit. */
   const sinceSession = (
-    lastReview = makeLastReview({
-      reviewedOid: "aaaa11",
-      sinceOid: "aaaa11",
-      sinceShort: "aaaa11",
-    }),
+    lastReview = makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11" }),
     view?: RangeViewPayload,
   ): SessionWithRanges => ({
     ...makeSession({
@@ -331,6 +333,7 @@ describe("CommitRail since-my-review entry", () => {
   const sinceView: RangeViewPayload = {
     from: "aaaa11",
     to: "cccc33",
+    baseline: "exact",
     files: [makeFile("src/bbbb22.ts", { reviewed: true }), makeFile("src/cccc33.ts")],
     churn: {
       handwritten: { additions: 9, deletions: 2 },
@@ -376,6 +379,35 @@ describe("CommitRail since-my-review entry", () => {
     expect(rows.map((row) => row.className.includes("active"))).toEqual([false, true, true]);
   });
 
+  it("highlights by the SELECTED since scope's own baseline, not the viewer's last review", () => {
+    // "Compare with HEAD" on aaaa11 is a since scope too: here its view says
+    // the replay ran, while the viewer's own review (another scope) is exact.
+    const replayedView: RangeViewPayload = { ...sinceView, from: "tree00", baseline: "replayed" };
+    resetUi({ scope: "since:aaaa11" });
+    const replayed = renderWithData(<CommitRail />, {
+      session: sinceSession(
+        makeLastReview({ reviewedOid: "bbbb22", reviewedShort: "bbbb22", baseline: "exact" }),
+        replayedView,
+      ),
+    });
+    expect(commitRowsOf(replayed.container).map((row) => row.className.includes("active"))).toEqual(
+      [false, false, false],
+    );
+    replayed.unmount();
+    // And the reverse: the viewer's review replayed, the selected scope exact.
+    const exact = renderWithData(<CommitRail />, {
+      session: sinceSession(
+        makeLastReview({ reviewedOid: "bbbb22", reviewedShort: "bbbb22", baseline: "replayed" }),
+        sinceView,
+      ),
+    });
+    expect(commitRowsOf(exact.container).map((row) => row.className.includes("active"))).toEqual([
+      false,
+      true,
+      true,
+    ]);
+  });
+
   it("selecting it sets the since scope", () => {
     const session = sinceSession(undefined, sinceView);
     queryClient.setQueryData(sessionKey(fixtureRef), session);
@@ -385,41 +417,11 @@ describe("CommitRail since-my-review entry", () => {
   });
 
   it("says so, and is not selectable, when the review sits at head", () => {
-    const session = sinceSession(
-      makeLastReview({
-        reviewedOid: "cccc33",
-        status: "at-head",
-        sinceOid: null,
-        sinceShort: null,
-        anchor: null,
-      }),
-    );
+    const session = sinceSession(makeLastReview({ reviewedOid: "cccc33", status: "at-head" }));
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
     expect(row.textContent).toContain("no changes since your review");
-    expect(row.className).toContain("commit-inert");
-    fireEvent.click(row);
-    expect(useUi.getState().scope).toBe("head");
-  });
-
-  // THE BLOCKER, from the rail's side: a force-push that dropped the reviewed
-  // commits must read as exactly that, never as "no changes since your review".
-  it("says the reviewed commit was force-pushed away, never that nothing changed", () => {
-    const session = sinceSession(
-      makeLastReview({
-        reviewedOid: "f".repeat(40),
-        status: "dropped",
-        sinceOid: null,
-        sinceShort: null,
-        anchor: null,
-      }),
-    );
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
-    const { container } = renderWithData(<CommitRail />, { session });
-    const row = sinceRow(container)!;
-    expect(row.textContent).toContain("force-pushed away");
-    expect(row.textContent).not.toContain("no changes since your review");
     expect(row.className).toContain("commit-inert");
     fireEvent.click(row);
     expect(useUi.getState().scope).toBe("head");
@@ -447,22 +449,54 @@ describe("CommitRail since-my-review entry", () => {
     vi.unstubAllGlobals();
   });
 
-  it("labels a force-push fallback as approximate but keeps it selectable", () => {
+  it.each([
+    [{ status: "unchanged" as const }, "no net changes since your review", true],
+    [{ baseline: "replayed" as const }, "since aaaa11 · replayed onto the current base", false],
+    [
+      { baseline: "approximate" as const, baselineReason: "conflict" as const },
+      "since aaaa11 · may include changes from the base",
+      false,
+    ],
+    [
+      { baseline: "unavailable" as const, baselineReason: "fetch" as const },
+      "all changes · couldn't load your reviewed commit",
+      false,
+    ],
+    [{ baseChanged: true }, "since aaaa11 · the base branch changed since your review", false],
+  ])("renders %o as %s", (overrides, text, inert) => {
     const session = sinceSession(
-      makeLastReview({
-        reviewedOid: "f".repeat(40),
-        sinceOid: "aaaa11",
-        sinceShort: "aaaa11",
-        anchor: "ancestor",
-      }),
+      makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11", ...overrides }),
     );
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     const { container } = renderWithData(<CommitRail />, { session });
     const row = sinceRow(container)!;
-    expect(row.textContent).toContain("nearest shared commit after a force-push");
-    expect(row.className).not.toContain("commit-inert");
-    fireEvent.click(row);
-    expect(useUi.getState().scope).toBe("since:aaaa11");
+    expect(row.textContent).toContain(text);
+    expect(row.className.includes("commit-inert")).toBe(inert);
+  });
+
+  it("explains a shallow fallback without promising progress", () => {
+    const session = sinceSession(
+      makeLastReview({
+        reviewedOid: "aaaa11",
+        reviewedShort: "aaaa11",
+        baseline: "approximate",
+        baselineReason: "shallow",
+      }),
+    );
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    const { container } = renderWithData(<CommitRail />, { session });
+    vi.useFakeTimers();
+    try {
+      fireEvent.mouseEnter(sinceRow(container)!);
+      act(() => {
+        vi.advanceTimersByTime(400);
+      });
+      expect(screen.getByRole("tooltip").textContent).toContain(
+        "this clone's history is incomplete",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -639,7 +673,7 @@ describe("CommitRail without the Conversation row", () => {
   const walkSession = (): SessionWithRanges =>
     makeSession({
       commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
-      lastReview: makeLastReview({ reviewedOid: "aaaa11", sinceOid: "aaaa11" }),
+      lastReview: makeLastReview({ reviewedOid: "aaaa11", reviewedShort: "aaaa11" }),
     });
 
   beforeEach(() => {

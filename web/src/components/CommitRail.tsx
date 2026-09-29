@@ -1,10 +1,16 @@
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { Copy } from "lucide-react";
 
-import type { ChecksRollupPayload, LastReviewPayload } from "@purr/api-types";
+import type { ChecksRollupPayload, LastReviewPayload, SinceBaselineReason } from "@purr/api-types";
 
 import { retryScopeView, scopeErrorKey, selectCommit, switchScope } from "../actions.ts";
-import { rangeViewOf, scopeIndexSpan, sinceScopeOf, type SessionWithRanges } from "../lib/scope.ts";
+import {
+  parseScope,
+  rangeViewOf,
+  scopeIndexSpan,
+  sinceScopeOf,
+  type SessionWithRanges,
+} from "../lib/scope.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
@@ -97,25 +103,29 @@ export const copyCommitHash = async (
  */
 const NO_COMMIT_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
 
-/** What the since entry's sub-line says, per resolved status (see `LastReviewPayload`). */
-const sinceSubLine = (last: LastReviewPayload, short: string): string => {
-  switch (last.status) {
-    case "at-head":
-      return "no changes since your review";
-    case "dropped":
-      // Deliberately NOT "no changes": the commits this reviewer read were
-      // thrown away, which is the opposite of nothing having changed.
-      return `the commit you reviewed (${short}) was force-pushed away`;
-    default:
-      switch (last.anchor) {
-        case "ancestor":
-          return `since ${short} · nearest shared commit after a force-push`;
-        case "base":
-          return `all changes · your review predates a rebase of this branch`;
-        default:
-          return `since ${short}`;
-      }
-  }
+/** The since entry's sub-line (design 2026-09-24 §8). */
+const sinceSubLine = (last: LastReviewPayload): string => {
+  if (last.status === "at-head") return "no changes since your review";
+  if (last.status === "unchanged") return "no net changes since your review";
+  const short = last.reviewedShort;
+  const main =
+    last.baseline === "replayed"
+      ? `since ${short} · replayed onto the current base`
+      : last.baseline === "approximate"
+        ? `since ${short} · may include changes from the base`
+        : last.baseline === "unavailable"
+          ? "all changes · couldn't load your reviewed commit"
+          : `since ${short}`;
+  return last.baseChanged ? `${main} · the base branch changed since your review` : main;
+};
+
+/** The tooltip's plain-words reason for a fallback baseline. */
+const BASELINE_REASON_TEXT: Record<SinceBaselineReason, string> = {
+  conflict: "the replay hit a merge conflict",
+  git: "your git is older than 2.38",
+  shallow: "this clone's history is incomplete",
+  offline: "purr is offline",
+  fetch: "GitHub didn't serve the commit",
 };
 
 /**
@@ -151,12 +161,13 @@ const SinceReviewEntry = ({
   const view = selectable === null ? undefined : rangeViewOf(session, selectable);
   const reviewed = view?.files.filter((file) => file.reviewed).length ?? 0;
   const total = view?.files.length ?? 0;
-  const short = last.sinceShort ?? last.reviewedOid.slice(0, 7);
+  const short = last.reviewedShort;
   const retry = failed && pr && selectable !== null ? () => retryScopeView(pr, selectable) : null;
   const inert = selectable === null;
+  const reasonSuffix = last.baselineReason ? ` — ${BASELINE_REASON_TEXT[last.baselineReason]}` : "";
   return (
     <Tooltip
-      content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}`}
+      content={`Your last review (${last.state.toLowerCase().replace("_", " ")}) was submitted ${new Date(last.submittedAt).toLocaleString()} against ${last.reviewedOid.slice(0, 7)}${reasonSuffix}`}
     >
       <li
         className={`sb-row sb-row-two two commit ${inert ? "sb-inert commit-inert" : ""} ${
@@ -197,7 +208,7 @@ const SinceReviewEntry = ({
           </span>
         )}
         <span className="sb-sub sub commit-sub">
-          {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last, short)}
+          {retry ? "couldn’t load these changes — click to retry" : sinceSubLine(last)}
         </span>
       </li>
     </Tooltip>
@@ -223,8 +234,17 @@ export const CommitRail = (): ReactNode => {
   const { commits, summary } = session;
   const allDone = summary.reviewed === summary.total && summary.total > 0;
   // A multi-commit scope highlights every commit it spans, GitHub-style — for
-  // the since scope, every commit after the reviewed one.
-  const span = scopeIndexSpan(commits, scope);
+  // the since scope, every commit after the reviewed one. A since scope whose
+  // baseline isn't `exact` doesn't get this treatment: the reviewed commit may
+  // still happen to appear in `commits` (GitHub's own PR metadata, not local
+  // git) while the resolver itself couldn't confirm the base only moved
+  // forward, so highlighting "everything after it" would overstate what the
+  // scope actually covers. The baseline is the SELECTED scope's own (its
+  // range view's), not the viewer's last review: "Compare with HEAD" or
+  // another reviewer's link is a different since scope with its own baseline.
+  const isExactSince =
+    parseScope(scope)?.kind !== "since" || rangeViewOf(session, scope)?.baseline === "exact";
+  const span = isExactSince ? scopeIndexSpan(commits, scope) : null;
   return (
     <ul className="sb-srclist srclist commit-rail">
       <li className="sb-group group">Scopes</li>

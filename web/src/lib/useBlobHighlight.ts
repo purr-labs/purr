@@ -24,7 +24,8 @@ export interface HighlightSide {
 /**
  * The sides of `file` that have a blob to highlight: the diff's own blob oid
  * on each side, with the scope's rev and path to fetch it by. A side the diff
- * has no file on (its blob is null) has nothing to highlight.
+ * has no file on (its blob is null) has nothing to highlight, and neither side
+ * does while the scope's left side is unresolved (`diffSides` is null).
  */
 export const highlightSides = (
   session: AnchorSession,
@@ -32,6 +33,9 @@ export const highlightSides = (
   file: Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">,
 ): { left: HighlightSide | null; right: HighlightSide | null } => {
   const sides = diffSides(session, scope, file);
+  // A since scope's left side is unknown until its view loads (and its rows
+  // can't render before then): nothing to highlight yet.
+  if (!sides) return { left: null, right: null };
   return {
     left: sides.left && file.oldBlob ? { blob: file.oldBlob, ...sides.left } : null,
     right: sides.right && file.newBlob ? { blob: file.newBlob, ...sides.right } : null,

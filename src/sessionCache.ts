@@ -27,7 +27,7 @@ import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 
-export const CACHE_VERSION = 1;
+export const CACHE_VERSION = 2;
 
 export interface CachedSessionPayload {
   version: typeof CACHE_VERSION;
@@ -40,6 +40,11 @@ export interface CachedSessionPayload {
   clone?: SessionClonePayload;
   viewerLogin?: string | null;
   lastReview?: LastReviewPayload | null;
+  reviewCommits?: string[];
+  /** `undefined` (a cache file written before this field existed) reads as
+   * "unknown, may page" — the same meaning `Session.reviewCommitsBefore`
+   * gives it — never as "no more pages". */
+  reviewCommitsBefore?: string | null;
   commitChecks?: [string, StatusCheckRollupItem[] | null][];
   reviewPayload?: ReviewPayload;
 }
@@ -176,6 +181,10 @@ export const loadSession = (
     clone,
     ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin ?? undefined } : {}),
     ...(data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
+    ...(data.reviewCommits !== undefined ? { reviewCommits: data.reviewCommits } : {}),
+    ...(data.reviewCommitsBefore !== undefined
+      ? { reviewCommitsBefore: data.reviewCommitsBefore }
+      : {}),
     ...(commitChecks ? { commitChecks } : {}),
   };
 
@@ -211,6 +220,10 @@ export const saveSession = (
     ...(session.clone ? { clone: session.clone } : {}),
     ...(session.viewerLogin !== undefined ? { viewerLogin: session.viewerLogin } : {}),
     ...(session.lastReview !== undefined ? { lastReview: session.lastReview } : {}),
+    ...(session.reviewCommits !== undefined ? { reviewCommits: session.reviewCommits } : {}),
+    ...(session.reviewCommitsBefore !== undefined
+      ? { reviewCommitsBefore: session.reviewCommitsBefore }
+      : {}),
     ...(commitChecks ? { commitChecks } : {}),
     ...(reviewPayload
       ? { reviewPayload }
