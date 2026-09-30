@@ -48,7 +48,7 @@ import type {
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
 
-import { isCancelledError } from "@tanstack/react-query";
+import { isCancelledError, type Query } from "@tanstack/react-query";
 import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
@@ -134,9 +134,11 @@ import {
   fetchReview,
   invalidatePlacementFetches,
   marksKey,
+  marksPrefix,
   notesKey,
   lineMapKey,
   mergeBoxKey,
+  excerptPrefix,
   prefetchFullDiff,
   prKey as prQueryKey,
   prPath,
@@ -3338,6 +3340,11 @@ const refreshPr = async (
   // Annotations are keyed by head + completed checks, so an explicit refresh is
   // the only way to retry one whose read failed.
   void queryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pr) });
+  // Moves are keyed by scope alone and computed only when asked, so nothing
+  // else asks about a head this refresh moved: the banner went on "Checking
+  // for moved code…" against the old head's moves until a reload. Not
+  // awaited: the banner shows the detection while it runs.
+  void queryClient.invalidateQueries({ predicate: refreshedBy(pr, ["moves"]) });
   // A review-data failure keeps the previously loaded threads and is
   // reported, never silently swapped for an empty payload.
   let commentsError: Error | null = null;
@@ -3360,19 +3367,16 @@ const refreshPr = async (
     // ever reach again.
     pruneScopeMemory(refreshed);
   }
-  // Both diff-shaped caches: the panes' scoped diffs AND the review inbox's
-  // full-context excerpts (their dedicated ["excerpt", …] keys never refetch
-  // on their own — staleTime Infinity — so a refreshed head would otherwise
-  // leave excerpts slicing the old diff forever). Of the scoped diffs, only
-  // head's and failed ones: every other scope's diff follows its view's or
-  // commit's resolution token, and the view-moved reaction refreshes it when
-  // the refreshed session or view says it moved.
-  await queryClient.invalidateQueries({
-    queryKey: ["diff"],
-    predicate: (query) => query.queryKey[2] === "head" || query.state.status === "error",
-  });
-  await queryClient.invalidateQueries({ queryKey: ["excerpt"] });
-  await queryClient.invalidateQueries({ queryKey: ["marks"] });
+  // The panes' scoped diffs, by the same rule as moves above, and this PR's
+  // review-inbox excerpts: head-only full-context diffs on their own keys,
+  // which never refetch on their own (staleTime Infinity), so a refreshed
+  // head would otherwise leave them slicing the old diff forever.
+  await queryClient.invalidateQueries({ predicate: refreshedBy(pr, ["diff"]) });
+  await queryClient.invalidateQueries({ queryKey: excerptPrefix(pr) });
+  // Marks are review state, not derived from a resolution: they change while
+  // a scope's revs stay put (another window marking, a missed event), so a
+  // refresh re-reads every scope's for this PR.
+  await queryClient.invalidateQueries({ queryKey: marksPrefix(pr) });
   // THIS PR's two placement lookups, which the panes cache forever (blobs are
   // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
   // otherwise sticks for the life of the tab, which is exactly what the
@@ -3412,6 +3416,22 @@ const refreshPr = async (
     // best-effort; see above.
   }
 };
+
+/**
+ * What a refresh of `pr` re-asks among its caches of `kinds` that derive
+ * from a scope's resolution alone (diffs, moves; each keyed
+ * `[kind, prKey, scope, …]`): the head scope's, which a refresh may have
+ * moved, and failed ones, which nothing else retries. Every other scope's
+ * follow its own resolution token: the view-moved reaction refreshes them
+ * when the refreshed session or view says they moved, so refreshing them
+ * here too fetched them twice. Other PRs' wait for their own refresh.
+ */
+const refreshedBy =
+  (pr: PrRefPayload, kinds: readonly string[]) =>
+  (query: Query): boolean =>
+    kinds.includes(String(query.queryKey[0])) &&
+    query.queryKey[1] === prQueryKey(pr) &&
+    (query.queryKey[2] === "head" || query.state.status === "error");
 
 /** A whole-PR rebuild: one at a time per PR (the header button stays disabled
  * meanwhile), and a second click can't kick off a competing rebuild. */

@@ -91,6 +91,8 @@ export const reviewKey = (ref: PrRefPayload) => ["review", prKey(ref)] as const;
 export const notesKey = (ref: PrRefPayload) => ["notes", prKey(ref)] as const;
 export const marksKey = (ref: PrRefPayload, scope: string) =>
   ["marks", prKey(ref), scope || "head"] as const;
+/** Every scope's marks for one PR — the prefix a refresh invalidates. */
+export const marksPrefix = (ref: PrRefPayload) => ["marks", prKey(ref)] as const;
 export const statusKey = (ref: PrRefPayload) => ["pr-status", prKey(ref)] as const;
 export const checksKey = (ref: PrRefPayload) => ["pr-checks", prKey(ref)] as const;
 export const mergeBoxKey = (ref: PrRefPayload) => ["pr-merge", prKey(ref)] as const;
@@ -1558,6 +1560,9 @@ const EXCERPT_CONTEXT = 100000;
 
 export const excerptKey = (ref: PrRefPayload, path: string) =>
   ["excerpt", prKey(ref), path] as const;
+
+/** Every excerpt of one PR — the prefix a refresh invalidates. */
+export const excerptPrefix = (ref: PrRefPayload) => ["excerpt", prKey(ref)] as const;
 
 /**
  * The review inbox's per-thread diff excerpt source: one file's HEAD diff at

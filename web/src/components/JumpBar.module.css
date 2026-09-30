@@ -12,6 +12,8 @@
   min-width: 0;
   box-sizing: border-box;
   flex: none;
+  container-type: inline-size;
+  container-name: jumpbar;
 }
 
 .jb-path {
@@ -159,4 +161,161 @@
   margin-left: auto;
   font-size: var(--fs-small);
   color: var(--text-muted);
+}
+
+/* How a narrow bar gives way: one priority order, least important first.
+   The file name is the last thing to go, and its copy button never does.
+
+   1. Long action labels drop their second half ("Folder view" -> "Folder"),
+      below a 1200px bar. Each button keeps its full name as its aria-label.
+   2. The chips shrink to nothing (they repeat the commit crumb's scope).
+   3. The commit and folder crumbs' labels ellipsize, down to icon and caret,
+      which still open their menus.
+   4. The display toggles and the Reviewed checkbox move into the ⋯ menu,
+      below a 960px bar: the compact actions (about 600px) would leave the
+      path under about 350px.
+   5. The crumbs go whole, below a 760px bar: the menus they open are also
+      in the sidebar, and a crumb narrower than its icon painted a fragment
+      of it.
+   6. The file name ellipsizes.
+
+   Steps 2, 3 and 6 are one flex row shrinking by weight; flexbox shrinks by
+   weight x size, so each step's weight is a million times the next one's
+   (any smaller ratio took a fraction of a pixel from the file name early,
+   which is enough to ellipsize it). The file name's weight stays 1: weights
+   summing below 1 shrink by only that fraction of the overflow. Steps 1, 4
+   and 5 are container queries: a switch, never a render on resize. The copy
+   button and the churn never shrink: a clipped number reads as another.
+
+   The path clips at its own edge rather than painting under the actions, on
+   the inline axis only, so a focused segment's ring still shows above and
+   below; the padding, taken back by the margin, keeps the ring's sides
+   inside the clip. */
+.jumpbar .jb-path {
+  overflow-x: clip;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+/* Step 3: a commit or folder segment and the separator after it, as one.
+   The label shrinks and the separator keeps its width, so no chevron paints
+   half-clipped beside a segment that is still there. The clip keeps the
+   focus ring (3px at a 1px offset) outside the box. */
+.jb-crumb {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 1000000000000;
+  /* The button with an empty label (icon, caret, their margins and gaps:
+     50px, all fixed sizes), then the gap and the separator. */
+  min-width: 58px;
+  overflow: clip;
+  overflow-clip-margin: 4px;
+}
+
+/* Its spacing is its children's: no box shrinks past its own padding. */
+.jb-crumb .jb-seg-btn {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding: 0;
+}
+
+.jb-crumb .jb-seg-btn > * {
+  margin-inline: 2px;
+}
+
+.jb-crumb .jb-sepc {
+  flex: none;
+}
+
+.jumpbar .jb-path .jb-seg-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Step 6. */
+.jumpbar .jb-path .jb-file-btn {
+  flex: 0 1 auto;
+  min-width: 24px;
+  max-width: none;
+}
+
+/* Step 2. A block box, not the global chip's flex one: text-overflow
+   ellipsizes a block's own text, never a flex container's. Its padding is
+   its text's, so the box itself can shrink to nothing instead of leaving a
+   letter showing. */
+.jumpbar .jb-path .jb-chip {
+  flex-shrink: 1000000000000000000;
+  min-width: 0;
+  padding: 0;
+  display: inline-block;
+  line-height: 18px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jb-chip-text {
+  padding: 0 7px;
+}
+
+.jb-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: var(--r-sm);
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.jb-copy:hover {
+  background: var(--control-bg);
+  color: var(--text);
+}
+
+/* Step 1. */
+@container jumpbar (max-width: 1200px) {
+  .jb-long {
+    display: none;
+  }
+}
+
+/* The display toggles and the reviewed checkbox, inline on a wide bar. */
+.jb-secondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* The ⋯ trigger's slot: the switch sits on it, not on the button, whose
+   display the global button rules own. */
+.jb-more {
+  display: none;
+}
+
+/* Step 4. */
+@container jumpbar (max-width: 960px) {
+  .jb-secondary {
+    display: none;
+  }
+
+  .jb-more {
+    display: inline-flex;
+  }
+}
+
+/* Step 5. */
+@container jumpbar (max-width: 760px) {
+  .jb-crumb {
+    display: none;
+  }
 }

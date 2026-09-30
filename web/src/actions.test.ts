@@ -86,6 +86,8 @@ import {
   excerptKey,
   marksKey,
   mergeBoxKey,
+  movesKey,
+  prKey,
   reviewKey,
   sessionKey,
   cachedRangeViews,
@@ -1742,6 +1744,68 @@ describe("review inbox actions", () => {
     await refresh();
     expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
   });
+
+  // Caches derived from a scope's resolution (diffs, moves): a refresh
+  // re-asks this PR's head scope (which it may have moved: a stale head's
+  // moves left the banner on "Checking for moved code…") and failed entries
+  // (which nothing else retries); every other scope follows its own
+  // resolution token. Marks are review state, which changes while a scope's
+  // revs stay put: a refresh re-reads every scope's. Other PRs wait for
+  // their own refresh.
+  it.each([
+    [
+      "diffs",
+      (ref: typeof fixtureRef, scope: string) => ["diff", prKey(ref), scope, "a.ts", 3, false],
+      ["failed", "head"],
+    ],
+    [
+      "moves",
+      (ref: typeof fixtureRef, scope: string) => [...movesKey(ref, scope)],
+      ["failed", "head"],
+    ],
+    [
+      "marks",
+      (ref: typeof fixtureRef, scope: string) => [...marksKey(ref, scope)],
+      ["commit", "failed", "head"],
+    ],
+  ] as const)(
+    "refresh re-asks this PR's %s it should, and no other PR's",
+    async (_kind, keyOf, expected) => {
+      const otherRef = { ...fixtureRef, number: fixtureRef.number + 1 };
+      // Each query a pane shows, with the fetches a refresh makes of it.
+      const asked: string[] = [];
+      const show = (key: readonly unknown[], label: string, fails = false): (() => void) =>
+        new QueryObserver(queryClient, {
+          queryKey: key,
+          queryFn: () => {
+            asked.push(label);
+            return fails ? Promise.reject(new Error("failed")) : Promise.resolve({});
+          },
+          staleTime: Infinity,
+          retry: false,
+          retryOnMount: false,
+        }).subscribe(() => {});
+      const head = keyOf(fixtureRef, "head");
+      const commit = keyOf(fixtureRef, "abc1234");
+      const failed = keyOf(fixtureRef, "def5678");
+      const otherTab = keyOf(otherRef, "head");
+      for (const key of [head, commit, otherTab]) queryClient.setQueryData(key, {});
+      const unsubscribe = [
+        show(head, "head"),
+        show(commit, "commit"),
+        show(failed, "failed", true),
+        show(otherTab, "other tab"),
+      ];
+      await vi.waitFor(() => expect(queryClient.getQueryState(failed)?.status).toBe("error"));
+      asked.length = 0;
+      stubFetch({ "/refresh": makeSession(), "/review": emptyReview });
+      await refresh();
+      await vi.waitFor(() => expect(asked.toSorted()).toEqual([...expected]));
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(asked.toSorted()).toEqual([...expected]);
+      for (const stop of unsubscribe) stop();
+    },
+  );
 
   it("refresh replaces a stale checks payload with the rebuilt session's own, so the status chip flips immediately", async () => {
     // A PR merged externally: the checks cache (the header's PREFERRED

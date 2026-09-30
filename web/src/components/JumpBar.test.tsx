@@ -234,7 +234,7 @@ describe("JumpBar folder-view toggle", () => {
 
   it("enters folder view rooted at the active file's directory", () => {
     renderWithData(<JumpBar />);
-    fireEvent.click(screen.getByText("Folder view"));
+    fireEvent.click(screen.getByRole("button", { name: "Folder view" }));
     expect(useUi.getState().dir).toBe("src");
     expect(useUi.getState().path).toBe("src/widget.ts");
   });
@@ -243,7 +243,7 @@ describe("JumpBar folder-view toggle", () => {
     resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
     renderWithData(<JumpBar />);
     expect(screen.getAllByText("src").length).toBeGreaterThan(0);
-    const button = screen.getByText("Folder view");
+    const button = screen.getByRole("button", { name: "Folder view" });
     expect(button.getAttribute("aria-pressed")).toBe("true");
     // The pressed toggle is the only folder-view marker; no separate chip.
     expect(screen.queryByText("folder view")).toBeNull();
@@ -449,5 +449,90 @@ describe("JumpBar's since-scope label", () => {
     resetUi({ scope: "since:c1oid", path: "src/widget.ts" });
     renderWithData(<JumpBar />, { session });
     expect(screen.getByText("Since my review · c1oid00")).toBeTruthy();
+  });
+});
+
+describe("JumpBar compact action labels", () => {
+  beforeEach(() => resetUi({ scope: "head", path: "src/widget.ts" }));
+
+  // Below a 1200px bar the second half of each label is hidden (CSS); the
+  // aria-label keeps the button's name whole at every width.
+  it("names every compactable action in full, whatever part of its label shows", () => {
+    renderWithData(<JumpBar />);
+    for (const [name, text] of [
+      ["Folder view", "Folder view"],
+      ["Split panel", "Split panel"],
+      ["Add file comment", "💬 File comment"],
+      ["Collapse comments", "Collapse comments"],
+      ["3 lines", "3 lines"],
+    ] as const) {
+      const button = screen.getByRole("button", { name });
+      expect(button.getAttribute("aria-label"), name).toBe(name);
+      expect(button.textContent, name).toBe(text);
+    }
+  });
+
+  it("renames the comments toggle in full once threads are collapsed", () => {
+    renderWithData(<JumpBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Collapse comments" }));
+    const button = screen.getByRole("button", { name: "Expand unresolved" });
+    expect(button.getAttribute("aria-label")).toBe("Expand unresolved");
+    expect(button.textContent).toBe("Expand unresolved");
+  });
+});
+
+describe("JumpBar file path copy", () => {
+  afterEach(() => {
+    Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("copies the open file's full path, and says so", async () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    renderWithData(<JumpBar />);
+    fireEvent.click(screen.getByRole("button", { name: "Copy file path" }));
+    await vi.waitFor(() => expect(useUi.getState().toast).toBe("Path copied"));
+    expect(writeText).toHaveBeenCalledWith("src/widget.ts");
+  });
+
+  it("offers nothing to copy while no file is open", () => {
+    resetUi({ scope: "head", path: null });
+    renderWithData(<JumpBar />);
+    expect(screen.queryByRole("button", { name: "Copy file path" })).toBeNull();
+  });
+});
+
+/** Opens the jump bar's ⋯ menu and waits for its items. */
+const openMore = async (): Promise<void> => {
+  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+  await screen.findByRole("menuitemcheckbox", { name: /Hide whitespace/ });
+};
+
+// Below a 960px bar only the ⋯ menu shows these (a container query, which
+// jsdom does not evaluate): the menu must work as the inline controls do.
+describe("JumpBar ⋯ menu", () => {
+  beforeEach(() => resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: false }));
+  afterEach(() => queryClient.clear());
+
+  it("offers the display toggles, the context steps and the reviewed checkbox", async () => {
+    renderWithData(<JumpBar />);
+    await openMore();
+    for (const name of [/Wrap long lines/, /Hide whitespace/, /Reviewed/]) {
+      expect(screen.getByRole("menuitemcheckbox", { name })).toBeTruthy();
+    }
+    expect(screen.getByRole("menuitem", { name: "Collapse comments" })).toBeTruthy();
+    expect(
+      screen.getAllByRole("menuitemradio").map((item) => item.textContent?.replace("✓", "")),
+    ).toEqual(["3 lines", "12 lines", "Full file"]);
+  });
+
+  it("toggles whitespace and sets the context like the inline controls", async () => {
+    renderWithData(<JumpBar />);
+    await openMore();
+    fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Hide whitespace/ }));
+    expect(useUi.getState().hideWhitespace).toBe(true);
+    fireEvent.click(screen.getByRole("menuitemradio", { name: /12 lines/ }));
+    expect(useUi.getState().context).toBe(12);
   });
 });

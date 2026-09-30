@@ -1915,3 +1915,80 @@ describe("Phase 7 — typography polish (spec §3.5)", () => {
     });
   });
 });
+
+describe("jump bar at narrow widths", () => {
+  const jumpBarCss = read("components/JumpBar.module.css");
+
+  it("is an inline-size container named jumpbar", () => {
+    const bar = ruleBody(".jumpbar", jumpBarCss);
+    expect(bar).toMatch(/container-type:\s*inline-size/);
+    expect(bar).toMatch(/container-name:\s*jumpbar/);
+  });
+
+  it("clips the path at its own edge instead of painting it under the actions", () => {
+    const path = ruleBody(".jumpbar .jb-path", jumpBarCss);
+    expect(path).toMatch(/overflow-x:\s*clip/);
+    // `hidden` would clip a focused segment's ring above and below.
+    expect(path).not.toMatch(/overflow(-y)?:\s*hidden/);
+    expect(path).toMatch(/padding:\s*0 4px/);
+    expect(path).toMatch(/margin:\s*0 -4px/);
+  });
+
+  // Weights a million apart: flexbox shrinks by weight x size, and a smaller
+  // ratio took a fraction of a pixel from the file name early (enough to
+  // ellipsize it) while the others still had room to give.
+  const weight = (selector: string): number =>
+    Number(/flex(?:-shrink)?:\s*(?:\d+\s+)?(\d+)/.exec(ruleBody(selector, jumpBarCss))?.[1]);
+
+  it("gives way the chips first, then the commit and folder crumbs, and the file name last", () => {
+    const chip = weight(".jumpbar .jb-path .jb-chip");
+    const crumb = weight(".jb-crumb");
+    const file = weight(".jumpbar .jb-path .jb-file-btn");
+    expect(file).toBe(1);
+    expect(crumb / file).toBeGreaterThanOrEqual(1e6);
+    expect(chip / crumb).toBeGreaterThanOrEqual(1e6);
+  });
+
+  it("shrinks a chip to nothing, and a crumb to its icon, never to a sliver of it", () => {
+    const chip = ruleBody(".jumpbar .jb-path .jb-chip", jumpBarCss);
+    expect(chip).toMatch(/min-width:\s*0/);
+    // No box shrinks past its own padding: the chip's is its text's.
+    expect(chip).toMatch(/padding:\s*0;/);
+    expect(ruleBody(".jb-chip-text", jumpBarCss)).toMatch(/padding:\s*0 7px/);
+    // The global chip is a flex box, whose text never ellipsizes.
+    expect(chip).toMatch(/display:\s*inline-block/);
+    expect(chip).toMatch(/text-overflow:\s*ellipsis/);
+    const crumb = ruleBody(".jb-crumb", jumpBarCss);
+    expect(crumb).toMatch(/min-width:\s*58px/);
+    // A separator shrunk with its segment painted half a chevron.
+    expect(ruleBody(".jb-crumb .jb-sepc", jumpBarCss)).toMatch(/flex:\s*none/);
+    expect(ruleBody(".jumpbar .jb-path .jb-seg-label", jumpBarCss)).toMatch(
+      /text-overflow:\s*ellipsis/,
+    );
+  });
+
+  it("drops the crumbs whole below a 760px bar", () => {
+    expect(jumpBarCss).toMatch(
+      /@container\s+jumpbar\s*\(\s*max-width:\s*760px\s*\)\s*{\s*\.jb-crumb\s*{\s*display:\s*none;?\s*}\s*}/,
+    );
+  });
+
+  it("moves the display toggles into the ⋯ menu below a 960px bar", () => {
+    expect(ruleBody(".jb-more", jumpBarCss)).toMatch(/display:\s*none/);
+    const narrow = /@container\s+jumpbar\s*\(\s*max-width:\s*960px\s*\)\s*{([\s\S]*?)\n}/.exec(
+      jumpBarCss,
+    )?.[1];
+    expect(narrow).toMatch(/\.jb-secondary\s*{\s*display:\s*none;?\s*}/);
+    expect(narrow).toMatch(/\.jb-more\s*{\s*display:\s*inline-flex;?\s*}/);
+  });
+
+  it("never shrinks the file path's copy button", () => {
+    expect(ruleBody(".jb-copy", jumpBarCss)).toMatch(/flex:\s*none/);
+  });
+
+  it("drops the long half of the action labels below a 1200px bar", () => {
+    expect(jumpBarCss).toMatch(
+      /@container\s+jumpbar\s*\(\s*max-width:\s*1200px\s*\)\s*{\s*\.jb-long\s*{\s*display:\s*none;?\s*}\s*}/,
+    );
+  });
+});
