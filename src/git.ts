@@ -3,6 +3,7 @@ import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
+import { endInput } from "./childInput.ts";
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import { ABSENT_BLOB } from "./state.ts";
@@ -159,10 +160,7 @@ const runGit = (
         stderr: Buffer.concat(err).toString("utf8"),
       }),
     );
-    child.stdin.on("error", () => {
-      /* git exited before reading all of stdin: its exit code reports why */
-    });
-    child.stdin.end(input ?? "");
+    endInput(child.stdin, input ?? "");
   });
 
 /**

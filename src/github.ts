@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 
+import { endInput } from "./childInput.ts";
 import { reportGhFailure, reportGhSuccess, stderrOf } from "./connectivity.ts";
 import { ghBudget, type RateLimitReport } from "./ghBudget.ts";
 import { splitRepoName } from "@purr/github-refs";
@@ -283,7 +284,7 @@ const ghJsonAsync = async <T>(...args: string[]): Promise<T> => {
 // oxlint-disable-next-line no-unnecessary-type-parameters -- same trust boundary as `ghJson`
 const ghJsonInputAsync = async <T>(args: string[], body: unknown): Promise<T> => {
   const pending = execFileAsync("gh", [...args, "--input", "-"], { maxBuffer: MAX_BUFFER });
-  pending.child.stdin?.end(JSON.stringify(body));
+  endInput(pending.child.stdin, JSON.stringify(body));
   const { stdout } = await tracked(pending);
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   return JSON.parse(stdout) as T;
@@ -1251,7 +1252,7 @@ const runGhGraphql = async <T extends WireGraphqlBody>(
   const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
     maxBuffer: MAX_BUFFER,
   });
-  pending.child.stdin?.end(body);
+  endInput(pending.child.stdin, body);
   // One trust boundary for the body's shape, same convention as `ghJson`'s:
   // asserted here, and every field read through it is individually optional, so
   // a response that doesn't match degrades instead of throwing.
@@ -1633,7 +1634,7 @@ const ghGraphqlStdinAsync = async <T>(
   const pending = execFileAsync("gh", ["api", "graphql", "--input", "-"], {
     maxBuffer: MAX_BUFFER,
   });
-  pending.child.stdin?.end(JSON.stringify({ query: withRateLimit(query), variables }));
+  endInput(pending.child.stdin, JSON.stringify({ query: withRateLimit(query), variables }));
   const { stdout } = await tracked(pending).catch(reportGraphqlFailure);
   // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
   const payload = JSON.parse(stdout) as T;
@@ -4475,7 +4476,7 @@ const looksLikeAsyncMergeWire = (value: unknown): value is AsyncMergeWire =>
  */
 const ghApiJsonRecovering = async (args: string[], stdin?: string): Promise<AsyncMergeWire> => {
   const pending = execFileAsync("gh", args, { maxBuffer: MAX_BUFFER });
-  if (stdin !== undefined) pending.child.stdin?.end(stdin);
+  if (stdin !== undefined) endInput(pending.child.stdin, stdin);
   try {
     const { stdout } = await tracked(pending);
     // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
