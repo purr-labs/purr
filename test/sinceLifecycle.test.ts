@@ -195,19 +195,18 @@ void test("a session the completion notification could not fix reconciles on its
   assert.equal(session.lastReview?.baseline, "replayed", "the since entry follows the clone");
   const after = await get<RangeViewPayload>(`${f.api}/range?since=${f.reviewed}`);
   assert.equal(after.baseline, "replayed");
-  assert.deepEqual(
-    f.published.filter((p) => p.scope.startsWith("since:")),
-    [
-      {
-        owner: f.fixture.owner,
-        repo: f.fixture.repo,
-        number: f.fixture.number,
-        scope: `since:${f.reviewed}`,
-        from: after.from,
-        resolution: after.resolution,
-      },
-    ],
-  );
+  // The PR's last commit merges an advanced main: a depth-limited clone could
+  // not replay it either, so it re-resolves with the since entry, and each
+  // announces its own new resolution once. The PR's other commits are
+  // ordinary: they never read as approximate, so nothing re-resolves them.
+  const merge = session.commits.find((commit) => commit.oid === f.fixture.prCommits.at(-1));
+  assert.ok(merge);
+  assert.equal(merge.baseline, "replayed", "the merge commit follows the clone too");
+  const pr = { owner: f.fixture.owner, repo: f.fixture.repo, number: f.fixture.number };
+  assert.deepEqual(f.published, [
+    { ...pr, scope: merge.oid, from: merge.left, resolution: merge.resolution },
+    { ...pr, scope: `since:${f.reviewed}`, from: after.from, resolution: after.resolution },
+  ]);
 });
 
 void test("a restored session rebuilds its since entry from the resolver, not the disk snapshot", async (t) => {

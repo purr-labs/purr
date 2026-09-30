@@ -262,7 +262,7 @@ describe("the since scope (changes since my last review)", () => {
     expect(leftCommitOf(session, "since:abcd12", "other.ts")).toBeNull();
   });
 
-  it("leftCommitOf handles commit scopes: reads leftCommit or falls back to left when not replayed", () => {
+  it("leftCommitOf reads a commit scope's leftCommit, and never infers one from its left", () => {
     const fileWithLeft = { ...makeFile("a.ts"), leftCommit: "parent1" };
     const fileWithoutLeft = makeFile("b.ts");
     const session: SessionWithRanges = {
@@ -286,8 +286,9 @@ describe("the since scope (changes since my last review)", () => {
       }),
     };
     expect(leftCommitOf(session, "c1", "a.ts")).toBe("parent1");
-    expect(leftCommitOf(session, "c1", "b.ts")).toBe("parent0");
-    // A replayed baseline is T (a tree), not a commit, so it must not fall back to left
+    // The server states each file's holder; a file without one has none,
+    // whatever the view's left is (a root commit's empty tree, a replayed T).
+    expect(leftCommitOf(session, "c1", "b.ts")).toBeNull();
     expect(leftCommitOf(session, "m1", "b.ts")).toBeNull();
   });
 

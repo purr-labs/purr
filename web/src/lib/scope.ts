@@ -99,8 +99,9 @@ export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileVie
 /**
  * The commit that holds exactly a scope file's left-side blob (design
  * 2026-09-24 §7, 2026-09-25 §5) — for blame and commit-anchored comments only, never scope
- * identity. Null before the view loads, or when no commit holds that content
- * (a replayed-only blob / tree T).
+ * identity. The server states it per file (`leftCommit`); nothing here infers
+ * it. Null before the view loads, or when no commit holds that content (a
+ * replayed-only blob, a root commit's empty tree).
  */
 export const leftCommitOf = (
   session: SessionWithRanges | undefined,
@@ -118,15 +119,8 @@ export const leftCommitOf = (
   }
   const commitOid = parsed?.kind === "commit" ? parsed.oid : scope;
   const commit = session.commits?.find((c) => c.oid === commitOid);
-  if (commit) {
-    const file = commit.files.find((f) => f.oldPath === leftPath || f.path === leftPath);
-    if (file?.leftCommit) return file.leftCommit;
-    if (commit.baseline !== "replayed") {
-      return commit.left;
-    }
-    return null;
-  }
-  return null;
+  const file = commit?.files.find((f) => f.oldPath === leftPath || f.path === leftPath);
+  return file?.leftCommit ?? null;
 };
 
 /**

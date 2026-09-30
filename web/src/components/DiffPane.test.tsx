@@ -4437,3 +4437,100 @@ describe("ScopeContextBanner", () => {
     expect(container.textContent).toContain("may include changes from the base");
   });
 });
+
+// A line's blame is a popover on its row's B button, and lives exactly as
+// long as that row: a blame whose row is not in the pane closes, rather than
+// holding the hover strip on a row that is not there.
+describe("a line blame lives as long as its row", () => {
+  const ADDED_ONLY = {
+    // The head scope's revs, as makeSession() names them.
+    revs: { left: "base-sha", right: "head-sha" },
+    whitespaceOnly: false,
+    files: [
+      {
+        oldPath: null,
+        path: "src/widget.ts",
+        displayPath: "src/widget.ts",
+        oldBlob: null,
+        newBlob: "new-blob",
+        status: "added",
+        binary: false,
+        additions: 2,
+        deletions: 0,
+        hunks: [
+          {
+            header: "@@ -0,0 +1,2 @@",
+            oldStart: 0,
+            newStart: 1,
+            lines: [
+              { type: "add", oldNumber: null, newNumber: 1, text: "one" },
+              { type: "add", oldNumber: null, newNumber: 2, text: "two" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  beforeEach(() =>
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    }),
+  );
+  afterEach(() => vi.unstubAllGlobals());
+
+  // A diff that only adds (a root commit's) has no LEFT rows: a LEFT target
+  // carried over from another scope has no row here, opens nothing, asks for
+  // no blame, and does not hold the hover strip.
+  it("a LEFT target on a diff that only adds closes on hover, and the row's own actions show", async () => {
+    useUi.setState({
+      blamePanelOpen: true,
+      blameTarget: { path: "src/widget.ts", side: "LEFT", line: 1 },
+    });
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        asked.push(input);
+        return Promise.reject(new Error("offline"));
+      }),
+    );
+    renderDiffPane(ADDED_ONLY);
+    await frame();
+    expect(document.querySelector("tr[data-left-key]")).toBeNull();
+    const row = document.querySelector('tr[data-right-key="RIGHT:1"]')!;
+    fireEvent.pointerOver(row.querySelector<HTMLElement>("[data-action-host]")!);
+    await frame();
+    expect(useUi.getState().blamePanelOpen).toBe(false);
+    // The added line's own actions: one Blame, for its RIGHT side.
+    expect(screen.getAllByRole("button", { name: "Blame this line" })).toHaveLength(1);
+    expect(document.querySelector(".blame-popover")).toBeNull();
+    expect(asked.filter((url) => url.includes("/blame"))).toEqual([]);
+  });
+
+  // `j`/`k` switch the file without touching the popover: the blamed row
+  // leaves the pane, and the blame closes with it.
+  it("an open line blame closes when its row leaves the pane", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.reject(new Error("offline"))),
+    );
+    renderDiffPane(ADDED_ONLY);
+    await frame();
+    const row = document.querySelector('tr[data-right-key="RIGHT:1"]')!;
+    fireEvent.pointerOver(row.querySelector<HTMLElement>("[data-action-host]")!);
+    await frame();
+    fireEvent.click(screen.getByRole("button", { name: "Blame this line" }));
+    await frame();
+    expect(useUi.getState().blamePanelOpen).toBe(true);
+    // Another file, whose diff is not loaded: this file's rows leave the pane.
+    act(() => {
+      useUi.setState({ path: "README.md" });
+    });
+    await waitFor(() => expect(useUi.getState().blamePanelOpen).toBe(false));
+  });
+});

@@ -98,9 +98,11 @@ export interface FileView {
   /** Changed-line coverage from projected marks in this scope. */
   coverage?: { covered: number; total: number };
   /**
-   * Since, range and replayed merge-commit views: a commit holding exactly
-   * this file's left-side blob — for blame and commit-anchored comments, never
-   * scope identity (design 2026-09-24 §7).
+   * In every scope's view, the commit holding exactly this file's left-side
+   * blob: for blame and commit-anchored comments, never scope identity
+   * (design 2026-09-24 §7). The server's answer; the client never infers it.
+   * Absent when no commit holds it: an added file, a root commit's empty
+   * tree, a replayed tree's blob.
    */
   leftCommit?: string;
 }

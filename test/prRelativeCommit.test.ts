@@ -90,10 +90,11 @@ void test("non-merge commits never call the resolver (fast path)", async (t) => 
   assert.equal(prRelativeResolutionsOf(session).length, 1, "only the merge commit was resolved");
 });
 
-void test("at most 4 merge-commit replays run at once", async (t) => {
-  const root = tmpDir(t, "purr-commit-10-");
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
+/**
+ * A PR of `n` merges from main, each followed by a commit of its own: the
+ * session over it, and its commits in order.
+ */
+const mergeChain = (root: string, n: number): ReturnType<typeof sessionFor> => {
   const G = "git -c user.email=t@t -c user.name=t";
 
   sh(root, "git init -q -b main");
@@ -103,7 +104,7 @@ void test("at most 4 merge-commit replays run at once", async (t) => {
 
   const commits: { oid: string }[] = [];
 
-  for (let i = 0; i < 10; i++) {
+  for (let i = 0; i < n; i++) {
     sh(root, "git checkout -q main");
     writeFileSync(join(root, "b.txt"), `main ${i}\n`);
     sh(root, `git add -A && ${G} commit -qm 'main ${i}'`);
@@ -120,8 +121,15 @@ void test("at most 4 merge-commit replays run at once", async (t) => {
   const base = sh(root, "git merge-base HEAD main");
   const head = sh(root, "git rev-parse HEAD");
 
-  const session10 = sessionFor(root, { base, head }, []);
-  session10.pr.commits = commits;
+  const session = sessionFor(root, { base, head }, []);
+  session.pr.commits = commits;
+  return session;
+};
+
+void test("at most 4 merge-commit replays run at once", async (t) => {
+  const root = tmpDir(t, "purr-commit-10-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const session10 = mergeChain(root, 10);
 
   let running = 0,
     peak = 0;
@@ -140,6 +148,56 @@ void test("at most 4 merge-commit replays run at once", async (t) => {
   });
   assert.ok(peak <= 4, `peak ${peak}`);
   assert.ok(peak >= 2, "replays do run concurrently");
+});
+
+/** One merge replay's arguments, as a map key. */
+const replayKey = (...args: Parameters<typeof defaultPrRelativeDeps.mergeTree>): string =>
+  JSON.stringify(args);
+
+void test("merge-commit replays leave the event loop a turn between them", async (t) => {
+  const root = tmpDir(t, "purr-commit-yield-");
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const session = mergeChain(root, 8);
+  // Each replay's result, computed ahead: handed back below without ever
+  // leaving the microtask queue, so only the warm-up itself can let another
+  // request (a macrotask) run between two replays.
+  const replays = new Map<string, Awaited<ReturnType<typeof defaultPrRelativeDeps.mergeTree>>>();
+  const ahead = sessionFor(root, { base: session.base, head: session.head }, []);
+  ahead.pr.commits = session.pr.commits;
+  await warmMergeCommits(ahead, {
+    ...defaultScopeDeps,
+    mergeTree: async (...args) => {
+      const result = await defaultPrRelativeDeps.mergeTree(...args);
+      replays.set(replayKey(...args), result);
+      return result;
+    },
+  });
+  // The first merge from main fast-forwards; every later one replays.
+  assert.equal(replays.size, 7);
+
+  let turns = 0;
+  let warming = true;
+  const tick = (): void => {
+    turns += 1;
+    if (warming) setImmediate(tick);
+  };
+  setImmediate(tick);
+  const seen: number[] = [];
+  await warmMergeCommits(session, {
+    ...defaultScopeDeps,
+    mergeTree: (...args) => {
+      seen.push(turns);
+      const result = replays.get(replayKey(...args));
+      assert.ok(result, "a replay computed ahead");
+      return Promise.resolve(result);
+    },
+  });
+  warming = false;
+  assert.equal(seen.length, replays.size);
+  // Another request got a turn before every replay but the first.
+  for (let index = 1; index < seen.length; index++) {
+    assert.ok(seen[index]! > seen[index - 1]!, `no turn between replays: ${seen.join(",")}`);
+  }
 });
 
 void test("a ?commit=<merge> request on a restored session (empty cache) resolves before the handler", async (t) => {

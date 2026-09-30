@@ -205,7 +205,7 @@ export const BlameSection = ({
     // Which commit holds the left side is only known once the view (and
     // with it the baseline) has loaded; until then it is not "no blame".
     if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;
-    return <div className="blame-line-empty">no blame for a replayed baseline</div>;
+    return <div className="blame-line-empty">No commit holds this side, so it has no blame</div>;
   }
   if (query.isPending) return <LoadingLine text="Loading…" className="empty" />;
   if (query.isError) {

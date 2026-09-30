@@ -3213,6 +3213,23 @@ const openBlameHost = (pane: HTMLElement): HTMLElement | null => {
   return actionHostFor(pane, blameTarget.path, blameTarget.side, blameTarget.line);
 };
 
+/**
+ * `openBlameHost` for the pane that owns the open line blame, closing the
+ * blame when its row is not in the pane: a line blame lives exactly as long
+ * as its row. Its popover is anchored to that row, so once the row has left
+ * (a file or scope switch, the file closed, the row recycled far out of
+ * view, a restored tab without it) nothing can show it, and holding it open
+ * kept the hover strip pinned to a row that is not there.
+ */
+const blameHostOrClose = (pane: HTMLElement): HTMLElement | null => {
+  const host = openBlameHost(pane);
+  const { blamePanelOpen, blameTarget } = useUi.getState();
+  if (!host && blamePanelOpen && blameTarget !== null && blameTarget.line !== null) {
+    closeBlame();
+  }
+  return host;
+};
+
 /** The action host of `side:line` in the table showing `path` (as its current or pre-image path). */
 const actionHostFor = (
   pane: HTMLElement,
@@ -3293,8 +3310,10 @@ const PaneLineActions = ({
       const { blamePanelOpen, blameTarget } = useUi.getState();
       const blameOpen =
         blamePanelOpen && blameTarget?.line !== null && blameTarget?.line !== undefined;
-      // The active pane's strip stays on the blamed line; other panes hover as usual.
-      if (blameOpen && activeRef.current) return;
+      // The active pane's strip stays on the blamed line while that line is
+      // here; a blame whose row is gone closes, and the pane hovers as usual.
+      // Other panes hover as usual.
+      if (blameOpen && activeRef.current && blameHostOrClose(node)) return;
       const target = event.target instanceof Element ? actionHostUnder(event.target) : null;
       if (!target) return;
       next = target;
@@ -3336,7 +3355,9 @@ const PaneLineActions = ({
     const node = pane.current;
     if (!node || !host) return undefined;
     const observer = new MutationObserver((records) => {
-      if (!host.isConnected) setHost(openBlameHost(node));
+      // The active pane owns the open line blame: its row leaving closes it.
+      if (!host.isConnected)
+        setHost(activeRef.current ? blameHostOrClose(node) : openBlameHost(node));
       else if (records.some((record) => record.type === "attributes")) retarget();
     });
     observer.observe(node, { childList: true, subtree: true });

@@ -40,9 +40,30 @@ export interface ResolvedScope {
   status?: SinceStatus;
   reviewed?: string;
   basePoint: string | null;
+  /**
+   * The commit holding every left-side file's blob, when one commit does: an
+   * exact resolution whose left is a commit. Null otherwise (a root commit's
+   * empty tree, a replayed tree), where `leftCommits` names each file's.
+   */
+  leftCommit: string | null;
+  /** Left path (`oldPath`) → the commit holding exactly that file's left-side blob. */
   leftCommits: ReadonlyMap<string, string>;
   paths: ReadonlySet<string>;
 }
+
+/**
+ * The commit holding `file`'s left-side blob in `r`, for blame and
+ * commit-anchored comments to resolve against; undefined when none does (an
+ * added file, a root commit's empty tree, a replayed tree's blob). The one
+ * answer to it: views send it per file, and clients never infer it.
+ */
+export const leftCommitOf = (
+  r: ResolvedScope,
+  file: { status: string; path: string; oldPath: string | null },
+): string | undefined => {
+  if (file.status === "added") return undefined;
+  return r.leftCommits.get(file.oldPath ?? file.path) ?? r.leftCommit ?? undefined;
+};
 
 /**
  * A resolved scope's identity (design 2026-09-29 §0): an opaque token of its
@@ -293,6 +314,7 @@ const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
   right: y,
   baseline: "exact",
   basePoint: null,
+  leftCommit: x === git.EMPTY_TREE_SHA ? null : x,
   leftCommits: EMPTY_MAP,
   paths: EMPTY_SET,
 });
@@ -304,6 +326,7 @@ const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
   baseline: pair.baseline,
   ...(pair.reason === undefined ? {} : { reason: pair.reason }),
   basePoint: pair.basePoint,
+  leftCommit: pair.left === pair.x && pair.x !== git.EMPTY_TREE_SHA ? pair.x : null,
   leftCommits: pair.leftCommits,
   paths: pair.paths,
 });
@@ -333,6 +356,7 @@ const sinceRecord = async (
       status: u.status,
       reviewed,
       basePoint: null,
+      leftCommit: u.from,
       leftCommits: u.leftCommits,
       paths: u.paths,
     };
@@ -537,7 +561,11 @@ const recoverMissingReviewed = (
         return value;
       }
       const leftCommits = new Map([...value.leftCommits].filter(([, oid]) => oid !== reviewed));
-      const degraded = { ...value, leftCommits };
+      const degraded = {
+        ...value,
+        leftCommit: value.leftCommit === reviewed ? null : value.leftCommit,
+        leftCommits,
+      };
       recovering.state = { kind: "degraded", value: degraded, at: nowOf(deps), offline };
       return degraded;
     },

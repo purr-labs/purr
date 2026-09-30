@@ -3,6 +3,7 @@ import {
   endpointsOf,
   ensureScope,
   knownScopeRevs,
+  leftCommitOf,
   resolutionOf,
   resolvedScope,
   resolvedScopesOf,
@@ -437,7 +438,7 @@ export const commitShapes = (session: Session): CommitShape[] => {
       const info = churnInfo[file.path] ?? ZERO_CHURN;
       // A replayed merge's left side is tree T: blame and commit-anchored
       // comments need the commit holding that blob, as range views carry.
-      const leftCommit = resolved.leftCommits.get(file.oldPath ?? file.path);
+      const leftCommit = leftCommitOf(resolved, file);
       return {
         ...file,
         blob,
@@ -724,7 +725,7 @@ export const rangeView = (session: Session, resolved: ResolvedScope): RangeViewP
     sinceRevs: [...knownScopeRevs(session)],
     ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }),
     files: view.files.map((file) => {
-      const leftCommit = resolved.leftCommits.get(file.oldPath ?? file.path);
+      const leftCommit = leftCommitOf(resolved, file);
       return leftCommit === undefined ? file : { ...file, leftCommit };
     }),
     churn: view.churn,

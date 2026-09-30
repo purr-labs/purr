@@ -16,8 +16,9 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { ensureScope } from "../src/scopeResolver.ts";
-import { isKnownPath } from "../src/review.ts";
+import { ensureScope, resolvedScope } from "../src/scopeResolver.ts";
+import { commitViews, isKnownPath, warmMergeCommits } from "../src/review.ts";
+import { EMPTY_TREE_SHA } from "../src/git.ts";
 import type {
   BlamePayload,
   BlobPayload,
@@ -338,4 +339,45 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   // A reversed range: 400.
   const badRange = await fetch(`${pr}/blame?path=src%2Fapp.ts&from=3&to=1`);
   assert.equal(badRange.status, 400);
+});
+
+void test("every commit view names the commit holding each file's left side, and a root commit none", async (t) => {
+  // A PR that merges in an unrelated history: its root commit is one of the
+  // PR's commits, and that commit's scope has the empty tree on its left.
+  const root = tmpDir(t, "purr-root-blame-");
+  const sh = (command: string): string =>
+    execFileSync("/bin/sh", ["-c", command], { cwd: root, encoding: "utf8" }).trim();
+  const G = "git -c user.email=t@t -c user.name=t";
+  sh("git init -q -b main");
+  writeFileSync(join(root, "a.txt"), "a\n");
+  sh(`git add -A && ${G} commit -qm base`);
+  const base = sh("git rev-parse HEAD");
+  sh("git checkout -q --orphan other && git rm -rqf .");
+  writeFileSync(join(root, "o.txt"), "one\ntwo\n");
+  sh(`git add -A && ${G} commit -qm orphan`);
+  const orphan = sh("git rev-parse HEAD");
+  writeFileSync(join(root, "o.txt"), "one\nTWO\n");
+  sh(`git add -A && ${G} commit -qm edit`);
+  const edit = sh("git rev-parse HEAD");
+  sh("git checkout -q -b pr main");
+  sh(`${G} merge -q --no-edit --allow-unrelated-histories other`);
+  const session = sessionFor(root, { base, head: sh("git rev-parse HEAD") }, []);
+  session.pr.commits = [{ oid: orphan }, { oid: edit }, { oid: session.head }];
+  await warmMergeCommits(session);
+  for (const oid of [orphan, edit]) await ensureScope(session, { kind: "commit", oid });
+
+  const views = commitViews(session);
+  const fileAt = (oid: string) => views.find((view) => view.oid === oid)?.files[0];
+  // An ordinary commit's modified file: its left side is the parent's blob.
+  assert.equal(fileAt(edit)?.leftCommit, orphan);
+  // A root commit's left side is the empty tree, which no commit holds: the
+  // view says so, and nothing asks for blame there.
+  assert.equal(resolvedScope(session, orphan).left, EMPTY_TREE_SHA);
+  assert.equal(resolvedScope(session, orphan).leftCommit, null);
+  assert.equal(fileAt(orphan)?.leftCommit, undefined);
+  // The blame route still takes only the PR's own revs.
+  assert.throws(
+    () => requireKnownRev(session, EMPTY_TREE_SHA),
+    /rev must be a commit of this pull request/,
+  );
 });

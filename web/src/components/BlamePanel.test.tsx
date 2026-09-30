@@ -29,10 +29,11 @@ const session = makeSession({
       date: "2026-08-30",
       subject: "add widget core",
       body: "",
-      files: [makeFile("src/widget.ts")],
+      // The server names each file's left-side commit: here, the parent.
+      files: [{ ...makeFile("src/widget.ts"), leftCommit: "c1parent" }],
       reviewedCount: 0,
       checks: null,
-      left: "c1oid^",
+      left: "c1parent",
       baseline: "exact" as const,
       resolution: "fixture-exact",
       churn: emptyChurn,
@@ -221,7 +222,7 @@ describe("BlamePanel", () => {
       ).toBe("c1oid");
     });
 
-    it("single-commit scope + LEFT: blames at the commit's parent (<oid>^)", async () => {
+    it("single-commit scope + LEFT: blames at the commit the view names for that side", async () => {
       open({ path: "src/widget.ts", side: "LEFT", line: 2 }, { scope: "c1oid" });
       const requests: string[] = [];
       vi.stubGlobal("fetch", routedFetch(requests));
@@ -233,7 +234,7 @@ describe("BlamePanel", () => {
           requests.find((u) => u.includes("/blame"))!,
           "rev",
         ),
-      ).toBe("c1oid^");
+      ).toBe("c1parent");
     });
 
     // SHOULD-FIX 3's regression: `scopeRevs` used to treat an unrecognized
@@ -403,7 +404,7 @@ describe("BlameSection on a since scope's left side", () => {
       <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
       { session: sessionWithSinceView({ from: "tree00" }) },
     );
-    expect(document.body.textContent).toContain("no blame for a replayed baseline");
+    expect(document.body.textContent).toContain("No commit holds this side, so it has no blame");
     expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
   });
 
@@ -415,7 +416,9 @@ describe("BlameSection on a since scope's left side", () => {
       <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
       { session: withoutView },
     );
-    expect(document.body.textContent).not.toContain("no blame for a replayed baseline");
+    expect(document.body.textContent).not.toContain(
+      "No commit holds this side, so it has no blame",
+    );
     expect(document.body.textContent).toContain("Loading…");
     expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
   });
@@ -476,7 +479,7 @@ describe("BlameSection on a replayed commit scope's left side", () => {
       { session: replayedCommitSession },
     );
 
-    expect(document.body.textContent).toContain("no blame for a replayed baseline");
+    expect(document.body.textContent).toContain("No commit holds this side, so it has no blame");
     expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
   });
 });
