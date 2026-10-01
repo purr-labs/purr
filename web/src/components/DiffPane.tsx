@@ -124,7 +124,7 @@ import { ShallowNoteText, Tooltip, useShallowNote } from "./BaselineNote.tsx";
 import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { isPrAuthor } from "../lib/author.ts";
-import { pairedLines, splitPairs } from "../lib/diff.ts";
+import { hunkLayout, whitespaceMarks, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
 import {
@@ -162,7 +162,8 @@ import {
   unifiedRowLines,
   type WrapChars,
 } from "../lib/wrapEstimate.ts";
-import { renderPairHtml } from "../lib/pairHighlight.ts";
+import { markedLineHtml } from "../lib/pairHighlight.ts";
+import type { Segment } from "../lib/intraline.ts";
 import {
   commentKey,
   createNoteKey,
@@ -3687,7 +3688,7 @@ const UnifiedRow = memo(function UnifiedRow({
   path,
   line,
   prevLine,
-  partner,
+  marks,
   active,
   placements,
   annotationPlacements,
@@ -3696,8 +3697,8 @@ const UnifiedRow = memo(function UnifiedRow({
   path: string;
   line: DiffLine;
   prevLine?: DiffLine;
-  /** The line's intraline pair on the other side, when it has exactly one. */
-  partner: DiffLine | undefined;
+  /** The line's intraline marks, from its hunk's layout (`hunkLayout`). */
+  marks: readonly Segment[] | undefined;
   active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
@@ -3764,20 +3765,12 @@ const UnifiedRow = memo(function UnifiedRow({
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
   ];
   const highlighted = useContext(BlobHighlightContext);
-  let html: string;
-  if (partner && line.type === "del") {
-    const delBase = lineHtml(highlighted.left, line.oldNumber, line.text);
-    const addBase = lineHtml(highlighted.right, partner.newNumber, partner.text);
-    html = renderPairHtml(line.text, partner.text, delBase, addBase).oldHtml;
-  } else if (partner && line.type === "add") {
-    const delBase = lineHtml(highlighted.left, partner.oldNumber, partner.text);
-    const addBase = lineHtml(highlighted.right, line.newNumber, line.text);
-    html = renderPairHtml(partner.text, line.text, delBase, addBase).newHtml;
-  } else if (line.type === "del") {
-    html = lineHtml(highlighted.left, line.oldNumber, line.text);
-  } else {
-    html = lineHtml(highlighted.right, line.newNumber, line.text);
-  }
+  const html = markedLineHtml(
+    line.type === "del"
+      ? lineHtml(highlighted.left, line.oldNumber, line.text)
+      : lineHtml(highlighted.right, line.newNumber, line.text),
+    marks,
+  );
   const rowSelected = useUi((state) => {
     const sel = state.lineSelection;
     if (!sel || sel.path !== path) return false;
@@ -4138,12 +4131,14 @@ const UnifiedRows = memo(function UnifiedRows({
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
-  // Intraline marks apply only to a del/add line that has exactly one
-  // paired partner on the other side — same pairing `splitPairs` (and thus
-  // split view) uses, so both views agree on which lines get marks. Memoized
-  // per file so re-renders hand every row its previous `partner` reference
-  // (the rows' memo props must stay stable).
-  const partnersByHunk = useMemo(() => file.hunks.map((hunk) => pairedLines(hunk.lines)), [file]);
+  // Each line's intraline marks, from the same per-hunk layout split view
+  // reads, so both views mark the same text. `hunkLayout` caches per hunk, so
+  // re-renders hand every row its previous `marks` reference (the rows' memo
+  // props must stay stable).
+  const marksByHunk = useMemo(
+    () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
+    [file],
+  );
   const chunks = useMemo(() => {
     const built = buildChunks(
       file.hunks.map((hunk) => hunk.lines),
@@ -4167,7 +4162,7 @@ const UnifiedRows = memo(function UnifiedRows({
       path={path}
       line={line}
       prevLine={prevLine}
-      partner={partnersByHunk?.[hunkIndex]?.get(line)}
+      marks={marksByHunk[hunkIndex]?.get(line)}
       active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
@@ -4227,7 +4222,7 @@ const SplitCell = ({
   prevLine?: DiffLine | null;
   side: Side;
   notes: NotePayload[];
-  /** Precomputed highlighted (+ intraline-marked, if paired) HTML for `line`. */
+  /** Precomputed highlighted (+ intraline-marked) HTML for `line`. */
   html: string | null;
   annotationLevel?: CheckAnnotationLevel;
 }): ReactNode => {
@@ -4338,6 +4333,8 @@ const SplitRow = memo(function SplitRow({
   left,
   right,
   prevRight,
+  leftMarks,
+  rightMarks,
   active,
   placements,
   annotationPlacements,
@@ -4347,6 +4344,9 @@ const SplitRow = memo(function SplitRow({
   left: DiffLine | null;
   right: DiffLine | null;
   prevRight?: DiffLine | null;
+  /** Each side's intraline marks, from the hunk's layout (`hunkLayout`). */
+  leftMarks?: readonly Segment[];
+  rightMarks?: readonly Segment[];
   active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
@@ -4385,20 +4385,13 @@ const SplitRow = memo(function SplitRow({
   const inRange =
     (leftAnchor !== null && placements.ranges.has(`LEFT:${leftAnchor}`)) ||
     (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
-  // Both sides of the pair are already in hand here — no lookup needed
-  // (unified view's `pairedLines` map exists because it renders each
-  // side on its own row and has to find the partner itself). Calling
-  // `renderPairHtml` twice below (once per side) is a cache hit on
-  // the second call, not a recompute.
   const highlighted = useContext(BlobHighlightContext);
-  const leftBase = left ? lineHtml(highlighted.left, left.oldNumber, left.text) : null;
-  const rightBase = right ? lineHtml(highlighted.right, right.newNumber, right.text) : null;
-  const paired =
-    left && right && leftBase !== null && rightBase !== null
-      ? renderPairHtml(left.text, right.text, leftBase, rightBase)
-      : null;
-  const leftHtml = paired ? paired.oldHtml : leftBase;
-  const rightHtml = paired ? paired.newHtml : rightBase;
+  const leftHtml = left
+    ? markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text), leftMarks)
+    : null;
+  const rightHtml = right
+    ? markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text), rightMarks)
+    : null;
 
   return (
     <>
@@ -4480,7 +4473,14 @@ const SplitRows = memo(function SplitRows({
   const totalCols = layout.left.length + layout.right.length;
   // Memoized per file so re-renders hand every row its previous left/right
   // references (the rows' memo props must stay stable).
-  const pairsByHunk = useMemo(() => file.hunks.map((hunk) => splitPairs(hunk.lines)), [file]);
+  const pairsByHunk = useMemo(
+    () => file.hunks.map((hunk) => splitPairs(hunk.lines, whitespaceMarks(file))),
+    [file],
+  );
+  const marksByHunk = useMemo(
+    () => file.hunks.map((hunk) => hunkLayout(hunk.lines, whitespaceMarks(file)).marks),
+    [file],
+  );
   const chunks = useMemo(() => {
     const built = buildChunks(pairsByHunk, (pair) => ({
       left: pair.left?.oldNumber ?? null,
@@ -4495,6 +4495,7 @@ const SplitRows = memo(function SplitRows({
   }, [file, pairsByHunk]);
   const row = (
     pair: { left: DiffLine | null; right: DiffLine | null },
+    hunkIndex: number,
     key: number,
     prevRight?: DiffLine | null,
   ): ReactNode => (
@@ -4504,6 +4505,8 @@ const SplitRows = memo(function SplitRows({
       left={pair.left}
       right={pair.right}
       prevRight={prevRight}
+      leftMarks={pair.left ? marksByHunk[hunkIndex]?.get(pair.left) : undefined}
+      rightMarks={pair.right ? marksByHunk[hunkIndex]?.get(pair.right) : undefined}
       active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
@@ -4536,6 +4539,7 @@ const SplitRows = memo(function SplitRows({
               {chunk.rows.map((pair, pairIndex) =>
                 row(
                   pair,
+                  chunk.hunkIndex,
                   pairIndex,
                   pairsByHunk[chunk.hunkIndex]?.[chunk.hunkOffset + pairIndex - 1]?.right,
                 ),
@@ -5033,6 +5037,20 @@ const RevertedFileBanner = memo(function RevertedFileBanner({ path }: { path: st
     </div>
   );
 });
+
+/**
+ * While whitespace is hidden, says so on a file where indentation is syntax
+ * (Python, YAML, Makefiles...): the server hid only its trailing whitespace
+ * there (`DiffFile.whitespace`), so its indentation changes still show.
+ */
+const IndentationKeptNote = (): ReactNode => (
+  <div className="scope-context-banner" role="note">
+    <span>
+      Indentation is significant in this file, so indentation changes still show while whitespace is
+      hidden.
+    </span>
+  </div>
+);
 
 /**
  * One file's diff body: the empty/binary/whitespace states plus the actual
@@ -5603,6 +5621,11 @@ export const FileDiffBody = memo(function FileDiffBody({
                 <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
                 <MoveUI.MoveContext.Provider value={moveContextValue}>
                   {banner}
+                  {activeFile.whitespace === "indentation" && (
+                    <PlaceBlock>
+                      <IndentationKeptNote />
+                    </PlaceBlock>
+                  )}
                   {moveStatusBanner}
                   {fileThreads}
                   {isSvg && canToggleRaw && (

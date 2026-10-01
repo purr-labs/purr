@@ -73,8 +73,12 @@ export interface RawDiffOptions {
   oldPath?: string;
   context?: number;
   dir?: string;
-  /** Runs `git diff -w`, dropping whitespace-only changes from the output. */
-  ignoreWhitespace?: boolean;
+  /**
+   * Hides whitespace changes: `true` runs `git diff -w` (every whitespace
+   * change), `"eol"` runs `--ignore-space-at-eol` (trailing whitespace only).
+   * Which files get which is `whitespace.ts`'s rule, applied in review.ts.
+   */
+  ignoreWhitespace?: boolean | "eol";
 }
 
 /**
@@ -1182,7 +1186,8 @@ const rawDiffArgs = ({
       : [base, head];
   // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
   const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index"];
-  if (ignoreWhitespace) flags.push("-w");
+  if (ignoreWhitespace === true) flags.push("-w");
+  else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
   const targets = paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
   const pathspec = targets.length > 0 ? ["--", ...targets] : [];
   return {

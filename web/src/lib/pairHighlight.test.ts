@@ -2,7 +2,7 @@ import { escapeHtml } from "@purr/highlight";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as intralineModule from "./intraline.ts";
-import { clearPairHtmlCacheForTests, renderPairHtml } from "./pairHighlight.ts";
+import { clearPairHtmlCacheForTests, markedLineHtml, renderPairHtml } from "./pairHighlight.ts";
 
 beforeEach(() => clearPairHtmlCacheForTests());
 afterEach(() => vi.restoreAllMocks());
@@ -76,5 +76,26 @@ describe("renderPairHtml", () => {
     const intralineSpy = vi.spyOn(intralineModule, "computeIntraline");
     renderPairHtml("old0", "new0", "old0", "new0");
     expect(intralineSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("markedLineHtml", () => {
+  it("returns the base HTML when the line has no marks", () => {
+    expect(markedLineHtml("<b>x</b>", undefined)).toBe("<b>x</b>");
+    expect(markedLineHtml("<b>x</b>", [])).toBe("<b>x</b>");
+  });
+
+  it("wraps the marked text", () => {
+    expect(markedLineHtml("foo(a, b)", [{ start: 5, end: 6 }])).toBe(
+      'foo(a<mark class="intraline">,</mark> b)',
+    );
+  });
+
+  it("re-marks when the base HTML changes (highlighting arrived)", () => {
+    const segments = [{ start: 0, end: 3 }];
+    expect(markedLineHtml("foo", segments)).toBe('<mark class="intraline">foo</mark>');
+    expect(markedLineHtml('<span class="k">foo</span>', segments)).toBe(
+      '<span class="k"><mark class="intraline">foo</mark></span>',
+    );
   });
 });

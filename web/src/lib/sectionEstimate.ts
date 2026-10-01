@@ -6,7 +6,7 @@
 // measured height replaces either once it renders.
 import { SHAPE_LENGTH_BUCKET, type DiffFile, type DiffShapeFile } from "@purr/api-types";
 
-import { splitPairs } from "./diff.ts";
+import { whitespaceMarks, splitPairs } from "./diff.ts";
 import { ROW_HEIGHT } from "./sectionVirtualizer.ts";
 import { splitRowLines, unifiedRowLines, type WrapChars } from "./wrapEstimate.ts";
 
@@ -96,7 +96,9 @@ export const diffBodyHeight = (
   for (const hunk of file.hunks) {
     lines += 1;
     if (view === "split") {
-      for (const pair of splitPairs(hunk.lines)) lines += splitRowLines(pair, chars);
+      for (const pair of splitPairs(hunk.lines, whitespaceMarks(file))) {
+        lines += splitRowLines(pair, chars);
+      }
     } else {
       for (const line of hunk.lines) lines += unifiedRowLines(line, chars);
     }

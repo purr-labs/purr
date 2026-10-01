@@ -1,4 +1,4 @@
-import { computeIntraline } from "./intraline.ts";
+import { computeIntraline, type Segment } from "./intraline.ts";
 import { markRanges } from "./markRanges.ts";
 
 export interface PairHtml {
@@ -30,17 +30,11 @@ const KEY_SEP = String.fromCharCode(0);
 
 /**
  * Highlighted + intraline-marked HTML for BOTH sides of one del/add pair, in
- * a single memoized call.
- *
- * Both `UnifiedRows` (which renders the del line and the add line on
- * separate rows, each independently looking up the same pair) and
- * `SplitRows` (which renders both sides of the same pair together) end up
- * calling this with identical `(oldText, newText, oldBase, newBase)`; the cache
- * means `computeIntraline` and the two `markRanges` passes run
- * ONCE per distinct pair, not twice per pair per view. It also means a
- * row's unrelated re-renders (focus change, composer open/close, a hover
- * effect elsewhere on the page) - which recreate the same text pair every
- * time - hit the cache instead of redoing the LCS work.
+ * a single memoized call, for callers that hold one pair (the move
+ * comparison's edited lines). The diff pane marks whole change blocks
+ * instead (`hunkLayout`, then `markedLineHtml`). The cache means a row's
+ * unrelated re-renders, which recreate the same text pair every time, hit
+ * the cache instead of redoing the diff.
  */
 export const renderPairHtml = (
   oldText: string,
@@ -73,3 +67,21 @@ export const renderPairHtml = (
 
 /** Test-only: clears the memo so hit/miss assertions start from empty. */
 export const clearPairHtmlCacheForTests = (): void => cache.clear();
+
+const markedCache = new WeakMap<readonly Segment[], { base: string; html: string }>();
+
+/**
+ * `base` (a line's highlighted HTML) with `segments` wrapped as intraline
+ * marks. Memoized per segments array, which `hunkLayout` hands every render
+ * of a line, so a row's unrelated re-renders reuse the marked HTML. The base
+ * is checked too: it changes when highlighting arrives for a placeholder
+ * diff.
+ */
+export const markedLineHtml = (base: string, segments: readonly Segment[] | undefined): string => {
+  if (!segments || segments.length === 0) return base;
+  const hit = markedCache.get(segments);
+  if (hit && hit.base === base) return hit.html;
+  const html = markRanges(base, segments);
+  markedCache.set(segments, { base, html });
+  return html;
+};

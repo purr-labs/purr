@@ -1621,6 +1621,125 @@ describe("DiffPane intraline marks", () => {
   });
 });
 
+/** An inserted line above two edited ones: position pairs the wrong lines. */
+const INSERT_ABOVE_LINES = [
+  {
+    type: "del",
+    oldNumber: 228,
+    newNumber: null,
+    text: "  const isAvatarView = !!cardContent.avatarData;",
+  },
+  {
+    type: "del",
+    oldNumber: 229,
+    newNumber: null,
+    text: "  const isImageView = !!cardContent.imageData;",
+  },
+  {
+    type: "add",
+    oldNumber: null,
+    newNumber: 230,
+    text: "  const { avatarData, imageData } = cardContent;",
+  },
+  { type: "add", oldNumber: null, newNumber: 231, text: "  const isAvatarView = !!avatarData;" },
+  { type: "add", oldNumber: null, newNumber: 232, text: "  const isImageView = !!imageData;" },
+];
+
+/** A Python line dedented out of a block: only its indentation changed. */
+const DEDENT_LINES = [
+  { type: "del", oldNumber: 10, newNumber: null, text: "    bar()" },
+  { type: "add", oldNumber: null, newNumber: 10, text: "bar()" },
+];
+
+/** COMMA_DIFF's file with other lines. */
+const blockDiff = (lines: typeof INSERT_ABOVE_LINES) => ({
+  revs: COMMA_DIFF.revs,
+  whitespaceOnly: false,
+  files: [
+    {
+      ...COMMA_DIFF.files[0]!,
+      additions: lines.filter((line) => line.type === "add").length,
+      deletions: lines.filter((line) => line.type === "del").length,
+      hunks: [{ header: "", oldStart: lines[0]!.oldNumber ?? 1, newStart: 1, lines }],
+    },
+  ],
+});
+
+/** The text of every intraline mark inside `element`, joined. */
+const markedText = (element: Element | undefined): string =>
+  [...(element?.querySelectorAll("mark.intraline") ?? [])].map((mark) => mark.textContent).join("");
+
+const ui = (view: "split" | "unified") =>
+  resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });
+
+describe("DiffPane whole-block intraline", () => {
+  it("sits each edited line beside its new version in split view", () => {
+    ui("split");
+    renderDiffPane(blockDiff(INSERT_ABOVE_LINES));
+    const [, insertedLeft, , insertedRight] = cellsOf(
+      rowContaining("const { avatarData, imageData }"),
+    );
+    expect(insertedLeft?.textContent ?? "").not.toContain("isAvatarView");
+    expect(markedText(insertedRight)).toBe("");
+    const [, leftCode, , rightCode] = cellsOf(rowContaining("const isAvatarView = !!avatarData;"));
+    expect(leftCode?.textContent).toContain("const isAvatarView = !!cardContent.avatarData;");
+    expect(markedText(leftCode)).toBe("cardContent.");
+    expect(markedText(rightCode)).toBe("");
+  });
+
+  it("marks the same text in unified view", () => {
+    ui("unified");
+    renderDiffPane(blockDiff(INSERT_ABOVE_LINES));
+    expect(markedText(rowContaining("!!cardContent.avatarData;"))).toBe("cardContent.");
+    expect(markedText(rowContaining("!!cardContent.imageData;"))).toBe("cardContent.");
+    expect(markedText(rowContaining("const { avatarData, imageData }"))).toBe("");
+  });
+
+  it("marks a dedent's removed indentation, in both views", () => {
+    ui("unified");
+    const { unmount } = renderDiffPane(blockDiff(DEDENT_LINES));
+    expect(markedText(rowContaining("    bar()"))).toBe("    ");
+    unmount();
+    ui("split");
+    renderDiffPane(blockDiff(DEDENT_LINES));
+    const [, leftCode, , rightCode] = cellsOf(rowContaining("bar()"));
+    expect(markedText(leftCode)).toBe("    ");
+    expect(markedText(rightCode)).toBe("");
+  });
+
+  it("notes kept indentation on a file where the server kept it", () => {
+    ui("unified");
+    const diff = blockDiff(DEDENT_LINES);
+    renderDiffPane({ ...diff, files: [{ ...diff.files[0]!, whitespace: "indentation" }] });
+    const note = document.querySelector('[role="note"]');
+    expect(note?.textContent).toContain("Indentation is significant in this file");
+    expect(markedText(rowContaining("    bar()"))).toBe("    ");
+  });
+
+  it("marks no trailing whitespace where the server hid only trailing whitespace", () => {
+    ui("unified");
+    const diff = blockDiff([
+      { type: "del", oldNumber: 10, newNumber: null, text: "    return old  " },
+      { type: "add", oldNumber: null, newNumber: 10, text: "return new" },
+    ]);
+    renderDiffPane({ ...diff, files: [{ ...diff.files[0]!, whitespace: "indentation" }] });
+    expect(markedText(rowContaining("return old"))).toBe("    old");
+    expect(markedText(rowContaining("return new"))).toBe("new");
+  });
+
+  it("marks no whitespace where the server hid whitespace", () => {
+    ui("unified");
+    const diff = blockDiff([
+      { type: "del", oldNumber: 10, newNumber: null, text: "    foo(1)" },
+      { type: "add", oldNumber: null, newNumber: 10, text: "foo(2)" },
+    ]);
+    renderDiffPane({ ...diff, files: [{ ...diff.files[0]!, whitespace: "hidden" }] });
+    expect(document.querySelector('[role="note"]')).toBeNull();
+    expect(markedText(rowContaining("    foo(1)"))).toBe("1");
+    expect(markedText(rowContaining("foo(2)"))).toBe("2");
+  });
+});
+
 describe("DiffPane split view highlighting parity", () => {
   const baseLines = [
     highlight('import SampleText from "../SampleText";', "typescript"),

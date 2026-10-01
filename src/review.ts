@@ -19,6 +19,7 @@ import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
 import * as github from "./github.ts";
 import { isGeneratedFile } from "./generated.ts";
+import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
@@ -1333,6 +1334,86 @@ export const resolveDiffPaths = (
   return [path];
 };
 
+/** Git's own file order: by path, a deleted file by its old path. */
+const byPath = (a: DiffFile, b: DiffFile): number => {
+  const left = a.path ?? a.oldPath ?? "";
+  const right = b.path ?? b.oldPath ?? "";
+  return left < right ? -1 : left > right ? 1 : 0;
+};
+
+/** Renames whose two names fall on different sides of whitespace.ts's rule, as [oldPath, path]. */
+const crossingRenames = (files: Iterable<RenameEntry>): string[][] => {
+  const seen = new Set<string>();
+  const crossing: string[][] = [];
+  for (const file of files) {
+    if (!file.oldPath || file.oldPath === file.path || seen.has(file.path)) continue;
+    seen.add(file.path);
+    if (whitespaceSignificant(file.oldPath) !== whitespaceSignificant(file.path)) {
+      crossing.push([file.oldPath, file.path]);
+    }
+  }
+  return crossing;
+};
+
+/** The scope's renames between the two whitespace sides; only asked for while hiding whitespace. */
+const crossingIn = (
+  session: Session,
+  span: [string, string],
+  hide: boolean | undefined,
+): string[][] => (hide === true ? crossingRenames(renameLookupFor(session, span).values()) : []);
+
+/**
+ * A diff's parsed files, with the whitespace toggle applied per file
+ * (whitespace.ts). Hiding whitespace runs two `git diff`s: `-w` over every
+ * file where whitespace is only layout, and `--ignore-space-at-eol` over the
+ * files where indentation is syntax, so a dedent there still shows. Each file
+ * says which treatment it got (`DiffFile.whitespace`). `groups` are the
+ * requested paths, each with any old name of a rename kept beside it so a
+ * rename stays in one run (a group with any significant name is diffed as
+ * significant); undefined means every file, split by pathspec, with the
+ * scope's renames between the two sides (`crossing`, as [oldPath, path])
+ * moved whole into the significant run, the same place a request for that
+ * file alone puts them.
+ */
+const diffFiles = async (
+  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
+  groups: string[][] | undefined,
+  hide: boolean | undefined,
+  crossing: readonly (readonly string[])[] = [],
+): Promise<DiffFile[]> => {
+  const run = async (
+    paths: readonly string[] | undefined,
+    ignoreWhitespace: boolean | "eol",
+  ): Promise<DiffFile[]> =>
+    git.parseDiff(
+      await git.rawDiffAsync({
+        ...options,
+        paths: paths ? [...new Set(paths)] : undefined,
+        ignoreWhitespace,
+      }),
+    );
+  if (hide !== true) return run(groups?.flat(), false);
+  const significant = groups?.filter((names) => names.some(whitespaceSignificant));
+  const other = groups?.filter((names) => !names.some(whitespaceSignificant));
+  const moved = crossing.flat();
+  const [hidden, kept] = await Promise.all([
+    other === undefined
+      ? run([...OTHER_PATHSPECS, ...moved.map((name) => `:(exclude,literal)${name}`)], true)
+      : other.length > 0
+        ? run(other.flat(), true)
+        : [],
+    significant === undefined
+      ? run([...SIGNIFICANT_PATHSPECS, ...moved.map((name) => `:(literal)${name}`)], "eol")
+      : significant.length > 0
+        ? run(significant.flat(), "eol")
+        : [],
+  ]);
+  return [
+    ...hidden.map((file): DiffFile => ({ ...file, whitespace: "hidden" })),
+    ...kept.map((file): DiffFile => ({ ...file, whitespace: "indentation" })),
+  ].toSorted(byPath);
+};
+
 /**
  * The file's diff, honoring the whitespace toggle. When hiding whitespace
  * empties out an otherwise-changed file, `whitespaceOnly` is set so the
@@ -1352,14 +1433,11 @@ export const diffFor = async (
   }
   const span = spanOf(scope);
   const files = await withSideBlobs(
-    git.parseDiff(
-      await git.rawDiffAsync({
-        base: span[0],
-        head: span[1],
-        context,
-        dir: session.dir,
-        ignoreWhitespace,
-      }),
+    await diffFiles(
+      { base: span[0], head: span[1], context, dir: session.dir },
+      undefined,
+      ignoreWhitespace,
+      crossingIn(session, span, ignoreWhitespace),
     ),
     span,
     session.dir,
@@ -1412,15 +1490,12 @@ export const shapeFor = (
   }
   const cached = perSession.get(key);
   if (cached) return cached;
-  const shape = git
-    .rawDiffAsync({
-      base: span[0],
-      head: span[1],
-      context: 0,
-      dir: session.dir,
-      ignoreWhitespace,
-    })
-    .then((raw) => ({ files: git.parseDiff(raw).map(shapeOf) }));
+  const shape = diffFiles(
+    { base: span[0], head: span[1], context: 0, dir: session.dir },
+    undefined,
+    ignoreWhitespace,
+    crossingIn(session, span, ignoreWhitespace),
+  ).then((files) => ({ files: files.map(shapeOf) }));
   perSession.set(key, shape);
   // A failure is not the answer: the next request tries again.
   shape.catch(() => perSession.delete(key));
@@ -1476,28 +1551,15 @@ export const diffsFor = async (
   if (paths.length === 0) return [];
   const span = spanOf(scope);
   const spans = paths.map((path) => resolveDiffPaths(session, span, path) ?? [path]);
-  const parse = async (only: string[], hide: boolean | undefined): Promise<DiffFile[]> =>
-    git.parseDiff(
-      await git.rawDiffAsync({
-        base: span[0],
-        head: span[1],
-        paths: only,
-        context,
-        dir: session.dir,
-        ignoreWhitespace: hide,
-      }),
-    );
-  const files = await withSideBlobs(
-    await parse([...new Set(spans.flat())], ignoreWhitespace),
-    span,
-    session.dir,
-  );
+  const parse = (groups: string[][], hide: boolean | undefined): Promise<DiffFile[]> =>
+    diffFiles({ base: span[0], head: span[1], context, dir: session.dir }, groups, hide);
+  const files = await withSideBlobs(await parse(spans, ignoreWhitespace), span, session.dir);
   const named = withLeftCommits(files, scope);
   const perPath = spans.map((names) => touching(named, names));
   const emptied = spans.filter(
     (names, index) => ignoreWhitespace === true && perPath[index]?.length === 0,
   );
-  const shown = emptied.length > 0 ? await parse([...new Set(emptied.flat())], false) : [];
+  const shown = emptied.length > 0 ? await parse(emptied, false) : [];
   return spans.map((names, index) => {
     const own = perPath[index] ?? [];
     return {
@@ -1621,6 +1683,16 @@ export const commitDiffPosition = (
     line,
   );
 
+/** A commit's renames between the two whitespace sides (see `crossingIn`). */
+const crossingInCommit = (oid: string, dir: string): string[][] => {
+  try {
+    return crossingRenames(git.filesInCommit(oid, dir));
+  } catch {
+    // test doubles or bare shas may fail git show
+    return [];
+  }
+};
+
 export const commitDiffFor = async (
   dir: string,
   oid: string,
@@ -1646,15 +1718,11 @@ export const commitDiffFor = async (
     }
   }
   const files = await withSideBlobs(
-    git.parseDiff(
-      await git.rawDiffAsync({
-        base,
-        head: oid,
-        paths,
-        context,
-        dir,
-        ignoreWhitespace,
-      }),
+    await diffFiles(
+      { base, head: oid, context, dir },
+      paths ? [paths] : undefined,
+      ignoreWhitespace,
+      paths === undefined && ignoreWhitespace === true ? crossingInCommit(oid, dir) : [],
     ),
     [base, oid],
     dir,

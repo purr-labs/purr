@@ -446,7 +446,8 @@ describe("composer on content a later commit deletes, head never has", () => {
     const posted: Posted[] = [];
     stubDeleteFetch(posted, null);
     renderDeleteScope(C0, C0_DIFF, null);
-    await screen.findByText("base-only");
+    // The line's text is split by its intraline mark, so wait on the pane's text.
+    await waitFor(() => expect(document.body.textContent).toContain("base-only"));
     fireEvent.click(await commentButtonOnLeftRow("LEFT:5"));
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "a base line" },

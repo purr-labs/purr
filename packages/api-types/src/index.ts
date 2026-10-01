@@ -225,6 +225,14 @@ export interface DiffFile {
    * it (an added file, a root commit's empty tree, a replayed tree's blob).
    */
   leftCommit?: string;
+  /**
+   * How the whitespace toggle treated this file, when it was on: `hidden`
+   * (every whitespace change hidden, `git diff -w`) or `indentation` (a file
+   * where indentation is syntax, such as Python or YAML: only trailing
+   * whitespace hidden, so indentation changes still show). Absent when
+   * whitespace is shown.
+   */
+  whitespace?: "hidden" | "indentation";
 }
 
 /**
