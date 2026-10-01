@@ -38,6 +38,7 @@ const oldBlobOf = (path: string): string => `old-${path}`;
 const newBlobOf = (path: string): string => `new-${path}`;
 
 const diffFor = (path: string, text: (i: number) => string = (i) => `line ${i}`) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -712,6 +713,7 @@ describe("reader place: data that arrives late", TIMEOUT, () => {
         text: `line ${from + i}`,
       }));
     const diffWith = (from: number) => ({
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
@@ -979,6 +981,7 @@ const seedTall = (): void => {
   };
   for (const context of [3, 12]) {
     queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", context, true], {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [file],
     });
@@ -1151,6 +1154,7 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
         hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
       };
       queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", 3, true], {
+        revs: { left: "base-sha", right: "head-sha" },
         whitespaceOnly: false,
         files: [file],
       });

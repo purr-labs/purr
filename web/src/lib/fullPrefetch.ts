@@ -9,10 +9,12 @@ import type { PrRefPayload } from "@purr/api-types";
 
 import {
   DIFF_PREFETCH_STALE_MS,
-  cachedDiffFile,
+  cachedDiff,
   cachedFresh,
   diffKey,
   highlightKey,
+  highlightSides,
+  lacksHighlight,
   prefetchDiffs,
   prefetchHighlights,
 } from "../queries.ts";
@@ -20,7 +22,6 @@ import { queryClient } from "../queryClient.ts";
 import { CONTEXT_STEPS } from "./diff.ts";
 import { createPrefetchQueue, type PrefetchItem, type PrefetchQueue } from "./prefetch.ts";
 import type { AnchorSession } from "./threadPlacement.ts";
-import { highlightSides } from "./useBlobHighlight.ts";
 
 const FULL_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 
@@ -41,8 +42,8 @@ export const fullPrefetchItem = (
   hideWhitespace: boolean,
 ): FullPrefetchItem => {
   const sides = () => {
-    const file = cachedDiffFile(pr, scope, path, FULL_CONTEXT, hideWhitespace);
-    const both = file ? highlightSides(session, scope, file) : null;
+    const cached = cachedDiff(pr, scope, path, FULL_CONTEXT, hideWhitespace);
+    const both = cached ? highlightSides(cached.revs, cached.file) : null;
     return both ? [both.left, both.right].flatMap((side) => (side ? [side] : [])) : [];
   };
   return {
@@ -88,11 +89,7 @@ export const runFullPrefetchBatch = async (items: FullPrefetchItem[]): Promise<v
     );
     const sides = group
       .flatMap((item) => item.sides())
-      .filter(
-        (side) =>
-          queryClient.getQueryData(highlightKey(first.pr, side.blob, side.rev, side.path)) ===
-          undefined,
-      );
+      .filter((side) => lacksHighlight(first.pr, side));
     await prefetchHighlights(first.pr, sides);
   }
 };

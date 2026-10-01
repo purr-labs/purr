@@ -19,11 +19,13 @@ import {
   fixtureRef,
   linearCommits,
   makeComment,
+  makeCommit,
   makeFile,
   makeReview,
   makeSession,
   makeThread,
   resetUi,
+  diffAt,
 } from "../test/fixtures.tsx";
 import { openNoteForm, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
@@ -34,6 +36,7 @@ const PATH = "src/widget.ts";
 type Line = { type: string; oldNumber: number | null; newNumber: number | null; text: string };
 
 const diffOf = (lines: Line[]) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -80,7 +83,10 @@ const renderPane = (
   queryClient.setQueryData(sessionKey(fixtureRef), options.session ?? makeSession());
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], options.diff ?? DIFF);
+  queryClient.setQueryData(
+    ["diff", prKey, scope, PATH, 3, true],
+    diffAt(queryClient, scope, options.diff ?? DIFF),
+  );
   render(<DiffPane />, { wrapper });
 };
 
@@ -376,5 +382,59 @@ describe("split view: a RIGHT GitHub thread placed on a deleted row", () => {
     expect(right).toMatchObject({ empty: true, text: "" });
     // Labelled where it sits in this view, not by GitHub's side.
     expect(threadLocations()).toEqual(["line L6"]);
+  });
+});
+
+// A push reaches the session before the file's diff refetches. Until the
+// diff lands, the rows are the old head's, so their threads stay placed as
+// they were: placement reads the diff's revs, never the session's new head.
+describe("placement follows the rows' diff, not the session", () => {
+  afterEach(() => {
+    cleanup();
+    queryClient.clear();
+    vi.restoreAllMocks();
+  });
+
+  it("keeps a thread on its row, asking nothing, while a push has moved only the session", async () => {
+    const asked: string[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      asked.push(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+      return Promise.reject(new Error("offline"));
+    });
+    // GitHub numbers the thread's line in its root comment's commit: the head
+    // the review was read at.
+    const head = makeSession().head;
+    const atHead = {
+      ...thread("t-right", "RIGHT", 2, "on the added line"),
+      commit: head,
+      originalCommit: head,
+    };
+    renderPane([atHead]);
+    await waitFor(() => expect(commentRowsUnder("RIGHT:2")).toHaveLength(1));
+    const askedBefore = asked.length;
+    // The push: a new head on top, the old one now the PR's latest commit but one.
+    // The push changed the file: its blob at the new head is another one.
+    const before = makeSession();
+    const pushed = makeSession({
+      head: "pushed-head",
+      commits: [
+        ...before.commits,
+        makeCommit({
+          oid: before.head,
+          left: "c1oid",
+          files: [makeFile(PATH, { blob: "blob-at-old-head" })],
+        }),
+      ],
+      headFiles: [makeFile(PATH, { blob: "blob-at-pushed-head" })],
+    });
+    act(() => {
+      queryClient.setQueryData(sessionKey(fixtureRef), pushed);
+    });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(commentRowsUnder("RIGHT:2")).toHaveLength(1);
+    expect(screen.getByText("on the added line")).toBeTruthy();
+    expect(asked.slice(askedBefore).filter((url) => url.includes("pushed-head"))).toEqual([]);
   });
 });

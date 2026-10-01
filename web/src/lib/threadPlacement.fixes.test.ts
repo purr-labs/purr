@@ -7,7 +7,13 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
-import { linearCommits, makeFile, makeSession, makeThread } from "../test/fixtures.tsx";
+import {
+  linearCommits,
+  makeFile,
+  makeSession,
+  makeThread,
+  scopeDiffRevs,
+} from "../test/fixtures.tsx";
 import {
   anchorSource,
   diffSides,
@@ -97,7 +103,14 @@ const place = (
   diff: DiffFile,
   lookup: LineMapLookup,
   s = session,
-) => placeThreads(threads, s, diffSides(s, scope, diff)!, lookup, presentRows(diff.hunks));
+) =>
+  placeThreads(
+    threads,
+    s,
+    diffSides(scopeDiffRevs(s, scope), diff)!,
+    lookup,
+    presentRows(diff.hunks),
+  );
 
 describe("F1 — a mapped range shades only rows that ARE commented lines", () => {
   // Head lines 7..10 are commented. The commit blob inserted two lines after
@@ -197,7 +210,9 @@ describe("F3 — threads follow the file's path history across later renames", (
     const oldFile = file("src/old.ts", [ctx(1, 1, "a"), ctx(2, 2, "b"), add(3, "c")]);
     // The pane's matching step, as `useThreadPlacements` performs it:
     expect(pathAtScope(session, C2, thread.path)).toBe(oldFile.displayPath);
-    expect(lineMapRequests([thread], session, diffSides(session, C2, oldFile)!)).toEqual([]);
+    expect(
+      lineMapRequests([thread], session, diffSides(scopeDiffRevs(session, C2), oldFile)!),
+    ).toEqual([]);
     const result = place([thread], C2, oldFile, NONE);
     expect(threadsAt(result.groups, "RIGHT", 3).map((t) => t.id)).toEqual(["T"]);
     expect(result.unplaced).toEqual([]);
@@ -229,7 +244,9 @@ describe("F5 — blobs the session already knows spare the server a request", ()
     // Scope C3's blobs are b2 on both sides (C2's edit, then C3's rename) ≠ b1.
     const c3File = file("src/new.ts", [ctx(1, 1, "a"), add(2, "b")], "src/old.ts");
     expect(anchorSource(outdated, session)?.exactOnly).toBe(true);
-    expect(lineMapRequests([outdated], session, diffSides(session, C3, c3File)!)).toEqual([]);
+    expect(
+      lineMapRequests([outdated], session, diffSides(scopeDiffRevs(session, C3), c3File)!),
+    ).toEqual([]);
     let looked = 0;
     const counting: LineMapLookup = () => {
       looked++;
@@ -251,7 +268,9 @@ describe("F5 — blobs the session already knows spare the server a request", ()
       originalCommit: C2, // blob b2 — also head's and C3's blob
     });
     const c3File = file("src/new.ts", [ctx(1, 1, "a"), ctx(2, 2, "b")], "src/old.ts");
-    expect(lineMapRequests([outdated], session, diffSides(session, C3, c3File)!)).toEqual([]);
+    expect(
+      lineMapRequests([outdated], session, diffSides(scopeDiffRevs(session, C3), c3File)!),
+    ).toEqual([]);
     const result = place([outdated], C3, c3File, NONE);
     expect(threadsAt(result.groups, "RIGHT", 2).map((t) => t.id)).toEqual(["O"]);
   });
@@ -259,7 +278,9 @@ describe("F5 — blobs the session already knows spare the server a request", ()
   it("a live thread on a file untouched between its commit and the scope's needs no request either", () => {
     const thread = makeThread({ id: "T", path: "src/new.ts", line: 2 });
     const c2File = file("src/old.ts", [ctx(1, 1, "a"), add(2, "b")]);
-    expect(lineMapRequests([thread], session, diffSides(session, C2, c2File)!)).toEqual([]);
+    expect(
+      lineMapRequests([thread], session, diffSides(scopeDiffRevs(session, C2), c2File)!),
+    ).toEqual([]);
     expect(threadsAt(place([thread], C2, c2File, NONE).groups, "RIGHT", 2)).toHaveLength(1);
   });
 
@@ -267,7 +288,9 @@ describe("F5 — blobs the session already knows spare the server a request", ()
     const thread = makeThread({ id: "T", path: "src/new.ts", line: 2 });
     const c1File = file("src/old.ts", [add(1, "a"), add(2, "b")]);
     // C1's blob b1 vs head's b2: known to differ, live thread → map needed.
-    expect(lineMapRequests([thread], session, diffSides(session, C1, c1File)!)).toHaveLength(1);
+    expect(
+      lineMapRequests([thread], session, diffSides(scopeDiffRevs(session, C1), c1File)!),
+    ).toHaveLength(1);
   });
 });
 

@@ -56,6 +56,7 @@ import {
   renderWithData,
   resetUi,
   seedSession,
+  diffAt,
 } from "../test/fixtures.tsx";
 import {
   closePanelById,
@@ -164,12 +165,20 @@ describe("DiffPane whitespace-only empty state", () => {
   );
 
   it("shows a distinct message when hiding whitespace emptied the diff", () => {
-    renderDiffPane({ files: [], whitespaceOnly: true });
+    renderDiffPane({
+      files: [],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: true,
+    });
     expect(screen.getByText("Only whitespace changes (hidden)")).toBeTruthy();
   });
 
   it("falls back to the generic empty message for a genuinely diff-less file", () => {
-    renderDiffPane({ files: [], whitespaceOnly: false });
+    renderDiffPane({
+      files: [],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    });
     expect(screen.getByText("No textual diff for this file")).toBeTruthy();
   });
 });
@@ -204,6 +213,7 @@ describe("DiffPane single-file loading", () => {
 
 /** One unified-view file: a context line (5/7) between a del (4) and an add (8). */
 const DIFF_WITH_CONTEXT = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -430,6 +440,8 @@ describe("DiffPane unified view anchoring", () => {
       path: "src/widget.ts",
       side: "RIGHT",
       line: 7,
+      // The rows it was opened on, recorded on the target.
+      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
     });
     expect(screen.getByText("New comment on line R7")).toBeTruthy();
     // The composer wears `data-pin` — one of `isPinned`'s DOM sources.
@@ -447,6 +459,7 @@ describe("DiffPane unified view anchoring", () => {
 
 /** A renamed file: old.ts -> new.ts, with a del (pre-image) and add (post-image) line. */
 const DIFF_RENAMED = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -473,6 +486,7 @@ const DIFF_RENAMED = {
 };
 
 const DIFF_RENAMED_WITHOUT_CHANGES = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -1512,6 +1526,7 @@ const PLAIN_HIGHLIGHT = {
 };
 
 const HIGHLIGHT_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -1555,6 +1570,7 @@ const COMMA_LINES = [
 ];
 
 const COMMA_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -1746,6 +1762,7 @@ const LONG_LINE = "x".repeat(400);
 
 /** A diff whose LEFT side alone carries one very long unbreakable line. */
 const LOPSIDED_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -2269,6 +2286,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
       lines.push({ type: "add", oldNumber: null, newNumber: index + 1, text: `new ${index}` });
     }
     const hugeDiff = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
@@ -2310,6 +2328,7 @@ describe("DiffPane split resize handle — measured-width px path (the real rela
     // Churn above COLLAPSE_LINES gates the file behind "Load diff" — no
     // table (and so no measurement) exists until that button is clicked.
     const gatedDiff = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
@@ -2712,6 +2731,7 @@ describe("DiffPane offline local comments", () => {
  * shift-clicked across lines 2–4 in both unified and split view.
  */
 const RANGE_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -2993,6 +3013,7 @@ describe.each(["unified", "split"] as const)(
 );
 
 const UNIFIED_DELETIONS_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -3851,29 +3872,34 @@ describe("reverted file banner", () => {
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(movesKey(fixtureRef, "commit1", "commit1^", "commit1"), {
-      base: "commit1^",
+    client.setQueryData(movesKey(fixtureRef, "commit1"), {
+      // Detected between the commit's own sides, as the server resolves them.
+      base: baseCommit.left,
       head: "commit1",
       moves: [],
       limited: false,
       skippedFiles: 0,
       skippedPaths: [],
     });
-    client.setQueryData(["diff", prKey, "commit1", "temp.png", 3, true], {
-      files: [
-        {
-          oldPath: "temp.png",
-          path: "temp.png",
-          displayPath: "temp.png",
-          status: "modified",
-          binary: true,
-          hunks: [],
-          additions: 0,
-          deletions: 0,
-        },
-      ],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "commit1", "temp.png", 3, true],
+      diffAt(client, "commit1", {
+        files: [
+          {
+            oldPath: "temp.png",
+            path: "temp.png",
+            displayPath: "temp.png",
+            status: "modified",
+            binary: true,
+            hunks: [],
+            additions: 0,
+            deletions: 0,
+          },
+        ],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
     );
@@ -4075,6 +4101,8 @@ describe("adding comments on inactive left split panes in multiple split panes",
       path: "src/widget.ts",
       side: "RIGHT",
       line: 7,
+      // The rows it was opened on, recorded on the target.
+      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
     });
   });
 
@@ -4127,6 +4155,8 @@ describe("adding comments on inactive left split panes in multiple split panes",
       path: "src/widget.ts",
       side: "RIGHT",
       line: 7,
+      // The rows it was opened on, recorded on the target.
+      revs: { left: "base-sha", right: "head-sha", leftCommit: null },
     });
   });
 

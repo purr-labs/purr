@@ -34,6 +34,7 @@ const PATH = "src/widget.ts";
 const ROWS = 60;
 
 const DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

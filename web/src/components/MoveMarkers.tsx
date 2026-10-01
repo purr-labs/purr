@@ -843,7 +843,12 @@ export const MoveStatusBanner = ({
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const revs = session ? scopeRevs(session, scope) : null;
-  const isMovesDataCurrent = Boolean(movesQuery.data && revs && movesQuery.data.head === revs.head);
+  const isMovesDataCurrent = Boolean(
+    movesQuery.data &&
+    revs &&
+    movesQuery.data.head === revs.head &&
+    movesQuery.data.base === revs.base,
+  );
   const currentMoves = isMovesDataCurrent ? movesQuery.data : undefined;
 
   return (

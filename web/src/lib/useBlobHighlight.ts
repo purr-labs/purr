@@ -1,46 +1,24 @@
 // A diff side's syntax highlighting, from the server (GET …/highlight): one
 // HTML string per blob line. The server owns blob identity: each side is the
 // blob oid the diff response names (`DiffFile.oldBlob` / `newBlob`), fetched
-// by the scope's rev and path, and a payload is used only when it answers
-// for that very blob. Context, whitespace and view changes never refetch it.
+// by the rev that same response names for it (`DiffResponse.revs`) and its
+// path, and a payload is used only when it answers for that very blob.
+// Context, whitespace and view changes never refetch it.
 // Rows render escaped text until it arrives; the swap changes colour only,
 // never height.
-import type { DiffFile } from "@purr/api-types";
+import type { DiffFile, DiffResponse } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
 import { useDeferredValue, useMemo } from "react";
 
-import { fetchHighlight, highlightKey, useSession } from "../queries.ts";
+import {
+  fetchHighlight,
+  highlightKey,
+  highlightSides,
+  type HighlightSide,
+  useSession,
+} from "../queries.ts";
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
-import { diffSides, type AnchorSession } from "./threadPlacement.ts";
-
-/** One side's blob, as the diff names it, and where the server finds it. */
-export interface HighlightSide {
-  blob: string;
-  rev: string;
-  path: string;
-}
-
-/**
- * The sides of `file` that have a blob to highlight: the diff's own blob oid
- * on each side, with the scope's rev and path to fetch it by. A side the diff
- * has no file on (its blob is null) has nothing to highlight, and neither side
- * does while the scope's left side is unresolved (`diffSides` is null).
- */
-export const highlightSides = (
-  session: AnchorSession,
-  scope: string,
-  file: Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">,
-): { left: HighlightSide | null; right: HighlightSide | null } => {
-  const sides = diffSides(session, scope, file);
-  // A since scope's left side is unknown until its view loads (and its rows
-  // can't render before then): nothing to highlight yet.
-  if (!sides) return { left: null, right: null };
-  return {
-    left: sides.left && file.oldBlob ? { blob: file.oldBlob, ...sides.left } : null,
-    right: sides.right && file.newBlob ? { blob: file.newBlob, ...sides.right } : null,
-  };
-};
 
 const NONE: readonly string[] | null = null;
 
@@ -75,13 +53,14 @@ export const useBlobHighlight = (side: HighlightSide | null): readonly string[] 
 };
 
 /**
- * Both sides' highlighting for a rendered file. Nothing while `placeholder`
- * (keepPreviousData is showing another context's or scope's diff: its blobs
- * need not be the ones the current scope's revs name), and never for a
- * generated file.
+ * Both sides' highlighting for a rendered file, at the `revs` of the diff
+ * response it came from (none outside any rows). Nothing while
+ * `placeholder` (keepPreviousData is showing another context's or scope's
+ * diff in this one's place), and never for a generated file.
  */
 export const useFileHighlight = (
   file: DiffFile,
+  revs: DiffResponse["revs"] | null,
   placeholder: boolean,
 ): { left: readonly string[] | null; right: readonly string[] | null } => {
   const session = useSession().data;
@@ -90,8 +69,8 @@ export const useFileHighlight = (
     ? fileInScope(session, scope, file.displayPath ?? "")?.generated
     : false;
   const sides = useMemo(
-    () => (session && !generated && !placeholder ? highlightSides(session, scope, file) : null),
-    [session, scope, file, generated, placeholder],
+    () => (session && revs && !generated && !placeholder ? highlightSides(revs, file) : null),
+    [session, revs, file, generated, placeholder],
   );
   const left = useBlobHighlight(sides?.left ?? null);
   const right = useBlobHighlight(sides?.right ?? null);

@@ -21,6 +21,7 @@ import { DiffPane } from "./DiffPane.tsx";
 const prKey = "octo/purr#7";
 
 const smallDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

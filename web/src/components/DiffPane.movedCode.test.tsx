@@ -26,6 +26,7 @@ import {
   makeFile,
   makeSession,
   resetUi,
+  diffAt,
 } from "../test/fixtures.tsx";
 
 const prKey = "octo/purr#7";
@@ -126,10 +127,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
         }
       : moves;
     client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), movesPayload);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -137,6 +142,24 @@ describe("DiffPane moved code markers & comparison integration", () => {
     const result = render(<DiffPane />, { wrapper });
     return Object.assign(client, { rerender: result.rerender });
   };
+
+  // A baseline can move under an unchanged head (a merge scope's left
+  // replayed): moves detected against the other baseline number the left
+  // side's lines of another blob, so they must not decorate these rows.
+  it("draws no markers from moves detected against another baseline, same head", () => {
+    const session = makeSession();
+    renderDiffPaneWithMoves({
+      base: "other-base",
+      head: session.head,
+      moves: [exactMove, editedMove],
+      limited: false,
+      complete: true,
+      skippedFiles: 0,
+      skippedPaths: [],
+    });
+    expect(screen.queryByText(/Moved to src\/other\.ts:10–11/)).toBeNull();
+    expect(screen.queryByText(/Moved from src\/prev\.ts:20–22/)).toBeNull();
+  });
 
   it("renders source and target block markers in unified diff view", () => {
     renderDiffPaneWithMoves();
@@ -246,10 +269,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedFiles: 5,
       skippedPaths: ["src/a.ts", "src/b.ts"],
     });
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -280,10 +307,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedFiles: 0,
       skippedPaths: [],
     });
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -294,7 +325,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     expect(screen.queryByText(/Moved to src\/other\.ts/)).toBeNull();
   });
 
-  it("closes active comparison dialog when PR session revisions refresh", async () => {
+  it("closes active comparison dialog once the rows move to the refreshed head", async () => {
     const client = renderDiffPaneWithMoves();
 
     const compareButtons = screen.getAllByRole("button", { name: /compare/i });
@@ -302,13 +333,20 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     expect(screen.getByRole("dialog")).toBeTruthy();
 
-    // Session refreshes with new head oid
+    // The session refreshes with a new head first: the rows on screen are
+    // still the old diff's, and so is the comparison of their moves.
     const freshSession = makeSession({ head: "new-head-oid-after-refresh" });
     act(() => {
       client.setQueryData(sessionKey(fixtureRef), freshSession);
     });
+    expect(screen.getByRole("dialog")).toBeTruthy();
 
-    // Comparison dialog should be closed automatically
+    // Then the file's diff refetches at the new head: its rows are new, and
+    // the old moves' comparison no longer describes them.
+    const key = ["diff", prKey, "head", "src/widget.ts", 3, false];
+    act(() => {
+      client.setQueryData(key, diffAt(client, "head", client.getQueryData(key)));
+    });
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
@@ -399,10 +437,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
       },
       staleCount: 0,
     });
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -436,10 +478,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffAt(client, "head", {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
 
     const movesPayload: MovesResponse = {
       base: session.base,
@@ -808,10 +854,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
     resetUi({ scope: commitOid, path: "src/widget.ts", hideWhitespace: false, booted: true });
 
     // Seed diff and empty moves for the new scope (seq 1, lower than scope 1's seq 5)
-    client.setQueryData(["diff", prKey, commitOid, "src/widget.ts", 3, false], {
-      files: [diffFile],
-      whitespaceOnly: false,
-    });
+    client.setQueryData(
+      ["diff", prKey, commitOid, "src/widget.ts", 3, false],
+      diffAt(client, commitOid, {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      }),
+    );
     const commitScopeMoves = tagMovesResponse(
       {
         base: `${commitOid}^`,

@@ -54,6 +54,7 @@ const range = (from: number, to: number) =>
  * 30-79 and 80-129). Lines 11-29 and 130+ are hidden.
  */
 const DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

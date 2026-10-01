@@ -117,6 +117,39 @@ export const fetchReview = (ref: PrRefPayload): Promise<ReviewPayload> =>
 export const highlightKey = (pr: PrRefPayload, blob: string, rev: string, path: string) =>
   ["highlight", prKey(pr), blob, rev, path] as const;
 
+/** One side's blob, as the diff names it, and where the server finds it. */
+export interface HighlightSide {
+  blob: string;
+  rev: string;
+  path: string;
+}
+
+/**
+ * The sides of `file` that have a blob to highlight: the diff's own blob oid
+ * on each side, with the rev the same diff response names for that side and
+ * the side's path to fetch it by. A side the diff has no file on (its blob is
+ * null) has nothing to highlight.
+ *
+ * Blob and rev come from one answer. The scope's view can name a newer head
+ * than the diff on screen (a push lands in the view before the file's diff
+ * refetches); a side keyed by the diff's old blob and the view's new rev
+ * would fetch a payload for the new blob, discard it, and leave the rows
+ * uncoloured until the new diff arrived.
+ */
+export const highlightSides = (
+  revs: DiffResponse["revs"],
+  file: Pick<DiffFile, "path" | "oldPath" | "oldBlob" | "newBlob">,
+): { left: HighlightSide | null; right: HighlightSide | null } => ({
+  left:
+    file.oldPath !== null && file.oldBlob
+      ? { blob: file.oldBlob, rev: revs.left, path: file.oldPath }
+      : null,
+  right:
+    file.path !== null && file.newBlob
+      ? { blob: file.newBlob, rev: revs.right, path: file.path }
+      : null,
+});
+
 export const fetchHighlight = (
   pr: PrRefPayload,
   rev: string,
@@ -1206,13 +1239,27 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
     queryKey: ["diff", pr ? prKey(pr) : "none", scope, path, context, hideWhitespace],
     enabled: pr !== null && booted && path !== null,
     placeholderData: keepPreviousData,
-    queryFn: () => {
-      const params = new URLSearchParams({ path: path!, context: String(context) });
-      if (scope !== "head") params.set("commit", scope);
-      if (hideWhitespace) params.set("ws", "hide");
-      return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
-    },
+    // Lands at once, even in place of rows on screen: they render plain
+    // until the new blobs' highlighting arrives, which the diff never waits
+    // for (a large blob's takes a while, and the change is what the reader
+    // came for).
+    queryFn: () => api<DiffResponse>(diffUrl(pr!, scope, path, context, hideWhitespace)),
   });
+};
+
+/** GET …/diff for one file of `scope`, or for all of them when `path` is null. */
+const diffUrl = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string | null,
+  context: number,
+  hideWhitespace: boolean,
+): string => {
+  const params = new URLSearchParams({ context: String(context) });
+  if (path !== null) params.set("path", path);
+  if (scope !== "head") params.set("commit", scope);
+  if (hideWhitespace) params.set("ws", "hide");
+  return `${prPath(pr)}/diff?${params}`;
 };
 
 export const canonicalScope = (raw: string | null | undefined): string => {
@@ -1353,12 +1400,7 @@ export const prefetchDiff = (
 ): Promise<void> =>
   queryClient.prefetchQuery({
     queryKey: diffKey(pr, scope, path, context, hideWhitespace),
-    queryFn: () => {
-      const params = new URLSearchParams({ path, context: String(context) });
-      if (scope !== "head") params.set("commit", scope);
-      if (hideWhitespace) params.set("ws", "hide");
-      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
-    },
+    queryFn: () => api<DiffResponse>(diffUrl(pr, scope, path, context, hideWhitespace)),
     staleTime: DIFF_PREFETCH_STALE_MS,
     gcTime: PREFETCH_GC_MS,
   });
@@ -1371,20 +1413,6 @@ export const cachedFresh = (queryKey: readonly unknown[], staleMs: number): bool
   );
 };
 
-/** Puts `data` in `queryKey`'s entry as a prefetch would: fresh for `staleTime`, collected unread. */
-const seedPrefetched = (
-  queryKey: readonly unknown[],
-  data: unknown,
-  staleTime: number,
-): Promise<void> =>
-  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- `data` is the value being stored under `queryKey`, not an input to it
-  queryClient.prefetchQuery({
-    queryKey,
-    queryFn: () => data,
-    staleTime,
-    gcTime: PREFETCH_GC_MS,
-  });
-
 /**
  * Many files' diffs in one request (POST …/diff/bulk), each into the exact
  * entry `useDiff` reads for it: the server answers each path exactly as its
@@ -1396,28 +1424,35 @@ export const prefetchDiffs = async (
   paths: readonly string[],
   context: number,
   hideWhitespace: boolean,
+  client: QueryClient = queryClient,
 ): Promise<void> => {
   for (let start = 0; start < paths.length; start += MAX_DIFF_BULK_PATHS) {
     const chunk = paths.slice(start, start + MAX_DIFF_BULK_PATHS);
-    const { diffs } = await post<DiffBulkPayload>(`${prPath(pr)}/diff/bulk`, {
+    const keys = chunk.map((path) => diffKey(pr, scope, path, context, hideWhitespace));
+    const batch = post<DiffBulkPayload>(`${prPath(pr)}/diff/bulk`, {
       paths: chunk,
       context,
       ...(hideWhitespace ? { ws: "hide" } : {}),
       ...(scope === "head" ? {} : { commit: scope }),
-    });
-    await Promise.all(
-      chunk.flatMap((path, index) => {
-        const diff = diffs[index];
-        return diff
-          ? [
-              seedPrefetched(
-                diffKey(pr, scope, path, context, hideWhitespace),
-                diff,
-                DIFF_PREFETCH_STALE_MS,
-              ),
-            ]
-          : [];
-      }),
+    }).then(({ diffs }) => diffs);
+    // Each file's entry is a fetch of its own from the moment the batch is
+    // sent, as `useDiff`'s would be: a pane that mounts meanwhile joins it,
+    // and the view-moved reaction's cancel reaches it, so a batch asked under
+    // a resolution that has since moved never lands as fresh.
+    await Promise.allSettled(
+      keys.map((queryKey, index) =>
+        // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- the batch answers for exactly the path the key names
+        client.prefetchQuery({
+          queryKey,
+          queryFn: async () => {
+            const diff = (await batch)[index];
+            if (!diff) throw new Error(`no diff for ${chunk[index]} in the batch`);
+            return diff;
+          },
+          staleTime: DIFF_PREFETCH_STALE_MS,
+          gcTime: PREFETCH_GC_MS,
+        }),
+      ),
     );
   }
 };
@@ -1430,21 +1465,53 @@ export const prefetchDiffs = async (
 export const prefetchHighlights = async (
   pr: PrRefPayload,
   sides: readonly { blob: string; rev: string; path: string }[],
+  client: QueryClient = queryClient,
 ): Promise<void> => {
   for (let start = 0; start < sides.length; start += MAX_HIGHLIGHT_BULK_SIDES) {
     const chunk = sides.slice(start, start + MAX_HIGHLIGHT_BULK_SIDES);
-    const answer = await post<HighlightBulkPayload>(`${prPath(pr)}/highlight/bulk`, {
+    const answer = post<HighlightBulkPayload>(`${prPath(pr)}/highlight/bulk`, {
       sides: chunk.map(({ rev, path }) => ({ rev, path })),
     });
-    await Promise.all(
-      chunk.flatMap((side, index) => {
-        const payload = answer.sides[index];
-        return payload
-          ? [seedPrefetched(highlightKey(pr, side.blob, side.rev, side.path), payload, Infinity)]
-          : [];
-      }),
+    // Each side's entry is fetching from the moment the batch is sent: a row
+    // that mounts meanwhile joins it rather than asking for the same side in
+    // a GET of its own. A side the server has no file for is answered as
+    // having no highlighting (its own GET would find none either).
+    const keys = chunk.map((side) => highlightKey(pr, side.blob, side.rev, side.path));
+    await Promise.allSettled(
+      chunk.map((side, index) =>
+        // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- the batch answers for exactly the side the key names
+        client.prefetchQuery({
+          queryKey: keys[index]!,
+          queryFn: async (): Promise<HighlightPayload> =>
+            (await answer).sides[index] ?? { blob: side.blob, language: null, lines: null },
+          staleTime: Infinity,
+          gcTime: PREFETCH_GC_MS,
+          retry: false,
+        }),
+      ),
     );
+    // A batch that failed outright says nothing about its sides: their
+    // entries are reset, so a row showing one asks for it with its own GET
+    // (an entry left failed would stay uncoloured, `retry: false`).
+    if (
+      await answer.then(
+        () => false,
+        () => true,
+      )
+    ) {
+      await Promise.all(keys.map((queryKey) => client.resetQueries({ queryKey, exact: true })));
+    }
   }
+};
+
+/** Whether `side`'s highlighting is neither cached nor already being fetched. */
+export const lacksHighlight = (
+  pr: PrRefPayload,
+  side: HighlightSide,
+  client: QueryClient = queryClient,
+): boolean => {
+  const state = client.getQueryState(highlightKey(pr, side.blob, side.rev, side.path));
+  return state?.data === undefined && state?.fetchStatus !== "fetching";
 };
 
 /** Prefetches full context in the background so switching context is instantaneous. */
@@ -1491,10 +1558,22 @@ export const cachedDiffFile = (
   path: string,
   context: number,
   hideWhitespace: boolean,
-): DiffFile | undefined =>
-  queryClient
-    .getQueryData<DiffResponse>(diffKey(pr, scope, path, context, hideWhitespace))
-    ?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
+): DiffFile | undefined => cachedDiff(pr, scope, path, context, hideWhitespace)?.file;
+
+/** `cachedDiffFile`, with the revs of the response it is cached in. */
+export const cachedDiff = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+): { file: DiffFile; revs: DiffResponse["revs"] } | undefined => {
+  const diff = queryClient.getQueryData<DiffResponse>(
+    diffKey(pr, scope, path, context, hideWhitespace),
+  );
+  const file = diff?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
+  return diff && file ? { file, revs: diff.revs } : undefined;
+};
 
 /** The whole-PR diff at one set of display prefs — the folder view's warm-up
  * fetch, and its own cache entry so repeat callers dedupe. */
@@ -1524,12 +1603,7 @@ export const fetchBulkDiff = async (
 ): Promise<DiffResponse> => {
   const response = await queryClient.ensureQueryData({
     queryKey: bulkDiffKey(pr, scope, context, hideWhitespace),
-    queryFn: () => {
-      const params = new URLSearchParams({ context: String(context) });
-      if (scope !== "head") params.set("commit", scope);
-      if (hideWhitespace) params.set("ws", "hide");
-      return api<DiffResponse>(`${prPath(pr)}/diff?${params}`);
-    },
+    queryFn: () => api<DiffResponse>(diffUrl(pr, scope, null, context, hideWhitespace)),
   });
   const prTab = prKey(pr);
   // One notification pass for the whole seed, not one per file: an F-file PR
@@ -1544,6 +1618,7 @@ export const fetchBulkDiff = async (
       // response cannot reconstruct per file.
       if (queryClient.getQueryData<DiffResponse>(key) !== undefined) continue;
       queryClient.setQueryData(key, {
+        revs: response.revs,
         files: [file],
         // A bulk response reports `whitespaceOnly` for the REQUEST, not per
         // file, so it is genuinely unknown here. `false` is the honest default
@@ -1579,10 +1654,7 @@ export const useExcerptDiff = (
   return useQuery({
     queryKey: pr && path !== null ? excerptKey(pr, path) : ["excerpt", "none"],
     enabled: enabled && pr !== null && path !== null,
-    queryFn: () => {
-      const params = new URLSearchParams({ path: path!, context: String(EXCERPT_CONTEXT) });
-      return api<DiffResponse>(`${prPath(pr!)}/diff?${params}`);
-    },
+    queryFn: () => api<DiffResponse>(diffUrl(pr!, "head", path, EXCERPT_CONTEXT, false)),
   });
 };
 

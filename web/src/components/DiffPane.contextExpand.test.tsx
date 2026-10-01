@@ -22,6 +22,7 @@ import {
   makeThread,
   resetUi,
   seedSession,
+  diffAt,
 } from "../test/fixtures.tsx";
 import { DiffPane, unplacedReasonText } from "./DiffPane.tsx";
 
@@ -31,6 +32,7 @@ const PATH = "src/widget.ts";
 
 /** Head diff at context 3: one hunk, new 4..9 (line 6 inserted). */
 const HEAD_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -62,6 +64,7 @@ const HEAD_DIFF = {
 
 /** C1's own diff: C1 lacks head's lines 6-7 (a later commit inserted them). */
 const C1_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -85,6 +88,7 @@ const C1_DIFF = {
 /** A binary file's diff: `binary: true` and NO hunks — no rows to place on. */
 const BIN = "logo.png";
 const BINARY_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -195,7 +199,7 @@ const renderScope = (
   seedSession(queryClient, fixtureRef, options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diff);
+  queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diffAt(queryClient, scope, diff));
   render(<DiffPane />, { wrapper });
 };
 

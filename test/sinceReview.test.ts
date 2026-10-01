@@ -23,6 +23,7 @@ import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
 import {
   attachLastReview,
   diffFor,
+  diffsFor,
   lastReviewPayloadFor,
   rangeView,
   setFileReviewed,
@@ -806,6 +807,14 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   });
   assert.equal(diff.files[0]?.path, "b.ts");
   assert.match(diff.files[0]?.hunks[0]?.lines.map((line) => line.text).join("\n") ?? "", /b = 3/);
+  // The diff names the revs it was computed at, and each side's blob is the
+  // one at that side's rev: a reader of a side by rev takes both from here.
+  const scope = resolvedScope(session, `since:${c1}`);
+  assert.deepEqual(diff.revs, { left: scope.left, right: scope.right });
+  assert.equal(shell(root, `git rev-parse ${diff.revs.left}:b.ts`).trim(), diff.files[0]?.oldBlob);
+  assert.equal(shell(root, `git rev-parse ${diff.revs.right}:b.ts`).trim(), diff.files[0]?.newBlob);
+  const [bulk] = await diffsFor(session, { scope, paths: ["b.ts"] });
+  assert.deepEqual(bulk?.revs, diff.revs);
 });
 
 void test("since-scope blobs resolve at head, so files reviewed there stay reviewed", async (t) => {

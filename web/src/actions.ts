@@ -1381,12 +1381,32 @@ const composerBlob = (
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath">,
   side: Side,
+  rowRevs?: { left: string; right: string },
 ): BlobRef | null => {
-  const revs = scopeRevs(session, scope);
+  const scoped = scopeRevs(session, scope);
+  const revs = rowRevs ? { base: rowRevs.left, head: rowRevs.right } : scoped;
   if (side === "RIGHT") return file.path === null ? null : { rev: revs.head, path: file.path };
   if (revs.base === null) throw new BaselinePendingError();
   return file.oldPath === null ? null : { rev: revs.base, path: file.oldPath };
 };
+
+/**
+ * Whether a composer target's rows are the head scope's at the PR's current
+ * head and base, so its line numbers are GitHub's as they stand: no
+ * translation, and the post fires within the click's own tick. Rows from
+ * before a push (`target.revs` naming older revs) are translated like any
+ * other scope's. With no session in hand nothing can be translated, and the
+ * rows are taken as they are.
+ */
+export const rowsAtHead = (
+  session: Pick<SessionPayload, "head" | "base"> | undefined,
+  scope: string,
+  target: { revs?: { left: string; right: string } },
+): boolean =>
+  scope === "head" &&
+  (target.revs === undefined ||
+    session === undefined ||
+    (target.revs.right === session.head && target.revs.left === session.base));
 
 /** The refusal while a since scope's left side (its baseline, design 2026-09-24 §7) is still loading. */
 export const BASELINE_PENDING_TOAST =
@@ -1446,24 +1466,39 @@ export const resolveCommentAnchor = (
   session: SessionWithRanges | undefined,
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
-  target: { side: Side; line: number; startLine?: number },
+  target: {
+    side: Side;
+    line: number;
+    startLine?: number;
+    revs?: { left: string; right: string; leftCommit: string | null };
+  },
 ): CommentAnchor | null | Promise<CommentAnchor | null> => {
   const scopePath = file.displayPath ?? "";
   const range = target.startLine === undefined ? {} : { startLine: target.startLine };
-  // Synchronous whenever no map is needed: the head scope's rows ARE head
-  // lines, so the POST can fire within the click's own tick (the composer's
-  // in-flight guard is keyed on the click, and the request must be observable
-  // right after it). Only a real translation returns a promise.
-  if (scope === "head") return { path: scopePath, side: target.side, line: target.line, ...range };
+  // Synchronous whenever no map is needed: the head scope's rows at the
+  // current head ARE head lines, so the POST can fire within the click's own
+  // tick (the composer's in-flight guard is keyed on the click, and the
+  // request must be observable right after it). Only a real translation
+  // returns a promise.
+  if (rowsAtHead(session, scope, target)) {
+    return { path: scopePath, side: target.side, line: target.line, ...range };
+  }
   // A non-head scope with no session in hand cannot be translated — refusing
   // is the honest answer; posting the untranslated number would be exactly
   // the wrong-line anchor this exists to prevent.
   if (!session) return null;
   const headPath = headPathOf(session, scope, scopePath);
-  const from = composerBlob(session, scope, file, target.side);
+  const from = composerBlob(session, scope, file, target.side, target.revs);
   if (!from) return null;
   const atCommit = (): CommentAnchor | null => {
-    const leftCommit = target.side === "LEFT" ? leftCommitOf(session, scope, from.path) : null;
+    // The commit the rows' diff names as holding their left side; the view's
+    // only for a target recorded without rows.
+    const leftCommit =
+      target.side !== "LEFT"
+        ? null
+        : target.revs
+          ? target.revs.leftCommit
+          : leftCommitOf(session, scope, from.path);
     const commit =
       anchorRevOf(session, from.rev) ??
       (leftCommit !== null && anchorRevOf(session, leftCommit) !== null ? leftCommit : null);
@@ -1547,7 +1582,12 @@ export const commentAnchorQuery = (
   pr: PrRefPayload,
   scope: string,
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
-  target: { side: Side; line: number; startLine?: number },
+  target: {
+    side: Side;
+    line: number;
+    startLine?: number;
+    revs?: { left: string; right: string; leftCommit: string | null };
+  },
 ) => {
   // Normalized copies, so the key holds exactly what the resolution reads.
   const anchorFile = { path: file.path, oldPath: file.oldPath, displayPath: file.displayPath };
@@ -1555,6 +1595,7 @@ export const commentAnchorQuery = (
     side: target.side,
     line: target.line,
     ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
+    ...(target.revs === undefined ? {} : { revs: target.revs }),
   };
   const cached = getSessionFor(pr);
   const head = cached?.head ?? null;
@@ -1587,7 +1628,13 @@ export const commentAnchorQuery = (
  */
 export const addCommentAt = (
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath"> | null,
-  target: { side: Side; line: number; startLine?: number; path?: string | null },
+  target: {
+    side: Side;
+    line: number;
+    startLine?: number;
+    path?: string | null;
+    revs?: { left: string; right: string; leftCommit: string | null };
+  },
   body: string,
   mode: CommentMode = "review",
 ): Promise<CommentOutcome> => {
@@ -1614,8 +1661,8 @@ export const addCommentAt = (
     if (awaitsSinceBaseline(getSessionFor(pr), scope, target.side)) {
       return refuse(BASELINE_PENDING_TOAST);
     }
-    // The head scope needs no translation and posts synchronously, within the
-    // click's own tick — see `resolveCommentAnchor`.
+    // The head scope's rows at the current head need no translation and post
+    // synchronously, within the click's own tick — see `resolveCommentAnchor`.
     if (scope === "head") {
       const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
       const anchor = resolveCommentAnchor(pr, session, scope, anchorFile, target);

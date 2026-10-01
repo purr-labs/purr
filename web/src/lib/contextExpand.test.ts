@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
-import { makeSession, makeThread } from "../test/fixtures.tsx";
+import { makeSession, makeThread, scopeDiffRevs } from "../test/fixtures.tsx";
 import { excerptAround } from "./inbox.ts";
 import {
   contextRegions,
@@ -135,7 +135,13 @@ const place = (
   diff: DiffFile,
   lookup: LineMapLookup,
 ) =>
-  placeThreads(threads, session, diffSides(session, scope, diff)!, lookup, presentRows(diff.hunks));
+  placeThreads(
+    threads,
+    session,
+    diffSides(scopeDiffRevs(session, scope), diff)!,
+    lookup,
+    presentRows(diff.hunks),
+  );
 
 /** Each row of one hunk as `old/new`, so an out-of-order side is visible. */
 const pairsOf = (diff: DiffFile, index: number): string[] =>

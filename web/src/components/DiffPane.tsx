@@ -46,6 +46,7 @@ import type {
   DiffFile,
   DiffHunk,
   DiffLine,
+  DiffResponse,
   FileView,
   NotePayload,
   PrRefPayload,
@@ -63,6 +64,7 @@ import { useQuery } from "@tanstack/react-query";
 import {
   addCommentAt,
   awaitsSinceBaseline,
+  rowsAtHead,
   commentAnchorQuery,
   commentRefusal,
   type CommentAnchor,
@@ -88,6 +90,7 @@ import {
   updateComment,
 } from "../actions.ts";
 import { escapeHtml } from "@purr/highlight";
+import { RowRevsContext } from "../lib/rowRevs.ts";
 import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
@@ -1537,12 +1540,12 @@ const useCommentAnchor = (
   file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
   target: ComposerTarget,
 ): CommentAnchor | null | undefined => {
-  const isHead = scope === "head";
   // A since scope's LEFT rows have no anchor until its baseline loads (see
   // `awaitsSinceBaseline`); the query waits rather than failing, and its key
   // changes once the baseline is in. Cache-only: the composer must not become
   // the session's observer (and so its fetcher).
   const session = useCachedSession(pr);
+  const isHead = rowsAtHead(session, scope, target);
   const pending = awaitsSinceBaseline(session, scope, target.side);
   const query = useQuery({
     ...commentAnchorQuery(pr ?? NO_PR, scope, file, target),
@@ -1612,11 +1615,23 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
   // its reason instead of letting it fail on click.
   const diffFile = useContext(DiffFileContext);
   const scope = useUi((state) => state.scope);
+  // The rows' revs, recorded on the target when it first renders here: the
+  // draft's line stays numbered in these rows' blobs even if a push refetches
+  // them while it is open (see `ComposerTarget.revs`).
+  const rowRevs = useContext(RowRevsContext);
+  const anchored =
+    target.revs !== undefined || rowRevs === null ? target : { ...target, revs: rowRevs };
+  useEffect(() => {
+    if (target.revs !== undefined || rowRevs === null) return;
+    useUi.setState((state) =>
+      state.composer === target ? { composer: { ...target, revs: rowRevs } } : {},
+    );
+  }, [target, rowRevs]);
   const commentAnchor = useCommentAnchor(
     pr,
     scope,
     diffFile ?? { path, oldPath: path, displayPath: path },
-    target,
+    anchored,
   );
   const reviewRefusal = commentRefusal(commentAnchor, "review", hasPendingReview);
   const singleRefusal = commentRefusal(commentAnchor, "single", hasPendingReview);
@@ -1641,7 +1656,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
     setFailure(null);
     try {
       draft.submitting(body);
-      const outcome = await addCommentAt(diffFile, target, body, chosen);
+      const outcome = await addCommentAt(diffFile, anchored, body, chosen);
       if (outcome.posted) draft.sent();
       else setFailure(outcome.reason);
     } finally {
@@ -1943,6 +1958,8 @@ const NO_REGIONS: BlobLinesRequest[] = [];
 export const useThreadPlacements = <F extends PlacementFile>(
   file: F,
   scope: string,
+  /** The revs of the diff response `file` came from (null before there is one): see `diffSides`. */
+  revs: DiffResponse["revs"] | null,
   /**
    * Expand context around placed-but-hidden threads (GitHub's behaviour for
    * a comment on an unchanged line): fetch ±`CONTEXT_RADIUS` rows of the
@@ -1969,10 +1986,7 @@ export const useThreadPlacements = <F extends PlacementFile>(
       ),
     [review, path, session, scope],
   );
-  const sides = useMemo(
-    () => (session ? diffSides(session, scope, file) : null),
-    [session, scope, file],
-  );
+  const sides = useMemo(() => diffSides(revs, file), [revs, file]);
   const requests = useMemo(
     () => (session && sides ? lineMapRequests(threads, session, sides) : []),
     [threads, session, sides],
@@ -2088,6 +2102,8 @@ const NO_EVIDENCE: readonly AnnotationEvidencePayload[] = [];
 export const useAnnotationPlacements = (
   file: PlacementFile,
   scope: string,
+  /** As `useThreadPlacements`'s. */
+  revs: DiffResponse["revs"] | null,
 ): AnnotationPlacements => {
   const session = useSession().data;
   const payload = useCheckAnnotations(scope).data;
@@ -2109,10 +2125,7 @@ export const useAnnotationPlacements = (
     });
   }, [showCiAnnotations, items, session, scope, path]);
 
-  const sides = useMemo(
-    () => (session ? diffSides(session, scope, file) : null),
-    [session, scope, file],
-  );
+  const sides = useMemo(() => diffSides(revs, file), [revs, file]);
 
   const requests = useMemo(
     () =>
@@ -2327,15 +2340,18 @@ const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | nul
  */
 const PlacementsProvider = <F extends PlacementFile>({
   file,
+  revs,
   children,
 }: {
   file: F;
+  /** The revs of the diff response `file` came from: see `diffSides`. */
+  revs: DiffResponse["revs"] | null;
   /** Static children, or a render prop receiving the file WITH its expanded context rows. */
   children: ReactNode | ((shown: F) => ReactNode);
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
-  const { placements, file: shown } = useThreadPlacements(file, scope);
-  const annotationPlacements = useAnnotationPlacements(shown, scope);
+  const { placements, file: shown } = useThreadPlacements(file, scope, revs);
+  const annotationPlacements = useAnnotationPlacements(shown, scope, revs);
   return (
     <PlacementsContext.Provider value={placements}>
       <AnnotationsContext.Provider value={annotationPlacements}>
@@ -3370,6 +3386,16 @@ const PaneLineActions = ({
   const slot = host?.isConnected ? host.querySelector<HTMLElement>("[data-action-slot]") : null;
   const table = slot ? host?.closest<HTMLElement>("table[data-path]") : null;
   const path = table?.dataset.path;
+  const revLeft = table?.dataset.revLeft;
+  const revRight = table?.dataset.revRight;
+  const leftCommit = table?.dataset.leftCommit ?? null;
+  const rowRevs = useMemo(
+    () =>
+      revLeft !== undefined && revRight !== undefined
+        ? { left: revLeft, right: revRight, leftCommit }
+        : null,
+    [revLeft, revRight, leftCommit],
+  );
   const registry = useContext(CoverageRegistryContext);
   const coverage = useSyncExternalStore(registry?.subscribe ?? noSubscription, () =>
     path && registry ? registry.get(path) : undefined,
@@ -3380,15 +3406,17 @@ const PaneLineActions = ({
   if (!path || (side !== "LEFT" && side !== "RIGHT") || !Number.isFinite(line)) return null;
   return createPortal(
     <StripInActivePaneContext.Provider value={active}>
-      <MarksCoverageContext.Provider value={coverage ?? NO_COVERAGE}>
-        <LineActionsStrip
-          path={path}
-          oldPath={table?.dataset.oldPath ?? path}
-          side={side}
-          line={line}
-          isChanged={host.dataset.actionChanged === "true"}
-        />
-      </MarksCoverageContext.Provider>
+      <RowRevsContext.Provider value={rowRevs}>
+        <MarksCoverageContext.Provider value={coverage ?? NO_COVERAGE}>
+          <LineActionsStrip
+            path={path}
+            oldPath={table?.dataset.oldPath ?? path}
+            side={side}
+            line={line}
+            isChanged={host.dataset.actionChanged === "true"}
+          />
+        </MarksCoverageContext.Provider>
+      </RowRevsContext.Provider>
     </StripInActivePaneContext.Provider>,
     slot,
   );
@@ -4105,7 +4133,8 @@ const UnifiedRows = memo(function UnifiedRows({
   placeholder: boolean;
 }): ReactNode {
   const path = file.displayPath ?? "";
-  const highlighted = useFileHighlight(file, placeholder);
+  // The revs of the diff these rows came from (see `RowRevsContext`).
+  const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
@@ -4441,7 +4470,8 @@ const SplitRows = memo(function SplitRows({
   splitRatio: number;
 }): ReactNode {
   const path = file.displayPath ?? "";
-  const highlighted = useFileHighlight(file, placeholder);
+  // The revs of the diff these rows came from (see `RowRevsContext`).
+  const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
   const noteGroups = useNoteGroups(path);
@@ -5234,8 +5264,12 @@ export const FileDiffBody = memo(function FileDiffBody({
   const pr = useUi((state) => state.pr);
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
-  const revs = session ? scopeRevs(session, scope) : null;
-  const blameRev = revs?.head ?? null;
+  // The revs of the diff these rows come from: everything drawn on them (the
+  // blame gutter, move markers, placements, highlighting) is read at these,
+  // not at the scope's current revs, which a push moves before the diff
+  // refetches.
+  const rowRevs = diff.data?.revs ?? null;
+  const blameRev = rowRevs?.right ?? null;
   const fileBlame = useFileBlame(path, blameRev, blameGutterOpen);
   const blameMap = useMemo(() => {
     if (!fileBlame.data?.lines) return null;
@@ -5259,7 +5293,15 @@ export const FileDiffBody = memo(function FileDiffBody({
 
   // Validate that the returned moves response actually matches current session scope revisions.
   // Stale data from a race with PR refresh must never decorate current rows.
-  const isMovesDataCurrent = Boolean(movesQuery.data && revs && movesQuery.data.head === revs.head);
+  // Moves decorate these rows only when they were detected between the same
+  // two revs: a new baseline under the same head (a merge scope's left
+  // replayed) moves the left side's lines too.
+  const isMovesDataCurrent = Boolean(
+    movesQuery.data &&
+    rowRevs &&
+    movesQuery.data.head === rowRevs.right &&
+    movesQuery.data.base === rowRevs.left,
+  );
   const currentMoves = isMovesDataCurrent ? movesQuery.data : undefined;
   const appliedMoves = useProgressiveMoves({
     currentMoves,
@@ -5295,6 +5337,13 @@ export const FileDiffBody = memo(function FileDiffBody({
   const file =
     diff.data?.files.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+  // The rows' identity for what renders in them and what the strip portals
+  // into them (see `RowRevsContext`): one object per diff and file.
+  const leftCommit = file?.leftCommit ?? null;
+  const rowIdentity = useMemo(
+    () => (rowRevs ? { left: rowRevs.left, right: rowRevs.right, leftCommit } : null),
+    [rowRevs, leftCommit],
+  );
 
   const fileMoves = useMemo(
     () =>
@@ -5331,8 +5380,8 @@ export const FileDiffBody = memo(function FileDiffBody({
     () => ({
       fileMoves,
       onCompare: handleCompare,
-      base: appliedMoves?.base ?? revs?.base ?? "",
-      head: appliedMoves?.head ?? revs?.head ?? "",
+      base: appliedMoves?.base ?? rowRevs?.left ?? "",
+      head: appliedMoves?.head ?? rowRevs?.right ?? "",
       coverageFor,
       allMoves: appliedMoves?.moves,
     }),
@@ -5342,8 +5391,8 @@ export const FileDiffBody = memo(function FileDiffBody({
       appliedMoves?.base,
       appliedMoves?.head,
       appliedMoves?.moves,
-      revs?.base,
-      revs?.head,
+      rowRevs?.left,
+      rowRevs?.right,
       coverageFor,
     ],
   );
@@ -5442,9 +5491,10 @@ export const FileDiffBody = memo(function FileDiffBody({
       </>
     );
   if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
-  if (!file) {
+  // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
+  if (!file || !diff.data) {
     return (
-      <PlacementsProvider file={bareFile}>
+      <PlacementsProvider file={bareFile} revs={rowRevs}>
         {banner}
         {moveStatusBanner}
         {fileThreads}
@@ -5454,6 +5504,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       </PlacementsProvider>
     );
   }
+  const diffRevs = diff.data.revs;
   const sessionFile = session ? fileInScope(session, scope, path) : null;
   const activeFile =
     sessionFile?.status === "renamed" && sessionFile.oldPath
@@ -5466,7 +5517,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
     if (isSvg && svgMode === "rendered") {
       return (
-        <PlacementsProvider file={activeFile}>
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
           {banner}
           {moveStatusBanner}
           {fileThreads}
@@ -5481,7 +5532,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       );
     }
     return (
-      <PlacementsProvider file={activeFile}>
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
         {moveStatusBanner}
         {fileThreads}
@@ -5502,7 +5553,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   }
   if (isSvg && svgMode === "rendered") {
     return (
-      <PlacementsProvider file={activeFile}>
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
         {moveStatusBanner}
         {fileThreads}
@@ -5519,7 +5570,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   if (activeFile.binary) {
     if (isImageFilename(filePath)) {
       return (
-        <PlacementsProvider file={activeFile}>
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
           {banner}
           {moveStatusBanner}
           {fileThreads}
@@ -5534,7 +5585,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       );
     }
     return (
-      <PlacementsProvider file={activeFile}>
+      <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
         {moveStatusBanner}
         {fileThreads}
@@ -5545,151 +5596,160 @@ export const FileDiffBody = memo(function FileDiffBody({
   return (
     <BlameGutterContext.Provider value={blameGutter}>
       <FilePathContext.Provider value={path}>
-        <PlacementsProvider file={activeFile}>
+        <PlacementsProvider file={activeFile} revs={diffRevs}>
           {(shown) => (
             <DiffFileContext.Provider value={shown}>
-              <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
-              <MoveUI.MoveContext.Provider value={moveContextValue}>
-                {banner}
-                {moveStatusBanner}
-                {fileThreads}
-                {isSvg && canToggleRaw && (
-                  <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
-                    <Segmented<SvgDiffViewMode>
-                      value="raw"
-                      onValueChange={(mode) => setSvgMode(path, mode)}
-                      options={SVG_VIEW_OPTIONS}
-                      size="mini"
-                      aria-label="SVG diff view"
-                    />
-                  </div>
-                )}
-                <div
-                  className="diff-table-wrap"
-                  ref={setCombinedWrapRef}
-                  onWheel={(event) => {
-                    if (view !== "split" || wrap) return;
-                    if (Math.abs(event.deltaX) === 0) return;
-                    const target = event.target instanceof HTMLElement ? event.target : null;
-                    const cell = target?.closest("td[data-side]");
-                    const side =
-                      cell?.getAttribute("data-side") ??
-                      (event.clientX <
-                      (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
-                        ? "LEFT"
-                        : "RIGHT");
-                    // Set ONLY the scrollbar position here; its onScroll owns the
-                    // --split-scroll-* var. Writing the var here too invalidated
-                    // the whole table subtree twice per wheel event.
-                    if (side === "LEFT" && leftScrollbarRef.current) {
-                      leftScrollbarRef.current.scrollLeft += event.deltaX;
-                    } else if (side === "RIGHT" && rightScrollbarRef.current) {
-                      rightScrollbarRef.current.scrollLeft += event.deltaX;
-                    }
-                  }}
-                >
-                  <DiffTableWithMarks shown={shown} scope={scope} tablePath={path}>
-                    <table
-                      ref={splitTableRef}
-                      className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
-                      data-path={path}
-                      data-old-path={activeFile.oldPath ?? path}
-                    >
-                      {view === "split" ? (
-                        <SplitColgroup
-                          ratio={splitRatio}
-                          tableWidthPx={tableWidthPx}
-                          blameOpen={blameGutterOpen}
-                          colgroupRef={colgroupRef}
-                        />
-                      ) : (
-                        <UnifiedColgroup blameOpen={blameGutterOpen} />
-                      )}
-                      <WrapCharsContext.Provider value={wrapChars}>
-                        {view === "split" ? (
-                          <SplitRows
-                            file={shown}
-                            active={active}
-                            targetAnchor={targetAnchor}
-                            placeholder={diff.isPlaceholderData}
-                            splitRatio={splitRatio}
-                          />
-                        ) : (
-                          <UnifiedRows
-                            file={shown}
-                            active={active}
-                            targetAnchor={targetAnchor}
-                            placeholder={diff.isPlaceholderData}
-                          />
-                        )}
-                      </WrapCharsContext.Provider>
-                    </table>
-                  </DiffTableWithMarks>
-                  {view === "split" && (
-                    <SplitResizeHandle
-                      ratio={splitRatio}
-                      onLiveRatio={paintSplitRatio}
-                      onChange={commitSplitRatio}
-                      onReset={() => commitSplitRatio(50)}
-                    />
-                  )}
-                  {view === "split" && !wrap && (
-                    <div className="split-scrollbars" data-testid="split-scrollbars">
-                      <div
-                        className="split-scrollbar left"
-                        data-testid="split-scrollbar-left"
-                        ref={leftScrollbarRef}
-                        style={{ width: leftColWidth }}
-                        onScroll={(e) => {
-                          wrapContainerRef.current?.style.setProperty(
-                            "--split-scroll-left",
-                            `${e.currentTarget.scrollLeft}px`,
-                          );
-                        }}
-                      >
-                        <div
-                          style={{
-                            width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
-                            height: 1,
-                          }}
-                        />
-                      </div>
-                      <div
-                        className="split-scrollbar right"
-                        data-testid="split-scrollbar-right"
-                        ref={rightScrollbarRef}
-                        style={{ width: rightColWidth }}
-                        onScroll={(e) => {
-                          wrapContainerRef.current?.style.setProperty(
-                            "--split-scroll-right",
-                            `${e.currentTarget.scrollLeft}px`,
-                          );
-                        }}
-                      >
-                        <div
-                          style={{
-                            width: Math.max(rightColWidth, GUTTER_WIDTH + splitContentWidths.right),
-                            height: 1,
-                          }}
-                        />
-                      </div>
+              <RowRevsContext.Provider value={rowIdentity}>
+                <RowModelHold document={`${scope} ${path}`} hunks={shown.hunks} />
+                <MoveUI.MoveContext.Provider value={moveContextValue}>
+                  {banner}
+                  {moveStatusBanner}
+                  {fileThreads}
+                  {isSvg && canToggleRaw && (
+                    <div className="svg-raw-toolbar" data-svg-raw-toolbar="">
+                      <Segmented<SvgDiffViewMode>
+                        value="raw"
+                        onValueChange={(mode) => setSvgMode(path, mode)}
+                        options={SVG_VIEW_OPTIONS}
+                        size="mini"
+                        aria-label="SVG diff view"
+                      />
                     </div>
                   )}
-                </div>
-                {activeComparison && !isOpenStale && (
-                  <MoveComparison
-                    move={activeComparison.move}
-                    expectedBase={
-                      activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
-                    }
-                    expectedHead={
-                      activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
-                    }
-                    onClose={() => setActiveComparison(null)}
-                    opener={activeComparison.opener}
-                  />
-                )}
-              </MoveUI.MoveContext.Provider>
+                  <div
+                    className="diff-table-wrap"
+                    ref={setCombinedWrapRef}
+                    onWheel={(event) => {
+                      if (view !== "split" || wrap) return;
+                      if (Math.abs(event.deltaX) === 0) return;
+                      const target = event.target instanceof HTMLElement ? event.target : null;
+                      const cell = target?.closest("td[data-side]");
+                      const side =
+                        cell?.getAttribute("data-side") ??
+                        (event.clientX <
+                        (wrapContainerRef.current?.getBoundingClientRect().left ?? 0) + leftColWidth
+                          ? "LEFT"
+                          : "RIGHT");
+                      // Set ONLY the scrollbar position here; its onScroll owns the
+                      // --split-scroll-* var. Writing the var here too invalidated
+                      // the whole table subtree twice per wheel event.
+                      if (side === "LEFT" && leftScrollbarRef.current) {
+                        leftScrollbarRef.current.scrollLeft += event.deltaX;
+                      } else if (side === "RIGHT" && rightScrollbarRef.current) {
+                        rightScrollbarRef.current.scrollLeft += event.deltaX;
+                      }
+                    }}
+                  >
+                    <DiffTableWithMarks shown={shown} scope={scope} tablePath={path}>
+                      <table
+                        ref={splitTableRef}
+                        className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
+                        data-path={path}
+                        data-old-path={activeFile.oldPath ?? path}
+                        // The rows' revs, for what the pane's strip portals into them.
+                        data-rev-left={diffRevs.left}
+                        data-rev-right={diffRevs.right}
+                        data-left-commit={leftCommit ?? undefined}
+                      >
+                        {view === "split" ? (
+                          <SplitColgroup
+                            ratio={splitRatio}
+                            tableWidthPx={tableWidthPx}
+                            blameOpen={blameGutterOpen}
+                            colgroupRef={colgroupRef}
+                          />
+                        ) : (
+                          <UnifiedColgroup blameOpen={blameGutterOpen} />
+                        )}
+                        <WrapCharsContext.Provider value={wrapChars}>
+                          {view === "split" ? (
+                            <SplitRows
+                              file={shown}
+                              active={active}
+                              targetAnchor={targetAnchor}
+                              placeholder={diff.isPlaceholderData}
+                              splitRatio={splitRatio}
+                            />
+                          ) : (
+                            <UnifiedRows
+                              file={shown}
+                              active={active}
+                              targetAnchor={targetAnchor}
+                              placeholder={diff.isPlaceholderData}
+                            />
+                          )}
+                        </WrapCharsContext.Provider>
+                      </table>
+                    </DiffTableWithMarks>
+                    {view === "split" && (
+                      <SplitResizeHandle
+                        ratio={splitRatio}
+                        onLiveRatio={paintSplitRatio}
+                        onChange={commitSplitRatio}
+                        onReset={() => commitSplitRatio(50)}
+                      />
+                    )}
+                    {view === "split" && !wrap && (
+                      <div className="split-scrollbars" data-testid="split-scrollbars">
+                        <div
+                          className="split-scrollbar left"
+                          data-testid="split-scrollbar-left"
+                          ref={leftScrollbarRef}
+                          style={{ width: leftColWidth }}
+                          onScroll={(e) => {
+                            wrapContainerRef.current?.style.setProperty(
+                              "--split-scroll-left",
+                              `${e.currentTarget.scrollLeft}px`,
+                            );
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: Math.max(leftColWidth, GUTTER_WIDTH + splitContentWidths.left),
+                              height: 1,
+                            }}
+                          />
+                        </div>
+                        <div
+                          className="split-scrollbar right"
+                          data-testid="split-scrollbar-right"
+                          ref={rightScrollbarRef}
+                          style={{ width: rightColWidth }}
+                          onScroll={(e) => {
+                            wrapContainerRef.current?.style.setProperty(
+                              "--split-scroll-right",
+                              `${e.currentTarget.scrollLeft}px`,
+                            );
+                          }}
+                        >
+                          <div
+                            style={{
+                              width: Math.max(
+                                rightColWidth,
+                                GUTTER_WIDTH + splitContentWidths.right,
+                              ),
+                              height: 1,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  {activeComparison && !isOpenStale && (
+                    <MoveComparison
+                      move={activeComparison.move}
+                      expectedBase={
+                        activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
+                      }
+                      expectedHead={
+                        activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
+                      }
+                      onClose={() => setActiveComparison(null)}
+                      opener={activeComparison.opener}
+                    />
+                  )}
+                </MoveUI.MoveContext.Provider>
+              </RowRevsContext.Provider>
             </DiffFileContext.Provider>
           )}
         </PlacementsProvider>

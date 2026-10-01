@@ -33,6 +33,7 @@ const prKey = "octo/purr#7";
 
 /** A small parsed diff for `path`: one del (4), one context (5/7), one add (8). */
 const smallDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

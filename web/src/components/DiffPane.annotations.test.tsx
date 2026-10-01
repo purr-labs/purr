@@ -29,6 +29,7 @@ import {
   makeCheckStatus,
   makeSession,
   resetUi,
+  scopeDiffRevs,
 } from "../test/fixtures.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 
@@ -122,9 +123,11 @@ const renderDiff = ({
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
 
-  // Both context 3 with hideWhitespace false and true
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], diffResponse);
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffResponse);
+  // Both context 3 with hideWhitespace false and true, at the revs the
+  // server answers the head scope with.
+  const atHead = { ...diffResponse, revs: scopeDiffRevs(session, "head")! };
+  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], atHead);
+  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], atHead);
 
   client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
 
@@ -250,7 +253,11 @@ describe("DiffPane CI check annotations rendering", () => {
     });
 
     const { container } = renderDiff({
-      diffResponse: { files: [diffFile], whitespaceOnly: false },
+      diffResponse: {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
       session,
       annotationsPayload: {
         scope: "head",
@@ -342,7 +349,11 @@ describe("DiffPane CI check annotations rendering", () => {
     });
 
     const { container } = renderDiff({
-      diffResponse: { files: [diffFile], whitespaceOnly: false },
+      diffResponse: {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
       session,
       annotationsPayload: {
         scope: "head",
@@ -433,7 +444,11 @@ describe("DiffPane CI check annotations rendering", () => {
     });
 
     const { container } = renderDiff({
-      diffResponse: { files: [diffFile], whitespaceOnly: false },
+      diffResponse: {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
       session,
       annotationsPayload: {
         scope: "head",
@@ -510,7 +525,11 @@ describe("DiffPane CI check annotations rendering", () => {
     });
 
     const { container } = renderDiff({
-      diffResponse: { files: [diffFile], whitespaceOnly: false },
+      diffResponse: {
+        files: [diffFile],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
       session,
       annotationsPayload: {
         scope: "head",
@@ -537,7 +556,11 @@ describe("DiffPane CI check annotations rendering", () => {
   it("never hangs a runner-level `.github` annotation on a file's rows", () => {
     const lines = Array.from({ length: 20 }, (_, i) => ctx(i + 1, i + 1));
     const { container } = renderDiff({
-      diffResponse: { files: [makeDiffFile(lines)], whitespaceOnly: false },
+      diffResponse: {
+        files: [makeDiffFile(lines)],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
       session: annotatedSession(),
       annotationsPayload: {
         scope: "head",
@@ -633,10 +656,12 @@ describe("DiffPane CI check annotations rendering", () => {
 
     client.setQueryData(["diff", prKey, C1, "src/widget.ts", 3, false], {
       files: [diffFile],
+      revs: scopeDiffRevs(session, C1)!,
       whitespaceOnly: false,
     });
     client.setQueryData(["diff", prKey, C1, "src/widget.ts", 3, true], {
       files: [diffFile],
+      revs: scopeDiffRevs(session, C1)!,
       whitespaceOnly: false,
     });
 

@@ -17,7 +17,7 @@ import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { ensureScope, resolvedScope } from "../src/scopeResolver.ts";
-import { commitViews, isKnownPath, warmMergeCommits } from "../src/review.ts";
+import { commitViews, diffsFor, isKnownPath, warmMergeCommits } from "../src/review.ts";
 import { EMPTY_TREE_SHA } from "../src/git.ts";
 import type {
   BlamePayload,
@@ -307,6 +307,11 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const commitDiff = await json<DiffResponse>(commitDiffRes);
   assert.equal(commitDiff.files.length, 1);
   assert.equal(commitDiff.files[0]?.path, "src/app.ts");
+  // Its revs are identities (the parent's oid, never `<oid>^`).
+  assert.deepEqual(commitDiff.revs, {
+    left: git(cloneDir, "rev-parse", `${midOid}^`),
+    right: midOid,
+  });
 
   // Repository-scoped routes
   const repoBlobRes = await fetch(
@@ -375,6 +380,17 @@ void test("every commit view names the commit holding each file's left side, and
   assert.equal(resolvedScope(session, orphan).left, EMPTY_TREE_SHA);
   assert.equal(resolvedScope(session, orphan).leftCommit, null);
   assert.equal(fileAt(orphan)?.leftCommit, undefined);
+  // The diff each scope's rows come from states the same, per file.
+  const [editDiff] = await diffsFor(session, {
+    scope: resolvedScope(session, edit),
+    paths: ["o.txt"],
+  });
+  assert.equal(editDiff?.files[0]?.leftCommit, orphan);
+  const [rootDiff] = await diffsFor(session, {
+    scope: resolvedScope(session, orphan),
+    paths: ["o.txt"],
+  });
+  assert.equal(rootDiff?.files[0]?.leftCommit, undefined);
   // The blame route still takes only the PR's own revs.
   assert.throws(
     () => requireKnownRev(session, EMPTY_TREE_SHA),

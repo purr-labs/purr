@@ -10,7 +10,13 @@ import { describe, expect, it } from "vitest";
 import type { DiffFile, DiffLine, LineMapPayload, ReviewThreadPayload } from "@purr/api-types";
 
 import type { SessionWithRanges } from "./scope.ts";
-import { linearCommits, makeFile, makeSession, makeThread } from "../test/fixtures.tsx";
+import {
+  linearCommits,
+  makeFile,
+  makeSession,
+  makeThread,
+  scopeDiffRevs,
+} from "../test/fixtures.tsx";
 import {
   anchorSource,
   diffSides,
@@ -127,7 +133,14 @@ const place = (
   diff: DiffFile,
   lookup: LineMapLookup,
   s = session,
-) => placeThreads(threads, s, diffSides(s, scope, diff)!, lookup, presentRows(diff.hunks));
+) =>
+  placeThreads(
+    threads,
+    s,
+    diffSides(scopeDiffRevs(s, scope), diff)!,
+    lookup,
+    presentRows(diff.hunks),
+  );
 
 const outdated = makeThread({
   id: "O",
@@ -140,7 +153,7 @@ const outdated = makeThread({
 
 describe("a thread on content the scope deletes sits on the deleted (LEFT) row", () => {
   it("commit scope: the commit's parent IS the commented blob — LEFT 8, no line map asked", () => {
-    const sides = diffSides(session, C2, c2File)!;
+    const sides = diffSides(scopeDiffRevs(session, C2), c2File)!;
     expect(lineMapRequests([outdated], session, sides)).toEqual([]);
     const result = place([outdated], C2, c2File, NONE);
     expect(threadsAt(result.groups, "LEFT", 8).map((t) => t.id)).toEqual(["O"]);
@@ -155,7 +168,9 @@ describe("a thread on content the scope deletes sits on the deleted (LEFT) row",
 
   it("its own commit's scope still hosts it on the RIGHT (the added row), not the left", () => {
     // Exact on the RIGHT already: no request about the deleted side either.
-    expect(lineMapRequests([outdated], session, diffSides(session, C1, c1File)!)).toEqual([]);
+    expect(
+      lineMapRequests([outdated], session, diffSides(scopeDiffRevs(session, C1), c1File)!),
+    ).toEqual([]);
     const result = place([outdated], C1, c1File, NONE);
     expect(threadsAt(result.groups, "RIGHT", 8).map((t) => t.id)).toEqual(["O"]);
     expect(threadsAt(result.groups, "LEFT", 8)).toEqual([]);
@@ -168,7 +183,7 @@ describe("a thread on content the scope deletes sits on the deleted (LEFT) row",
       commits: linearCommits(BASE, [commit(C1, []), commit(C2, []), commit(C3, [])]),
       headFiles: [makeFile(PATH, { blob: "b2" })],
     });
-    const sides = diffSides(bare, C2, c2File)!;
+    const sides = diffSides(scopeDiffRevs(bare, C2), c2File)!;
     expect(lineMapRequests([outdated], bare, sides)).toContainEqual({
       from: { rev: C1, path: PATH },
       to: { rev: `${C2}^`, path: PATH },
@@ -253,7 +268,7 @@ describe("a live thread GitHub still numbers at an earlier commit anchors in tha
 
   it("the head scope is NOT given head's line 8 — it asks for C1→head", () => {
     const headFile = file([ctx(7, 7, "nine"), ctx(8, 8, "eleven"), add(9, "other")]);
-    const sides = diffSides(session, "head", headFile)!;
+    const sides = diffSides(scopeDiffRevs(session, "head"), headFile)!;
     expect(lineMapRequests([atC1], session, sides)).toContainEqual({
       from: { rev: C1, path: PATH },
       to: { rev: HEAD, path: PATH },
@@ -301,7 +316,7 @@ describe("a merge commit's parent is not simply the previous commit in the list"
   });
 
   it("M's deleted side is NOT taken to be B's blob — it is asked, not assumed", () => {
-    const sides = diffSides(merge, M, c2File)!;
+    const sides = diffSides(scopeDiffRevs(merge, M), c2File)!;
     expect(lineMapRequests([onB], merge, sides)).toContainEqual({
       from: { rev: B, path: PATH },
       to: { rev: `${M}^`, path: PATH },
@@ -322,7 +337,9 @@ describe("a merge commit's parent is not simply the previous commit in the list"
       headFiles: [makeFile(PATH, { blob: "bB" })],
     });
     const onA = makeThread({ ...onB, id: "A8", originalCommit: A });
-    expect(lineMapRequests([onA], linear, diffSides(linear, B, c2File)!)).toEqual([]);
+    expect(lineMapRequests([onA], linear, diffSides(scopeDiffRevs(linear, B), c2File)!)).toEqual(
+      [],
+    );
     const result = place([onA], B, c2File, NONE, linear);
     expect(threadsAt(result.groups, "LEFT", 8).map((t) => t.id)).toEqual(["A8"]);
   });

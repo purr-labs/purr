@@ -6,11 +6,12 @@
 // panel, dismissed by the global Escape handler (App.tsx), per-PR state
 // stashed with the tab.
 
-import { type ReactNode } from "react";
+import { useContext, type ReactNode } from "react";
 import { X } from "lucide-react";
 import type { HistoryEntry, Side } from "@purr/api-types";
 
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
+import { RowRevsContext } from "../lib/rowRevs.ts";
 import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
 import { useBlame, useHistory, useSession } from "../queries.ts";
@@ -187,9 +188,17 @@ export const BlameSection = ({
   const scope = useUi((state) => state.scope);
   const session = useSession().data;
   const revs = session ? scopeRevs(session, scope) : null;
+  // The line is numbered in the rows it was clicked on: blamed at their
+  // identity (a push moves the scope's before the rows refetch). A LEFT line
+  // is blamed at the commit the rows' diff names as holding that side.
+  const rowRevs = useContext(RowRevsContext);
   const isHead = scope === "head" || parseScope(scope)?.kind === "head";
-  const leftRev = isHead ? (revs?.base ?? null) : leftCommitOf(session, scope, path);
-  const rev = side === "LEFT" ? leftRev : (revs?.head ?? null);
+  const leftRev = rowRevs
+    ? rowRevs.leftCommit
+    : isHead
+      ? (revs?.base ?? null)
+      : leftCommitOf(session, scope, path);
+  const rev = side === "LEFT" ? leftRev : (rowRevs?.right ?? revs?.head ?? null);
   const enabled = line !== null && rev !== null;
   const query = useBlame(path, rev, line, line, enabled);
 
@@ -201,7 +210,7 @@ export const BlameSection = ({
       </div>
     );
   }
-  if (side === "LEFT" && !isHead && leftRev === null) {
+  if (side === "LEFT" && leftRev === null) {
     // Which commit holds the left side is only known once the view (and
     // with it the baseline) has loaded; until then it is not "no blame".
     if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;

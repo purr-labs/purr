@@ -1348,7 +1348,7 @@ export const diffFor = async (
   // (no path) is its own: nothing to tell whitespace-only apart for.
   if (path !== undefined) {
     const [own] = await diffsFor(session, { scope, paths: [path], context, ignoreWhitespace });
-    return own ?? { files: [], whitespaceOnly: false };
+    return own ?? { revs: revsOf(spanOf(scope)), files: [], whitespaceOnly: false };
   }
   const span = spanOf(scope);
   const files = await withSideBlobs(
@@ -1364,8 +1364,23 @@ export const diffFor = async (
     span,
     session.dir,
   );
-  return { files, whitespaceOnly: false };
+  return { revs: revsOf(span), files: withLeftCommits(files, scope), whitespaceOnly: false };
 };
+
+/**
+ * `files` with each one's left-side commit as `resolved` states it
+ * (`leftCommitOf`): a diff names its rows' whole identity (revs, blobs, and
+ * the commit holding the left side) in one answer, as its view does.
+ */
+const withLeftCommits = (files: DiffFile[], resolved: ResolvedScope): DiffFile[] =>
+  files.map((file) => {
+    const leftCommit = leftCommitOf(resolved, {
+      status: file.status,
+      path: file.path ?? file.oldPath ?? "",
+      oldPath: file.oldPath,
+    });
+    return leftCommit === undefined ? file : { ...file, leftCommit };
+  });
 
 /**
  * A scope's two diff sides, as the resolver settled them (a replayed left is
@@ -1374,6 +1389,8 @@ export const diffFor = async (
  * changes.
  */
 const spanOf = (scope: ResolvedScope): [string, string] => [scope.left, scope.right];
+
+const revsOf = ([left, right]: [string, string]): DiffResponse["revs"] => ({ left, right });
 
 const shapeCache = new WeakMap<Session, Map<string, Promise<DiffShapePayload>>>();
 
@@ -1475,7 +1492,8 @@ export const diffsFor = async (
     span,
     session.dir,
   );
-  const perPath = spans.map((names) => touching(files, names));
+  const named = withLeftCommits(files, scope);
+  const perPath = spans.map((names) => touching(named, names));
   const emptied = spans.filter(
     (names, index) => ignoreWhitespace === true && perPath[index]?.length === 0,
   );
@@ -1483,6 +1501,7 @@ export const diffsFor = async (
   return spans.map((names, index) => {
     const own = perPath[index] ?? [];
     return {
+      revs: revsOf(span),
       files: own,
       whitespaceOnly:
         ignoreWhitespace === true && own.length === 0 && touching(shown, names).length > 0,
@@ -1612,7 +1631,8 @@ export const commitDiffFor = async (
   }: { path?: string; context?: number; ignoreWhitespace?: boolean } = {},
 ): Promise<DiffResponse> => {
   const parents = git.commitParents(oid, dir);
-  const base = parents[0] ? `${oid}^` : git.EMPTY_TREE_SHA;
+  // The parent's oid, not `<oid>^`: the response names its revs as identities.
+  const base = parents[0] ?? git.EMPTY_TREE_SHA;
   let paths: string[] | undefined = path ? [path] : undefined;
   if (path) {
     try {
@@ -1652,7 +1672,7 @@ export const commitDiffFor = async (
         dir,
       }),
     ).length > 0;
-  return { files, whitespaceOnly };
+  return { revs: revsOf([base, oid]), files, whitespaceOnly };
 };
 
 export const headProjectedMarks = (

@@ -15,6 +15,7 @@ import {
 } from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
+import { RowRevsContext } from "../lib/rowRevs.ts";
 import { BlamePanel, BlameSection } from "./BlamePanel.tsx";
 
 const session = makeSession({
@@ -808,5 +809,69 @@ describe("BlamePanel on a shallow clone", () => {
     );
     renderWithData(<BlamePanel />, { session: shallowSession });
     await waitFor(() => expect(screen.getByText("Older history not downloaded yet")).toBeTruthy());
+  });
+});
+
+// A line blame opened from a row is numbered in that row's blob: it blames
+// the rows' revs, even while a push has moved the session's head past them.
+describe("blame of a row from before a push", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("blames at the rows' head, not the session's newer one", async () => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetch(requests));
+    renderWithData(
+      <RowRevsContext.Provider
+        value={{ left: "base-sha", right: "rows-head", leftCommit: "base-sha" }}
+      >
+        <BlameSection
+          path="src/widget.ts"
+          side="RIGHT"
+          line={4}
+          repo="octo/purr"
+          prCommitOids={new Set()}
+        />
+      </RowRevsContext.Provider>,
+      { session },
+    );
+    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    expect(
+      paramOf(
+        requests.find((url) => url.includes("/blame"))!,
+        "rev",
+      ),
+    ).toBe("rows-head");
+  });
+
+  it("blames a LEFT line at the commit the rows' diff names, not the view's", async () => {
+    // The view (makeCommit's default) names another commit for this side.
+    resetUi({ scope: "c1oid", path: "src/widget.ts" });
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedFetch(requests));
+    renderWithData(
+      <RowRevsContext.Provider
+        value={{ left: "rows-left", right: "c1oid", leftCommit: "rows-left-commit" }}
+      >
+        <BlameSection
+          path="src/widget.ts"
+          side="LEFT"
+          line={4}
+          repo="octo/purr"
+          prCommitOids={new Set()}
+        />
+      </RowRevsContext.Provider>,
+      { session },
+    );
+    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    expect(
+      paramOf(
+        requests.find((url) => url.includes("/blame"))!,
+        "rev",
+      ),
+    ).toBe("rows-left-commit");
   });
 });

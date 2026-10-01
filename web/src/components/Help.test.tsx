@@ -58,6 +58,7 @@ const emptyChurnPayload: ChurnPayload = emptyChurn;
  * `DiffPane.test.tsx`'s own "multi-line gutter range gesture" suite uses.
  */
 const RANGE_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

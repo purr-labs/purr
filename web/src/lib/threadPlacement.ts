@@ -44,8 +44,8 @@ import type {
   DiffFile,
   DiffHunk,
   DiffLine,
+  DiffResponse,
   LineMapPayload,
-  RangeViewPayload,
   ReviewThreadPayload,
   SessionPayload,
   Side,
@@ -390,22 +390,21 @@ export interface DiffSides {
 }
 
 /**
- * The blobs a scope's diff of `file` has on each side (see `scopeRevs`), or
- * null while a since scope's left side (its baseline T) is still unresolved:
- * nothing can be placed against a side that is not known yet — a RIGHT
- * anchor the diff deletes lands on the left too — so every placement waits,
- * exactly as it does before the session loads.
+ * The blobs `file`'s rows show on each side: its paths at the revs of the
+ * diff response it came from (`DiffResponse.revs`). Everything drawn on the
+ * rows (placements, context rows, highlighting) is read at these, never at
+ * the scope's current revs, which a push moves before the diff refetches.
+ * Null without a diff (`revs` null): nothing can be placed against rows
+ * that are not there, so every placement waits, as before the session loads.
  */
 export const diffSides = (
-  session: AnchorSession & { ranges?: Record<string, RangeViewPayload> },
-  scope: string,
+  revs: DiffResponse["revs"] | null,
   file: Pick<DiffFile, "path" | "oldPath">,
 ): DiffSides | null => {
-  const { base, head } = scopeRevs(session, scope);
-  if (base === null) return null;
+  if (revs === null) return null;
   return {
-    left: file.oldPath === null ? null : { rev: base, path: file.oldPath },
-    right: file.path === null ? null : { rev: head, path: file.path },
+    left: file.oldPath === null ? null : { rev: revs.left, path: file.oldPath },
+    right: file.path === null ? null : { rev: revs.right, path: file.path },
   };
 };
 

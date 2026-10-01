@@ -5,13 +5,22 @@ import { Profiler, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
-import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyNotes,
+  emptyReview,
+  fixtureRef,
+  makeRangeView,
+  makeSession,
+  resetUi,
+  seedRangeView,
+} from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
 const prKey = "octo/purr#7";
 
 const diff = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -160,6 +169,7 @@ describe("server-side diff row highlighting", () => {
   it("never shows the previous file's highlighting on the next file's rows", async () => {
     const session = makeSession();
     const readme = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
@@ -317,6 +327,120 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     expect(codeOf("RIGHT:2").textContent).toContain("const value = 2;");
     expect(seen.length).toBeGreaterThan(0);
     expect(seen.filter((html) => html.includes("c1oid"))).toEqual([]);
+  });
+
+  it("keeps a since view's rows coloured when a push moves the view before the diff", async () => {
+    const since = `since:${"5e".repeat(20)}`;
+    const view = makeRangeView({ from: "c1oid", to: "head-sha", left: "tree-t" });
+    seedRangeView(client, fixtureRef, since, view);
+    client.setQueryData(["diff", prKey, since, "src/widget.ts", 3, true], {
+      ...withBlobs,
+      revs: { left: "tree-t", right: "head-sha" },
+    });
+    useUi.setState({ scope: since });
+    serve({ "tree-t": "base-blob", "head-sha": "head-blob", "new-head": "new-blob" });
+    const colored: boolean[] = [];
+    let recording = false;
+    render(
+      <Profiler
+        id="pane"
+        onRender={() => {
+          if (recording) colored.push(codeOf("RIGHT:2").querySelector(".hljs-keyword") !== null);
+        }}
+      >
+        <DiffPane />
+      </Profiler>,
+      { wrapper },
+    );
+    await vi.waitFor(() => expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy());
+    recording = true;
+    // The push reaches the session and the view first; the file's diff (still
+    // the old head's rows and blobs) refetches after.
+    await act(async () => {
+      client.setQueryData(sessionKey(fixtureRef), makeSession({ head: "new-head" }));
+      seedRangeView(client, fixtureRef, since, { ...view, to: "new-head" });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(colored.length).toBeGreaterThan(0);
+    expect(colored.filter((shown) => !shown)).toEqual([]);
+    const asked = vi
+      .mocked(globalThis.fetch)
+      .mock.calls.map(([input]) =>
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url,
+      )
+      .filter((url) => url.includes("/highlight?") && url.includes("rev=new-head"));
+    expect(asked).toEqual([]);
+  });
+
+  // The diff never waits for highlighting (a large blob's takes a while, and
+  // the change is what the reader came for): a push's new rows land at once,
+  // plain, and colour when their blob's highlighting arrives, asked for once.
+  it("a diff refetched in place lands at once, and colours with one request", async () => {
+    const session = makeSession();
+    const color = (blob: string, rev: string, text: string): void => {
+      client.setQueryData(highlightKey(fixtureRef, blob, rev, "src/widget.ts"), {
+        blob,
+        language: "typescript",
+        lines: [keyword("//"), keyword(text)],
+      });
+    };
+    color("base-blob", session.base, "one");
+    color("head-blob", session.head, "two");
+    // The push: the same file's diff, at a new head with a new blob.
+    const pushed = {
+      ...withBlobs,
+      revs: { left: session.base, right: "new-head" },
+      files: [
+        {
+          ...withBlobs.files[0]!,
+          newBlob: "new-blob",
+          hunks: [
+            {
+              ...withBlobs.files[0]!.hunks[0]!,
+              lines: withBlobs.files[0]!.hunks[0]!.lines.map((line) =>
+                line.type === "add" ? { ...line, text: "const value = 3;" } : line,
+              ),
+            },
+          ],
+        },
+      ],
+    };
+    const asked: string[] = [];
+    const release: { highlighting?: () => void } = {};
+    const highlighted = new Promise<void>((resolve) => {
+      release.highlighting = resolve;
+    });
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      asked.push(url);
+      if (url.includes("/diff?")) return new Response(JSON.stringify(pushed), { status: 200 });
+      if (url.includes("/highlight?")) {
+        await highlighted;
+        const payload = {
+          blob: "new-blob",
+          language: "typescript",
+          lines: [keyword("//"), keyword("three")],
+        };
+        return new Response(JSON.stringify(payload), { status: 200 });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+    render(<DiffPane />, { wrapper });
+    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy();
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: ["diff"] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    // The new rows are up while their highlighting is still on its way.
+    expect(codeOf("RIGHT:2").textContent).toContain("const value = 3;");
+    expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeNull();
+    await act(async () => {
+      release.highlighting?.();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    // Then the new blob's highlighting (its own text) is on the row.
+    expect(codeOf("RIGHT:2").textContent).toContain("three");
+    expect(asked.filter((url) => url.includes("/highlight"))).toHaveLength(1);
   });
 
   // The blob check alone would also keep another blob's lines off the rows;

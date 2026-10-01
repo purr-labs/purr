@@ -13,6 +13,7 @@ const prKey = "octo/purr#7";
 const ROWS = 200;
 
 const diff = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -331,6 +332,7 @@ describe("the blame gutter", () => {
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {

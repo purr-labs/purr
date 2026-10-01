@@ -217,6 +217,14 @@ export interface DiffFile {
   displayPath: string | null;
   additions: number;
   deletions: number;
+  /**
+   * In a PR scope's diff, the commit holding exactly this file's left-side
+   * blob, as the scope's resolution states it (the same answer its view
+   * gives in `FileView.leftCommit`): for blame and commit-anchored comments
+   * on these rows, read with the rows' own revs. Absent when no commit holds
+   * it (an added file, a root commit's empty tree, a replayed tree's blob).
+   */
+  leftCommit?: string;
 }
 
 /**
@@ -226,6 +234,14 @@ export interface DiffFile {
  * has nothing textual to show.
  */
 export interface DiffResponse {
+  /**
+   * The two revs this diff was computed between, as the server resolved the
+   * scope for it (commits, or a since view's replayed tree). Each file's
+   * `oldBlob` is at `revs.left` and its `newBlob` at `revs.right`: whatever
+   * reads a side by rev takes the rev from here, from the same answer as the
+   * blob, never from a view or session that may already name a newer head.
+   */
+  revs: { left: string; right: string };
   files: DiffFile[];
   whitespaceOnly: boolean;
 }

@@ -7,7 +7,7 @@ import { describe, expect, it } from "vitest";
 
 import type { CheckAnnotationPayload, DiffFile, DiffLine } from "@purr/api-types";
 
-import { linearCommits, makeFile, makeSession } from "../test/fixtures.tsx";
+import { linearCommits, makeFile, makeSession, scopeDiffRevs } from "../test/fixtures.tsx";
 import {
   annotationsAt,
   diffSides,
@@ -113,7 +113,7 @@ describe("annotations on deleted rows", () => {
     const placements = placeAnnotations(
       [{ annotation, sourceRev: HEAD, provenance: "head" }],
       session,
-      diffSides(session, C2, c2File)!,
+      diffSides(scopeDiffRevs(session, C2), c2File)!,
       headToC2,
       presentRows(c2File.hunks),
     );

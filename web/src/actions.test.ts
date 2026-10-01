@@ -1832,6 +1832,7 @@ describe("review inbox actions", () => {
   it("refresh invalidates the inbox's excerpt caches along with the diffs", async () => {
     queryClient.setQueryData(excerptKey(fixtureRef, "src/widget.ts"), {
       files: [],
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
     });
     stubFetch({
@@ -4629,11 +4630,19 @@ describe("views under local writes and failures", () => {
       queryKey: diffKey,
       queryFn: () => {
         diffCalls += 1;
-        return Promise.resolve({ whitespaceOnly: false, files: [] });
+        return Promise.resolve({
+          revs: { left: "base-sha", right: "head-sha" },
+          whitespaceOnly: false,
+          files: [],
+        });
       },
       staleTime: Infinity,
     });
-    queryClient.setQueryData(diffKey, { whitespaceOnly: false, files: [] });
+    queryClient.setQueryData(diffKey, {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [],
+    });
     const unsubscribe = observer.subscribe(() => {});
     vi.stubGlobal(
       "fetch",
@@ -4684,5 +4693,78 @@ describe("views under local writes and failures", () => {
     expect(useUi.getState().scope).toBe(VIEW);
     expect(useUi.getState().toast ?? "").not.toMatch(/Could not load/);
     expect(viewFile()).toBeDefined();
+  });
+});
+
+/** A push: a new head on top, the rows' head now a PR commit below it. */
+const pushed = (): SessionPayload =>
+  makeSession({
+    head: "new-head",
+    commits: [...makeSession().commits, makeCommit({ oid: "head-sha", left: "c1oid" })],
+  });
+
+// A composer records the revs of the rows it was opened on: a draft whose
+// rows are from before a push is translated from those rows' blob to the new
+// head, like any other scope's, never posted at its old number.
+describe("a comment drafted on rows from before a push", () => {
+  const file = { path: "a.ts", oldPath: "a.ts", displayPath: "a.ts" };
+  const oldRows = { left: "base-sha", right: "head-sha", leftCommit: "base-sha" };
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    // Each test's line map, cached forever, is its own.
+    queryClient.clear();
+  });
+
+  it("posts where its line is at the new head", async () => {
+    // Two lines inserted after line 1: the drafted line 5 is line 7 now.
+    mockLineMap({
+      status: "mapped",
+      hunks: [{ fromStart: 1, fromCount: 0, toStart: 2, toCount: 2 }],
+    });
+    const anchor = resolveCommentAnchor(fixtureRef, pushed(), "head", file, {
+      side: "RIGHT",
+      line: 5,
+      revs: oldRows,
+    });
+    expect(anchor).toBeInstanceOf(Promise);
+    expect(await anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 7 });
+  });
+
+  it("anchors at the rows' commit when its line is gone at the new head", async () => {
+    mockLineMap({
+      status: "mapped",
+      hunks: [{ fromStart: 5, fromCount: 1, toStart: 5, toCount: 0 }],
+    });
+    const anchor = await resolveCommentAnchor(fixtureRef, pushed(), "head", file, {
+      side: "RIGHT",
+      line: 5,
+      revs: oldRows,
+    });
+    expect(anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 5, commit: "head-sha" });
+  });
+
+  it("rows at the current head post as they are, within the click's tick", () => {
+    expect(
+      resolveCommentAnchor(fixtureRef, makeSession(), "head", file, {
+        side: "RIGHT",
+        line: 5,
+        revs: oldRows,
+      }),
+    ).toEqual({ path: "a.ts", side: "RIGHT", line: 5 });
+  });
+
+  it("anchors a LEFT line gone at the new base at the commit the rows' diff names", async () => {
+    mockLineMap({
+      status: "mapped",
+      hunks: [{ fromStart: 5, fromCount: 1, toStart: 5, toCount: 0 }],
+    });
+    const anchor = await resolveCommentAnchor(fixtureRef, pushed(), "head", file, {
+      side: "LEFT",
+      line: 5,
+      // A left side no commit is named by (a merge tree), held by c1oid.
+      revs: { left: "merge-tree", right: "head-sha", leftCommit: "c1oid" },
+    });
+    expect(anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 5, commit: "c1oid" });
   });
 });

@@ -28,6 +28,7 @@ const PATH = "src/widget.ts";
 
 /** Split rows (L1,R1) context · (L2,R2) a changed pair · (L3,R3) context. */
 const DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

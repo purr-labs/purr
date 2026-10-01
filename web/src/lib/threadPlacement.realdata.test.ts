@@ -6,6 +6,7 @@
 // (see web/src/test/fixtures/cli-cli-14104.json). Each case names the row
 // the OLD numeric rule put the thread on, so the bug stays documented.
 
+import { scopeDiffRevs } from "../test/fixtures.tsx";
 import { describe, expect, it } from "vitest";
 
 import type { DiffFile, LineMapPayload, ReviewThreadPayload, Side } from "@purr/api-types";
@@ -58,7 +59,13 @@ const rowText = (diff: DiffFile, side: Side, line: number): string | undefined =
     .flatMap((hunk) => hunk.lines)
     .find((row) => (side === "RIGHT" ? row.newNumber : row.oldNumber) === line)?.text;
 const place = (ts: ReviewThreadPayload[], scope: string, diff: DiffFile) =>
-  placeThreads(ts, session, diffSides(session, scope, diff)!, lookup, presentRows(diff.hunks));
+  placeThreads(
+    ts,
+    session,
+    diffSides(scopeDiffRevs(session, scope), diff)!,
+    lookup,
+    presentRows(diff.hunks),
+  );
 
 describe("real data: cli/cli#14104", () => {
   const live = thread("PRRT_kwDODKw3uc6X3bCc"); // "We need one more test case…", head 1025 (1019–1025)

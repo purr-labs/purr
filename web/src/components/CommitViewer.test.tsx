@@ -88,6 +88,7 @@ const commitDiff: DiffResponse = {
       ],
     },
   ],
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
 };
 
@@ -213,6 +214,7 @@ describe("CommitViewer", () => {
           ],
         },
       ],
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
     };
 

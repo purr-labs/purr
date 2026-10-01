@@ -94,6 +94,13 @@ export interface ComposerTarget {
   line: number;
   /** Present for a multi-line comment: the range starts here (< line). */
   startLine?: number;
+  /**
+   * The revs of the rows the composer was opened on (`DiffResponse.revs`),
+   * recorded when it first renders: its line is numbered in those rows'
+   * blobs, and a push that refetches them while the draft is open must not
+   * renumber it. The comment's anchor is resolved from these.
+   */
+  revs?: { left: string; right: string; leftCommit: string | null };
 }
 
 /** The line an inline "new note" form is open on — single-line, unlike comments. */

@@ -32,9 +32,11 @@ import type {
   SearchResult,
   SessionPayload,
   TimelineEventPayload,
+  DiffResponse,
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
+import { scopeRevs } from "../lib/scope.ts";
 import { resetActionLatches } from "../actions.ts";
 import { resetInflight } from "../lib/inflight.ts";
 import { initialMergeBoxUi, type MergeBoxUi } from "../lib/mergeBox.ts";
@@ -966,4 +968,32 @@ export const withTruncatedElements = <T,>(fn: () => T): T => {
     restoreOwnProperty(HTMLElement.prototype, "scrollWidth", scrollWidth);
     restoreOwnProperty(HTMLElement.prototype, "clientWidth", clientWidth);
   }
+};
+
+/**
+ * The revs a diff of `scope` answers with (`DiffResponse.revs`), for tests
+ * that place against a scope without fetching a diff; null while a since
+ * scope's left side is unresolved.
+ */
+export const scopeDiffRevs = (
+  session: Parameters<typeof scopeRevs>[0],
+  scope: string,
+): DiffResponse["revs"] | null => {
+  const { base, head } = scopeRevs(session, scope);
+  return base === null ? null : { left: base, right: head };
+};
+
+/**
+ * `diff` at the revs the server answers `scope` with, read from the session
+ * (and the scope's view, for a range or since scope) already seeded in
+ * `client`: what a diff query caches for that scope. Unchanged when neither
+ * is seeded yet.
+ */
+// oxlint-disable-next-line no-unnecessary-type-parameters -- fixtures pass untyped literals; the result is the same shape
+export const diffAt = <D,>(client: QueryClient, scope: string, diff: D): D => {
+  const session = client.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+  if (!session) return diff;
+  const view = client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, scope));
+  const revs = scopeDiffRevs({ ...session, ranges: view ? { [scope]: view } : {} }, scope);
+  return revs ? { ...diff, revs } : diff;
 };

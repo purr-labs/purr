@@ -29,6 +29,7 @@ const prKey = "octo/purr#7";
 
 /** RIGHT 7 is a context line, RIGHT 8 an added line — a two-line range to suggest over. */
 const DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -62,6 +63,7 @@ const DIFF = {
  * `complete`.
  */
 const GAPPY_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

@@ -25,6 +25,7 @@ class InertObserver {
 }
 
 const tallDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -76,6 +77,7 @@ const addedHunk = (from: number, count: number) => ({
 });
 
 const diffWithHunks = (path: string, hunks: ReturnType<typeof addedHunk>[]) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -273,6 +275,7 @@ describe("Diff performance invariants", () => {
     const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
 
     const simpleDiff = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {
@@ -431,6 +434,7 @@ describe("Diff performance invariants", () => {
   it("triggers bulk diff fetch when cycling context in folder view (dir !== null)", () => {
     const bulkSpy = vi.spyOn(queries, "fetchBulkDiff").mockResolvedValue({
       files: [],
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
     });
 

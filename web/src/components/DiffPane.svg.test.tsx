@@ -21,6 +21,7 @@ const prKey = "octo/purr#7";
 const SVG_PATH = "assets/logo.svg";
 
 const SVG_DIFF: DiffResponse = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -195,6 +196,7 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
   it("handles renamed SVG without changes: rendered mode shows ImageDiffView, raw mode shows renamed message", () => {
     const RENAMED_PATH = "assets/renamed.svg";
     const renamedDiff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {

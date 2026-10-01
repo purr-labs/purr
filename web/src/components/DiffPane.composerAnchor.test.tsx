@@ -28,6 +28,7 @@ import {
   makeThread,
   resetUi,
   seedRangeView,
+  diffAt,
 } from "../test/fixtures.tsx";
 import { lineDraftKey, openFileComposer, openTab, prTabKey, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
@@ -55,6 +56,7 @@ const HEAD_TO_C1: LineMapPayload = {
 
 /** C1's own diff (parent..C1): numbered in C1's blob. */
 const C1_DIFF = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -165,7 +167,7 @@ const renderInCommitScope = (): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, C1, PATH, 3, true], C1_DIFF);
+  queryClient.setQueryData(["diff", prKey, C1, PATH, 3, true], diffAt(queryClient, C1, C1_DIFF));
   render(<DiffPane />, { wrapper });
 };
 
@@ -274,6 +276,7 @@ const deleteSession = makeSession({
 const diffOf = (
   lines: { type: string; oldNumber: number | null; newNumber: number | null; text: string }[],
 ) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -337,7 +340,7 @@ const renderDeleteScope = (
   queryClient.setQueryData(sessionKey(fixtureRef), deleteSession);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ pending }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diff);
+  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diffAt(queryClient, scope, diff));
   render(<DiffPane />, { wrapper });
 };
 
@@ -516,6 +519,7 @@ const renameSession = makeSession({
 });
 
 const c1DiffFor = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -554,7 +558,10 @@ const renderFileInC1 = (path: string): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), renameSession);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, C1, path, 3, true], c1DiffFor(path));
+  queryClient.setQueryData(
+    ["diff", prKey, C1, path, 3, true],
+    diffAt(queryClient, C1, c1DiffFor(path)),
+  );
   render(<DiffPane />, { wrapper });
 };
 
@@ -896,31 +903,35 @@ describe("a since scope's left-row composer", () => {
     );
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(["diff", prKey, SINCE, PATH, 3, true], {
-      whitespaceOnly: false,
-      files: [
-        {
-          oldPath: PATH,
-          path: PATH,
-          displayPath: PATH,
-          status: "modified",
-          binary: false,
-          additions: 0,
-          deletions: 1,
-          hunks: [
-            {
-              header: "",
-              oldStart: 4,
-              newStart: 4,
-              lines: [
-                { type: "context", oldNumber: 4, newNumber: 4, text: "a" },
-                { type: "del", oldNumber: 5, newNumber: null, text: "removed since" },
-              ],
-            },
-          ],
-        },
-      ],
-    });
+    queryClient.setQueryData(
+      ["diff", prKey, SINCE, PATH, 3, true],
+      diffAt(queryClient, SINCE, {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+        files: [
+          {
+            oldPath: PATH,
+            path: PATH,
+            displayPath: PATH,
+            status: "modified",
+            binary: false,
+            additions: 0,
+            deletions: 1,
+            hunks: [
+              {
+                header: "",
+                oldStart: 4,
+                newStart: 4,
+                lines: [
+                  { type: "context", oldNumber: 4, newNumber: 4, text: "a" },
+                  { type: "del", oldNumber: 5, newNumber: null, text: "removed since" },
+                ],
+              },
+            ],
+          },
+        ],
+      }),
+    );
     render(<DiffPane />, { wrapper });
     await screen.findByText("removed since");
     const row = document.querySelector('tr[data-left-key="LEFT:5"]');

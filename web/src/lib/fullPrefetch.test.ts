@@ -1,13 +1,23 @@
 import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { diffKey, highlightKey, prefetchDiff } from "../queries.ts";
+import {
+  diffKey,
+  fetchHighlight,
+  highlightKey,
+  prefetchDiff,
+  prefetchDiffs,
+  prefetchHighlights,
+  prKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeSession } from "../test/fixtures.tsx";
 import { fullPrefetchItem, runFullPrefetchBatch } from "./fullPrefetch.ts";
+import { refreshMovedScope } from "./viewReaction.ts";
 
 const path = "src/a.ts";
 const fullDiff = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -127,6 +137,7 @@ describe("runFullPrefetchBatch", () => {
         const payload = input.includes("/diff/bulk")
           ? {
               diffs: (body.paths ?? []).map((p) => ({
+                revs: { left: "base-sha", right: "head-sha" },
                 whitespaceOnly: false,
                 files: [fileFor(p)],
               })),
@@ -147,5 +158,168 @@ describe("runFullPrefetchBatch", () => {
     expect(requests[0]).toContain("/diff/bulk");
     expect(requests[1]).toContain("/highlight/bulk");
     expect(items.every((item) => item.done())).toBe(true);
+  });
+
+  it("a row that mounts while the batch's highlighting is in flight joins it", async () => {
+    const session = makeSession();
+    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 100000, true), fullDiff);
+    const requests: string[] = [];
+    const reply: { resolve?: (response: Response) => void } = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        requests.push(input);
+        if (input.includes("/highlight/bulk")) {
+          return new Promise<Response>((resolve) => {
+            reply.resolve = resolve;
+          });
+        }
+        return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      }),
+    );
+    const batch = runFullPrefetchBatch([fullPrefetchItem(fixtureRef, session, "head", path, true)]);
+    await vi.waitFor(() => expect(requests).toHaveLength(1));
+    // The row's own query, as `useBlobHighlight` asks it.
+    const observer = new QueryObserver(queryClient, {
+      queryKey: highlightKey(fixtureRef, "new-blob", session.head, path),
+      queryFn: () => fetchHighlight(fixtureRef, session.head, path),
+      staleTime: Infinity,
+      retry: false,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    const lines = ["<b>new</b>"];
+    reply.resolve?.(
+      new Response(
+        JSON.stringify({
+          sides: [
+            { blob: "old-blob", language: "typescript", lines: ["<b>old</b>"] },
+            { blob: "new-blob", language: "typescript", lines },
+          ],
+        }),
+        { status: 200 },
+      ),
+    );
+    await batch;
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.lines).toEqual(lines));
+    unsubscribe();
+    expect(requests.filter((url) => url.includes("/highlight?"))).toEqual([]);
+  });
+
+  // The diff never waits for highlighting: a prefetched diff lands at once,
+  // even in place of a cached one, and asks for no highlighting itself.
+  it("a prefetched diff that replaces a cached one lands at once, asking no highlighting", async () => {
+    const key = diffKey(fixtureRef, "head", path, 100000, true);
+    queryClient.setQueryData(key, fullDiff);
+    const pushed = {
+      ...fullDiff,
+      revs: { left: "base-sha", right: "new-head" },
+      files: [{ ...fullDiff.files[0]!, newBlob: "pushed-blob" }],
+    };
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: string) => {
+        asked.push(input);
+        if (input.includes("/diff/bulk")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ diffs: [pushed] }), { status: 200 }),
+          );
+        }
+        return new Promise<Response>(() => {});
+      }),
+    );
+    void queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
+    await prefetchDiffs(fixtureRef, "head", [path], 100000, true);
+    expect(queryClient.getQueryData(key)).toEqual(pushed);
+    expect(asked.filter((url) => url.includes("/highlight"))).toEqual([]);
+  });
+});
+
+// Every writer of a per-file diff entry lands through a query fetch, and a
+// highlight batch's failures never leave a row without its own way to ask.
+describe("bulk prefetch writes and highlight batches", () => {
+  afterEach(() => {
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  const cached = (p: string) => ({
+    ...fullDiff,
+    files: [{ ...fullDiff.files[0]!, path: p, displayPath: p, oldPath: p }],
+  });
+  const pushed = (p: string) => ({
+    ...fullDiff,
+    revs: { left: "base-sha", right: "new-head" },
+    files: [{ ...fullDiff.files[0]!, path: p, displayPath: p, oldPath: p, newBlob: `pushed-${p}` }],
+  });
+  const seedStale = async (p: string, scope = "head"): Promise<readonly unknown[]> => {
+    const key = diffKey(fixtureRef, scope, p, 100000, true);
+    queryClient.setQueryData(key, cached(p));
+    await queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
+    return key;
+  };
+
+  it("a bulk replacement asked before its view moved never lands as fresh", async () => {
+    const key = await seedStale(path, "c1oid");
+    const reply: { resolve?: (response: Response) => void } = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise<Response>((resolve) => {
+            reply.resolve = resolve;
+          }),
+      ),
+    );
+    const prefetch = prefetchDiffs(fixtureRef, "c1oid", [path], 100000, true);
+    await vi.waitFor(() => expect(reply.resolve).toBeDefined());
+    // The scope's resolution moves while the batch is in flight.
+    refreshMovedScope(queryClient, prKey(fixtureRef), "c1oid");
+    reply.resolve?.(new Response(JSON.stringify({ diffs: [pushed(path)] })));
+    await prefetch;
+    await vi.waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle"));
+    // The batch's answer was for the old resolution: it is not the entry's
+    // data, and the entry is still due a refetch.
+    expect(queryClient.getQueryData(key)).toEqual(cached(path));
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+  });
+
+  it("a failed highlight batch leaves a row that joined it to ask on its own", async () => {
+    const side = { blob: "new-blob", rev: "head-sha", path };
+    const asked: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        asked.push(input);
+        if (input.includes("/highlight/bulk")) throw new Error("offline");
+        return new Response(
+          JSON.stringify({ blob: "new-blob", language: "typescript", lines: ["x"] }),
+        );
+      }),
+    );
+    const batch = prefetchHighlights(fixtureRef, [side]);
+    const observer = new QueryObserver(queryClient, {
+      queryKey: highlightKey(fixtureRef, side.blob, side.rev, side.path),
+      queryFn: () => fetchHighlight(fixtureRef, side.rev, side.path),
+      staleTime: Infinity,
+      retry: false,
+    });
+    const unsubscribe = observer.subscribe(() => {});
+    await batch;
+    await vi.waitFor(() => expect(observer.getCurrentResult().data?.lines).toEqual(["x"]));
+    unsubscribe();
+    expect(asked.filter((url) => url.includes("/highlight?"))).toHaveLength(1);
+  });
+
+  it("a side the batch has no file for is no highlighting, not a failure", async () => {
+    const side = { blob: "new-blob", rev: "head-sha", path };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({ sides: [null] }))),
+    );
+    await prefetchHighlights(fixtureRef, [side]);
+    const state = queryClient.getQueryState(highlightKey(fixtureRef, side.blob, side.rev, path));
+    expect(state?.status).toBe("success");
+    expect(state?.data).toEqual({ blob: "new-blob", language: null, lines: null });
   });
 });

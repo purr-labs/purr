@@ -84,6 +84,7 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
 const prKey = "octo/purr#7";
 
 const diffFor = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -336,6 +337,7 @@ describe("DiffPane and the place keeper: blocks", () => {
     });
     // A line thread on a binary file has no row: it is listed as unplaced.
     const binary = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [{ ...diffFor("src/widget.ts").files[0], binary: true, hunks: [] }],
     };
@@ -459,6 +461,7 @@ describe("DiffPane and the place keeper: a chunk's height at the pane's width", 
     });
     // 260 rows: the last chunks start out as placeholders, far from the reader.
     const tall = {
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
         {

@@ -28,6 +28,7 @@ const prKey = "octo/purr#7";
 
 /** A 3-line diff: one small hunk, one chunk. */
 const smallDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -58,6 +59,7 @@ const smallDiff = (path: string) => ({
 
 /** A 4-line diff with an intraline pair (the "large" file's rows, once loaded). */
 const hugeDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {
@@ -195,6 +197,7 @@ class InertObserver {
 /** 260 add-lines: with CHUNK_ROWS=50 that's six chunks; the first two cover
  * the seeded first viewport plus overscan (~2k px), the rest start beyond it. */
 const tallDiff = (path: string) => ({
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

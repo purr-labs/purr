@@ -29,6 +29,7 @@ const { FileDiffBody } = await import("./DiffPane.tsx");
 
 const prKey = "octo/purr#7";
 const diff = {
+  revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
   files: [
     {

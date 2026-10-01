@@ -280,7 +280,12 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
   );
   // No context expansion here: the excerpt diff is already full-context, so
   // every line of the file is a row — a placed thread always has one.
-  const { placements } = useThreadPlacements(file ?? bareFile, "head", false);
+  const { placements } = useThreadPlacements(
+    file ?? bareFile,
+    "head",
+    excerpt.data?.revs ?? null,
+    false,
+  );
   // Gated per THREAD: a slow map for some other thread of this file must not
   // hold this excerpt back.
   const placement = placements.pending.includes(thread.id)

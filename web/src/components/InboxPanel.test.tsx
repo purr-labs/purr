@@ -78,7 +78,11 @@ const routedFetch = (url: string): Promise<{ ok: boolean; json: () => Promise<un
     json: () =>
       Promise.resolve(
         url.includes("/diff")
-          ? ({ files: [], whitespaceOnly: false } satisfies DiffResponse)
+          ? ({
+              files: [],
+              revs: { left: "base-sha", right: "head-sha" },
+              whitespaceOnly: false,
+            } satisfies DiffResponse)
           : makeReview({ threads: threads() }),
       ),
   });
@@ -456,7 +460,11 @@ describe("InboxPanel excerpt", () => {
         },
       ],
     };
-    const response: DiffResponse = { files: [file], whitespaceOnly: false };
+    const response: DiffResponse = {
+      files: [file],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
@@ -484,6 +492,7 @@ describe("InboxPanel excerpt", () => {
           hunks: [],
         },
       ],
+      revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
     };
     vi.stubGlobal(
@@ -537,6 +546,7 @@ describe("InboxPanel suggestion blocks", () => {
         ],
       },
     ],
+    revs: { left: "base-sha", right: "head-sha" },
     whitespaceOnly: false,
   };
 
