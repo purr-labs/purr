@@ -20,6 +20,11 @@ export interface PrRelativeLeft {
   basePoint: string | null;
   /** basePoint is a folded virtual merge base (spec §9.1), which no GitHub commit is. */
   virtualBase?: true;
+  /**
+   * Paths whose replay conflicted, each set to X's entry in `left`
+   * (design 2026-10-01): their files may show base changes the author merged.
+   */
+  conflicted?: readonly string[];
 }
 
 const reasonOf = (kind: "conflict" | "error" | "no-write-tree"): ScopeBaselineReason =>
@@ -77,6 +82,35 @@ const approximate = (
   basePoint,
 });
 
+/**
+ * How a replay's conflicted names map to real paths. Git reports a
+ * file/directory collision under a renamed-aside `<path>~<side>` name it
+ * invents; every other name it lists is a real path of one of the merge's
+ * inputs (X, the base point, or their merge base: a rename/rename lists the
+ * original name, which neither tip has). So a name is an aside by
+ * provenance, never by spelling: it exists in none of the inputs. An aside
+ * maps back to `<path>` through its `~<side>` suffix; one that doesn't
+ * (named some way git hasn't before) answers null, and the replay falls back.
+ */
+const classifyConflicted = async (
+  conflicted: readonly string[],
+  x: string,
+  basePoint: string,
+  dir: string,
+): Promise<{ logical: string[]; asides: string[] } | null> => {
+  const names = [...new Set(conflicted)];
+  const inputs = [x, basePoint, ...git.mergeBasesAll(x, basePoint, dir)];
+  const present = await Promise.all(inputs.map((rev) => git.presentPaths(rev, names, dir)));
+  const asides = names.filter((name) => present.every((paths) => !paths.has(name)));
+  const logical = new Set(names.filter((name) => !asides.includes(name)));
+  for (const aside of asides) {
+    const side = [x, basePoint].find((oid) => aside.endsWith(`~${oid}`));
+    if (side === undefined) return null;
+    logical.add(aside.slice(0, -side.length - 1));
+  }
+  return { logical: [...logical], asides };
+};
+
 /** Design 2026-09-25 §1 steps 1–4 and §4's fallbacks, uncached. */
 export const computePrRelativeLeft = async (
   dir: string,
@@ -124,13 +158,48 @@ export const computePrRelativeLeft = async (
     virtualBase = true;
   }
   if (basePoint === null) return approximate(x, y, "git", null);
-  let merged = await deps.mergeTree(x, basePoint, dir, { favorOurs: true });
-  if (merged.kind === "unsupported") merged = await deps.mergeTree(x, basePoint, dir);
   const virtual = virtualBase ? { virtualBase: true as const } : {};
-  if (merged.kind === "clean")
-    return { x, y, left: merged.tree, baseline: "replayed", basePoint, ...virtual };
-  if (merged.kind === "unsupported") return { ...approximate(x, y, "git", basePoint), ...virtual };
-  return { ...approximate(x, y, reasonOf(merged.kind), basePoint), ...virtual };
+  // The plain merge first: clean, it is T (-X ours changes nothing without a
+  // conflict); conflicted, it names EVERY conflicted file, including the
+  // content conflicts -X ours then settles silently (design 2026-10-01).
+  const plain = await deps.mergeTree(x, basePoint, dir);
+  if (plain.kind === "clean")
+    return { x, y, left: plain.tree, baseline: "replayed", basePoint, ...virtual };
+  if (plain.kind !== "conflict" || !plain.tree || !plain.conflicted?.length) {
+    // A conflict git listed no paths for, a replay error, or git without --write-tree.
+    const kind = plain.kind === "conflict" || plain.kind === "no-write-tree" ? plain.kind : "error";
+    return { ...approximate(x, y, reasonOf(kind), basePoint), ...virtual };
+  }
+  // What the plain merge's names stand for; the labels.
+  const labeled = await classifyConflicted(plain.conflicted, x, basePoint, dir);
+  if (labeled === null) return { ...approximate(x, y, "conflict", basePoint), ...virtual };
+  // Content conflicts resolve hunk by hunk to X's side (-X ours); what is
+  // still conflicted after that (structural ones, or every one on a git
+  // without -X) resolves path by path to X's entry. Every file the plain
+  // merge named is labeled: only those can show base changes the author's
+  // merge kept.
+  const favored = await deps.mergeTree(x, basePoint, dir, { favorOurs: true });
+  const merged = favored.kind === "unsupported" ? plain : favored;
+  let left: string | null = null;
+  if (merged.kind === "clean") left = merged.tree;
+  else if (merged.kind === "conflict" && merged.tree && merged.conflicted?.length) {
+    // The real paths resolve to X's side, and git's aside copies go (X has
+    // none of them: an aside is a name in none of the merge's inputs).
+    const still = await classifyConflicted(merged.conflicted, x, basePoint, dir);
+    if (still !== null) {
+      left = await git.treeWithEntriesOf(merged.tree, x, [...still.logical, ...still.asides], dir);
+    }
+  }
+  if (left === null) return { ...approximate(x, y, "conflict", basePoint), ...virtual };
+  return {
+    x,
+    y,
+    left,
+    baseline: "replayed",
+    basePoint,
+    conflicted: labeled.logical,
+    ...virtual,
+  };
 };
 
 export interface PrRelativeResolution extends PrRelativeLeft {

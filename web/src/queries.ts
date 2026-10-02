@@ -511,14 +511,58 @@ export const refreshRangeViews = (client: QueryClient, ref: PrRefPayload): void 
 };
 
 /** A server session payload lands: stored as is (no views), and the views refreshed. */
+/** How many sessions each client adopted per PR (a refresh's answer), to fence out older reads. */
+const adoptions = new WeakMap<QueryClient, Map<string, number>>();
+const adoptionsOf = (client: QueryClient, ref: PrRefPayload): number =>
+  adoptions.get(client)?.get(prKey(ref)) ?? 0;
+
 export const adoptServerSession = (
   client: QueryClient,
   ref: PrRefPayload,
   payload: SessionPayload,
 ): void => {
   const { ranges: _ranges, ...plain } = payload as SessionWithRanges;
+  const counts = adoptions.get(client) ?? new Map<string, number>();
+  counts.set(prKey(ref), adoptionsOf(client, ref) + 1);
+  adoptions.set(client, counts);
   client.setQueryData(sessionKey(ref), plain);
   refreshRangeViews(client, ref);
+};
+
+/**
+ * A session read that gives way to a refresh landing first: when another
+ * session was adopted since `at`, the cached (newer) one is the answer.
+ */
+const sessionReadSince =
+  (ref: PrRefPayload, at: number, views: boolean) =>
+  async ({ client }: { client: QueryClient }): Promise<SessionPayload> => {
+    const fresh = await fetchSession(ref, client, { views });
+    if (adoptionsOf(client, ref) === at) return fresh;
+    return client.getQueryData<SessionPayload>(sessionKey(ref)) ?? fresh;
+  };
+
+/**
+ * Asks for `ref`'s session again after something the server changed in it
+ * (an event: a moved scope, a moved last review), its views too only when
+ * `views` says so. A read already under way was asked before the change, so
+ * it is stopped (its data stays) rather than reused; and if a refresh lands
+ * a newer session first, this answer gives way to it. Every background
+ * session read goes through here.
+ */
+export const rereadSession = async (
+  client: QueryClient,
+  ref: PrRefPayload,
+  { views = false }: { views?: boolean } = {},
+): Promise<void> => {
+  await client.cancelQueries(
+    { queryKey: sessionKey(ref), exact: true },
+    { revert: false, silent: true },
+  );
+  await client.fetchQuery({
+    queryKey: sessionKey(ref),
+    staleTime: 0,
+    queryFn: sessionReadSince(ref, adoptionsOf(client, ref), views),
+  });
 };
 
 /** The session query's fetch: the payload, with the PR's views refreshed beside it. */

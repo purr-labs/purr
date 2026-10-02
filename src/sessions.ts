@@ -429,6 +429,10 @@ export const createSessionManager = (
     rebuild: async (ref) => {
       const key = refKey(ref);
       const session = await openFn(ref, entries.get(key)?.managed?.entry.session);
+      // The serving session can learn of a newer last review while this one
+      // builds: the swap keeps it rather than reinstating the build's older read.
+      const serving = entries.get(key)?.managed?.entry.session;
+      if (serving) await review.adoptLastReview(session, serving);
       if (cache?.save) {
         try {
           await cache.save(ref, session);

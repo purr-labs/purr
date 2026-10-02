@@ -16,6 +16,7 @@ import type {
   MoveIndexUpdatedEvent,
   PurrEventName,
   ScopeBaselineChangedEvent,
+  LastReviewChangedEvent,
 } from "@purr/api-types";
 
 /** This server process's id, sent as each event stream opens (`hello`). */
@@ -25,6 +26,7 @@ export type PurrEventPayloadMap = {
   "move-index-updated": MoveIndexUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
   "scope-baseline-changed": ScopeBaselineChangedEvent;
+  "last-review-changed": LastReviewChangedEvent;
 };
 
 export interface EventConnection {
@@ -171,6 +173,10 @@ export class EventBroker {
 
   publishScopeBaselineChanged(event: ScopeBaselineChangedEvent): void {
     this.broadcast("scope-baseline-changed", event);
+  }
+
+  publishLastReviewChanged(event: LastReviewChangedEvent): void {
+    this.broadcast("last-review-changed", event);
   }
 
   close(): void {

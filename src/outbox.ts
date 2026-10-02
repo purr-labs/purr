@@ -380,6 +380,12 @@ export interface ReplayDeps {
   ) => Promise<unknown>;
   replyToThread: (threadId: string, body: string) => Promise<void>;
   addConversationComment: (subjectId: string, body: string) => Promise<void>;
+  /**
+   * After a replayed post GitHub records as a submitted review of its own (a
+   * single comment, or a reply): the viewer's last review may have moved.
+   * Best-effort; never fails the replay.
+   */
+  onReviewPublished?: (repo: string, number: number) => Promise<void>;
 }
 
 const failureText = (error: unknown): string =>
@@ -410,6 +416,15 @@ const threadInputOf = (
         body,
       }))(comment);
 
+/** `deps.onReviewPublished`, best-effort: the post itself already succeeded. */
+const reviewPublished = async (outbox: Outbox, deps: ReplayDeps): Promise<void> => {
+  try {
+    await deps.onReviewPublished?.(outbox.repo, outbox.number);
+  } catch {
+    // The next refresh re-reads the last review anyway.
+  }
+};
+
 const dispatchEntry = async (
   outbox: Outbox,
   entry: OutboxEntry,
@@ -430,6 +445,7 @@ const dispatchEntry = async (
         comment.commitId,
         threadInputOf(comment),
       );
+      await reviewPublished(outbox, deps);
     } else {
       await deps.addReviewComment(
         outbox.repo,
@@ -440,6 +456,7 @@ const dispatchEntry = async (
     }
   } else if (entry.kind === "reply") {
     await deps.replyToThread(entry.threadId, entry.body);
+    await reviewPublished(outbox, deps);
   } else {
     await deps.addConversationComment(outbox.pullRequestId, entry.body);
   }

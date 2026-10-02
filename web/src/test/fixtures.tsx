@@ -277,6 +277,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
 
 /** The viewer's last submitted review, defaulting to a usable since anchor. */
 export const makeLastReview = (overrides: Partial<LastReviewPayload> = {}): LastReviewPayload => ({
+  anchor: `anchor-${overrides.reviewedOid ?? "c1oid"}-${overrides.submittedAt ?? "2026-08-30T12:00:00Z"}`,
   reviewedOid: "c1oid",
   reviewedShort: "c1oid00",
   submittedAt: "2026-08-30T12:00:00Z",

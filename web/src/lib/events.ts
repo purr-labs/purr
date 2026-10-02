@@ -2,6 +2,7 @@ import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
+  lastReviewChangedEventSchema,
   scopeBaselineChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
@@ -14,7 +15,7 @@ import { scopeViewMoved } from "../actions.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
-  fetchSession,
+  rereadSession,
   movesKey,
   prKey,
   rangeViewKey,
@@ -197,28 +198,41 @@ const refetchView = (currentQueryClient: QueryClient, ref: PrRefPayload, scope: 
     .catch(() => {});
 };
 
-/** The session's query function, asking for its views again or not. */
-const sessionFetch =
-  (ref: PrRefPayload, views: boolean) =>
-  ({ client }: { client: QueryClient }): Promise<SessionPayload> =>
-    fetchSession(ref, client, { views });
-
 /** Asks for the session again (its since entry and merge-commit rows live there), and with it its views unless `views` is false. */
 const refetchSession = (
   currentQueryClient: QueryClient,
   ref: PrRefPayload,
   { views = true }: { views?: boolean } = {},
 ): void => {
-  void currentQueryClient
-    .cancelQueries({ queryKey: sessionKey(ref), exact: true })
-    .then(() =>
-      currentQueryClient.fetchQuery({
-        queryKey: sessionKey(ref),
-        queryFn: sessionFetch(ref, views),
-        staleTime: 0,
-      }),
-    )
-    .catch(() => {});
+  void rereadSession(currentQueryClient, ref, { views }).catch(() => {});
+};
+
+/**
+ * Handles `last-review-changed`: purr published a review GitHub records (a
+ * review, a single comment, a reply), and the viewer's last review moved
+ * with it. The session alone is asked again, when its anchor isn't the
+ * event's already; its views are untouched.
+ */
+export const handleLastReviewChanged = (
+  data: string,
+  currentQueryClient: QueryClient = queryClient,
+): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = lastReviewChangedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const { owner, repo, number, anchor } = parsed.data;
+  const ref: PrRefPayload = { owner, repo, number };
+  // A PR this client never asked for has nothing to update.
+  const state = currentQueryClient.getQueryState<SessionPayload>(sessionKey(ref));
+  if (state === undefined) return true;
+  const reread = rereadFor(state.data, { kind: "last-review", anchor });
+  if (reread) refetchSession(currentQueryClient, ref, reread);
+  return true;
 };
 
 /**
@@ -298,24 +312,59 @@ const sinceProvisional = (session: SessionPayload): boolean =>
   session.clone.history === "shallow" || session.lastReview?.baselineReason === "shallow";
 
 /**
- * After a reconnect: every cached PR session `which` selects (by default the
- * provisional ones, which may have missed a `scope-baseline-changed` while
- * the stream was down) is asked again, and with it every one of its views.
- * Nothing is dropped: a view that actually moved comes back with a new
- * resolution token and the view-moved reaction refreshes it in place; one
- * that didn't changes nothing. A fetch that fails (still offline, say) keeps
- * what was there — the next reconnect or refresh tries again.
+ * Why a cached session may be out of date: a `last-review-changed` event
+ * with the server's new anchor, a stream reconnect (any event sent while it
+ * was down is gone), or a server restart (its views' resolutions are gone).
  */
-export const reconcileSinceViews = (
+type StaleReason =
+  | { kind: "last-review"; anchor: string | null }
+  | { kind: "reconnect" | "restart" };
+
+/**
+ * The one decision of whether a cached session (`undefined` while its first
+ * load is in flight) is asked again, and whether its views are too:
+ *
+ * - First load in flight: its answer may predate the change, so the session
+ *   is asked again on an event or a reconnect (a restart follows a
+ *   reconnect, which already did).
+ * - A last-review event: the session alone, unless its anchor is the
+ *   event's already.
+ * - A reconnect: a provisional session with its views (it may have missed
+ *   a `scope-baseline-changed`), a settled one alone (it may have missed a
+ *   `last-review-changed`).
+ * - A restart: a settled session's views too (the reconnect asked the
+ *   provisional ones').
+ *
+ * A view that actually moved comes back with a new resolution token and the
+ * view-moved reaction refreshes it in place; one that didn't changes
+ * nothing. A fetch that fails keeps what was there.
+ */
+const rereadFor = (
+  session: SessionPayload | undefined,
+  reason: StaleReason,
+): { views: boolean } | null => {
+  if (session === undefined) return reason.kind === "restart" ? null : { views: false };
+  if (reason.kind === "last-review") {
+    return (session.lastReview?.anchor ?? null) === reason.anchor ? null : { views: false };
+  }
+  if (sinceProvisional(session)) return reason.kind === "reconnect" ? { views: true } : null;
+  return { views: reason.kind === "restart" };
+};
+
+/** Asks every cached PR session again that `reason` makes out of date (`rereadFor`). */
+export const rereadCachedSessions = (
   currentQueryClient: QueryClient,
-  which: (session: SessionPayload) => boolean = sinceProvisional,
+  reason: StaleReason,
 ): void => {
   for (const query of currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] })) {
     const [, key] = query.queryKey;
     const ref = typeof key === "string" ? parsePrRefKey(key) : null;
-    const session = currentQueryClient.getQueryData<SessionPayload>(query.queryKey);
-    if (!ref || !session || !which(session)) continue;
-    refetchSession(currentQueryClient, ref);
+    if (!ref) continue;
+    const reread = rereadFor(
+      currentQueryClient.getQueryData<SessionPayload>(query.queryKey),
+      reason,
+    );
+    if (reread) refetchSession(currentQueryClient, ref, reread);
   }
 };
 
@@ -344,7 +393,7 @@ export const handleEventsHello = (data: string, currentQueryClient = queryClient
   const bootId = String(parsed.bootId);
   const restarted = lastBootId !== null && lastBootId !== bootId;
   lastBootId = bootId;
-  if (restarted) reconcileSinceViews(currentQueryClient, (session) => !sinceProvisional(session));
+  if (restarted) rereadCachedSessions(currentQueryClient, { kind: "restart" });
 };
 
 /**
@@ -357,9 +406,9 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   // Not on the stream's FIRST open: nothing was missed, and the queries are
   // loading anyway — re-asking would fetch every one of them twice.
   if (reconnect) void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
-  // Same for since baselines: a history completion announced while the
-  // stream was down would otherwise leave a stale since view indefinitely.
-  if (reconnect) reconcileSinceViews(currentQueryClient);
+  // Same for the sessions: a missed history completion or last-review
+  // change would otherwise leave them stale indefinitely.
+  if (reconnect) rereadCachedSessions(currentQueryClient, { kind: "reconnect" });
   const { pr, scope } = useUi.getState();
   if (!pr) return;
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
@@ -397,6 +446,10 @@ export const usePurrEvents = (url = "/api/events"): void => {
       if ("data" in e && typeof e.data === "string") handleEventsHello(e.data);
     };
 
+    const onLastReviewMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleLastReviewChanged(e.data);
+    };
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleScopeBaselineChanged(e.data);
@@ -412,6 +465,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("scope-baseline-changed", onSinceMessage);
+    es.addEventListener("last-review-changed", onLastReviewMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -420,6 +474,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("scope-baseline-changed", onSinceMessage);
+      es.removeEventListener("last-review-changed", onLastReviewMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();

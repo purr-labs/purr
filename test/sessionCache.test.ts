@@ -76,6 +76,7 @@ const fakePullRequest = (repo: string, number: number): PullRequest => ({
 });
 
 const fakeLastReview: LastReviewPayload = {
+  anchor: "anchor-fake",
   reviewedOid: "0000000000000000000000000000000000000000",
   reviewedShort: "0000000",
   submittedAt: "2026-08-30T00:00:00Z",

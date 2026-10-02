@@ -95,6 +95,7 @@ const restoredServer = async (
     JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: clone }),
   );
   const snapshot: LastReviewPayload = {
+    anchor: "anchor-snapshot",
     reviewedOid: reviewed,
     reviewedShort: reviewed.slice(0, 7),
     submittedAt: "2026-01-02T00:00:00Z",

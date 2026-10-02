@@ -7,11 +7,12 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { createSessionManager } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   isOnline,
@@ -22,8 +23,10 @@ import { viewerLastReview } from "../src/github.ts";
 import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
 import {
   attachLastReview,
+  rereadLastReview,
   diffFor,
   diffsFor,
+  lastReviewAnchor,
   lastReviewPayloadFor,
   rangeView,
   setFileReviewed,
@@ -275,6 +278,152 @@ void test("attachLastReview anchors on the query's newest review, never the revi
 
   assert.equal(session.lastReview?.reviewedOid, c3);
   assert.equal(session.lastReview?.status, "at-head");
+});
+
+void test("rereadLastReview answers whether the viewer's last review moved", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
+  await attachLastReview(session);
+  assert.equal(session.lastReview?.reviewedOid, c1);
+  // Same newest review: nothing moved.
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
+  assert.equal(await rereadLastReview(session), false);
+  // A reply posted at head is a newer submitted review: the anchor moves.
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: c1 } }),
+      reviewNode({ commit: { oid: c3 }, submittedAt: "2026-09-02T00:00:00Z" }),
+    ]),
+  );
+  assert.equal(await rereadLastReview(session), true);
+  assert.equal(session.lastReview?.reviewedOid, c3);
+});
+
+void test("a rebuild that started before purr's own post keeps the last review the post re-read", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const commits = [{ oid: c1 }, { oid: c3 }];
+  const served = fakeSession(root, base, c3, commits);
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
+  await attachLastReview(served);
+  const before = structuredClone(served.lastReview);
+  let release: (() => void) | undefined;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  let opens = 0;
+  const manager = createSessionManager(async () => {
+    opens += 1;
+    if (opens === 1) return served;
+    await gate;
+    // The rebuild read the reviews before the post landed.
+    const rebuilt = fakeSession(root, base, c3, commits);
+    rebuilt.viewerLogin = served.viewerLogin;
+    rebuilt.lastReview = before;
+    return rebuilt;
+  });
+  const ref = { owner: "octo", repo: "purr", number: 7 };
+  await manager.open(ref);
+  const rebuilding = manager.rebuild(ref);
+  // purr's own reply is a newer submitted review; the route re-reads it on the serving session.
+  const newer = REVIEWS_RESPONSE([
+    reviewNode({ commit: { oid: c1 } }),
+    reviewNode({ commit: { oid: c3 }, submittedAt: "2026-09-02T00:00:00Z" }),
+  ]);
+  gh.respondWhen("reviews(last:100", newer);
+  assert.equal(await rereadLastReview(served), true);
+  // The rebuild needs no lookup of its own to keep it, so none can fail.
+  gh.respondWhen("reviews(last:100", "!error");
+  const lookups = gh.calls().length;
+  release?.();
+  await rebuilding;
+  assert.equal(manager.peek?.(ref)?.lastReview?.reviewedOid, c3);
+  assert.equal(gh.calls().length, lookups);
+});
+
+void test("a rebuild under another signed-in account keeps that account's own last review", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const commits = [{ oid: c1 }, { oid: c3 }];
+  const served = fakeSession(root, base, c3, commits);
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
+  await attachLastReview(served);
+  assert.ok(served.lastReview);
+  let opens = 0;
+  const manager = createSessionManager(async () => {
+    opens += 1;
+    if (opens === 1) return served;
+    // `gh auth switch` between the open and the refresh: someone who never reviewed.
+    const rebuilt = fakeSession(root, base, c3, commits);
+    rebuilt.viewerLogin = `${served.viewerLogin ?? ""}-other`;
+    rebuilt.lastReview = null;
+    return rebuilt;
+  });
+  const ref = { owner: "octo", repo: "purr", number: 7 };
+  await manager.open(ref);
+  await manager.rebuild(ref);
+  assert.equal(manager.peek?.(ref)?.lastReview, null);
+});
+
+void test("two re-reads of one session run one at a time, so an older lookup never lands last", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  const gh = installFakeGh(t);
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
+  await attachLastReview(session);
+  // A gh whose FIRST review lookup is held until released (answering the
+  // older review); later lookups answer the newer one at once.
+  const bin = tmpDir(t, "purr-gh-gated-");
+  const older = join(bin, "older.json");
+  const newer = join(bin, "newer.json");
+  writeFileSync(
+    older,
+    REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" })]),
+  );
+  writeFileSync(
+    newer,
+    REVIEWS_RESPONSE([
+      reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" }),
+      reviewNode({ commit: { oid: c3 }, submittedAt: "2026-09-02T00:00:00Z" }),
+    ]),
+  );
+  writeFileSync(
+    join(bin, "gh"),
+    [
+      "#!/usr/bin/env node",
+      'const fs = require("node:fs");',
+      `const dir = ${JSON.stringify(bin)};`,
+      "let first = false;",
+      'try { fs.writeFileSync(dir + "/started", "", { flag: "wx" }); first = true; } catch {}',
+      "if (first) {",
+      '  const timer = setInterval(() => { if (fs.existsSync(dir + "/release")) { clearInterval(timer); process.stdout.write(fs.readFileSync(dir + "/older.json")); } }, 5);',
+      "} else {",
+      '  process.stdout.write(fs.readFileSync(dir + "/newer.json"));',
+      "}",
+    ].join("\n"),
+  );
+  chmodSync(join(bin, "gh"), 0o755);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  t.after(() => (process.env.PATH = path));
+  const first = rereadLastReview(session);
+  for (let i = 0; i < 400 && !existsSync(join(bin, "started")); i++) {
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  const second = rereadLastReview(session);
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  writeFileSync(join(bin, "release"), "");
+  await Promise.all([first, second]);
+  assert.equal(session.lastReview?.reviewedOid, c3);
 });
 
 void test("a since scope that throws while resolving never fails the session build", async (t) => {
@@ -616,6 +765,7 @@ void test("lastReviewPayloadFor carries the resolver's verdict and the base-chan
     true,
   );
   assert.deepEqual(payload, {
+    anchor: lastReviewAnchor(c1, "2026-08-31T10:00:00Z"),
     reviewedOid: c1,
     reviewedShort: shell(root, `git rev-parse --short ${c1}`).trim(),
     submittedAt: "2026-08-31T10:00:00Z",
@@ -736,6 +886,7 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
   // claiming "no changes since your review" after c2 and c3 landed.
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await attachLastReview(session, {
+    anchor: "anchor-c1",
     reviewedOid: c1,
     reviewedShort: c1.slice(0, 7),
     submittedAt: "2026-08-31T10:00:00Z",
@@ -764,6 +915,7 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
   await attachLastReview(
     session,
     {
+      anchor: "anchor-c3",
       reviewedOid: c3,
       reviewedShort: c3.slice(0, 7),
       submittedAt: "2026-08-31T10:00:00Z",

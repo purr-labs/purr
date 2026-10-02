@@ -280,7 +280,7 @@ void test("a binary file changed on both sides resolves to R's blob under -X our
   assert.ok(sh(root, `git diff --name-only ${r.left} ${head}`).includes("bin.dat"));
 });
 
-void test("structural conflicts fall back to approximate/conflict with the plain left side", async (t) => {
+void test("a structural conflict resolves to the reviewed side: deleted then, deleted now, nothing new", async (t) => {
   const root = tmpDir(t, "purr-since-struct-");
   sh(root, "git init -q -b main");
   writeFileSync(join(root, "f.txt"), "f\n");
@@ -302,13 +302,14 @@ void test("structural conflicts fall back to approximate/conflict with the plain
     { kind: "since", oid: reviewed },
     offlineDeps(),
   );
-  assert.equal(r.baseline, "approximate");
-  assert.equal(r.reason, "conflict");
-  assert.equal(r.left, reviewed);
-  assert.equal(r.status, "changes");
+  assert.equal(r.baseline, "replayed");
+  assert.equal(r.reason, undefined);
+  assert.deepEqual([...r.conflicted], ["f.txt"]);
+  assert.equal(sh(root, `git ls-tree ${r.left} -- f.txt`), "");
+  assert.equal(r.status, "unchanged");
 });
 
-void test("mergeTree is called with the author's side FIRST (reviewed, base)", async (t) => {
+void test("mergeTree is called with the author's side FIRST (reviewed, base), plain when clean", async (t) => {
   const root = tmpDir(t, "purr-since-order-");
   const s2 = buildSinceScenarios(root)[1]!;
   const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
@@ -319,12 +320,13 @@ void test("mergeTree is called with the author's side FIRST (reviewed, base)", a
     {
       ...defaultScopeDeps,
       mergeTree: async (ours, theirs, dir, options) => {
-        calls.push([ours, theirs, String(options?.favorOurs)]);
+        calls.push([ours, theirs, String(options?.favorOurs === true)]);
         return git.mergeTreeWriteTree(ours, theirs, dir, options);
       },
     },
   );
-  assert.deepEqual(calls, [[s2.reviewed, s2.base, "true"]]);
+  // A clean replay is the plain merge alone: -X ours only runs on a conflict.
+  assert.deepEqual(calls, [[s2.reviewed, s2.base, "false"]]);
 });
 
 void test("a mode-only change is a change, not unchanged", async (t) => {

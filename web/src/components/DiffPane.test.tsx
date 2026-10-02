@@ -1716,6 +1716,36 @@ describe("DiffPane whole-block intraline", () => {
     expect(markedText(rowContaining("    bar()"))).toBe("    ");
   });
 
+  it("notes a file whose replay conflicted with the base, and only that file", () => {
+    ui("unified");
+    const diff = blockDiff(DEDENT_LINES);
+    renderDiffPane({ ...diff, files: [{ ...diff.files[0]!, replayConflict: true }] });
+    const note = document.querySelector('[role="note"]');
+    expect(note?.textContent).toContain("conflicted with main");
+    expect(note?.textContent).toContain("may include changes from main");
+  });
+
+  it("notes a conflicted file that is only renamed, where no rows render", () => {
+    ui("unified");
+    const diff = blockDiff(DEDENT_LINES);
+    renderDiffPane({
+      ...diff,
+      files: [
+        {
+          ...diff.files[0]!,
+          status: "renamed",
+          oldPath: "src/old-widget.ts",
+          hunks: [],
+          additions: 0,
+          deletions: 0,
+          replayConflict: true,
+        },
+      ],
+    });
+    expect(document.body.textContent).toContain("File renamed without changes");
+    expect(document.querySelector('[role="note"]')?.textContent).toContain("conflicted with main");
+  });
+
   it("marks no trailing whitespace where the server hid only trailing whitespace", () => {
     ui("unified");
     const diff = blockDiff([

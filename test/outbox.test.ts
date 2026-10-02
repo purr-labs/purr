@@ -333,6 +333,35 @@ const networkError = (): Error =>
 const apiError = (message: string): Error =>
   Object.assign(new Error(message), { stderr: `GraphQL: ${message}` });
 
+void test("a synced single comment or reply reports a published review; pending and conversation comments don't", async (t) => {
+  useTempStateDir(t);
+  queueComment("pending");
+  addEntry(REPO, PR, PR_ID, {
+    kind: "comment",
+    comment: {
+      path: "src/a.ts",
+      subjectType: "LINE",
+      line: 5,
+      side: "RIGHT",
+      body: "single",
+      mode: "single",
+      commitId: "headsha1",
+    },
+  });
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "reply" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "conv" });
+  const published: string[] = [];
+  const deps = {
+    ...recordingDeps(),
+    onReviewPublished: async (repo: string, number: number) => {
+      published.push(`${repo}#${number}`);
+    },
+  };
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  assert.deepEqual(outcome, { synced: 4, failed: 0, aborted: false });
+  assert.deepEqual(published, [`${REPO}#${PR}`, `${REPO}#${PR}`]);
+});
+
 void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {
   useTempStateDir(t);
   queueComment("one");

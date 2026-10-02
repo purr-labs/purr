@@ -5053,6 +5053,32 @@ const IndentationKeptNote = (): ReactNode => (
 );
 
 /**
+ * On a file whose replay conflicted with the base (`DiffFile.replayConflict`,
+ * design 2026-10-01): its left side is the scope's own version of the file,
+ * so it may show base changes the author merged. Other files merged cleanly.
+ */
+const ReplayConflictNote = (): ReactNode => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const base = session?.pr?.baseRefName ?? "the base branch";
+  const kind = parseScope(scope)?.kind;
+  const version =
+    kind === "since"
+      ? "your reviewed version"
+      : kind === "commit" || session?.commits.some((commit) => commit.oid === scope)
+        ? "its version before this commit"
+        : "its version before this range";
+  return (
+    <div className="scope-context-banner" role="note">
+      <span>
+        This file conflicted with {base} when this view was replayed onto it, so it is compared from{" "}
+        {version}. It may include changes from {base} that the author merged.
+      </span>
+    </div>
+  );
+};
+
+/**
  * One file's diff body: the empty/binary/whitespace states plus the actual
  * unified/split diff table — everything below a file's header. Reused by the
  * single-file pane and by every folder-view section, so threads, composers,
@@ -5491,10 +5517,22 @@ export const FileDiffBody = memo(function FileDiffBody({
     );
   }, [file, view, wrap]);
 
+  // Every presentation below shows these, rows or not (a binary, an image,
+  // a rename without changes all carry the replay's label too).
+  const replayConflict =
+    file?.replayConflict === true ||
+    (session ? fileInScope(session, scope, path)?.replayConflict === true : false);
   const banner = (
-    <PlaceBlock>
-      <RevertedFileBanner path={path} />
-    </PlaceBlock>
+    <>
+      <PlaceBlock>
+        <RevertedFileBanner path={path} />
+      </PlaceBlock>
+      {replayConflict && (
+        <PlaceBlock>
+          <ReplayConflictNote />
+        </PlaceBlock>
+      )}
+    </>
   );
   const fileThreads = (
     <PlaceBlock>

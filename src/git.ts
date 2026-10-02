@@ -136,13 +136,14 @@ const gitSpawnOptions = (): { encoding: "utf8"; maxBuffer: number; env: NodeJS.P
 export const git = (...args: string[]): string =>
   execFileSync("git", args, gitSpawnOptions()).trim();
 
-/** One git run, without blocking the event loop: its exit status and output. */
-const runGit = (
+/** One git run, without blocking the event loop: its exit status and raw output. */
+const runGitRaw = (
   args: string[],
-  input?: string,
-): Promise<{ status: number | null; stdout: string; stderr: string }> =>
+  input: string | Uint8Array = "",
+  env: NodeJS.ProcessEnv = gitEnv(),
+): Promise<{ status: number | null; stdout: Buffer; stderr: string }> =>
   new Promise((resolve, reject) => {
-    const child = spawn("git", args, { env: gitEnv() });
+    const child = spawn("git", args, { env });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
@@ -160,12 +161,22 @@ const runGit = (
     child.on("close", (status) =>
       resolve({
         status,
-        stdout: Buffer.concat(out).toString("utf8"),
+        stdout: Buffer.concat(out),
         stderr: Buffer.concat(err).toString("utf8"),
       }),
     );
-    endInput(child.stdin, input ?? "");
+    endInput(child.stdin, input);
   });
+
+/** One git run, without blocking the event loop: its exit status and output. */
+const runGit = async (
+  args: string[],
+  input?: string,
+  env: NodeJS.ProcessEnv = gitEnv(),
+): Promise<{ status: number | null; stdout: string; stderr: string }> => {
+  const result = await runGitRaw(args, input, env);
+  return { ...result, stdout: result.stdout.toString("utf8") };
+};
 
 /**
  * `git` without blocking the event loop, for request paths that may run many
@@ -246,7 +257,8 @@ export const isAncestor = (ancestor: string, rev: string, dir?: string): boolean
 /** What an in-memory `git merge-tree --write-tree` produced. */
 export type MergeTreeResult =
   | { kind: "clean"; tree: string }
-  | { kind: "conflict" }
+  /** Exit 1: `tree` is git's conflicted result, `conflicted` the paths it lists as conflicted. */
+  | { kind: "conflict"; tree?: string; conflicted?: string[] }
   | { kind: "unsupported" }
   | { kind: "no-write-tree" }
   | { kind: "error"; message: string };
@@ -271,6 +283,17 @@ export const resetMergeTreeCapabilityForTests = (): void => {
  * calls run without `-X`. Anything else is an error. Writes only loose
  * objects — never a ref, the index or the worktree.
  */
+/**
+ * `merge-tree --write-tree -z --name-only` output: the tree, then each
+ * conflicted path, each NUL-ended, then an empty field before the
+ * informational messages.
+ */
+const mergeTreeFields = (stdout: string): { tree: string; conflicted: string[] } => {
+  const [tree = "", ...rest] = stdout.split("\0");
+  const end = rest.indexOf("");
+  return { tree: tree.trim(), conflicted: end === -1 ? rest : rest.slice(0, end) };
+};
+
 export const mergeTreeWriteTree = async (
   ours: string,
   theirs: string,
@@ -278,11 +301,19 @@ export const mergeTreeWriteTree = async (
   options: { favorOurs?: boolean } = {},
 ): Promise<MergeTreeResult> => {
   const favorOurs = options.favorOurs === true && mergeTreeFavorOursSupported !== false;
-  const args = ["merge-tree", "--write-tree", ...(favorOurs ? ["-X", "ours"] : []), ours, theirs];
+  const args = [
+    "merge-tree",
+    "--write-tree",
+    "-z",
+    "--name-only",
+    ...(favorOurs ? ["-X", "ours"] : []),
+    ours,
+    theirs,
+  ];
   try {
     const { stdout } = await execFileAsync("git", inDir(dir, args), gitSpawnOptions());
     if (favorOurs) mergeTreeFavorOursSupported = true;
-    const tree = stdout.split("\n")[0]?.trim() ?? "";
+    const { tree } = mergeTreeFields(stdout);
     return /^[0-9a-f]{40}$/.test(tree)
       ? { kind: "clean", tree }
       : { kind: "error", message: `unexpected merge-tree output: ${tree}` };
@@ -297,17 +328,164 @@ export const mergeTreeWriteTree = async (
       mergeTreeFavorOursSupported = false;
       return { kind: "unsupported" };
     }
-    if (
-      isRecord(error) &&
-      error.code === 1 &&
-      typeof error.stdout === "string" &&
-      /^[0-9a-f]{40}$/.test(error.stdout.split("\n")[0]?.trim() ?? "")
-    ) {
-      if (favorOurs) mergeTreeFavorOursSupported = true;
-      return { kind: "conflict" };
+    if (isRecord(error) && error.code === 1 && typeof error.stdout === "string") {
+      const { tree, conflicted } = mergeTreeFields(error.stdout);
+      if (/^[0-9a-f]{40}$/.test(tree)) {
+        if (favorOurs) mergeTreeFavorOursSupported = true;
+        return { kind: "conflict", tree, conflicted };
+      }
     }
     return { kind: "error", message: error instanceof Error ? error.message : String(error) };
   }
+};
+
+/** The NUL-separated fields of a `-z` listing. */
+const nulFields = (out: string): string[] => out.split("\0").filter(Boolean);
+
+/** Which of `paths` exist in `rev`'s tree (as a file or a directory), by async git. */
+export const presentPaths = async (
+  rev: string,
+  paths: readonly string[],
+  dir?: string,
+): Promise<Set<string>> => {
+  if (paths.length === 0) return new Set();
+  const env = { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" };
+  const result = await runGit(
+    inDir(dir, ["ls-tree", "-z", "--name-only", "--full-tree", rev, "--", ...paths]),
+    undefined,
+    env,
+  );
+  return new Set(result.status === 0 ? nulFields(result.stdout) : []);
+};
+
+/** One level of a tree: entry name → its `mode type oid` (as ls-tree prints it). */
+type TreeLevel = Map<string, string>;
+
+/** A pending change at one name: `set` replaces the whole entry (null removes it), `children` changes inside it. */
+interface TreeChange {
+  set?: string | null;
+  children: Map<string, TreeChange>;
+}
+
+/** `listing` (an `ls-tree -z` level) without the entry `field`; null when it isn't there. */
+const withoutField = (listing: Buffer, field: string): Buffer | null => {
+  const entry = Buffer.from(field);
+  if (listing.subarray(0, entry.length).equals(entry)) return listing.subarray(entry.length);
+  const at = listing.indexOf(Buffer.concat([Buffer.from([0]), entry]));
+  if (at === -1) return null;
+  return Buffer.concat([listing.subarray(0, at + 1), listing.subarray(at + 1 + entry.length)]);
+};
+
+/**
+ * `tree` with everything at and under each of `paths` replaced by
+ * `source`'s: a file, a directory's whole contents, or nothing when `source`
+ * has neither (so a file/directory collision takes `source`'s side either
+ * way, and a name `source` lacks, like git's renamed-aside copies, goes). A
+ * path under another listed path is carried by it. A file standing where an
+ * absent path's directory would be is unrelated and stays.
+ *
+ * Composed with `mktree`, one level at a time, only along the changed
+ * paths' directories: the work is proportional to what changes and to the
+ * width of the directories above it, never to the size of a replaced
+ * subtree or of the whole tree, and nothing touches an index (purr's clones
+ * are bare). All git runs are async, and a level is edited as raw bytes,
+ * never walked entry by entry, so a wide directory doesn't hold the event
+ * loop.
+ * Null when git refuses any step.
+ */
+export const treeWithEntriesOf = async (
+  tree: string,
+  source: string,
+  paths: readonly string[],
+  dir?: string,
+): Promise<string | null> => {
+  const env = { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" };
+  const run = async (args: string[], input?: string): Promise<string | null> => {
+    const result = await runGit(inDir(dir, args), input, env);
+    return result.status === 0 ? result.stdout : null;
+  };
+  const entriesOf = (listing: string): TreeLevel => {
+    const level: TreeLevel = new Map();
+    for (const field of nulFields(listing)) {
+      const tab = field.indexOf("\t");
+      level.set(field.slice(tab + 1), field.slice(0, tab));
+    }
+    return level;
+  };
+  const listed = new Set(paths);
+  const outermost = [...listed].filter((path) => {
+    for (let at = path.indexOf("/"); at !== -1; at = path.indexOf("/", at + 1)) {
+      if (listed.has(path.slice(0, at))) return false;
+    }
+    return true;
+  });
+  // Source's entry at each path, as one non-recursive listing (it lists only
+  // the paths asked for, since none lies under another).
+  const sourced =
+    outermost.length > 0
+      ? await run(["ls-tree", "-z", "--full-tree", source, "--", ...outermost])
+      : "";
+  if (sourced === null) return null;
+  const wanted = entriesOf(sourced);
+  const root: TreeChange = { children: new Map() };
+  for (const path of outermost) {
+    let node = root;
+    for (const part of path.split("/")) {
+      const next = node.children.get(part) ?? { children: new Map() };
+      node.children.set(part, next);
+      node = next;
+    }
+    node.set = wanted.get(path) ?? null;
+  }
+  // Applies `node`'s changes to the tree `oid` (null: none there yet).
+  // Answers the new tree, or "" when it ends up empty (and goes).
+  const apply = async (oid: string | null, node: TreeChange): Promise<string | null> => {
+    const names = [...node.children.keys()];
+    const [whole, current] =
+      oid === null
+        ? [{ status: 0, stdout: Buffer.alloc(0) }, ""]
+        : await Promise.all([
+            runGitRaw(inDir(dir, ["ls-tree", "-z", "--full-tree", oid]), "", env),
+            run(["ls-tree", "-z", "--full-tree", oid, "--", ...names]),
+          ]);
+    if (whole.status !== 0 || current === null) return null;
+    const existing = entriesOf(current);
+    const results = await Promise.all(
+      names.map(async (name): Promise<[string, string | null] | null> => {
+        const child = node.children.get(name);
+        if (child === undefined) return null;
+        if (child.set !== undefined) return [name, child.set];
+        const entry = existing.get(name) ?? null;
+        const [mode, type, inner] = (entry ?? "").split(" ");
+        const isTree = type === "tree" && mode === "040000";
+        const sub = await apply(isTree ? (inner ?? null) : null, child);
+        if (sub === null) return null;
+        if (sub !== "") return [name, `040000 tree ${sub}`];
+        // Nothing to put here: an emptied directory goes, a file stays.
+        return [name, isTree ? null : entry];
+      }),
+    );
+    let kept: Buffer | null = whole.stdout;
+    for (const [name, entry] of existing) kept = kept && withoutField(kept, `${entry}\t${name}\0`);
+    if (kept === null) return null;
+    let added = "";
+    for (const result of results) {
+      if (result === null) return null;
+      const [name, entry] = result;
+      if (entry !== null) added += `${entry}\t${name}\0`;
+    }
+    if (kept.length === 0 && added === "") return "";
+    const made = await runGitRaw(
+      inDir(dir, ["mktree", "-z"]),
+      Buffer.concat([kept, Buffer.from(added)]),
+      env,
+    );
+    const madeTree = made.status === 0 ? made.stdout.toString("utf8").trim() : "";
+    return /^[0-9a-f]{40}$/.test(madeTree) ? madeTree : null;
+  };
+  const out = await apply(tree, root);
+  if (out === null) return null;
+  return out === "" ? EMPTY_TREE_SHA : out;
 };
 
 /**

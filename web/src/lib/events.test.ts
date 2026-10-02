@@ -4,6 +4,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  fetchSession,
   movesKey,
   prKey,
   rangeViewKey,
@@ -21,17 +22,19 @@ import {
   seedRangeView,
   seedSession,
 } from "../test/fixtures.tsx";
-import type { RangeViewPayload } from "@purr/api-types";
+import type { RangeViewPayload, SessionPayload } from "@purr/api-types";
 import {
   usePurrEvents,
   COALESCE_WINDOW_MS,
   isCurrentScopeMatch,
   handleMoveIndexUpdated,
   handleCheckAnnotationsUpdated,
+  handleLastReviewChanged,
   handleScopeBaselineChanged,
   handleEventsHello,
+  handleEventsOpen,
   resetBootIdForTests,
-  reconcileSinceViews,
+  rereadCachedSessions,
 } from "./events.ts";
 
 class MockEventSource {
@@ -411,6 +414,93 @@ const deliver = async (client: QueryClient, ...events: string[]): Promise<void> 
 const rangeCalls = (calls: string[]) => calls.filter((url) => url.includes("/range?"));
 const sessionCalls = (calls: string[]) => calls.filter((url) => url.endsWith("/session"));
 
+const lastReviewEvent = (anchor: string | null): string =>
+  JSON.stringify({ ...fixtureRef, anchor });
+
+describe("handleLastReviewChanged", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("re-reads the session alone when the last review's anchor moved", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession({ lastReview: makeLastReview({ anchor: "old" }) }));
+    const { calls } = stubFetch({
+      "/session": makeSession({ lastReview: makeLastReview({ anchor: "new" }) }),
+    });
+    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    await waitFor(() =>
+      expect(client.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.lastReview?.anchor).toBe(
+        "new",
+      ),
+    );
+    expect(calls.some((url) => url.includes("/range?"))).toBe(false);
+  });
+
+  it("asks nothing when the session already has that anchor", async () => {
+    const client = newClient();
+    seedSession(
+      client,
+      fixtureRef,
+      makeSession({ lastReview: makeLastReview({ anchor: "same" }) }),
+    );
+    const { calls } = stubFetch({});
+    expect(handleLastReviewChanged(lastReviewEvent("same"), client)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toEqual([]);
+  });
+
+  it("re-reads when the event lands while the session's first load is still in flight", async () => {
+    const client = newClient();
+    const answers: ((anchor: string) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            answers.push((anchor) =>
+              resolve(
+                new Response(
+                  JSON.stringify(makeSession({ lastReview: makeLastReview({ anchor }) })),
+                ),
+              ),
+            );
+          }),
+      ),
+    );
+    const first = client
+      .fetchQuery({
+        queryKey: sessionKey(fixtureRef),
+        queryFn: () => fetchSession(fixtureRef, client, { views: false }),
+      })
+      .catch(() => null);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[0]?.("old");
+    answers[1]?.("new");
+    await first;
+    await waitFor(() =>
+      expect(client.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.lastReview?.anchor).toBe(
+        "new",
+      ),
+    );
+  });
+
+  it("ignores a PR the client never asked for", async () => {
+    const client = newClient();
+    const { calls } = stubFetch({});
+    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(calls).toEqual([]);
+  });
+
+  it("rejects a malformed payload", () => {
+    expect(handleLastReviewChanged("{}", newClient())).toBe(false);
+  });
+});
+
 describe("handleScopeBaselineChanged", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
@@ -586,19 +676,80 @@ describe("reconnect and restart", () => {
     return otherRef;
   };
 
-  it("a reconnect asks the provisional sessions again, with their views, and leaves settled ones alone", async () => {
+  it("a restart asks the settled sessions' views again, and leaves the provisional ones to the reconnect", async () => {
+    const client = newClient();
+    twoSessions(client);
+    const { calls } = stubFetch({
+      "/session": makeSession(),
+      "/range?": makeRangeView({ resolution: "s" }),
+    });
+    rereadCachedSessions(client, { kind: "restart" });
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
+    await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+    expect(rangeCalls(calls)[0]).toContain("/pr/octo/other/");
+  });
+
+  it("a reconnect re-reads the settled sessions alone too: a last-review event may have been missed", async () => {
     const client = newClient();
     twoSessions(client);
     const { calls } = stubFetch({
       "/session": makeSession(),
       "/range?": makeRangeView({ resolution: "p" }),
     });
-    reconcileSinceViews(client);
-    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
-    expect(sessionCalls(calls)[0]).toContain(
-      `/pr/${fixtureRef.owner}/${fixtureRef.repo}/${fixtureRef.number}/`,
-    );
+    handleEventsOpen(client, true);
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(2));
+    expect(sessionCalls(calls).some((url) => url.includes("/pr/octo/other/9/"))).toBe(true);
+    // Only the provisional session's views are asked again.
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+    expect(rangeCalls(calls)[0]).toContain(`/pr/${fixtureRef.owner}/${fixtureRef.repo}/`);
+  });
+
+  it("a reconnect re-reads a session whose first load is still in flight", async () => {
+    const client = newClient();
+    const answers: ((anchor: string) => void)[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            answers.push((anchor) =>
+              resolve(
+                new Response(
+                  JSON.stringify(makeSession({ lastReview: makeLastReview({ anchor }) })),
+                ),
+              ),
+            );
+          }),
+      ),
+    );
+    const first = client
+      .fetchQuery({
+        queryKey: sessionKey(fixtureRef),
+        queryFn: () => fetchSession(fixtureRef, client, { views: false }),
+      })
+      .catch(() => null);
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // The stream was down when the last review moved: the event is gone.
+    handleEventsOpen(client, true);
+    await waitFor(() => expect(answers).toHaveLength(2));
+    answers[0]?.("old");
+    answers[1]?.("new");
+    await first;
+    await waitFor(() =>
+      expect(client.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.lastReview?.anchor).toBe(
+        "new",
+      ),
+    );
+  });
+
+  it("the stream's first open re-reads nothing", async () => {
+    const client = newClient();
+    twoSessions(client);
+    const { calls } = stubFetch({ "/session": makeSession() });
+    handleEventsOpen(client, false);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(sessionCalls(calls)).toEqual([]);
   });
 
   it("a new boot id asks the settled sessions again too; the same one asks nothing", async () => {

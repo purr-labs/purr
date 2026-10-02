@@ -105,6 +105,12 @@ export interface FileView {
    * tree, a replayed tree's blob.
    */
   leftCommit?: string;
+  /**
+   * This file's replay conflicted with the base, so its left side is the
+   * scope's own version of it and it may show base changes the author merged
+   * (design 2026-10-01). The server's answer; the client only labels it.
+   */
+  replayConflict?: true;
 }
 
 /**
@@ -233,6 +239,12 @@ export interface DiffFile {
    * whitespace is shown.
    */
   whitespace?: "hidden" | "indentation";
+  /**
+   * This file's replay conflicted with the base, so its left side is the
+   * scope's own version of it and it may show base changes the author merged
+   * (design 2026-10-01). The server's answer; the client only labels it.
+   */
+  replayConflict?: true;
 }
 
 /**
@@ -740,6 +752,12 @@ export type SinceStatus = "changes" | "unchanged" | "at-head";
  * `since:<reviewedOid>`.
  */
 export interface LastReviewPayload {
+  /**
+   * Which review this entry is anchored on, as an opaque token the server
+   * computes: compare with `===` (a `last-review-changed` event names the
+   * new one).
+   */
+  anchor: string;
   reviewedOid: string;
   /** `reviewedOid` abbreviated, for the rail label. */
   reviewedShort: string;
@@ -2476,7 +2494,8 @@ export interface CodeMove {
 export type PurrEventName =
   | "move-index-updated"
   | "check-annotations-updated"
-  | "scope-baseline-changed";
+  | "scope-baseline-changed"
+  | "last-review-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2546,6 +2565,26 @@ export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEven
   resolution: z.string(),
 });
 
+/**
+ * Payload of `last-review-changed`: the viewer's last review moved (purr
+ * published one: a review, or a single comment or reply GitHub records as
+ * one), so the session's "since my review" entry did.
+ */
+export interface LastReviewChangedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  /** The new entry's `LastReviewPayload.anchor`, or null when there is none. */
+  anchor: string | null;
+}
+
+export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  anchor: z.string().nullable(),
+});
+
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
   owner: z.string(),
@@ -2569,6 +2608,11 @@ type _CheckMoveIndexUpdatedEvent = _AssertEqual<
 type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
   CheckAnnotationsUpdatedEvent,
   z.infer<typeof checkAnnotationsUpdatedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckLastReviewChangedEvent = _AssertEqual<
+  LastReviewChangedEvent,
+  z.infer<typeof lastReviewChangedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckScopeBaselineChangedEvent = _AssertEqual<

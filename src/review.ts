@@ -1,9 +1,11 @@
+import { createHash } from "node:crypto";
 import { parentEntryOf } from "./parentMap.ts";
 import {
   endpointsOf,
   ensureScope,
   knownScopeRevs,
   leftCommitOf,
+  replayConflictOf,
   resolutionOf,
   resolvedScope,
   resolvedScopesOf,
@@ -447,6 +449,7 @@ export const commitShapes = (session: Session): CommitShape[] => {
         deletions: info.deletions,
         generated: info.generated,
         ...(leftCommit === undefined ? {} : { leftCommit }),
+        ...(replayConflictOf(resolved, file) ? { replayConflict: true as const } : {}),
       };
     });
     return {
@@ -727,11 +730,19 @@ export const rangeView = (session: Session, resolved: ResolvedScope): RangeViewP
     ...(resolved.reviewed === undefined ? {} : { reviewed: resolved.reviewed }),
     files: view.files.map((file) => {
       const leftCommit = leftCommitOf(resolved, file);
-      return leftCommit === undefined ? file : { ...file, leftCommit };
+      return {
+        ...file,
+        ...(leftCommit === undefined ? {} : { leftCommit }),
+        ...(replayConflictOf(resolved, file) ? { replayConflict: true as const } : {}),
+      };
     }),
     churn: view.churn,
   };
 };
+
+/** A last review's anchor token: which review, by commit and submit time (opaque to clients). */
+export const lastReviewAnchor = (reviewedOid: string, submittedAt: string): string =>
+  createHash("sha1").update(`${reviewedOid}\u0000${submittedAt}`).digest("hex").slice(0, 16);
 
 export const lastReviewPayloadFor = async (
   session: Session,
@@ -741,6 +752,7 @@ export const lastReviewPayloadFor = async (
 ): Promise<LastReviewPayload> => {
   const resolved = await ensureScope(session, { kind: "since", oid: review.oid }, deps);
   return {
+    anchor: lastReviewAnchor(resolved.reviewed!, review.submittedAt),
     reviewedOid: resolved.reviewed!,
     reviewedShort: git.shortOid(resolved.reviewed!, session.dir) ?? resolved.reviewed!.slice(0, 7),
     submittedAt: review.submittedAt,
@@ -750,6 +762,70 @@ export const lastReviewPayloadFor = async (
     ...(resolved.reason === undefined ? {} : { baselineReason: resolved.reason }),
     baseChanged,
   };
+};
+
+/** Which review a since entry is anchored on, or null without one. */
+const reviewAnchor = (r: LastReviewPayload | null | undefined): string | null =>
+  r ? r.anchor : null;
+
+/** Each session's last-review re-reads, run one at a time (see `rereadLastReview`). */
+const rereads = new WeakMap<Session, Promise<unknown>>();
+
+/**
+ * Re-reads the viewer's last review after purr itself published one: a
+ * review submit, or a single comment or reply GitHub recorded as a submitted
+ * review of its own. Purr's own posts never light the refresh badge, so
+ * without this "since my review" would stay anchored on the previous review
+ * until a manual refresh. Best-effort, like every `attachLastReview`.
+ * A session's re-reads run one at a time: two posts close together would
+ * otherwise race their lookups, and the older answer could land last.
+ * Answers whether the last review moved (another review, or none).
+ */
+export const rereadLastReview = (session: Session): Promise<boolean> => {
+  const run = async (): Promise<boolean> => {
+    const before = reviewAnchor(session.lastReview);
+    await attachLastReview(
+      session,
+      session.lastReview,
+      session.viewerLogin,
+      session.reviewCommits,
+      session.reviewCommitsBefore,
+    );
+    return reviewAnchor(session.lastReview) !== before;
+  };
+  const next = (rereads.get(session) ?? Promise.resolve()).then(run, run);
+  rereads.set(session, next);
+  return next;
+};
+
+/** Whether last review `a` was submitted after `b` (none counts as oldest). */
+const newerLastReview = (a: LastReviewPayload, b: LastReviewPayload | null | undefined): boolean =>
+  b === undefined || b === null || Date.parse(a.submittedAt) > Date.parse(b.submittedAt);
+
+/**
+ * A rebuild's `session` keeps what the serving session `from` learned while
+ * it built (purr's own comment or reply re-reads the last review there):
+ * `from`'s last review, when it is the same viewer's and newer, resolved
+ * against `session`'s own history with no lookup. After an account switch
+ * the build's read is the new account's, and the old one's review is no
+ * anchor for it.
+ */
+export const adoptLastReview = async (session: Session, from: Session): Promise<void> => {
+  const newer = from.lastReview;
+  if (!newer || from.viewerLogin !== session.viewerLogin) return;
+  if (!newerLastReview(newer, session.lastReview)) return;
+  session.reviewCommits = [
+    ...new Set([...(session.reviewCommits ?? []), ...(from.reviewCommits ?? [])]),
+  ];
+  await attachLastReview(
+    session,
+    newer,
+    session.viewerLogin,
+    session.reviewCommits,
+    session.reviewCommitsBefore,
+    defaultScopeDeps,
+    { lookup: false },
+  );
 };
 
 /**
@@ -765,6 +841,7 @@ export const attachLastReview = async (
   previousReviewCommits?: string[],
   previousReviewCommitsBefore?: string | null,
   deps: ScopeDeps = defaultScopeDeps,
+  { lookup: ask = true }: { lookup?: boolean } = {},
 ): Promise<void> => {
   // The since entry is one row of the session: a failure resolving it drops
   // the row, never the whole session build (or a review submit's reply).
@@ -795,7 +872,7 @@ export const attachLastReview = async (
     session.reviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
     session.lastReview = await carried();
   };
-  if (!connectivity.isOnline()) return carry();
+  if (!ask || !connectivity.isOnline()) return carry();
   let lookup: github.ViewerReviewLookup;
   try {
     lookup = await github.viewerLastReview(session.repo, session.pr.number);
@@ -1452,12 +1529,13 @@ export const diffFor = async (
  */
 const withLeftCommits = (files: DiffFile[], resolved: ResolvedScope): DiffFile[] =>
   files.map((file) => {
-    const leftCommit = leftCommitOf(resolved, {
-      status: file.status,
-      path: file.path ?? file.oldPath ?? "",
-      oldPath: file.oldPath,
-    });
-    return leftCommit === undefined ? file : { ...file, leftCommit };
+    const paths = { path: file.path ?? file.oldPath ?? "", oldPath: file.oldPath };
+    const leftCommit = leftCommitOf(resolved, { status: file.status, ...paths });
+    return {
+      ...file,
+      ...(leftCommit === undefined ? {} : { leftCommit }),
+      ...(replayConflictOf(resolved, paths) ? { replayConflict: true as const } : {}),
+    };
   });
 
 /**

@@ -37,6 +37,7 @@ import * as github from "./github.ts";
 import * as connectivity from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
+import { createReviewPublisher } from "./reviewPublisher.ts";
 import { hunkEndsAt } from "./commitAnchor.ts";
 import { createMentionableProvider } from "./mentions.ts";
 import { loadWellKnownBots } from "./wellKnownBots.ts";
@@ -3258,6 +3259,13 @@ export const startServer = async ({
     );
   };
 
+  /** After purr publishes a review GitHub records (see `src/reviewPublisher.ts`). */
+  const reviewPublished = createReviewPublisher({
+    served: (ref) => sessions.peek?.(ref),
+    reread: review.rereadLastReview,
+    publish: (event) => eventBroker.publishLastReviewChanged(event),
+  });
+
   /**
    * The outbox replay dispatches through the SAME gh mutations the online
    * routes use — `addPendingReviewComment` included, so a replayed comment
@@ -3268,6 +3276,13 @@ export const startServer = async ({
     addSingleComment: github.createSingleComment,
     replyToThread: github.replyToThread,
     addConversationComment: github.addConversationComment,
+    // A synced single comment or reply is a submitted review on GitHub.
+    onReviewPublished: async (repo, number) => {
+      const [owner = "", name = ""] = repo.split("/");
+      const ref = { owner, repo: name, number };
+      const served = sessions.peek?.(ref);
+      if (served) await reviewPublished(ref, served);
+    },
   };
 
   /**
@@ -3911,6 +3926,9 @@ export const startServer = async ({
             );
             await acknowledgeOwnUpdate(ref);
           });
+          // GitHub records a single comment as a submitted review of its own,
+          // so it may now be the viewer's last review.
+          await reviewPublished(ref, session);
         } else {
           await addPendingReviewComment(session.repo, session.pr.number, session.pr.id, input);
         }
@@ -4001,7 +4019,11 @@ export const startServer = async ({
           throw error;
         }
         await acknowledgeOwnUpdate(ref);
-        return updateReviewPayload(entry, ref);
+        const payload = await updateReviewPayload(entry, ref);
+        // Posted immediately (no pending review to join), a reply is a
+        // submitted review of its own on GitHub: it may now be the viewer's last.
+        if (!payload.pending) await reviewPublished(ref, entry.session);
+        return payload;
       });
     },
 
@@ -4112,13 +4134,7 @@ export const startServer = async ({
       // "since my review" anchor is stale the moment this returns. Re-resolve
       // it here (best-effort inside `attachLastReview`) rather than leaving
       // the rail entry pointing at the previous review until the next refresh.
-      await review.attachLastReview(
-        session,
-        session.lastReview,
-        session.viewerLogin,
-        session.reviewCommits,
-        session.reviewCommitsBefore,
-      );
+      await reviewPublished(ref, session);
       return { state: result.state, url: result.url };
     },
 

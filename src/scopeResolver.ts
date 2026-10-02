@@ -49,6 +49,8 @@ export interface ResolvedScope {
   /** Left path (`oldPath`) → the commit holding exactly that file's left-side blob. */
   leftCommits: ReadonlyMap<string, string>;
   paths: ReadonlySet<string>;
+  /** Paths whose replay conflicted and resolved to the left side (design 2026-10-01). */
+  conflicted: ReadonlySet<string>;
 }
 
 /**
@@ -64,6 +66,23 @@ export const leftCommitOf = (
   if (file.status === "added") return undefined;
   return r.leftCommits.get(file.oldPath ?? file.path) ?? r.leftCommit ?? undefined;
 };
+
+/** Whether `path` is a conflicted path of `r`, or lies under one (a directory's side of a collision). */
+const underConflict = (r: ResolvedScope, path: string): boolean => {
+  if (r.conflicted.has(path)) return true;
+  for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
+    if (r.conflicted.has(path.slice(0, at))) return true;
+  }
+  return false;
+};
+
+/** Whether `file`'s replay in `r` conflicted (either of its paths): its view and diff label it. */
+export const replayConflictOf = (
+  r: ResolvedScope,
+  file: { path: string; oldPath: string | null },
+): boolean =>
+  r.conflicted.size > 0 &&
+  (underConflict(r, file.path) || (file.oldPath !== null && underConflict(r, file.oldPath)));
 
 /**
  * A resolved scope's identity (design 2026-09-29 §0): an opaque token of its
@@ -317,6 +336,7 @@ const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
   leftCommit: x === git.EMPTY_TREE_SHA ? null : x,
   leftCommits: EMPTY_MAP,
   paths: EMPTY_SET,
+  conflicted: EMPTY_SET,
 });
 
 const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
@@ -329,6 +349,7 @@ const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
   leftCommit: pair.left === pair.x && pair.x !== git.EMPTY_TREE_SHA ? pair.x : null,
   leftCommits: pair.leftCommits,
   paths: pair.paths,
+  conflicted: pair.conflicted === undefined ? EMPTY_SET : new Set(pair.conflicted),
 });
 
 type PairOf = (x: string, y: string) => Promise<PrRelativeResolution>;
@@ -359,6 +380,7 @@ const sinceRecord = async (
       leftCommit: u.from,
       leftCommits: u.leftCommits,
       paths: u.paths,
+      conflicted: EMPTY_SET,
     };
   }
   const pair = await pairOf(reviewed, session.head);

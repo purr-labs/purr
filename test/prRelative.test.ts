@@ -26,6 +26,7 @@ void test("a clean merge commit alone shows nothing (PR 2)", async (t) => {
   const s = buildShapes(tmpDir(t, "purr-prrel-p2m-"));
   const r = await computePrRelativeLeft(s.root, s.p2.base, s.p2.change2, s.p2.merge);
   assert.equal(r.baseline, "replayed");
+  assert.equal(r.conflicted, undefined);
   assert.deepEqual(patchLines(s.root, r.left, s.p2.merge), []);
 });
 
@@ -33,6 +34,8 @@ void test("a conflict-resolving merge alone shows the resolution against the aut
   const s = buildShapes(tmpDir(t, "purr-prrel-p8m-"));
   const r = await computePrRelativeLeft(s.root, s.p8.base, s.p8.c1, s.p8.merge);
   assert.equal(r.baseline, "replayed");
+  // A content conflict -X ours settled is still a conflicted file: it is labeled.
+  assert.equal(r.conflicted?.length, 1);
   assert.deepEqual(patchLines(s.root, r.left, s.p8.merge), ["-two-branch", "+two-resolved"]);
 });
 
@@ -67,16 +70,24 @@ void test("no merge from base inside the range: exact, X itself, and merge-tree 
   assert.equal(merged, 0);
 });
 
-void test("merge-tree is called with the author's side FIRST (argument order)", async (t) => {
+void test("merge-tree is called with the author's side FIRST: plain, then -X ours only on a conflict", async (t) => {
   const s = buildShapes(tmpDir(t, "purr-prrel-order-"));
   const calls: string[][] = [];
-  await computePrRelativeLeft(s.root, s.p8.base, s.p8.c1, s.p8.merge, {
-    mergeTree: async (ours, theirs, dir, options) => {
-      calls.push([ours, theirs, String(options?.favorOurs)]);
+  const deps = {
+    mergeTree: async (...a: Parameters<typeof defaultPrRelativeDeps.mergeTree>) => {
+      const [ours, theirs, dir, options] = a;
+      calls.push([ours, theirs, String(options?.favorOurs === true)]);
       return defaultPrRelativeDeps.mergeTree(ours, theirs, dir, options);
     },
-  });
-  assert.deepEqual(calls, [[s.p8.c1, s.p8.base, "true"]]);
+  };
+  await computePrRelativeLeft(s.root, s.p8.base, s.p8.c1, s.p8.merge, deps);
+  assert.deepEqual(calls, [
+    [s.p8.c1, s.p8.base, "false"],
+    [s.p8.c1, s.p8.base, "true"],
+  ]);
+  calls.length = 0;
+  await computePrRelativeLeft(s.root, s.p2.base, s.p2.change2, s.p2.merge, deps);
+  assert.deepEqual(calls, [[s.p2.change2, s.p2.base, "false"]]);
 });
 
 void test("a range starting at the PR's first commit, after a later merge from base, is PR-relative", async (t) => {
@@ -97,7 +108,35 @@ void test("a range starting at the PR's first commit, after a later merge from b
   ]);
 });
 
-void test("structural conflicts fall back to approximate/conflict with the plain left side", async (t) => {
+const files = (cwd: string, from: string, to: string): string[] =>
+  sh(cwd, `git diff --name-only ${from} ${to}`).split("\n").filter(Boolean);
+
+void test("a path the PR modified and the base deleted keeps the PR's version, labeled; the base's other changes stay out", async (t) => {
+  const root = tmpDir(t, "purr-prrel-moddel-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "f.txt"), "f\n");
+  writeFileSync(join(root, "other.txt"), "o\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(root, `git checkout -q -b pr && echo pr-edit >> f.txt && ${G} commit -qam 'pr modifies f'`);
+  const x = sh(root, "git rev-parse HEAD");
+  sh(root, `git checkout -q main && git rm -q f.txt && echo base >> other.txt`);
+  sh(root, `${G} commit -qam 'main deletes f, edits other'`);
+  // The author's merge accepts the deletion.
+  sh(
+    root,
+    `git checkout -q pr && (${G} merge -q --no-edit main || true) && git rm -q f.txt && ${G} commit -q --no-edit`,
+  );
+  const y = sh(root, "git rev-parse HEAD");
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.equal(r.reason, undefined);
+  assert.deepEqual(r.conflicted, ["f.txt"]);
+  assert.equal(sh(root, `git rev-parse ${r.left}:f.txt`), sh(root, `git rev-parse ${x}:f.txt`));
+  assert.deepEqual(files(root, r.left, y), ["f.txt"]);
+});
+
+void test("a path the PR deleted and the base modified stays deleted on the left side", async (t) => {
   const root = tmpDir(t, "purr-prrel-struct-");
   sh(root, "git init -q -b main");
   writeFileSync(join(root, "f.txt"), "f\n");
@@ -113,9 +152,161 @@ void test("structural conflicts fall back to approximate/conflict with the plain
   const y = sh(root, "git rev-parse HEAD");
   const base = sh(root, `git merge-base ${y} main`);
   const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.deepEqual(r.conflicted, ["f.txt"]);
+  assert.equal(sh(root, `git ls-tree ${r.left} -- f.txt`), "");
+  assert.deepEqual(files(root, r.left, y), []);
+});
+
+void test("a file the PR added where the base added a directory: the real path is labeled and the author's resolution shows", async (t) => {
+  const root = tmpDir(t, "purr-prrel-df-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(
+    root,
+    `git checkout -q -b pr && echo mine > p && git add p && ${G} commit -qm 'pr adds file p'`,
+  );
+  const x = sh(root, "git rev-parse HEAD");
+  sh(
+    root,
+    `git checkout -q main && mkdir p && echo base > p/f && git add p && ${G} commit -qm 'main adds p/f'`,
+  );
+  // The author's merge takes the base's directory and drops the file.
+  const y = sh(root, `${G} commit-tree main^{tree} -p ${x} -p main -m merge`);
+  assert.equal(
+    sh(root, `git ls-tree ${y} -- p`).includes("tree"),
+    true,
+    "fixture: head keeps the directory",
+  );
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.deepEqual(r.conflicted, ["p"]);
+  // The left side is the PR's file: the author's deletion of it, and the
+  // directory it took, are both in the view.
+  assert.equal(sh(root, `git cat-file -t ${r.left}:p`), "blob");
+  assert.deepEqual(sh(root, `git diff --name-status ${r.left} ${y}`).split("\n").toSorted(), [
+    "A\tp/f",
+    "D\tp",
+  ]);
+});
+
+void test("a directory the PR added where the base added a file: the PR's directory is the left side", async (t) => {
+  const root = tmpDir(t, "purr-prrel-fd-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(
+    root,
+    `git checkout -q -b pr && mkdir p && echo mine > p/f && git add p && ${G} commit -qm 'pr adds p/f'`,
+  );
+  const x = sh(root, "git rev-parse HEAD");
+  sh(
+    root,
+    `git checkout -q main && echo base > p && git add p && ${G} commit -qm 'main adds file p'`,
+  );
+  // The author's merge takes the base's file.
+  const y = sh(root, `${G} commit-tree main^{tree} -p ${x} -p main -m merge`);
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.deepEqual(r.conflicted, ["p"]);
+  assert.equal(sh(root, `git cat-file -t ${r.left}:p`), "tree");
+  assert.deepEqual(sh(root, `git diff --name-status ${r.left} ${y}`).split("\n").toSorted(), [
+    "A\tp",
+    "D\tp/f",
+  ]);
+});
+
+void test("an aside name purr can't map back to a real path falls back rather than guess", async (t) => {
+  const s = buildShapes(tmpDir(t, "purr-prrel-aside-"));
+  const tree = sh(s.root, `git rev-parse ${s.p8.c1}^{tree}`);
+  // A git that names the renamed-aside copy some other way than `<path>~<side>`.
+  const r = await computePrRelativeLeft(s.root, s.p8.base, s.p8.c1, s.p8.merge, {
+    mergeTree: async () => ({ kind: "conflict", tree, conflicted: ["conf.txt~other-label"] }),
+  });
   assert.equal(r.baseline, "approximate");
   assert.equal(r.reason, "conflict");
-  assert.equal(r.left, x);
+  assert.equal(r.left, s.p8.c1);
+});
+
+void test("a rename/rename conflict replays, labeling the original and both new paths", async (t) => {
+  const root = tmpDir(t, "purr-prrel-rr-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "a"), "same\n");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(root, `git checkout -q -b pr && git mv a x1 && ${G} commit -qm 'pr renames a'`);
+  const x = sh(root, "git rev-parse HEAD");
+  sh(root, `git checkout -q main && git mv a b1 && ${G} commit -qm 'main renames a'`);
+  // The author's merge keeps the PR's name.
+  const y = sh(root, `${G} commit-tree ${x}^{tree} -p ${x} -p main -m merge`);
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.deepEqual([...(r.conflicted ?? [])].toSorted(), ["a", "b1", "x1"]);
+  assert.deepEqual(sh(root, `git diff --name-only ${r.left} ${y}`), "");
+});
+
+void test("a rename into a directory where the base renamed to a file keeps the PR's directory", async (t) => {
+  const root = tmpDir(t, "purr-prrel-rrdf-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "a"), "same\n");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(
+    root,
+    `git checkout -q -b pr && mkdir d && git mv a d/f && ${G} commit -qm 'pr renames a to d/f'`,
+  );
+  const x = sh(root, "git rev-parse HEAD");
+  sh(root, `git checkout -q main && git mv a d && ${G} commit -qm 'main renames a to d'`);
+  // The author's merge takes the base's name.
+  const y = sh(root, `${G} commit-tree main^{tree} -p ${x} -p main -m merge`);
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.equal(sh(root, `git rev-parse ${r.left}:d/f`), sh(root, `git rev-parse ${x}:d/f`));
+  // The PR's d/f goes and the merge's d arrives: nothing hidden.
+  assert.equal(sh(root, `git diff --no-renames --name-status ${r.left} ${y}`), "A\td\nD\td/f");
+});
+
+void test("a real file whose name looks like an aside copy is a real file, and its deletion shows", async (t) => {
+  const root = tmpDir(t, "purr-prrel-lookalike-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "a"), "same\n");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(root, `git checkout -q -b side && git rm -q a && ${G} commit -qm 'base deletes a'`);
+  const b = sh(root, "git rev-parse HEAD");
+  // The PR renames a to a real file named exactly like git's aside for the base.
+  sh(
+    root,
+    `git checkout -q main && git checkout -q -b pr && git mv a 'p~${b}' && ${G} commit -qm 'pr renames a'`,
+  );
+  const x = sh(root, "git rev-parse HEAD");
+  // The author's merge deletes that file.
+  const y = sh(root, `${G} commit-tree ${b}^{tree} -p ${x} -p ${b} -m merge`);
+  const r = await computePrRelativeLeft(root, b, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.ok(r.conflicted?.includes(`p~${b}`), "the real name is the label");
+  assert.equal(sh(root, `git diff --name-status ${r.left} ${y}`), `D\tp~${b}`);
+});
+
+void test("a rename/rename of a file whose name has a ~ replays", async (t) => {
+  const root = tmpDir(t, "purr-prrel-tilde-rr-");
+  sh(root, "git init -q -b main");
+  writeFileSync(join(root, "foo~bar.txt"), "same\n");
+  writeFileSync(join(root, "keep.txt"), "k\n");
+  sh(root, `git add -A && ${G} commit -qm init`);
+  sh(root, `git checkout -q -b pr && git mv foo~bar.txt x && ${G} commit -qm 'pr renames'`);
+  const x = sh(root, "git rev-parse HEAD");
+  sh(root, `git checkout -q main && git mv foo~bar.txt b && ${G} commit -qm 'main renames'`);
+  const y = sh(root, `${G} commit-tree ${x}^{tree} -p ${x} -p main -m merge`);
+  const base = sh(root, `git merge-base ${y} main`);
+  const r = await computePrRelativeLeft(root, base, x, y);
+  assert.equal(r.baseline, "replayed");
+  assert.equal(sh(root, `git diff --name-only ${r.left} ${y}`), "");
 });
 
 void test("a criss-cross base point folds into a virtual base and replays", async (t) => {
@@ -269,7 +460,7 @@ void test("a replay error is approximate/git", async (t) => {
   assert.equal(r.reason, "git");
 });
 
-void test("an unsupported -X retries once without it; a conflict then falls back", async (t) => {
+void test("an unsupported -X resolves each conflicted file to the author's whole version", async (t) => {
   const s = buildShapes(tmpDir(t, "purr-prrel-unsup-"));
   const seen: boolean[] = [];
   const r = await computePrRelativeLeft(s.root, s.p8.base, s.p8.c1, s.p8.merge, {
@@ -280,9 +471,15 @@ void test("an unsupported -X retries once without it; a conflict then falls back
         : git.mergeTreeWriteTree(ours, theirs, dir);
     },
   });
-  assert.deepEqual(seen, [true, false]);
-  assert.equal(r.baseline, "approximate");
-  assert.equal(r.reason, "conflict");
+  assert.deepEqual(seen, [false, true]);
+  // Without -X, the content conflict resolves the conflicted file to X's whole version.
+  assert.equal(r.baseline, "replayed");
+  assert.equal(r.conflicted?.length, 1);
+  const [path] = r.conflicted ?? [];
+  assert.equal(
+    sh(s.root, `git rev-parse ${r.left}:${path}`),
+    sh(s.root, `git rev-parse ${s.p8.c1}:${path}`),
+  );
 });
 
 void test("a depth-limited clone never runs merge-tree", async (t) => {

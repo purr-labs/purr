@@ -8,7 +8,7 @@ import type { Writable } from "node:stream";
  * reports why, so the write error is dropped here: unhandled, a stream
  * error crashes the whole server.
  */
-export const endInput = (stdin: Writable | null | undefined, input: string): void => {
+export const endInput = (stdin: Writable | null | undefined, input: string | Uint8Array): void => {
   if (!stdin) return;
   stdin.on("error", () => {});
   stdin.end(input);

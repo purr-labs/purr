@@ -17,6 +17,7 @@ import {
   mergeBasesAll,
   mergeTreeWriteTree,
   resetMergeTreeCapabilityForTests,
+  treeWithEntriesOf,
 } from "../src/git.ts";
 
 const sh = (cwd: string, command: string): string =>
@@ -68,7 +69,10 @@ void test("mergeTreeWriteTree reports a conflict as conflict, not error", async 
   sh(root, `git checkout -q -b side ${base}`);
   writeFileSync(join(root, "b.txt"), "theirs\n");
   const theirs = commitAll(root, "theirs");
-  assert.deepEqual(await mergeTreeWriteTree(ours, theirs, root), { kind: "conflict" });
+  const result = await mergeTreeWriteTree(ours, theirs, root);
+  assert.equal(result.kind, "conflict");
+  assert.ok(result.kind === "conflict" && /^[0-9a-f]{40}$/.test(result.tree ?? ""));
+  assert.deepEqual(result.kind === "conflict" ? result.conflicted : null, ["b.txt"]);
 });
 
 void test("mergeTreeWriteTree reports an unknown revision as error", async (t) => {
@@ -129,9 +133,9 @@ void test("favorOurs still reports a structural (modify/delete) conflict as conf
   sh(root, `git checkout -q -b side ${base}`);
   writeFileSync(join(root, "b.txt"), "modified\n");
   const theirs = commitAll(root, "modify b");
-  assert.deepEqual(await mergeTreeWriteTree(ours, theirs, root, { favorOurs: true }), {
-    kind: "conflict",
-  });
+  const result = await mergeTreeWriteTree(ours, theirs, root, { favorOurs: true });
+  assert.equal(result.kind, "conflict");
+  assert.deepEqual(result.kind === "conflict" ? result.conflicted : null, ["b.txt"]);
 });
 
 void test("mergeBasesAll lists every best common ancestor", (t) => {
@@ -182,4 +186,128 @@ void test("an unknown -X option reports unsupported, and later calls skip -X", a
   });
   const second = await mergeTreeWriteTree(ours, theirs, root, { favorOurs: true });
   assert.equal(second.kind, "clean", "the cached capability drops -X instead of failing again");
+});
+
+/**
+ * `run`'s longest event-loop stall, the least of three tries: work that holds
+ * the loop stalls every time, while a busy machine (the whole suite runs in
+ * parallel) only delays some timer ticks.
+ */
+const leastStall = async <T>(run: () => Promise<T>): Promise<{ result: T; maxGap: number }> => {
+  let best: { result: T; maxGap: number } | undefined;
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    let maxGap = 0;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      maxGap = Math.max(maxGap, now - last);
+      last = now;
+    }, 1);
+    const result = await run();
+    clearInterval(timer);
+    if (best === undefined || maxGap < best.maxGap) best = { result, maxGap };
+  }
+  return best!;
+};
+
+void test("treeWithEntriesOf keeps the event loop free even when it replaces a huge directory", async (t) => {
+  const { root } = repo(t);
+  // A directory of 100,000 files on one side, a different one on the other.
+  const blob = sh(root, "printf x | git hash-object -w --stdin");
+  const other = sh(root, "printf y | git hash-object -w --stdin");
+  const dirOf = (oid: string): string =>
+    execFileSync("git", ["-C", root, "mktree", "-z"], {
+      encoding: "utf8",
+      input: Array.from({ length: 100_000 }, (_, i) => `100644 blob ${oid}\tf${i}\0`).join(""),
+    }).trim();
+  const rootOf = (dir: string): string =>
+    execFileSync("git", ["-C", root, "mktree"], {
+      encoding: "utf8",
+      input: `040000 tree ${dir}\td\n100644 blob ${blob}\tkeep\n`,
+    }).trim();
+  const from = rootOf(dirOf(blob));
+  const to = rootOf(dirOf(other));
+  const { result, maxGap } = await leastStall(() => treeWithEntriesOf(from, to, ["d"], root));
+  assert.equal(result, to);
+  assert.ok(maxGap < 50, `the event loop stalled for ${Math.round(maxGap)} ms`);
+});
+
+void test("treeWithEntriesOf works in a bare clone, as purr's cache clones are", async (t) => {
+  const { root, base } = repo(t);
+  writeFileSync(join(root, "b.txt"), "ours\n");
+  sh(root, "git rm -q a.txt 2>/dev/null || true");
+  const ours = commitAll(root, "ours");
+  const bare = join(root, "bare.git");
+  sh(root, `git clone -q --bare ${root} ${bare}`);
+  const tree = sh(bare, `git rev-parse ${base}^{tree}`);
+  // b.txt is replaced by ours's; a path ours lacks is removed.
+  const oid = await treeWithEntriesOf(tree, ours, ["b.txt", "a.txt"], bare);
+  assert.ok(oid, "the rewrite succeeds without a work tree");
+  assert.equal(sh(bare, `git show ${oid}:b.txt`), "ours");
+  assert.equal(sh(bare, `git ls-tree ${oid} -- a.txt`), "");
+});
+
+void test("treeWithEntriesOf keeps the event loop free replacing one file inside a huge directory", async (t) => {
+  const { root } = repo(t);
+  const blob = sh(root, "printf x | git hash-object -w --stdin");
+  const other = sh(root, "printf y | git hash-object -w --stdin");
+  const dirWith = (first: string): string =>
+    execFileSync("git", ["-C", root, "mktree", "-z"], {
+      encoding: "utf8",
+      input: Array.from(
+        { length: 100_000 },
+        (_, i) => `100644 blob ${i === 0 ? first : blob}\tf${i}\0`,
+      ).join(""),
+    }).trim();
+  const rootOf = (dir: string): string =>
+    execFileSync("git", ["-C", root, "mktree"], {
+      encoding: "utf8",
+      input: `040000 tree ${dir}\td\n`,
+    }).trim();
+  const from = rootOf(dirWith(blob));
+  const to = rootOf(dirWith(other));
+  const { result, maxGap } = await leastStall(() => treeWithEntriesOf(from, to, ["d/f0"], root));
+  assert.equal(result, to);
+  assert.ok(maxGap < 50, `the event loop stalled for ${Math.round(maxGap)} ms`);
+});
+
+/** A tree from `path<TAB>content` lines, written through a scratch index. */
+const treeOf = (root: string, files: Record<string, string>): string => {
+  const index = join(root, ".git", `scratch-${Object.keys(files).join("-").replaceAll("/", "_")}`);
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  for (const [path, content] of Object.entries(files)) {
+    const oid = execFileSync("git", ["-C", root, "hash-object", "-w", "--stdin"], {
+      encoding: "utf8",
+      input: content,
+    }).trim();
+    execFileSync(
+      "git",
+      ["-C", root, "update-index", "--add", "--cacheinfo", `100644,${oid},${path}`],
+      {
+        env,
+      },
+    );
+  }
+  return execFileSync("git", ["-C", root, "write-tree"], { encoding: "utf8", env }).trim();
+};
+
+void test("treeWithEntriesOf takes a directory whole when a path inside it is listed too", async (t) => {
+  const { root } = repo(t);
+  const tree = treeOf(root, { d: "base's file\n" });
+  const source = treeOf(root, { "d/f": "x's file\n" });
+  for (const paths of [
+    ["d/f", "d"],
+    ["d", "d/f"],
+  ]) {
+    const oid = await treeWithEntriesOf(tree, source, paths, root);
+    assert.equal(oid, source, paths.join(","));
+  }
+});
+
+void test("treeWithEntriesOf leaves a file alone where an absent path would sit under it", async (t) => {
+  const { root } = repo(t);
+  const tree = treeOf(root, { "a/p": "a file\n", "a/q": "other\n" });
+  const source = treeOf(root, { "a/q": "other\n" });
+  // `a/p/f` is in neither: nothing to take, and the file `a/p` is unrelated.
+  assert.equal(await treeWithEntriesOf(tree, source, ["a/p/f"], root), tree);
 });
