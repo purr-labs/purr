@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import { endInput } from "./childInput.ts";
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
+import { isNetworkErrorText } from "./connectivity.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
@@ -236,12 +237,48 @@ export const hasCommit = (oid: string, dir?: string): boolean => {
   }
 };
 
+/** `hasCommit`, without blocking the event loop. */
+export const hasCommitAsync = async (oid: string, dir?: string): Promise<boolean> => {
+  try {
+    return (await runGit(inDir(dir, ["cat-file", "-e", `${oid}^{commit}`]))).status === 0;
+  } catch {
+    return false;
+  }
+};
+
 /** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
 export const hasObject = (oid: string, dir?: string): boolean => {
   try {
     return gitOrNull(...inDir(dir, ["cat-file", "-e", oid])) !== null;
   } catch {
     return false;
+  }
+};
+
+/**
+ * `missingObjects`, without blocking the event loop — and failing safe the
+ * other way: a git failure answers "all of them", so the caller treats every
+ * one as gone rather than present.
+ */
+export const missingObjectsAsync = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<Set<string>> => {
+  if (oids.length === 0) return new Set();
+  try {
+    const r = await runGit(
+      inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+      `${oids.join("\n")}\n`,
+    );
+    if (r.status !== 0) return new Set(oids);
+    const missing = new Set<string>();
+    for (const line of r.stdout.split("\n")) {
+      const m = /^(\S+) missing$/.exec(line);
+      if (m) missing.add(m[1]!);
+    }
+    return missing;
+  } catch {
+    return new Set(oids);
   }
 };
 
@@ -498,7 +535,6 @@ export const commitTree = (
   parents: readonly string[],
   dir?: string,
 ): string | null => {
-  const options = gitSpawnOptions();
   try {
     const oid = execFileSync(
       "git",
@@ -514,9 +550,9 @@ export const commitTree = (
         "purr virtual merge base",
       ]),
       {
-        ...options,
+        ...gitSpawnOptions(),
         env: {
-          ...options.env,
+          ...gitEnv(),
           GIT_AUTHOR_NAME: "purr",
           GIT_AUTHOR_EMAIL: "purr@localhost",
           GIT_COMMITTER_NAME: "purr",
@@ -544,37 +580,6 @@ export const mergeBasesAll = (a: string, b: string, dir?: string): string[] => {
   }
 };
 
-/**
- * Fetches one commit by oid from `origin` into a FULL clone, holding the
- * clone's fetch-queue lane like every other fetch. True when the commit is
- * present afterwards. Never call this on a depth-limited clone: a plain
- * fetch there walks to the root commit (see `fetchPullRequestShallow`).
- */
-export const fetchOid = (oid: string, dir: string): Promise<boolean> =>
-  fetchQueue.runExclusive(dir, {}, async () => {
-    // FETCH_HEAD is how purr's ref-less clones name the PR head (deepen's
-    // commit count reads it), so this side fetch must not overwrite it.
-    // `--no-write-fetch-head` is git 2.29+; an older git fetches without it.
-    const fetch = (extra: string[]) =>
-      execFileAsync(
-        "git",
-        inDir(dir, ["fetch", "--quiet", "--no-tags", ...extra, "origin", oid]),
-        gitSpawnOptions(),
-      );
-    try {
-      await fetch(["--no-write-fetch-head"]);
-    } catch (error) {
-      const stderr = error instanceof Error && "stderr" in error ? error.stderr : undefined;
-      if (typeof stderr !== "string" || !stderr.includes("no-write-fetch-head")) return false;
-      try {
-        await fetch([]);
-      } catch {
-        return false;
-      }
-    }
-    return hasCommit(oid, dir);
-  });
-
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
 export const remoteRepoOf = (dir: string): string | null => {
   const url = gitOrNull(...inDir(dir, ["remote", "get-url", "origin"]))?.trim();
@@ -594,6 +599,11 @@ export const remoteRepoOf = (dir: string): string | null => {
 /** True when `dir` is a shallow clone (`git rev-parse --is-shallow-repository`). */
 export const isShallowRepository = (dir?: string): boolean =>
   gitOrNull(...inDir(dir, ["rev-parse", "--is-shallow-repository"]))?.trim() === "true";
+
+/** `isShallowRepository`, without blocking the event loop. */
+export const isShallowRepositoryAsync = async (dir?: string): Promise<boolean> =>
+  (await gitOrNullAsync(...inDir(dir, ["rev-parse", "--is-shallow-repository"])))?.trim() ===
+  "true";
 
 /** `full` or `shallow` for a clone — the wire-shaped form of `isShallowRepository`. */
 export const cloneHistoryOf = (dir?: string): CloneHistory =>
@@ -1056,6 +1066,149 @@ export const fetchPullRequest = (
 export const mergeBaseOf = (a: string, b: string, dir?: string): string | null =>
   gitOrNull(...inDir(dir, ["merge-base", a, b]))?.trim() || null;
 
+/** `mergeBaseOf`, without blocking the event loop; null when git can't answer. */
+export const mergeBaseOfAsync = async (
+  a: string,
+  b: string,
+  dir?: string,
+): Promise<string | null> =>
+  (await gitOrNullAsync(...inDir(dir, ["merge-base", a, b])))?.trim() || null;
+
+/**
+ * The commits of `oids` no other one of them descends from, newest committer
+ * date first — the tips of the chains they lie on. Null when git fails.
+ */
+export const independentTips = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<string[] | null> => {
+  if (oids.length === 0) return [];
+  const out = await gitOrNullAsync(...inDir(dir, ["merge-base", "--independent", ...oids]));
+  if (out === null) return null;
+  const tips = out.split("\n").filter(Boolean);
+  if (tips.length < 2) return tips;
+  const ordered = await gitOrNullAsync(...inDir(dir, ["rev-list", "--no-walk", ...tips]));
+  return ordered === null ? null : ordered.split("\n").filter(Boolean);
+};
+
+/** One commit of `chainLog`: its parents, author, and full raw message. */
+export interface LoggedCommit {
+  oid: string;
+  parents: string[];
+  authorName: string;
+  authorEmail: string;
+  message: string;
+}
+
+/** The commits of `exclude..tip`, oldest first (topological). Null when git fails. */
+export const chainLog = async (
+  exclude: string,
+  tip: string,
+  dir?: string,
+): Promise<LoggedCommit[] | null> => {
+  const out = await gitOrNullAsync(
+    ...inDir(dir, [
+      "log",
+      "--reverse",
+      "--topo-order",
+      "--format=%H%x00%P%x00%an%x00%ae%x00%B%x1e",
+      `${exclude}..${tip}`,
+    ]),
+  );
+  if (out === null) return null;
+  const commits: LoggedCommit[] = [];
+  for (const raw of out.split("\x1e")) {
+    const entry = raw.replace(/^\n/, "");
+    if (entry === "") continue;
+    const [oid, parents, authorName, authorEmail, ...message] = entry.split("\0");
+    commits.push({
+      oid: oid!,
+      parents: parents ? parents.split(" ") : [],
+      authorName: authorName ?? "",
+      authorEmail: authorEmail ?? "",
+      message: message.join("\0"),
+    });
+  }
+  return commits;
+};
+
+/**
+ * Every non-merge commit of `base..tip` keyed to its stable patch id: the
+ * same change applied on another base keeps its id. Null when git fails.
+ */
+export const patchIds = async (
+  base: string,
+  tip: string,
+  dir?: string,
+): Promise<Map<string, string> | null> => {
+  try {
+    const log = await runGit(
+      inDir(dir, [
+        "log",
+        "-p",
+        "--no-merges",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--format=commit %H",
+        `${base}..${tip}`,
+      ]),
+    );
+    if (log.status !== 0) return null;
+    if (log.stdout.trim() === "") return new Map();
+    const ids = await runGit(inDir(dir, ["patch-id", "--stable"]), log.stdout);
+    if (ids.status !== 0) return null;
+    const out = new Map<string, string>();
+    for (const line of ids.stdout.split("\n")) {
+      const [pid, oid] = line.split(" ");
+      if (pid && oid) out.set(oid, pid);
+    }
+    return out;
+  } catch {
+    return null;
+  }
+};
+
+/** One `range-diff -s` line: old oid, relation, new oid (dashes for a side with none), then the subject, which an empty message leaves out. */
+const RANGE_DIFF_LINE =
+  /^\s*(?:\d+|-):\s+([0-9a-f]{40}(?:[0-9a-f]{24})?|-+)\s+([=!<>])\s+(?:\d+|-):\s+([0-9a-f]{40}(?:[0-9a-f]{24})?|-+)(?:\s|$)/;
+
+/**
+ * `git range-diff`'s pairing of `oldBase..oldTip` with `base..head`: old oid
+ * to new oid for every commit it calls equal or changed. The creation factor
+ * of 80 is deliberately permissive — a pair only re-anchors a record, and its
+ * lines still carry only where their bytes match. Null when git fails.
+ */
+export const rangeDiffPairs = async (
+  oldBase: string,
+  oldTip: string,
+  base: string,
+  head: string,
+  dir?: string,
+): Promise<Map<string, string> | null> => {
+  const out = await gitOrNullAsync(
+    ...inDir(dir, [
+      "range-diff",
+      "--creation-factor=80",
+      "--no-color",
+      `--abbrev=${head.length}`,
+      "--no-notes",
+      "-s",
+      `${oldBase}..${oldTip}`,
+      `${base}..${head}`,
+    ]),
+  );
+  if (out === null) return null;
+  const pairs = new Map<string, string>();
+  for (const line of out.split("\n")) {
+    const m = RANGE_DIFF_LINE.exec(line);
+    if (!m || (m[2] !== "=" && m[2] !== "!")) continue;
+    if (m[1]!.startsWith("-") || m[3]!.startsWith("-")) continue;
+    pairs.set(m[1]!, m[3]!);
+  }
+  return pairs;
+};
+
 /** `git rev-parse --short` for a rev, or null when the rev is unknown locally. */
 export const shortOid = (rev: string, dir?: string): string | null =>
   gitOrNull(...inDir(dir, ["rev-parse", "--short", rev]))?.trim() || null;
@@ -1378,6 +1531,21 @@ export const firstParentDeltas = (
 export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>
   parseNameStatus(git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
 
+/** The files `a..b` changes, renames followed. Null when git fails or its output is malformed. */
+export const nameStatusAsync = async (
+  a: string,
+  b: string,
+  dir?: string,
+): Promise<FileChange[] | null> => {
+  const out = await gitOrNullAsync(...inDir(dir, ["diff", "--name-status", "-z", "-M", a, b]));
+  if (out === null) return null;
+  try {
+    return parseNameStatus(out);
+  } catch {
+    return null;
+  }
+};
+
 /** One file's line-level churn, from `git diff --numstat`. */
 export interface FileNumstat {
   path: string;
@@ -1599,27 +1767,6 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
 };
 
 /**
- * How the lines of `fromRev:fromPath` correspond to those of `toRev:toPath`:
- * identical blobs (`same`), a side with no such file (`absent`), or the
- * `-U0` changed regions between the two blobs (`mapped`). Diffing the two
- * BLOBS directly (not the revs) keeps this independent of every other file
- * and rename-proof: a renamed file's two paths are just two blob lookups.
- * Unchanged lines are, by construction, byte-identical on both sides, which
- * is what makes a mapped line safe to hang a review thread on.
- *
- * The diff must be git's own line diff of the raw bytes, so every knob that
- * could substitute something else is pinned off: `--no-ext-diff` (a
- * `diff.external` in the user's gitconfig would print its own format, or
- * nothing), `--no-textconv` (a textconv driver would number the CONVERTED
- * text), and `--text` ONLY where a `diff` attribute declares the file text (a
- * blob with a NUL byte is "binary" to git and prints no hunks, while the
- * path-level diff the pane shows honours the attribute and has real ones).
- * A pair git itself calls binary, with no such attribute, is `absent` — the
- * diff of a PNG has no meaningful line map — and `lineMapFromDiff` fails
- * closed on any remaining "no hunks" output rather than mapping every line to
- * itself.
- */
-/**
  * The one `git diff` a blob pair's line map reads: `--numstat` first, whose
  * `-\t-\t` is git's own binary verdict, then the `-U0` patch. One process
  * answers both.
@@ -1647,6 +1794,27 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
     ? { status: "absent", hunks: [] }
     : lineMapFromDiff(text);
 
+/**
+ * How the lines of `fromRev:fromPath` correspond to those of `toRev:toPath`:
+ * identical blobs (`same`), a side with no such file (`absent`), or the
+ * `-U0` changed regions between the two blobs (`mapped`). Diffing the two
+ * BLOBS directly (not the revs) keeps this independent of every other file
+ * and rename-proof: a renamed file's two paths are just two blob lookups.
+ * Unchanged lines are, by construction, byte-identical on both sides, which
+ * is what makes a mapped line safe to hang a review thread on.
+ *
+ * The diff must be git's own line diff of the raw bytes, so every knob that
+ * could substitute something else is pinned off: `--no-ext-diff` (a
+ * `diff.external` in the user's gitconfig would print its own format, or
+ * nothing), `--no-textconv` (a textconv driver would number the CONVERTED
+ * text), and `--text` ONLY where a `diff` attribute declares the file text (a
+ * blob with a NUL byte is "binary" to git and prints no hunks, while the
+ * path-level diff the pane shows honours the attribute and has real ones).
+ * A pair git itself calls binary, with no such attribute, is `absent` — the
+ * diff of a PNG has no meaningful line map — and `lineMapFromDiff` fails
+ * closed on any remaining "no hunks" output rather than mapping every line to
+ * itself.
+ */
 /**
  * How lines between two blobs correspond to each other: identical blobs
  * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
@@ -1707,6 +1875,35 @@ export const diffAttrForcesTextAsync = async (path: string, dir?: string): Promi
   (await gitOrNullAsync(...inDir(dir, ["check-attr", "diff", "--", path])))
     ?.trim()
     .endsWith(": diff: set") ?? false;
+
+/** What `fetchOidOutcome` got: the commit, no answer from the remote, or an answer without it. */
+export type FetchOidOutcome = "fetched" | "unreachable" | "failed";
+
+/**
+ * Fetches one commit by oid from `origin` into a FULL clone, holding the
+ * clone's fetch-queue lane like every other fetch — a force-pushed-away
+ * commit GitHub still serves by id. "unreachable" when git could not reach
+ * the remote at all (its error reads as a network failure), "failed" when
+ * the remote answered without the commit. Never call this on a
+ * depth-limited clone: a plain fetch there walks to the root commit (see
+ * `fetchPullRequestShallow`).
+ */
+export const fetchOidOutcome = (oid: string, dir: string): Promise<FetchOidOutcome> =>
+  fetchQueue.runExclusive(dir, {}, async () => {
+    // FETCH_HEAD is how purr's ref-less clones name the PR head (deepen's
+    // commit count reads it), so this side fetch must not overwrite it.
+    // `--no-write-fetch-head` is git 2.29+; an older git fetches without it.
+    const fetch = (extra: string[]) =>
+      runGit(inDir(dir, ["fetch", "--quiet", "--no-tags", ...extra, "origin", oid]));
+    let r = await fetch(["--no-write-fetch-head"]);
+    if (r.status !== 0 && r.stderr.includes("no-write-fetch-head")) r = await fetch([]);
+    if (r.status === 0 && (await hasCommitAsync(oid, dir))) return "fetched";
+    return r.status !== 0 && isNetworkErrorText(r.stderr) ? "unreachable" : "failed";
+  });
+
+/** Whether `fetchOidOutcome` brought the commit `oid` into the clone. */
+export const fetchOid = async (oid: string, dir: string): Promise<boolean> =>
+  (await fetchOidOutcome(oid, dir)) === "fetched";
 
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";

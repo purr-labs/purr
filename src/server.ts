@@ -31,11 +31,13 @@ import type { Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
 import {
+  applyCarryOver,
   applyReviewWrite,
   prefetchWriteDiffs,
   undoReviewWrite,
   type ReviewWrite,
 } from "./reviewWrites.ts";
+import { planCarryOver, strandedRevisions } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
 import { classifyMergeError } from "./mergeErrors.ts";
@@ -2730,6 +2732,57 @@ export const startServer = async ({
     }
   };
 
+  /** Sessions a carry-over was considered for: each session object is scanned once. */
+  const carryOverSeen = new WeakSet<Session>();
+  /** Per clone, the carry-over queued or running there: one at a time per clone. */
+  const carryOverLanes = new Map<string, Promise<void>>();
+  /** Whether `session` is still the one `ref` serves: a rebuild replaces it. */
+  const isLiveSession = (ref: PrRef, session: Session): boolean =>
+    sessions.peek ? sessions.peek(ref) === session : true;
+
+  /** Plans and writes one carry-over, then tells the client (rebase carry-over spec §2). */
+  const runCarryOver = async (ref: PrRef, session: Session): Promise<void> => {
+    if (!session.dir || !isLiveSession(ref, session)) return;
+    const env = {
+      online: connectivity.isOnline(),
+      shallow: await git.isShallowRepositoryAsync(session.dir),
+    };
+    const plan = await planCarryOver(session, env);
+    if (plan === null || !isLiveSession(ref, session)) return;
+    const result = applyCarryOver(session, plan);
+    if (!result.changed) return;
+    sessions.invalidateViews(ref);
+    pushImplicitViewed(session, ref, result.headChanges);
+    eventBroker.publishReviewRecordsUpdated({
+      owner: ref.owner,
+      repo: ref.repo,
+      number: ref.number,
+    });
+  };
+
+  /**
+   * Schedules a carry-over for a freshly built session holding stranded
+   * records. Off the request path: it starts after the current request has
+   * answered, with the records as they are, and waits for any carry-over
+   * already running in the same clone.
+   */
+  const startCarryOver = (ref: PrRef, session: Session): void => {
+    if (carryOverSeen.has(session)) return;
+    carryOverSeen.add(session);
+    const dir = session.dir;
+    if (!dir || strandedRevisions(session).length === 0) return;
+    const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => runCarryOver(ref, session))
+      .catch((error: unknown) => {
+        console.error(`purr: carrying review across the rewrite of ${refKey(ref)} failed`, error);
+      });
+    carryOverLanes.set(dir, lane);
+    void lane.finally(() => {
+      if (carryOverLanes.get(dir) === lane) carryOverLanes.delete(dir);
+    });
+  };
+
   const poller = createPoller({
     fetchStatus: async (ref) => {
       const status = await github.pullRequestStatusFor(`${ref.owner}/${ref.repo}`, ref.number);
@@ -3192,6 +3245,7 @@ export const startServer = async ({
   const initialEntry = initial ? await sessions.open(initial) : null;
   if (initial && initialEntry) {
     seedFingerprints(initial, initialEntry.session);
+    startCarryOver(initial, initialEntry.session);
   }
 
   /**
@@ -4211,6 +4265,7 @@ export const startServer = async ({
       try {
         refreshed = await sessions.rebuild(ref);
         seedFingerprints(ref, refreshed.session);
+        startCarryOver(ref, refreshed.session);
       } catch (error) {
         // A rebuild can also fail on the GIT half (fetch of the PR head),
         // which doesn't ride gh's connectivity-reporting seam — classify and
@@ -5217,6 +5272,7 @@ export const startServer = async ({
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
         const entry = await sessions.open(ref);
         seedFingerprints(ref, entry.session);
+        startCarryOver(ref, entry.session);
         poller.touch(ref, statusBaseline(entry.session));
         return entry;
       };

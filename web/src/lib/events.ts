@@ -3,6 +3,7 @@ import {
   checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
   lastReviewChangedEventSchema,
+  reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
@@ -11,7 +12,7 @@ import {
 } from "@purr/api-types";
 import { sameScope } from "@purr/scope";
 import type { QueryClient } from "@tanstack/react-query";
-import { scopeViewMoved } from "../actions.ts";
+import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../actions.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
@@ -26,7 +27,7 @@ import {
 import { installViewReaction } from "./viewReaction.ts";
 import { parsePrRefKey } from "./prRef.ts";
 import { parseScope } from "./scope.ts";
-import { useUi } from "../store.ts";
+import { prTabKey, useUi } from "../store.ts";
 
 /**
  * Validates whether an incoming move-index-updated event matches the
@@ -60,6 +61,9 @@ let pendingInvalidation: (() => void) | null = null;
 let annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
 /** Every PR an annotations event arrived for within the window — one burst can span tabs. */
 const pendingAnnotationPrs = new Map<string, PrRefPayload>();
+let recordsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
+/** Every PR a review-records event arrived for within the window. */
+const pendingRecordsPrs = new Map<string, PrRefPayload>();
 /**
  * One coalescing timer per (PR, since scope) — unlike the annotations burst
  * above (one shared timer, since every PR's annotations refetch the same
@@ -80,6 +84,11 @@ export const resetEventsCoalescingForTests = (): void => {
     annotationsCoalesceTimer = null;
   }
   pendingAnnotationPrs.clear();
+  if (recordsCoalesceTimer !== null) {
+    clearTimeout(recordsCoalesceTimer);
+    recordsCoalesceTimer = null;
+  }
+  pendingRecordsPrs.clear();
   for (const timer of sinceCoalesceTimers.values()) clearTimeout(timer);
   sinceCoalesceTimers.clear();
 };
@@ -415,6 +424,50 @@ export const handleEventsHello = (data: string, currentQueryClient = queryClient
 };
 
 /**
+ * Handles a `review-records-updated` event: the server rewrote that PR's
+ * review records on its own (a carry-over across a rebase, rebase
+ * carry-over spec §4.6). Validates it, then has the PR re-read its session
+ * and marks — whichever PR it is: a background tab would otherwise come
+ * back showing coverage from before the rewrite. Bursts coalesce per PR
+ * within the window.
+ */
+export const handleReviewRecordsUpdated = (data: string): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = reviewRecordsUpdatedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const { owner, repo, number } = parsed.data;
+  const ref: PrRefPayload = { owner, repo, number };
+  pendingRecordsPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+
+  if (recordsCoalesceTimer !== null) clearTimeout(recordsCoalesceTimer);
+  recordsCoalesceTimer = setTimeout(() => {
+    recordsCoalesceTimer = null;
+    const refs = [...pendingRecordsPrs.values()];
+    pendingRecordsPrs.clear();
+    for (const pending of refs) void reviewRecordsUpdated(pending);
+  }, COALESCE_WINDOW_MS);
+  return true;
+};
+
+/**
+ * Rechecks each open tab's review records after a reconnect: `onScreen`
+ * first, then the others one at a time, so a reconnect never fires every
+ * tab's session read at once.
+ */
+const recheckTabs = async (
+  onScreen: PrRefPayload | null,
+  tabs: readonly PrRefPayload[],
+): Promise<void> => {
+  const rest = onScreen ? tabs.filter((tab) => prTabKey(tab) !== prTabKey(onScreen)) : tabs;
+  for (const tab of onScreen ? [onScreen, ...rest] : rest) await recheckReviewRecords(tab);
+};
+
+/**
  * Refetches moves for the currently viewed scope when the stream opens or reconnects.
  */
 export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = true): void => {
@@ -427,7 +480,10 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   // Same for the sessions: a missed history completion or last-review
   // change would otherwise leave them stale indefinitely.
   if (reconnect) rereadCachedSessions(currentQueryClient, { kind: "reconnect" });
-  const { pr, scope } = useUi.getState();
+  const { pr, scope, tabs } = useUi.getState();
+  // A carry-over announced while the stream was down: every open tab
+  // rechecks its review, the one on screen first.
+  if (reconnect) void recheckTabs(pr, tabs);
   if (!pr) return;
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return;
@@ -465,6 +521,12 @@ export const usePurrEvents = (url = "/api/events"): void => {
       }
     };
 
+    const onRecordsMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleReviewRecordsUpdated(e.data);
+      }
+    };
+
     const onHello = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") handleEventsHello(e.data);
     };
@@ -487,6 +549,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
 
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
+    es.addEventListener("review-records-updated", onRecordsMessage);
     es.addEventListener("scope-baseline-changed", onSinceMessage);
     es.addEventListener("last-review-changed", onLastReviewMessage);
     es.addEventListener("hello", onHello);
@@ -496,6 +559,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
       resetEventsCoalescingForTests();
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
+      es.removeEventListener("review-records-updated", onRecordsMessage);
       es.removeEventListener("scope-baseline-changed", onSinceMessage);
       es.removeEventListener("last-review-changed", onLastReviewMessage);
       es.removeEventListener("hello", onHello);

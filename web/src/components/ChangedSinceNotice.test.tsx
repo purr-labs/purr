@@ -3,6 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  CarryOverEntry,
   ChangedSinceReviewEntry,
   DiffFile,
   DiffHunk,
@@ -43,6 +44,26 @@ const withSignal = (
     ...overrides,
   });
 };
+
+const CARRIED: CarryOverEntry = {
+  oldTips: ["a".repeat(40)],
+  head: "head-sha",
+  mode: "commits",
+  matched: 3,
+  unmatched: 0,
+  keptLines: 12,
+  lostLines: 1,
+  at: "2026-09-28T10:00:00.000Z",
+};
+const CARRIED_LINE = "Carried your review across the rewrite: 12 lines kept, 1 changed";
+
+const withCarryOver = (
+  session: SessionPayload,
+  entry: CarryOverEntry = CARRIED,
+): SessionPayload => ({
+  ...session,
+  summary: { ...session.summary, carryOver: entry },
+});
 
 const entryFor = (path: string, headPath: string | null = path): ChangedSinceReviewEntry => ({
   path,
@@ -243,6 +264,40 @@ describe("ChangedSinceNotice", () => {
       "1 earlier review made before a force-push no longer matches any file in this PR",
     );
     expect(screen.queryByRole("button", { name: "Since my review" })).toBeNull();
+  });
+
+  it("a carry-over alone shows the chip, and the panel says what was carried", async () => {
+    renderNotice(withCarryOver(withSignal([])));
+    const dialog = await openPanel("Review carried over");
+    expect(dialog.textContent).toContain(CARRIED_LINE);
+  });
+
+  it("with other entries, the footer still says what was carried", async () => {
+    renderNotice(withCarryOver(withSignal([entryFor("src/widget.ts")], 2)), [widgetDiff()]);
+    const dialog = await openPanel("1 changed since review");
+    expect(dialog.textContent).toContain(CARRIED_LINE);
+    expect(dialog.textContent).toContain(
+      "2 earlier reviews made before a force-push no longer match any file in this PR",
+    );
+  });
+
+  it("with unplaced reviews and a carry-over, the chip counts the unplaced reviews", () => {
+    renderNotice(withCarryOver(withSignal([], 3)));
+    expect(screen.getByRole("button", { name: "3 unplaced reviews" })).toBeTruthy();
+  });
+
+  it("a content-only carry-over says why", async () => {
+    renderNotice(withCarryOver(withSignal([]), { ...CARRIED, mode: "content", reason: "offline" }));
+    const dialog = await openPanel("Review carried over");
+    expect(dialog.textContent).toContain(
+      `${CARRIED_LINE}, by content only, because purr is offline`,
+    );
+  });
+
+  it("a carry-over shows nothing outside All changes", () => {
+    resetUi({ scope: "c1oid", path: "src/widget.ts", booted: true });
+    const { container } = renderNotice(withCarryOver(withSignal([])));
+    expect(container.textContent).toBe("");
   });
 
   it("leaving All changes closes the panel", async () => {

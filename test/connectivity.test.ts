@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import {
   classifyGhError,
   isNetworkError,
+  isNetworkErrorText,
   isOnline,
   onTransition,
   reportGhFailure,
@@ -64,6 +65,25 @@ void test("classifyGhError reads Buffer stderr and falls back to the message", (
   // gh missing from PATH is a local misconfiguration, not an offline signal.
   assert.equal(classifyGhError(Object.assign(new Error("spawn gh ENOENT"))), "api");
   assert.equal(classifyGhError("not even an Error"), "api");
+});
+
+void test("isNetworkErrorText reads git's could-not-reach shapes, and not its answers", () => {
+  for (const text of [
+    "fatal: unable to access 'https://github.com/o/r.git/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server",
+    "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve host: github.com",
+    "fatal: unable to access 'https://github.com/o/r.git/': Could not resolve proxy: proxy.example",
+    "fatal: unable to access 'https://github.com/o/r.git/': Resolving timed out after 10000 milliseconds",
+    "fatal: unable to access 'https://github.com/o/r.git/': Operation timed out after 300000 milliseconds with 0 out of 0 bytes received",
+  ]) {
+    assert.equal(isNetworkErrorText(text), true, text);
+  }
+  for (const text of [
+    "fatal: unable to access 'https://github.com/o/r.git/': The requested URL returned error: 403",
+    "fatal: remote error: upload-pack: not our ref ffffffffffffffffffffffffffffffffffffffff",
+    "fatal: 'origin' does not appear to be a git repository",
+  ]) {
+    assert.equal(isNetworkErrorText(text), false, text);
+  }
 });
 
 void test("network failures flip offline, any success flips back online", () => {

@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as actions from "../actions.ts";
 import { renderHook, waitFor } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
+import { useUi } from "../store.ts";
 import {
   checkAnnotationsPrefix,
   fetchSession,
@@ -30,6 +32,7 @@ import {
   handleMoveIndexUpdated,
   handleCheckAnnotationsUpdated,
   handleLastReviewChanged,
+  handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
   handleEventsHello,
   handleEventsOpen,
@@ -346,6 +349,80 @@ describe("usePurrEvents EventSource client", () => {
           JSON.stringify({ owner: fixtureRef.owner, repo: fixtureRef.repo }),
         ),
       ).toBe(false);
+    });
+  });
+
+  describe("review-records-updated handling", () => {
+    it("refreshes each event's own PR once per window, a background tab's too", async () => {
+      const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      const background = { owner: "other-owner", repo: "other", number: 3 };
+      const own = { owner: fixtureRef.owner, repo: fixtureRef.repo, number: fixtureRef.number };
+
+      instance.emit("review-records-updated", own);
+      instance.emit("review-records-updated", background);
+      instance.emit("review-records-updated", own);
+
+      await waitFor(() => expect(updated).toHaveBeenCalledTimes(2));
+      expect(updated).toHaveBeenCalledWith(own);
+      expect(updated).toHaveBeenCalledWith(background);
+    });
+
+    it("rechecks the PR on screen when the stream REopens, not on its first open", () => {
+      queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+      const recheck = vi.spyOn(actions, "recheckReviewRecords").mockResolvedValue(undefined);
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      instance.emit("open");
+      expect(recheck).not.toHaveBeenCalled();
+      instance.emit("open");
+      expect(recheck).toHaveBeenCalledTimes(1);
+      expect(recheck).toHaveBeenCalledWith(fixtureRef);
+    });
+
+    it("on reconnect, every open tab rechecks: the one on screen first, then the rest one at a time", async () => {
+      const background = { owner: "other-owner", repo: "other", number: 3 };
+      useUi.setState({ tabs: [background, fixtureRef] });
+      let finish!: () => void;
+      const recheck = vi.spyOn(actions, "recheckReviewRecords").mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      instance.emit("open");
+      instance.emit("open");
+      // The one on screen first; the background tab waits for it to finish.
+      expect(recheck.mock.calls).toEqual([[fixtureRef]]);
+      finish();
+      await waitFor(() => expect(recheck.mock.calls).toEqual([[fixtureRef], [background]]));
+      finish();
+    });
+
+    it("rejects malformed payloads", () => {
+      const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
+      expect(handleReviewRecordsUpdated("invalid json")).toBe(false);
+      expect(
+        handleReviewRecordsUpdated(JSON.stringify({ owner: fixtureRef.owner, repo: "purr" })),
+      ).toBe(false);
+      expect(updated).not.toHaveBeenCalled();
+    });
+
+    it("a burst still pending when the stream closes is dropped", async () => {
+      const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
+      const { unmount } = renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      instance.emit("review-records-updated", {
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+      });
+      unmount();
+      await new Promise((resolve) => setTimeout(resolve, COALESCE_WINDOW_MS * 2));
+      expect(updated).not.toHaveBeenCalled();
     });
   });
 });

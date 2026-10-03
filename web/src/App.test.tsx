@@ -2611,3 +2611,37 @@ describe("PR details popover integration", () => {
     expect(screen.queryByRole("dialog", { name: "PR details" })).toBeNull();
   });
 });
+
+describe("a commit scope a force-push dropped", () => {
+  afterEach(() => {
+    history.replaceState(null, "", " ");
+  });
+
+  it("boots into All changes on the restored file, and says why", async () => {
+    history.replaceState(null, "", "#pr=octo/purr/7");
+    // README.md is already reviewed, so a boot that lost the restored file
+    // would pick src/widget.ts (the first unreviewed one) instead.
+    resetUi({ pr: fixtureRef, booted: false, scope: "deadbeef00", path: "README.md" });
+    const toasts: string[] = [];
+    const unsubscribe = useUi.subscribe((state) => {
+      if (state.toast) toasts.push(state.toast.message);
+    });
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    unsubscribe();
+
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().path).toBe("README.md");
+    expect(toasts).toContain("Commit deadbee is no longer in this PR — showing All changes");
+  });
+
+  it("leaves it on a booted tab too, keeping the file", async () => {
+    history.replaceState(null, "", "#pr=octo/purr/7");
+    // A background tab keeps its scope and `booted` across a force-push.
+    resetUi({ pr: fixtureRef, booted: true, scope: "deadbeef00", path: "README.md" });
+    renderApp({ initialPr: null });
+
+    await waitFor(() => expect(useUi.getState().scope).toBe("head"));
+    expect(useUi.getState().path).toBe("README.md");
+  });
+});

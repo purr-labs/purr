@@ -15,6 +15,7 @@ import type {
   CheckAnnotationsUpdatedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
+  ReviewRecordsUpdatedEvent,
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
 } from "@purr/api-types";
@@ -25,6 +26,7 @@ export const BOOT_ID = randomUUID();
 export type PurrEventPayloadMap = {
   "move-index-updated": MoveIndexUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
+  "review-records-updated": ReviewRecordsUpdatedEvent;
   "scope-baseline-changed": ScopeBaselineChangedEvent;
   "last-review-changed": LastReviewChangedEvent;
 };
@@ -171,6 +173,10 @@ export class EventBroker {
     this.broadcast("check-annotations-updated", event);
   }
 
+  publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): void {
+    this.broadcast("review-records-updated", event);
+  }
+
   publishScopeBaselineChanged(event: ScopeBaselineChangedEvent): void {
     this.broadcast("scope-baseline-changed", event);
   }
@@ -216,6 +222,13 @@ export function publishMoveIndexUpdated(event: MoveIndexUpdatedEvent): void {
  */
 export function publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEvent): void {
   broadcastEvent("check-annotations-updated", event);
+}
+
+/**
+ * Publish a `review-records-updated` event to all active SSE streams across all running brokers.
+ */
+export function publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): void {
+  broadcastEvent("review-records-updated", event);
 }
 
 export const resetForTests = (): void => {

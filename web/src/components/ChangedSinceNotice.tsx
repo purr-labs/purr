@@ -14,6 +14,7 @@ import {
   openChangedSinceHead,
   switchScope,
 } from "../actions.ts";
+import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
@@ -52,9 +53,11 @@ const lineInRows = (line: DiffLine, rows: SinceRows): boolean => {
 
 /**
  * The changed-since-review chip and its panel (spec §5.8, §5.9, §7.3). In All
- * changes, when a later push took away reviewed lines or earlier reviews match
- * no file, a chip in the progress group opens the list of what stands out:
- * each file's snippets, with Mark reviewed and Open.
+ * changes, when a later push took away reviewed lines, earlier reviews match
+ * no file, or the review was carried across a rewrite (rebase carry-over spec
+ * §6), a chip in the progress group opens the list of what stands out: each
+ * file's snippets, with Mark reviewed and Open, and a footer saying what the
+ * carry-over kept.
  */
 export const ChangedSinceNotice = (): ReactNode => {
   const pr = useUi((state) => state.pr);
@@ -65,7 +68,8 @@ export const ChangedSinceNotice = (): ReactNode => {
   const [compareWitness, setCompareWitness] = useState<MovedSinceReview | null>(null);
   const entries = session?.summary.changedSinceReview ?? [];
   const unplaced = session?.summary.unplacedReviews ?? 0;
-  const visible = scope === "head" && (entries.length > 0 || unplaced > 0);
+  const carryOver = session?.summary.carryOver ?? null;
+  const visible = scope === "head" && (entries.length > 0 || unplaced > 0 || carryOver !== null);
   const open = visible && pr !== null && notice?.prKey === prTabKey(pr);
   const focus = notice?.focus ?? null;
   const movedSinceQuery = useMovedSinceReview(pr, { enabled: visible });
@@ -87,16 +91,15 @@ export const ChangedSinceNotice = (): ReactNode => {
   if (!visible || !session) return null;
 
   const lines = entries.reduce((sum, entry) => sum + entry.lines, 0);
+  const carried = carryOver === null ? null : carryOverLine(carryOver);
   const renames = entries.filter((entry) => Boolean(entry.renamedFrom)).length;
   const modeChanges = entries.filter(
     (entry) => !entry.renamedFrom && Boolean(entry.modeFrom),
   ).length;
-  const label =
-    entries.length > 0
-      ? `${entries.length} changed since review`
-      : plural(unplaced, "unplaced review", "unplaced reviews");
-  let tip: string;
+  let label = "Review carried over";
+  let tip = carried ?? "";
   if (entries.length > 0) {
+    label = `${entries.length} changed since review`;
     const parts: string[] = [];
     if (lines > 0) parts.push(plural(lines, "reviewed line", "reviewed lines"));
     if (renames > 0) parts.push(plural(renames, "rename", "renames"));
@@ -108,7 +111,8 @@ export const ChangedSinceNotice = (): ReactNode => {
           ? `${parts[0]!} and ${parts[1]!}`
           : `${parts[0]!}, ${parts[1]!} and ${parts[2]!}`;
     tip = `${list} changed since your review`;
-  } else {
+  } else if (unplaced > 0) {
+    label = plural(unplaced, "unplaced review", "unplaced reviews");
     tip = unplacedSentence(unplaced);
   }
   const since = sinceScopeOf(session);
@@ -162,8 +166,13 @@ export const ChangedSinceNotice = (): ReactNode => {
                   ))}
                 </ul>
               )}
-              {(unplaced > 0 || since !== null || isPending || isIncomplete) && (
+              {(carried !== null ||
+                unplaced > 0 ||
+                since !== null ||
+                isPending ||
+                isIncomplete) && (
                 <div className={styles["since-footer"]}>
+                  {carried !== null && <p className={styles["since-note"]}>{carried}</p>}
                   {isPending && <p className={styles["since-note"]}>Looking for moved code…</p>}
                   {isIncomplete && (
                     <p className={styles["since-note"]}>

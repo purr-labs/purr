@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,6 +15,7 @@ import {
   cycleContext,
   ensureRangeView,
   expandAncestors,
+  leaveDroppedCommitScope,
   markAllInScope,
   moveCommit,
   moveFile,
@@ -396,6 +398,9 @@ const useFileBoot = (): void => {
     // only check panel ids (nothing had loaded yet). This is the first moment a
     // real commit list exists to check it against.
     pruneScopeMemory(session);
+    // A restored or linked commit scope may name a commit a force-push dropped;
+    // leave it before the scope is read below, so the restored file still boots.
+    leaveDroppedCommitScope(session);
     const {
       scope,
       filter,
@@ -449,6 +454,21 @@ const useFileBoot = (): void => {
     useUi.setState({ booted: true });
     if (path) expandAncestors(path);
   }, [booted, session, reviewSettled]);
+};
+
+/**
+ * Leaves a commit scope the session no longer has once the view is booted:
+ * a re-read session that dropped it, or a background tab (which keeps its
+ * scope and `booted`) activated after a force-push. Before paint, so the
+ * empty scope never shows.
+ */
+const useDroppedScopeExit = (): void => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const booted = useUi((state) => state.booted);
+  useLayoutEffect(() => {
+    if (booted && session) leaveDroppedCommitScope(session);
+  }, [booted, session, scope]);
 };
 
 /** Keeps the location hash in step, so a view can be bookmarked or shared. */
@@ -1089,6 +1109,7 @@ export const App = (): ReactNode => {
   useRangeScope();
   useLegacyConversationLink();
   useFileBoot();
+  useDroppedScopeExit();
   useHashSync(settled);
   useKeyboard(pr !== null && session.data !== undefined);
   useConversationFocus(inspectorRef);

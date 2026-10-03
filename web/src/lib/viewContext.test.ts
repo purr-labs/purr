@@ -35,9 +35,21 @@ describe("contextLabel", () => {
     expect(contextLabel(`pair:${c0}..${c2}`, withMerge, c0)).toBe("commit 2222222");
   });
 
-  test("a pair whose after is no longer a PR commit is a range", () => {
+  test("a pair whose after is no longer a PR commit is a range no longer in this PR", () => {
+    // A record carried across a rewrite keeps the context it was made in
+    // (rebase carry-over spec §4.3); its commit is not in the rail.
     const gone = "9".repeat(40);
-    expect(contextLabel(`pair:${c1}..${gone}`, commits, c0)).toBe("range 1111111..9999999");
+    expect(contextLabel(`pair:${c1}..${gone}`, commits, c0)).toBe(
+      "range 1111111..9999999 (no longer in this PR)",
+    );
+    expect(contextLabel(`pair:${gone}..${gone.replace(/9/g, "8")}`, commits, c0)).toBe(
+      "range 9999999..8888888 (no longer in this PR)",
+    );
+  });
+
+  test("a pair whose after is a PR commit carries no suffix, even when its before is gone", () => {
+    const gone = "9".repeat(40);
+    expect(contextLabel(`pair:${gone}..${c2}`, commits, c0)).toBe("range 9999999..2222222");
   });
 });
 

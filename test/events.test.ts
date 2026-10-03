@@ -9,9 +9,14 @@ import {
   EventBroker,
   publishCheckAnnotationsUpdated,
   publishMoveIndexUpdated,
+  publishReviewRecordsUpdated,
   resetForTests,
 } from "../src/events.ts";
-import type { CheckAnnotationsUpdatedEvent, MoveIndexUpdatedEvent } from "@purr/api-types";
+import type {
+  CheckAnnotationsUpdatedEvent,
+  MoveIndexUpdatedEvent,
+  ReviewRecordsUpdatedEvent,
+} from "@purr/api-types";
 
 interface TestSseClient {
   chunks: string[];
@@ -324,6 +329,28 @@ void test("a client connects and receives a check-annotations-updated broadcast 
   );
 
   const expectedFraming = `event: check-annotations-updated\ndata: ${JSON.stringify(payload)}\n\n`;
+  assert.ok(
+    raw.includes(expectedFraming),
+    `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,
+  );
+});
+
+void test("a client connects and receives a review-records-updated broadcast event with correct SSE framing", async (t) => {
+  const { url, broker } = await startTestServer(t);
+
+  const client = await connectSse(url);
+  t.after(() => client.close());
+
+  await client.waitFor((chunks) => chunks.some((c) => c.includes(": connected\n\n")));
+  assert.equal(broker.connectionCount, 1);
+
+  const payload: ReviewRecordsUpdatedEvent = { owner: "octo", repo: "purr", number: 173 };
+  publishReviewRecordsUpdated(payload);
+
+  const raw = await client.waitFor((chunks) =>
+    chunks.some((c) => c.includes("event: review-records-updated\n")),
+  );
+  const expectedFraming = `event: review-records-updated\ndata: ${JSON.stringify(payload)}\n\n`;
   assert.ok(
     raw.includes(expectedFraming),
     `expected SSE framing ${JSON.stringify(expectedFraming)}, got ${JSON.stringify(raw)}`,

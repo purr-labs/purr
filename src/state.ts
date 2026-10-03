@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
+  CarryOverEntry,
   ChangeIdentity,
   FileAck,
   Mark,
@@ -50,6 +51,18 @@ export interface ReviewState {
    * `marks` for a file with no lines to mark.
    */
   acks: FileAck[];
+  /**
+   * The last 10 carry-overs across a rewrite, oldest first (rebase carry-over
+   * spec §6). `revisions` is the stranded revisions each one handled, so a
+   * restart does not redo it.
+   */
+  carryOvers?: CarryOverLogEntry[];
+  /**
+   * The PR heads review writes were made under, the last 10, oldest first
+   * (rebase carry-over spec §3.1). After a force-push they say where each old
+   * chain ended: a record made in a commit view names only that commit.
+   */
+  heads?: string[];
   /**
    * Observations of file names when reviewed (design 2026-10-01 §2).
    * Keyed by where the file is now for relation; `seen` records the name seen.
@@ -198,6 +211,36 @@ export const isNameObservationLike = (value: unknown): value is NameObservation 
   typeof value.markedAt === "string" &&
   (value.seenMode === undefined || typeof value.seenMode === "string");
 
+/** One carry-over as the log keeps it: the summary entry plus the revisions it handled. */
+export interface CarryOverLogEntry extends CarryOverEntry {
+  revisions: string[];
+  /** git failed placing some record at this head: a later session build retries. */
+  incomplete?: true;
+}
+
+const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((v) => typeof v === "string");
+
+/** Structurally validates one carry-over log entry read from disk. */
+export const isCarryOverLogEntryLike = (value: unknown): value is CarryOverLogEntry =>
+  isRecord(value) &&
+  isStringArray(value.oldTips) &&
+  typeof value.head === "string" &&
+  (value.mode === "commits" || value.mode === "content") &&
+  (value.reason === undefined ||
+    value.reason === "shallow" ||
+    value.reason === "offline" ||
+    value.reason === "fetch") &&
+  typeof value.matched === "number" &&
+  typeof value.unmatched === "number" &&
+  typeof value.keptLines === "number" &&
+  typeof value.lostLines === "number" &&
+  typeof value.at === "string" &&
+  (value.incomplete === undefined || value.incomplete === true) &&
+  (value.keptChecks === undefined || typeof value.keptChecks === "number") &&
+  (value.lostChecks === undefined || typeof value.lostChecks === "number") &&
+  isStringArray(value.revisions);
+
 /**
  * Narrows a freshly `JSON.parse`'d value enough to read its legacy `labels`
  * array (pre-rename name for `notes`) off it without `any` leaking further,
@@ -259,6 +302,12 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
       Reflect.deleteProperty(a, "incarnation");
     }
   }
+  if (Array.isArray(state.carryOvers)) {
+    state.carryOvers = state.carryOvers.filter(isCarryOverLogEntryLike);
+  } else {
+    delete state.carryOvers;
+  }
+  if (!isStringArray(state.heads)) delete state.heads;
   if (!Array.isArray(state.names)) {
     state.names = [];
   } else {

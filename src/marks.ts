@@ -960,6 +960,13 @@ export const scopeDiffLoad = (
 export const scopeDiffFiles = (session: Session, revs: ResolvedScopeOids): DiffFileInput[] =>
   scopeDiffLoad(session, revs).files;
 
+/** The scope diff `prefetchScopeDiff` cached for `revs`, or null when it has none. */
+export const cachedScopeDiff = (
+  session: Session,
+  revs: ResolvedScopeOids,
+): DiffFileInput[] | null =>
+  scopeDiffCache.get(session)?.get(`${revs.base}\x1f${revs.head}`) ?? null;
+
 /** One file's projected coverage in a scope. */
 export interface ProjectedFile {
   newLines: Set<number>;

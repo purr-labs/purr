@@ -64,6 +64,15 @@ export interface Scenario {
   session: () => Promise<SessionPayload>;
   records: () => { marks: Mark[]; acks: FileAck[] };
   push: (files: Commit) => Promise<void>;
+  /**
+   * Rewrites the PR: `commits[0]` is a new base, committed on the current
+   * one; each later entry is one PR commit on it (named `c1`, `c2`, …, so
+   * patch ids and messages both match the old ones). The old commits stay in
+   * the clone. Restarts the server on the new chain with the same state.
+   */
+  rewrite: (commits: Commit[]) => Promise<void>;
+  /** The server's `GET /api/events` URL. */
+  events: () => string;
 }
 
 /** `commits[0]` is the base tree; each later entry is one PR commit. */
@@ -135,5 +144,14 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
       oids.push(commitTree(root, files, `c${oids.length}`));
       server = await boot(server.stateDirectory);
     },
+    rewrite: async (nextCommits) => {
+      git(root, "reset", "-q", "--hard", oids[0]!);
+      const next = nextCommits.map((files, i) =>
+        commitTree(root, files, i === 0 ? "base2" : `c${i}`),
+      );
+      oids.splice(0, oids.length, ...next);
+      server = await boot(server.stateDirectory);
+    },
+    events: () => `${new URL(server.pr).origin}/api/events`,
   };
 };

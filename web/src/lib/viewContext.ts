@@ -9,7 +9,9 @@ const short = (oid: string): string => oid.slice(0, 7);
  * merge's own context reads as its commit even though its first parent is
  * not the list's previous commit. Only a payload without parents falls back
  * to adjacency (the previous PR commit, or the base for the first). Any
- * other pair is a range.
+ * other pair is a range. A pair whose `after` is not a PR commit (a record
+ * carried across a rewrite keeps the context it was made in, rebase
+ * carry-over spec §4.3) is a range no longer in this PR.
  */
 export const contextLabel = (
   key: string,
@@ -20,12 +22,11 @@ export const contextLabel = (
   if (!c) return "an earlier view";
   if (c.kind === "all") return "All changes";
   if (c.kind === "since") return `changes since review at ${short(c.oid)}`;
+  const range = `range ${short(c.before)}..${short(c.after)}`;
   const i = commits.findIndex((x) => x.oid === c.after);
-  const parent =
-    i < 0 ? null : (commits[i]!.parents?.[0] ?? (i === 0 ? base : commits[i - 1]!.oid));
-  return parent === c.before
-    ? `commit ${short(c.after)}`
-    : `range ${short(c.before)}..${short(c.after)}`;
+  if (i < 0) return `${range} (no longer in this PR)`;
+  const parent = commits[i]!.parents?.[0] ?? (i === 0 ? base : commits[i - 1]!.oid);
+  return parent === c.before ? `commit ${short(c.after)}` : range;
 };
 
 /**

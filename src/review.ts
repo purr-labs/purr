@@ -53,6 +53,7 @@ import type {
   NotePayload,
   LastReviewPayload,
   BlobLinesPayload,
+  CarryOverEntry,
   LineMapPayload,
   RangeViewPayload,
   ReviewSummary,
@@ -1208,6 +1209,33 @@ const unlistedGenerated = (session: Session, paths: string[]): ReadonlyMap<strin
  * reviewed: a file All changes no longer lists is one more pending file, and
  * every standing line adds to the size totals.
  */
+/**
+ * The newest carry-over onto the current head that kept or lost a line or a file check, as
+ * the summary shows it (without the revisions it handled).
+ */
+const currentCarryOver = (session: Session): CarryOverEntry | null => {
+  const log = session.state.carryOvers ?? [];
+  for (let i = log.length - 1; i >= 0; i--) {
+    const e = log[i]!;
+    const checks = (e.keptChecks ?? 0) + (e.lostChecks ?? 0);
+    if (e.head !== session.head || e.keptLines + e.lostLines + checks === 0) continue;
+    return {
+      oldTips: e.oldTips,
+      head: e.head,
+      mode: e.mode,
+      ...(e.reason ? { reason: e.reason } : {}),
+      matched: e.matched,
+      unmatched: e.unmatched,
+      keptLines: e.keptLines,
+      lostLines: e.lostLines,
+      ...(e.keptChecks ? { keptChecks: e.keptChecks } : {}),
+      ...(e.lostChecks ? { lostChecks: e.lostChecks } : {}),
+      at: e.at,
+    };
+  }
+  return null;
+};
+
 export const summary = (session: Session): ReviewSummary => {
   const { files } = headShape(session);
   const coverage = scopeCoverage(session, undefined);
@@ -1264,6 +1292,7 @@ export const summary = (session: Session): ReviewSummary => {
     sizeExcludingGenerated,
     changedSinceReview: signal.entries,
     unplacedReviews: unplacedReviewCount(session),
+    carryOver: currentCarryOver(session),
   };
 };
 

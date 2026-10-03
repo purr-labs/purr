@@ -194,6 +194,41 @@ export interface ReviewSummary {
   changedSinceReview: ChangedSinceReviewEntry[];
   /** Marks that match no file of this PR at any revision (§5.9). */
   unplacedReviews: number;
+  /**
+   * The newest carry-over onto the current head that kept or lost a line
+   * (rebase carry-over spec §6), or null when there is none.
+   */
+  carryOver: CarryOverEntry | null;
+}
+
+/**
+ * One carry-over of review records across a rewrite (rebase carry-over spec
+ * §6): the old chain tips it came from, the head it carried onto, how the
+ * commits were paired, and how many marked lines were kept or changed.
+ */
+export interface CarryOverEntry {
+  /** The rewritten-away chain tips the records were made on, newest first. */
+  oldTips: string[];
+  /** The PR head the records were carried onto. */
+  head: string;
+  /** "commits": old commits were paired with new ones; "content": by blobs alone. */
+  mode: "commits" | "content";
+  /** Why the carry-over fell back to content ("content" mode only). */
+  reason?: "shallow" | "offline" | "fetch";
+  /** Old commits paired with a new one. */
+  matched: number;
+  /** Old commits no new one was paired with. */
+  unmatched: number;
+  /** Marked lines carried byte-identical onto their new place. */
+  keptLines: number;
+  /** Marked lines whose bytes changed, or whose file is gone. */
+  lostLines: number;
+  /** File checks (on changes with no lines) carried onto their new place; absent when none. */
+  keptChecks?: number;
+  /** File checks that could not be carried and were dropped; absent when none. */
+  lostChecks?: number;
+  /** ISO time the carry-over was written. */
+  at: string;
 }
 
 /**
@@ -2602,6 +2637,7 @@ export interface CodeMove {
 export type PurrEventName =
   | "move-index-updated"
   | "check-annotations-updated"
+  | "review-records-updated"
   | "scope-baseline-changed"
   | "last-review-changed";
 
@@ -2641,6 +2677,18 @@ export interface CheckAnnotationsUpdatedEvent {
   commit: string;
 }
 
+/**
+ * Payload of `review-records-updated`: the server rewrote the PR's review
+ * records on its own (a carry-over across a rebase, rebase carry-over spec
+ * §2), so every coverage the client holds for the PR is stale. The client
+ * refetches the session and the views it shows.
+ */
+export interface ReviewRecordsUpdatedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
 /** Runtime zod schema validating untrusted `check-annotations-updated` event payloads. */
 export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdatedEvent> = z.object(
   {
@@ -2650,6 +2698,13 @@ export const checkAnnotationsUpdatedEventSchema: z.ZodType<CheckAnnotationsUpdat
     commit: z.string(),
   },
 );
+
+/** Runtime zod schema validating untrusted `review-records-updated` event payloads. */
+export const reviewRecordsUpdatedEventSchema: z.ZodType<ReviewRecordsUpdatedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+});
 
 /** Payload of `scope-baseline-changed`: a since, range, or commit scope was re-resolved. */
 export interface ScopeBaselineChangedEvent {
@@ -2716,6 +2771,11 @@ type _CheckMoveIndexUpdatedEvent = _AssertEqual<
 type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
   CheckAnnotationsUpdatedEvent,
   z.infer<typeof checkAnnotationsUpdatedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckReviewRecordsUpdatedEvent = _AssertEqual<
+  ReviewRecordsUpdatedEvent,
+  z.infer<typeof reviewRecordsUpdatedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckLastReviewChangedEvent = _AssertEqual<

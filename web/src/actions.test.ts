@@ -145,6 +145,7 @@ import {
   openTab,
   prTabKey,
   setActivePanel,
+  toast,
   useUi,
 } from "./store.ts";
 
@@ -675,6 +676,7 @@ describe("setReviewed advance in tree mode", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
           }),
       }),
@@ -769,6 +771,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       },
     });
@@ -799,6 +802,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       },
     });
@@ -829,6 +833,7 @@ describe("implicit viewed sync", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
           }),
       });
@@ -855,6 +860,7 @@ describe("implicit viewed sync", () => {
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
         changedSinceReview: [],
         unplacedReviews: 0,
+        carryOver: null,
       },
     };
     stubFetch({
@@ -896,6 +902,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
         syncPaths: ["README.md"],
         views: [],
@@ -910,6 +917,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       }),
     });
@@ -931,6 +939,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
         syncPaths: [],
         views: [],
@@ -945,6 +954,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       }),
     });
@@ -994,6 +1004,7 @@ describe("implicit viewed sync", () => {
       sizeExcludingGenerated: { total: 0, reviewed: 0 },
       changedSinceReview: [],
       unplacedReviews: 0,
+      carryOver: null,
     };
     const spy = fakeFetchSpy({
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
@@ -1035,6 +1046,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
         syncPaths: [],
         views: [],
@@ -1049,6 +1061,7 @@ describe("implicit viewed sync", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       }),
     });
@@ -1144,6 +1157,7 @@ describe("file checks apply the server's per-view updates", () => {
     sizeExcludingGenerated: { total: 4, reviewed: 3 },
     changedSinceReview: [],
     unplacedReviews: 0,
+    carryOver: null,
   };
   const RANGE = "aaaa11..cccc33";
   const OTHER_RANGE = "bbbb22..cccc33";
@@ -2434,6 +2448,7 @@ describe("mid-flight tab switch", () => {
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
         changedSinceReview: [],
         unplacedReviews: 0,
+        carryOver: null,
       },
     });
 
@@ -2753,6 +2768,7 @@ describe("since-my-review scope", () => {
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
           unplacedReviews: 0,
+          carryOver: null,
         },
       },
     });
@@ -3967,6 +3983,54 @@ describe("switchScope location memory", () => {
     expect(useUi.getState().path).toBe("src/four.ts");
   });
 
+  it("leaves a commit a refresh threw away for All changes, keeping the file, and says so", async () => {
+    switchScope("bbbb22");
+    selectFile("src/three.ts");
+    const rebuilt = {
+      ...memorySession(),
+      commits: memorySession().commits.filter((commit) => commit.oid === "aaaa11"),
+    };
+    stubFetch({ "/refresh": rebuilt, "/review": emptyReview });
+    await refresh();
+
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().path).toBe("src/three.ts");
+    // The toast the reader is left with, not one "Up to date" replaced.
+    expect(useUi.getState().toast?.message).toBe(
+      "Commit bbbb22 is no longer in this PR — showing All changes",
+    );
+  });
+
+  it("stays on a commit a refresh kept", async () => {
+    switchScope("aaaa11");
+    selectFile("src/four.ts");
+    const rebuilt = {
+      ...memorySession(),
+      commits: memorySession().commits.filter((commit) => commit.oid === "aaaa11"),
+    };
+    stubFetch({ "/refresh": rebuilt, "/review": emptyReview });
+    await refresh();
+
+    expect(useUi.getState().scope).toBe("aaaa11");
+    expect(useUi.getState().path).toBe("src/four.ts");
+    expect(useUi.getState().toast?.message).toBe("Up to date");
+  });
+
+  it("keeps a toast that came up during a refresh over Up to date", async () => {
+    const routed = fakeFetchSpy({ "/refresh": memorySession(), "/review": emptyReview });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<FakeFetch>((url, init) => {
+        // A carry-over summary landing from the event stream mid-refresh.
+        if (url.includes("/review")) toast("186 kept, 0 changed");
+        return routed(url, init);
+      }),
+    );
+    await refresh();
+
+    expect(useUi.getState().toast?.message).toBe("186 kept, 0 changed");
+  });
+
   it("forgets a closed panel, so its memory can't be restored onto a panel that is gone", () => {
     switchScope("aaaa11");
     const panel = openSplitPanel("src/two.ts");
@@ -5052,6 +5116,7 @@ const markBatchResponse = (newLines: number[]) => ({
         sizeExcludingGenerated: { total: 5, reviewed: newLines.length },
         changedSinceReview: [],
         unplacedReviews: 0,
+        carryOver: null,
       },
       views: [],
       transactionId: "tx",
@@ -5113,6 +5178,7 @@ describe("marks actions", () => {
         sizeExcludingGenerated: { total: 5, reviewed: 3 },
         changedSinceReview: [],
         unplacedReviews: 0,
+        carryOver: null,
       },
       views: [],
       transactionId: "t1",
@@ -5233,6 +5299,7 @@ describe("marks actions", () => {
                       sizeExcludingGenerated: { total: 0, reviewed: 0 },
                       changedSinceReview: [],
                       unplacedReviews: 0,
+                      carryOver: null,
                     },
                     views: [],
                     transactionId: "t1",
@@ -5276,6 +5343,7 @@ describe("marks actions", () => {
                   sizeExcludingGenerated: { total: 4, reviewed: 1 },
                   changedSinceReview: [],
                   unplacedReviews: 0,
+                  carryOver: null,
                 },
                 views: [],
                 transactionId: "t1",
@@ -5327,6 +5395,7 @@ describe("marks actions", () => {
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
                 changedSinceReview: [],
                 unplacedReviews: 0,
+                carryOver: null,
               },
               views: [],
               transactionId: "t1",
@@ -5370,6 +5439,7 @@ describe("marks actions", () => {
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
                 changedSinceReview: [],
                 unplacedReviews: 0,
+                carryOver: null,
               },
               views: [],
               transactionId: "t1",
@@ -5444,6 +5514,7 @@ describe("marks actions", () => {
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
                 changedSinceReview: [],
                 unplacedReviews: 0,
+                carryOver: null,
               },
               views: [],
               transactionId: "t1",
@@ -5498,6 +5569,7 @@ describe("marks actions", () => {
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
                 changedSinceReview: [],
                 unplacedReviews: 0,
+                carryOver: null,
               },
               views: [],
               transactionId: "t1",
@@ -5592,6 +5664,7 @@ describe("marks actions", () => {
                   sizeExcludingGenerated: { total: 15, reviewed: 2 },
                   changedSinceReview: [],
                   unplacedReviews: 0,
+                  carryOver: null,
                 },
                 views: [],
                 transactionId: "t1",
@@ -5702,6 +5775,7 @@ describe("marks actions", () => {
                   sizeExcludingGenerated: { total: 15, reviewed: 2 },
                   changedSinceReview: [],
                   unplacedReviews: 0,
+                  carryOver: null,
                 },
                 views: [],
                 transactionId: "t1",
@@ -5824,6 +5898,7 @@ describe("marks actions", () => {
                   sizeExcludingGenerated: { total: 2, reviewed: 2 },
                   changedSinceReview: [],
                   unplacedReviews: 0,
+                  carryOver: null,
                 },
               }),
           });
@@ -6005,6 +6080,7 @@ describe("marks actions", () => {
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
           changedSinceReview: [],
+          carryOver: null,
           unplacedReviews: 0,
         },
         views: [],
@@ -6068,6 +6144,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     sizeExcludingGenerated: { total: 5, reviewed: 1 },
     changedSinceReview: [],
     unplacedReviews: 0,
+    carryOver: null,
   };
 
   /** A session whose widget has an entry of `outstanding` lines, with `covered` of its 4 changed lines covered. */

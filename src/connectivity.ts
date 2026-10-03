@@ -6,12 +6,14 @@
 // current verdict plus when it last flipped. Any successful gh call marks the
 // server online again — in practice the refresh-indicator poller's 60s
 // `gh pr view` doubles as the reconnect probe.
+// `isNetworkErrorText` also reads git's fetch errors (src/git.ts `fetchOid`);
+// those do not report to the verdict below.
 
 /** What a failed gh call says about connectivity. */
 export type GhFailureKind = "network" | "api";
 
 /**
- * Stderr/message shapes of a gh call that could not REACH GitHub, collected
+ * Stderr/message shapes of a call that could not REACH GitHub, collected
  * from real `gh` runs against a dead network (unreachable proxy, bogus host)
  * plus Go's stdlib net error vocabulary, which gh surfaces verbatim:
  *
@@ -22,8 +24,17 @@ export type GhFailureKind = "network" | "api";
  *                                                       (gh's own offline text)
  *   dial tcp: lookup api.github.com: no such host       (DNS down)
  *
+ * and from `git fetch` over https, which prints curl's text:
+ *
+ *   fatal: unable to access 'https://github.com/o/r.git/': Failed to connect
+ *     to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server
+ *   fatal: unable to access '…': Could not resolve host: github.com
+ *   fatal: unable to access '…': Could not resolve proxy: proxy.example
+ *
+ * "unable to access" alone is not one: git prints it for an HTTP 403 too.
  * Anything else — HTTP 4xx/5xx bodies, "GraphQL: Could not resolve…",
- * "gh: Not Found (HTTP 404)" — means GitHub answered: an API error, online.
+ * "gh: Not Found (HTTP 404)", "not our ref" — means GitHub answered: an API
+ * error, online.
  */
 const NETWORK_ERROR_PATTERNS = [
   "error connecting to",
@@ -40,6 +51,11 @@ const NETWORK_ERROR_PATTERNS = [
   "i/o timeout",
   "context deadline exceeded",
   "temporary failure in name resolution",
+  "failed to connect to",
+  "couldn't connect to server",
+  "could not resolve proxy",
+  "resolving timed out",
+  "operation timed out",
 ];
 
 /** `execFile` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
@@ -51,18 +67,22 @@ export const stderrOf = (error: unknown): string => {
   return "";
 };
 
+/** Whether a failure's text reads as could-not-reach-GitHub (the shapes above). */
+export const isNetworkErrorText = (text: string): boolean => {
+  const lower = text.toLowerCase();
+  return NETWORK_ERROR_PATTERNS.some((pattern) => lower.includes(pattern));
+};
+
 /**
  * Classifies a failed gh call: `network` when the failure text matches a
  * can't-reach-GitHub shape, `api` otherwise (GitHub answered with an error —
  * or the failure is local, e.g. gh missing from PATH, which is not an
  * offline condition either).
  */
-export const classifyGhError = (error: unknown): GhFailureKind => {
-  const text = [stderrOf(error), error instanceof Error ? error.message : ""]
-    .join("\n")
-    .toLowerCase();
-  return NETWORK_ERROR_PATTERNS.some((pattern) => text.includes(pattern)) ? "network" : "api";
-};
+export const classifyGhError = (error: unknown): GhFailureKind =>
+  isNetworkErrorText([stderrOf(error), error instanceof Error ? error.message : ""].join("\n"))
+    ? "network"
+    : "api";
 
 export const isNetworkError = (error: unknown): boolean => classifyGhError(error) === "network";
 

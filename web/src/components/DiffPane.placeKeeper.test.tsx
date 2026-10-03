@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, waitFor, type RenderResult } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { CarryOverEntry, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import type { PlaceBlockOptions } from "../lib/placeKeeper.ts";
 import {
@@ -666,6 +666,44 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
     await threadArrives({ top: 300, height: 120 }, blocks);
     expect(blocks.moved()).toBe(0);
   });
+
+  // A carry-over's refetch (rebase carry-over spec §4.6) changes shading and
+  // counts only, never row geometry: the reader's place does not move.
+  it.each(["unified", "split"] as const)(
+    "coverage and a summary a carry-over brings in shade rows and move nothing (%s)",
+    async (view) => {
+      const blocks = straddling(view);
+      const rebases = keeperCalls.rebase;
+      const carried: CarryOverEntry = {
+        oldTips: ["a".repeat(40)],
+        head: "head-sha",
+        mode: "commits",
+        matched: 1,
+        unmatched: 0,
+        keptLines: 2,
+        lostLines: 0,
+        at: "2026-09-28T10:00:00.000Z",
+      };
+      act(() => {
+        const fresh = session();
+        lastClient!.setQueryData(sessionKey(fixtureRef), {
+          ...fresh,
+          summary: { ...fresh.summary, carryOver: carried },
+        });
+        lastClient!.setQueryData(marksKey(fixtureRef, "head"), {
+          base: "base-sha",
+          head: "head-sha",
+          coverage: { "src/widget.ts": { newLines: [7, 8], oldLines: [4, 5] } },
+        });
+      });
+      // Unified shades the row, split the cell: either carries data-reviewed.
+      await waitFor(() =>
+        expect(blocks.chunk.querySelector('[data-reviewed="true"]')).toBeTruthy(),
+      );
+      expect(blocks.moved()).toBe(0);
+      expect(keeperCalls.rebase).toBe(rebases);
+    },
+  );
 
   // The keeper alone holds the reader when move markers land: the markers'
   // own anchor restore (useProgressiveMoves) was a per-feature exception for

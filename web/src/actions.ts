@@ -44,6 +44,7 @@ import type {
   UndoLocation,
   UndoResult,
   ChangedSinceReviewEntry,
+  CarryOverEntry,
   DiffHunk,
   DiffLine,
   DiffResponse,
@@ -58,6 +59,7 @@ import { prCommitOf } from "@purr/scope";
 import { isCancelledError, type Query } from "@tanstack/react-query";
 import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
+import { carryOverLine } from "./lib/carryOver.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
@@ -505,6 +507,21 @@ export const pruneScopeMemory = (session: SessionWithRanges): void => {
     );
     return locations === state.locations ? state : { locations };
   });
+};
+
+/**
+ * Leaves a commit scope `session` no longer has — a force-push dropped the
+ * commit — for All changes, keeping the file the reader is on when All
+ * changes has it, and says so. True when it left. A range or since scope is
+ * `ensureRangeView`'s to leave: its view fails to load.
+ */
+export const leaveDroppedCommitScope = (session: SessionPayload): boolean => {
+  const { scope } = useUi.getState();
+  if (scope === "head" || isFetchedScope(scope)) return false;
+  if (session.commits.some((commit) => commit.oid === scope)) return false;
+  toast(`Commit ${scope.slice(0, 7)} is no longer in this PR — showing All changes`);
+  switchScope("head", { prefer: "current" });
+  return true;
 };
 
 const scopeFiles = (): FileView[] => {
@@ -1400,14 +1417,95 @@ const scheduleSessionReconcile = (pr: PrRefPayload): void => {
  * Re-reads the session after a review write, an Undo, or a refresh, and
  * adopts it — unless a later write or Undo overtook the read (the shared
  * `guardedSessionRead`), in which case that answer may predate it and one
- * reconciling re-read is scheduled instead. Throws when the read fails.
+ * reconciling re-read is scheduled instead. Resolves to the session it
+ * read, adopted or not. Throws when the read fails.
  */
-const rereadSession = async (pr: PrRefPayload): Promise<void> => {
+const rereadSession = async (pr: PrRefPayload): Promise<SessionPayload> => {
   const { value, current } = await guardedSessionRead(pr, () =>
     api<SessionPayload>(prUrl(pr, "/session")),
   );
   if (current) adoptReviewedSession(pr, value);
   else scheduleSessionReconcile(pr);
+  return value;
+};
+
+/** Whether two summaries name the same carry-over (or both none). */
+const sameCarryOver = (a: CarryOverEntry | null, b: CarryOverEntry | null): boolean =>
+  a === null || b === null ? a === b : a.at === b.at && a.head === b.head;
+
+/** Toasts `after` on its own tab when it is a carry-over `before` did not show. */
+const toastNewCarryOver = (
+  pr: PrRefPayload,
+  before: CarryOverEntry | null,
+  after: CarryOverEntry | null,
+): void => {
+  if (after === null || sameCarryOver(before, after) || !isActive(pr)) return;
+  toast(carryOverLine(after));
+};
+
+/**
+ * The server rewrote `pr`'s review records outside any request of ours (a
+ * carry-over across a rebase, rebase carry-over spec §4.6). That rewrite
+ * cleared the PR's undo stack, so the Undo on screen goes, and every marks
+ * view and the session are re-read; a carry-over the re-read shows for the
+ * first time is toasted on the PR's own tab — unless a review write started
+ * or landed during the read: that write is newer, and its own toast and Undo
+ * stand. A PR with no session cached reads nothing: its first read is fresh.
+ * Never rejects: a failed re-read leaves the session as it was until the
+ * stream's next reconnect rechecks it, or a review write or refresh reads it.
+ */
+export const reviewRecordsUpdated = async (pr: PrRefPayload): Promise<void> => {
+  reviewWriteLanded(pr);
+  invalidateMarks(pr);
+  const cached = getSessionFor(pr);
+  if (!cached) return;
+  const before = cached.summary.carryOver;
+  const gen = reviewWriteGen(pr);
+  let fresh: SessionPayload;
+  try {
+    fresh = await rereadSession(pr);
+  } catch {
+    return;
+  }
+  // A review write that started or landed during the read is newer than the
+  // carry-over: its own toast and Undo stand.
+  if (reviewWriteGen(pr) !== gen) return;
+  toastNewCarryOver(pr, before, fresh.summary.carryOver);
+};
+
+/**
+ * After the event stream reconnects: a carry-over may have been announced
+ * while it was down. Re-reads `pr`'s session; when its carry-over is not the
+ * one cached, finishes as `reviewRecordsUpdated` would have (the Undo goes,
+ * marks are re-read, the toast shows). A review write that started or landed
+ * during the read is newer than the carry-over: its toast and Undo stand, and
+ * only an Undo offered before the read goes. With the same carry-over,
+ * changes nothing else. Never rejects.
+ */
+export const recheckReviewRecords = async (pr: PrRefPayload): Promise<void> => {
+  const cached = getSessionFor(pr);
+  if (!cached) return;
+  const before = cached.summary.carryOver;
+  const gen = reviewWriteGen(pr);
+  const undoBefore = offeredUndo?.prKey === prTabKey(pr) ? offeredUndo.transactionId : undefined;
+  let fresh: SessionPayload;
+  try {
+    fresh = await rereadSession(pr);
+  } catch {
+    return;
+  }
+  const after = fresh.summary.carryOver;
+  if (sameCarryOver(before, after)) return;
+  invalidateMarks(pr);
+  if (reviewWriteGen(pr) !== gen) {
+    // A review write started or landed during the read: it is newer than the
+    // carry-over, so its toast and Undo stand. Only an Undo offered before
+    // the read goes (the carry-over cleared its transaction).
+    if (undoBefore !== undefined) withdrawUndo(pr, undoBefore);
+    return;
+  }
+  reviewWriteLanded(pr);
+  toastNewCarryOver(pr, before, after);
 };
 
 /**
@@ -3898,12 +3996,15 @@ const waitOutFinisher = async (repo: string): Promise<boolean> => {
   return false;
 };
 
+/** The toast a manual refresh shows while it runs. */
+const REFRESHING_TOAST = "Refreshing…";
+
 const refreshPr = async (
   pr: PrRefPayload,
   retryWhenBusy = true,
   options?: { quiet?: boolean },
 ): Promise<void> => {
-  if (!options?.quiet) toast("Refreshing…");
+  if (!options?.quiet) toast(REFRESHING_TOAST);
   let refreshed: SessionPayload;
   let current: boolean;
   try {
@@ -3978,6 +4079,8 @@ const refreshPr = async (
   // switched tabs mid-refresh, the refreshed PR's own boot/selection logic
   // will validate its path when its tab is next active.
   if (isActive(pr)) {
+    // First, so the file fixup below runs against the scope the reader lands on.
+    leaveDroppedCommitScope(refreshed);
     const { path: currentPath } = useUi.getState();
     const path = fileEntry(currentPath) ? currentPath : (currentVisible()[0]?.path ?? null);
     if (path !== currentPath) setActivePanelPath(path);
@@ -4006,10 +4109,13 @@ const refreshPr = async (
   // unplaced block's "refresh the PR" points at. Invalidated, not reset, and
   // never across other tabs — see `invalidatePlacementFetches`.
   await invalidatePlacementFetches(pr);
-  if (!options?.quiet) {
-    toast(commentsError ? `Refresh failed: ${commentsError.message}` : "Up to date");
-  } else if (commentsError) {
+  if (commentsError) {
     toast(`Refresh failed: ${commentsError.message}`);
+  } else if (!options?.quiet) {
+    // "Up to date" says the least: a toast that came up during the refresh — a
+    // commit scope it dropped, a carry-over — stays.
+    const shown = useUi.getState().toast?.message;
+    if (shown === undefined || shown === REFRESHING_TOAST) toast("Up to date");
   }
   // An explicit Refresh is "I've seen it" — advance the tab watermark too
   // (design §4.3). The server's own refresh route just reset the poller's

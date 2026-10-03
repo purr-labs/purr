@@ -362,6 +362,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
             syncPaths: [],
             views: [],
@@ -376,6 +377,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
           }),
         });
@@ -413,6 +415,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
             syncPaths: [],
             views: [],
@@ -427,6 +430,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
           }),
         });
@@ -455,6 +459,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
             syncPaths: [],
             views: [],
@@ -469,6 +474,7 @@ describe("FilePane", () => {
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
               changedSinceReview: [],
               unplacedReviews: 0,
+              carryOver: null,
             },
           }),
         });
@@ -904,6 +910,7 @@ describe("FilePane file row menu", () => {
     sizeExcludingGenerated: { total: 4, reviewed: 0 },
     changedSinceReview: [],
     unplacedReviews: 0,
+    carryOver: null,
   };
 
   beforeEach(() => {

@@ -48,6 +48,7 @@ import { BadRequest } from "./scope.ts";
 import * as store from "./state.ts";
 import { viewContextOf } from "./viewContext.ts";
 import type { ViewedChange } from "./viewedSync.ts";
+import type { CarryOverPlan, CarryPiece } from "./carryOver.ts";
 
 export interface ReviewWrite {
   /** The canonical scope string ("head" for All changes). */
@@ -87,14 +88,15 @@ export const reviewKey = (session: Session): string =>
 
 type Shape = { status: FileStatus; path: string; oldPath?: string | null };
 
-const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
+/** A diff file's path: its new one, or its old one for a removal. */
+export const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
   (file.path ?? file.oldPath)!;
 
-const findFile = (files: DiffFileInput[], path: string): DiffFileInput | undefined =>
+export const findFile = (files: DiffFileInput[], path: string): DiffFileInput | undefined =>
   files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path);
 
 /** A file's changed lines per side in the scope's whitespace-sensitive diff. */
-const changedLines = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
+export const changedLines = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
   const add = new Set<number>();
   const del = new Set<number>();
   for (const hunk of file.hunks) {
@@ -334,6 +336,13 @@ const staleRevisions = (write: ReviewWrite, revs: { base: string; head: string }
     `stale revisions: expected base ${write.expectedBase ?? "(any)"}, head ${write.expectedHead ?? "(any)"}, got base ${revs.base}, head ${revs.head}`,
   );
 
+/** How many heads `ReviewState.heads` keeps. */
+export const REVIEW_HEADS_LIMIT = 10;
+
+/** `heads` with `head` moved to the end, keeping the last `REVIEW_HEADS_LIMIT`. */
+export const withHead = (heads: readonly string[] | undefined, head: string): string[] =>
+  [...(heads ?? []).filter((h) => h !== head), head].slice(-REVIEW_HEADS_LIMIT);
+
 /**
  * Caches the diffs a write reads, its scope's and the head's, off the event
  * loop, so `applyReviewWrite` finds them cached. A failure is left for
@@ -447,6 +456,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
   // untouched (and the coverage caches keyed on them stay valid).
   const priorMarks = state.marks;
   const priorAcks = state.acks;
+  const priorHeads = state.heads;
   const priorNames = state.names ?? [];
 
   try {
@@ -716,6 +726,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     }
     const views = viewsOf(session, inc, head, affected, changedPaths);
 
+    state.heads = withHead(priorHeads, session.head);
     review.persist(session, { interaction: write.undoable !== false });
     const key = reviewKey(session);
     const pushedId =
@@ -756,9 +767,24 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
   } catch (err) {
     state.marks = priorMarks;
     state.acks = priorAcks;
+    state.heads = priorHeads;
     state.names = priorNames;
     throw err;
   }
+};
+
+/** The files whose All-changes verdict differs between two coverage reads. */
+const viewedFlips = (
+  before: ReadonlyMap<string, { reviewed: boolean }>,
+  after: ReadonlyMap<string, { reviewed: boolean }>,
+): ViewedChange[] => {
+  const flips: ViewedChange[] = [];
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.get(path)?.reviewed ?? false;
+    const now = after.get(path)?.reviewed ?? false;
+    if (was !== now) flips.push({ path, reviewed: now });
+  }
+  return flips;
 };
 
 export interface UndoOutcome {
@@ -804,18 +830,199 @@ export const undoReviewWrite = (session: Session, transactionId?: string): UndoO
     throw err;
   }
   popTransaction(key, prepared.id);
-  const after = scopeCoverage(session);
-  const headChanges: ViewedChange[] = [];
-  for (const path of new Set([...before.keys(), ...after.keys()])) {
-    const was = before.get(path)?.reviewed ?? false;
-    const now = after.get(path)?.reviewed ?? false;
-    if (was !== now) headChanges.push({ path, reviewed: now });
-  }
+  const headChanges = viewedFlips(before, scopeCoverage(session));
   return {
     undone: true,
     label: prepared.meta.label,
     location: locationNow(session, prepared.meta),
     remaining: stackDepth(key),
     headChanges,
+  };
+};
+
+export interface CarryOverResult {
+  /** False when the session is at other revisions than the plan: nothing was written. */
+  applied: boolean;
+  /** Whether any review record changed. */
+  changed: boolean;
+  /** The log entry written, when applied. */
+  entry?: store.CarryOverLogEntry;
+  /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
+  headChanges: ViewedChange[];
+}
+
+/** How many carry-overs `ReviewState.carryOvers` keeps. */
+const CARRY_OVER_LOG_LIMIT = 10;
+
+/**
+ * Writes a carry-over plan (see `planCarryOver`) in one synchronous step. A
+ * plan made at other revisions is discarded. Each source record is re-read by
+ * id first, so one a reviewer removed or changed while the plan was being
+ * made stays as the reviewer left it, and its replacement is dropped: writers
+ * never change a record in place, and one that changes a record's lines gives
+ * it a new id, so a source still present holds the lines the plan read.
+ * Carried pieces go through `updateMarksForBlobPair`, so each merges into its
+ * owner's record. The write replaces records the Undo stack's entries may
+ * name, so it clears the stack; it is not an interaction.
+ */
+export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOverResult => {
+  if (plan.base !== session.base || plan.head !== session.head) {
+    return { applied: false, changed: false, headChanges: [] };
+  }
+  const state = session.state;
+  const markIds = new Set(state.marks.map((m) => m.id));
+  const ackIds = new Set(state.acks.map((a) => a.id));
+  const live = plan.sources.filter((s) => (s.kind === "mark" ? markIds : ackIds).has(s.id));
+  const counted = new Set(live.flatMap((s) => s.counted));
+  const kept = new Set(live.flatMap((s) => s.kept));
+  const ackSources = live.filter((s) => s.kind === "ack");
+  const keptChecks = ackSources.filter((s) => s.acks.length > 0).length;
+  const lostChecks = ackSources.length - keptChecks;
+  const entry: store.CarryOverLogEntry = {
+    oldTips: plan.oldTips,
+    head: plan.head,
+    mode: plan.mode,
+    ...(plan.reason ? { reason: plan.reason } : {}),
+    ...(plan.incomplete ? { incomplete: true } : {}),
+    matched: plan.matched,
+    unmatched: plan.unmatched,
+    keptLines: kept.size,
+    lostLines: counted.size - kept.size,
+    ...(keptChecks > 0 ? { keptChecks } : {}),
+    ...(lostChecks > 0 ? { lostChecks } : {}),
+    at: new Date().toISOString(),
+    revisions: plan.revisions,
+  };
+
+  const liveIds = new Set(live.map((s) => s.id));
+  const placedNames = new Map<string, { path: string; identityAt: string; markedAt: string }>();
+  for (const n of plan.names ?? []) {
+    if (n.destination !== "keep") {
+      if (!n.sourceId || liveIds.has(n.sourceId)) {
+        placedNames.set(n.id, n.destination);
+      }
+    }
+  }
+
+  let namesChanged = false;
+  if (placedNames.size > 0 && state.names && state.names.length > 0) {
+    for (const obs of state.names) {
+      const dest = placedNames.get(obs.id);
+      if (
+        dest &&
+        (obs.path !== dest.path ||
+          obs.identityAt !== dest.identityAt ||
+          obs.markedAt !== dest.markedAt)
+      ) {
+        namesChanged = true;
+        break;
+      }
+    }
+  }
+
+  const before = live.length > 0 || namesChanged ? scopeCoverage(session) : null;
+  const priorMarks = state.marks;
+  const priorAcks = state.acks;
+  const priorLog = state.carryOvers;
+  const priorHeads = state.heads;
+  const priorNames = state.names;
+  try {
+    if (live.length > 0 || namesChanged) {
+      if (live.length > 0) {
+        const gone = new Set(live.map((s) => s.id));
+        state.marks = state.marks.filter((m) => !gone.has(m.id));
+        state.acks = state.acks.filter((a) => !gone.has(a.id));
+        // One write per owner and blob pair: pieces two sources carry to one place merge.
+        const groups = new Map<
+          string,
+          { piece: CarryPiece; left: Set<number>; right: Set<number> }
+        >();
+        for (const piece of live.flatMap((s) => s.pieces)) {
+          const key = [
+            piece.oldBlob,
+            piece.newBlob,
+            piece.context,
+            piece.identityAt,
+            piece.path,
+            piece.markedAt,
+            piece.nameId ?? "",
+          ].join("\x1f");
+          let group = groups.get(key);
+          if (!group) {
+            group = { piece, left: new Set(), right: new Set() };
+            groups.set(key, group);
+          }
+          for (const line of piece.left) group.left.add(line);
+          for (const line of piece.right) group.right.add(line);
+        }
+        for (const { piece, left, right } of groups.values()) {
+          const changes: SideChange[] = [
+            ...marks
+              .setToIntervals(left)
+              .map(([start, end]): SideChange => ({ side: "LEFT", start, end, on: true })),
+            ...marks
+              .setToIntervals(right)
+              .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: true })),
+          ];
+          marks.updateMarksForBlobPair(
+            state,
+            {
+              oldBlob: piece.oldBlob,
+              newBlob: piece.newBlob,
+              changes,
+              markedAt: piece.markedAt,
+              path: piece.path,
+              context: piece.context,
+              target: piece.target,
+              identityAt: piece.identityAt,
+              nameId: piece.nameId,
+            },
+            session,
+          );
+        }
+        const acks = [...state.acks];
+        for (const ack of live.flatMap((s) => s.acks)) {
+          const duplicate = acks.some(
+            (a) =>
+              a.context === ack.context &&
+              sameChange(a.change, ack.change) &&
+              a.identityAt === ack.identityAt &&
+              a.nameId === ack.nameId,
+          );
+          if (!duplicate) acks.push(ack);
+        }
+        state.acks = acks;
+      }
+      if (namesChanged && state.names) {
+        state.names = state.names.map((obs) => {
+          const dest = placedNames.get(obs.id);
+          if (!dest) return obs;
+          return {
+            ...obs,
+            path: dest.path,
+            identityAt: dest.identityAt,
+            markedAt: dest.markedAt,
+          };
+        });
+      }
+      state.heads = withHead(priorHeads, session.head);
+    }
+    state.carryOvers = [...(priorLog ?? []), entry].slice(-CARRY_OVER_LOG_LIMIT);
+    review.persist(session, { interaction: false });
+  } catch (err) {
+    state.marks = priorMarks;
+    state.acks = priorAcks;
+    state.carryOvers = priorLog;
+    state.heads = priorHeads;
+    state.names = priorNames;
+    throw err;
+  }
+  if (before === null) return { applied: true, changed: false, entry, headChanges: [] };
+  clearTransactions(reviewKey(session));
+  return {
+    applied: true,
+    changed: true,
+    entry,
+    headChanges: viewedFlips(before, scopeCoverage(session)),
   };
 };

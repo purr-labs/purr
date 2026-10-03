@@ -260,6 +260,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     sizeExcludingGenerated: { total: 20, reviewed: 10 },
     changedSinceReview: [],
     unplacedReviews: 0,
+    carryOver: null,
   },
   churn: {
     handwritten: { additions: 12, deletions: 4 },
