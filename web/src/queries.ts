@@ -937,6 +937,12 @@ export const useStatus = (): UseQueryResult<PrStatusPayload> => {
     queryKey: pr ? statusKey(pr) : ["pr-status", "none"],
     enabled: pr !== null,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
+    // The interval pauses while the window is hidden, so coming back must
+    // re-ask at once. Focus and mount refetches only fire for stale data, and
+    // the client default (`Infinity`) never goes stale. The route reads the
+    // poller's memory, so re-asking costs no GitHub call.
+    staleTime: 0,
+    refetchOnWindowFocus: true,
     queryFn: () => api<PrStatusPayload>(`${prPath(pr!)}/status`),
   });
 };
@@ -1037,6 +1043,9 @@ export const useActivity = (
     queryKey: activityKey(tabs),
     enabled: keys.length > 0,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
+    // Focus only refetches stale data; the client default (`Infinity`) would
+    // never be. Same poller-memory read as `useStatus`, so re-asking is free.
+    staleTime: 0,
     refetchOnWindowFocus: true,
     queryFn: () =>
       api<Record<string, PrActivityPayload>>(
