@@ -546,7 +546,7 @@ describe("SessionTelemetry — Browse mode lifecycle and activity watermark", ()
     });
 
     await waitFor(() => expect(useUi.getState().toast).not.toBeNull());
-    expect(useUi.getState().toast).toContain("new commits");
+    expect(useUi.getState().toast?.message).toContain("new commits");
   });
 
   it("acts as the single observer of the activity query", () => {

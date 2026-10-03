@@ -59,6 +59,10 @@ const MUST_WRAP: readonly string[] = [
 const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST reviewed", "purr-local reviewed state; the Viewed push is its own off-path sync"],
   ["POST reviewed/bulk", "as above"],
+  [
+    "POST review/undo",
+    "as above: reverts purr-local records; any Viewed flip is the same off-path sync",
+  ],
   ["POST notes", "purr-local notes; never leaves the machine"],
   ["POST marks", "purr-local marks; never leaves the machine"],
   ["POST marks/batch", "purr-local marks; never leaves the machine"],

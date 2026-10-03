@@ -67,6 +67,7 @@ export const SECTIONS: KeySection[] = [
       ["r", "toggle reviewed"],
       ["R", "toggle hunk or selected lines reviewed"],
       ["a", "mark every file in this commit reviewed"],
+      ["u", "undo your last review action (again to go further back)"],
       ["v", "unified / split"],
       ["f", "single file / folder document view"],
       ["w", "hide / show whitespace-only changes"],
@@ -112,6 +113,17 @@ export const SECTIONS: KeySection[] = [
 ];
 
 /**
+ * The review rules the sheet states above the keymap (spec §7.5). Plain
+ * text: keys are named in the keymap below, and a `<kbd>` here would repeat
+ * one.
+ */
+export const RULES: string[] = [
+  "Reviewing a line counts in every view.",
+  'When a push removes or undoes something you reviewed, All changes lists it under "changed since review" until you review that change.',
+  "u undoes your last review action; press it again to go further back.",
+];
+
+/**
  * The Help sheet (?): keyboard shortcut reference.
  * Drops from the toolbar as a Base UI Dialog sheet.
  */
@@ -133,6 +145,13 @@ export const Help = (): ReactNode => {
           ×
         </Button>
       </SheetHead>
+      <section className={styles["help-rules"]} aria-label="Review rules">
+        <ul>
+          {RULES.map((rule) => (
+            <li key={rule}>{rule}</li>
+          ))}
+        </ul>
+      </section>
       {SECTIONS.map((section) => (
         <section key={section.title} className={styles["help-section"]}>
           <h4>{section.title}</h4>

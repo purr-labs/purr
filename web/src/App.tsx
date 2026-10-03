@@ -25,6 +25,7 @@ import {
   toggleCurrentHunkReviewed,
   toggleView,
   toggleWhitespace,
+  undoLastReview,
 } from "./actions.ts";
 import { isCloneBusyError, isTransientError } from "./api.ts";
 import { JumpBar } from "./components/JumpBar.tsx";
@@ -50,6 +51,7 @@ import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
+import { isTypingTarget } from "./lib/keyTarget.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import {
   cachedSession,
@@ -485,7 +487,9 @@ const useKeyboard = (ready: boolean): void => {
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       const target = event.target instanceof HTMLElement ? event.target : null;
-      const typing = target ? ["INPUT", "TEXTAREA"].includes(target.tagName) : false;
+      // A checkbox or button keeps focus after a click; only a text field,
+      // select or editable content takes the key as text.
+      const typing = isTypingTarget(target);
       // Plain ⌘K/Ctrl+K toggles the PR selector from anywhere, inputs
       // included. Extra modifiers stay with the browser (⌘⇧K, Ctrl+Alt+K…).
       if (
@@ -587,7 +591,7 @@ const useKeyboard = (ready: boolean): void => {
         useUi.setState({ drawerOpen: true });
         return;
       }
-      // The single-key bindings below (j/k/r/a/v/w/x/l/f/c/d/[]//) must leave
+      // The single-key bindings below (j/k/r/a/u/v/w/x/l/f/c/d/[]//) must leave
       // modified keystrokes to the browser/OS — ⌘C (copy), Ctrl+C,
       // ⌥-prefixed combos, etc. Only a bare keypress (shiftKey allowed —
       // matched on `event.key`, not the physical key) dispatches an action.
@@ -605,6 +609,7 @@ const useKeyboard = (ready: boolean): void => {
         r: toggleReviewed,
         R: toggleCurrentHunkReviewed,
         a: markAllInScope,
+        u: () => undoLastReview(),
         v: toggleView,
         f: toggleFolderView,
         w: toggleWhitespace,

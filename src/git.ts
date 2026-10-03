@@ -1072,13 +1072,59 @@ export const blobAt = (rev: string, path: string, dir?: string): string =>
  * `rev-parse` per file — a 50-commit PR would otherwise spawn hundreds of gits.
  * Missing paths (deleted at this revision) come back as ABSENT_BLOB.
  */
-export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap => {
+export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap =>
+  batchBlobs(rev, paths, dir).blobs;
+
+/**
+ * `blobsAt`, or null when the lookup itself failed — git did not run, exited
+ * non-zero, or answered fewer lines than it was asked — rather than a map
+ * that reads every path as absent. For callers that cache the answer.
+ */
+export const blobsAtChecked = (rev: string, paths: string[], dir?: string): BlobMap | null => {
+  const { blobs, ok } = batchBlobs(rev, paths, dir);
+  return ok ? blobs : null;
+};
+
+/**
+ * `blobsAtChecked`, without blocking the event loop. Null when git errors, exits
+ * non-zero, or answers fewer lines than paths.
+ */
+export const blobsAtCheckedAsync = async (
+  rev: string,
+  paths: string[],
+  dir?: string,
+): Promise<BlobMap | null> => {
   if (paths.length === 0) return {};
+  try {
+    const { status, stdout } = await runGit(
+      inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+      blobsQuery(rev, paths),
+    );
+    if (status !== 0) return null;
+    const answered = stdout.split("\n").filter(Boolean).length;
+    if (answered < paths.length) return null;
+    return parseBlobs(paths, stdout);
+  } catch {
+    return null;
+  }
+};
+
+const batchBlobs = (
+  rev: string,
+  paths: string[],
+  dir?: string,
+): { blobs: BlobMap; ok: boolean } => {
+  if (paths.length === 0) return { blobs: {}, ok: true };
   const result = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
     ...gitSpawnOptions(),
     input: blobsQuery(rev, paths),
   });
-  return parseBlobs(paths, result.stdout ?? "");
+  const blobs = parseBlobs(paths, result.stdout ?? "");
+  const answered = (result.stdout ?? "").split("\n").filter(Boolean).length;
+  return {
+    blobs,
+    ok: result.error === undefined && result.status === 0 && answered >= paths.length,
+  };
 };
 
 /** `blobsAt`, without blocking the event loop. */
@@ -1104,6 +1150,55 @@ const parseBlobs = (paths: string[], stdout: string): BlobMap => {
       return [path, /^[0-9a-f]{40}$/.test(line) ? line : ABSENT_BLOB];
     }),
   );
+};
+
+export type ModeMap = Record<string, string>;
+
+const parseModes = (stdout: string): ModeMap => {
+  const result: ModeMap = {};
+  if (!stdout) return result;
+  const entries = stdout.split("\0");
+  for (const entry of entries) {
+    if (!entry) continue;
+    const tabIndex = entry.indexOf("\t");
+    if (tabIndex === -1) continue;
+    const meta = entry.slice(0, tabIndex);
+    const path = entry.slice(tabIndex + 1);
+    const spaceIndex = meta.indexOf(" ");
+    if (spaceIndex === -1) continue;
+    const mode = meta.slice(0, spaceIndex);
+    result[path] = mode;
+  }
+  return result;
+};
+
+/**
+ * File modes for paths at one revision using `git ls-tree -z <rev> -- <paths...>`.
+ * Returns null when git errors or exits non-zero.
+ */
+export const modesAt = (rev: string, paths: string[], dir?: string): ModeMap | null => {
+  if (paths.length === 0) return {};
+  const result = spawnSync("git", inDir(dir, ["ls-tree", "-z", rev, "--", ...paths]), {
+    ...gitSpawnOptions(),
+  });
+  if (result.error !== undefined || result.status !== 0) return null;
+  return parseModes(result.stdout ?? "");
+};
+
+/** `modesAt`, without blocking the event loop. */
+export const modesAtAsync = async (
+  rev: string,
+  paths: string[],
+  dir?: string,
+): Promise<ModeMap | null> => {
+  if (paths.length === 0) return {};
+  try {
+    const { status, stdout } = await runGit(inDir(dir, ["ls-tree", "-z", rev, "--", ...paths]));
+    if (status !== 0) return null;
+    return parseModes(stdout);
+  } catch {
+    return null;
+  }
 };
 
 /**
@@ -1153,6 +1248,10 @@ export const missingObjects = (oids: readonly string[], dir?: string): Set<strin
 /** A blob's content, by oid, without blocking the event loop. */
 export const blobContentAsync = (oid: string, dir?: string): Promise<string> =>
   gitAsync(inDir(dir, ["cat-file", "blob", oid]));
+
+/** A blob's content, by oid, or null when git cannot read it. */
+export const blobContentOrNull = (oid: string, dir?: string): string | null =>
+  gitOrNull(...inDir(dir, ["cat-file", "blob", oid]));
 
 // Fields are joined with \x1f (a byte that never appears in commit metadata)
 // rather than newlines, since the body (%b) can itself span multiple lines —
@@ -1221,6 +1320,59 @@ export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
   parseNameStatus(
     git(...inDir(dir, ["show", "--first-parent", "--format=", "--name-status", "-z", "-M", sha])),
   );
+
+/**
+ * Name-status of many commits against the parent given for each, in one
+ * `git diff-tree --stdin` spawn: a `{ oid, parent }` pair is diffed
+ * parent → oid, and a pair with `parent: null` (a genuine root) against the
+ * empty tree. Output is `<oid>\0` followed by that commit's entries, for each
+ * commit whose delta is non-empty, so a commit with no changes is absent.
+ * Throws when git fails (the caller's build is then not cached).
+ */
+export const firstParentDeltas = (
+  pairs: readonly { oid: string; parent: string | null }[],
+  dir?: string,
+): Map<string, FileChange[]> => {
+  const result = new Map<string, FileChange[]>();
+  if (pairs.length === 0) return result;
+  const input = pairs
+    .map((p) => (p.parent !== null ? `${p.oid} ${p.parent}\n` : `${p.oid}\n`))
+    .join("");
+  const run = spawnSync(
+    "git",
+    inDir(dir, ["diff-tree", "--stdin", "-r", "-M", "-z", "--name-status", "--root"]),
+    { ...gitSpawnOptions(), input },
+  );
+  if (run.error) throw run.error;
+  if (run.status !== 0) {
+    throw new Error(
+      run.stderr ? run.stderr.trim() : `git diff-tree failed with status ${run.status}`,
+    );
+  }
+  const tokens = (run.stdout ?? "").split("\0").filter((token) => token !== "");
+  let currentFiles: FileChange[] | undefined;
+  let index = 0;
+  while (index < tokens.length) {
+    const token = tokens[index]!;
+    if (/^[0-9a-f]{40}$/.test(token)) {
+      currentFiles = [];
+      result.set(token, currentFiles);
+      index++;
+      continue;
+    }
+    const code = token[0];
+    if (code === undefined) throw new Error("malformed git name-status output");
+    const isRename = code === "R" || code === "C";
+    const oldPath = tokens[index + 1];
+    const path = isRename ? tokens[index + 2] : oldPath;
+    if (oldPath === undefined || path === undefined || !currentFiles) {
+      throw new Error("malformed git name-status output");
+    }
+    currentFiles.push({ status: STATUS_NAMES[code] ?? "modified", oldPath, path });
+    index += isRename ? 3 : 2;
+  }
+  return result;
+};
 
 /** Files in the cumulative base..head range. */
 export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>
@@ -1343,7 +1495,8 @@ const parseGeneratedAttrs = (stdout: string): Record<string, boolean | undefined
 /**
  * Raw unified diff text. `commit` diffs a single commit against its parent;
  * `range` diffs a contiguous commit span (`from^..to`); omit both for the
- * cumulative range.
+ * cumulative range. A failed diff reads as empty — use `rawDiffOrNull` to
+ * tell the two apart.
  */
 /** `git diff`'s arguments for `options`, and those of its root-commit fallback (see `rawDiff`). */
 const rawDiffArgs = ({
@@ -1374,7 +1527,10 @@ const rawDiffArgs = ({
   };
 };
 
-export const rawDiff = (options: RawDiffOptions): string => {
+export const rawDiff = (options: RawDiffOptions): string => rawDiffOrNull(options) ?? "";
+
+/** `rawDiff`, or null when git failed (as opposed to succeeding with no changes). */
+export const rawDiffOrNull = (options: RawDiffOptions): string | null => {
   const { dir, commit } = options;
   const { args, rootArgs } = rawDiffArgs(options);
   const diffOutput = gitOrNull(...inDir(dir, args));
@@ -1384,13 +1540,13 @@ export const rawDiff = (options: RawDiffOptions): string => {
   // Lazy fallback for root commit: only if diffing against `${commit}^` failed,
   // check if `commit` is a valid root commit (has no parents).
   if (commit && rootArgs && hasCommit(commit, dir) && commitParents(commit, dir).length === 0) {
-    return gitOrNull(...inDir(dir, rootArgs)) ?? "";
+    return gitOrNull(...inDir(dir, rootArgs));
   }
-  return "";
+  return null;
 };
 
-/** `rawDiff`, without blocking the event loop (the diff routes). */
-export const rawDiffAsync = async (options: RawDiffOptions): Promise<string> => {
+/** `rawDiffOrNull`, without blocking the event loop. */
+export const rawDiffOrNullAsync = async (options: RawDiffOptions): Promise<string | null> => {
   const { dir, commit } = options;
   const { args, rootArgs } = rawDiffArgs(options);
   const diffOutput = await gitOrNullAsync(...inDir(dir, args));
@@ -1399,11 +1555,15 @@ export const rawDiffAsync = async (options: RawDiffOptions): Promise<string> => 
     // The same root-commit fallback: `commit` exists and has no parents.
     const parents = await gitOrNullAsync(...inDir(dir, ["show", "-s", "--format=%P", commit]));
     if (parents !== null && parents.trim() === "") {
-      return (await gitOrNullAsync(...inDir(dir, rootArgs))) ?? "";
+      return gitOrNullAsync(...inDir(dir, rootArgs));
     }
   }
-  return "";
+  return null;
 };
+
+/** `rawDiff`, without blocking the event loop (the diff routes). */
+export const rawDiffAsync = async (options: RawDiffOptions): Promise<string> =>
+  (await rawDiffOrNullAsync(options)) ?? "";
 
 /**
  * The changed regions of a unified diff, from its hunk headers alone. With
@@ -1460,6 +1620,34 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
  * itself.
  */
 /**
+ * The one `git diff` a blob pair's line map reads: `--numstat` first, whose
+ * `-\t-\t` is git's own binary verdict, then the `-U0` patch. One process
+ * answers both.
+ */
+const lineMapDiffArgs = (fromBlob: string, toBlob: string, forcedText: boolean): string[] => [
+  "diff",
+  "--numstat",
+  "--patch",
+  "-U0",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  ...(forcedText ? ["--text"] : []),
+  fromBlob,
+  toBlob,
+];
+
+/**
+ * The line map a `lineMapDiffArgs` answer yields. Git's binary verdict counts
+ * only when no `diff` attribute forces text (numstat prints `-\t-` for a
+ * binary pair even under `--text`).
+ */
+const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload =>
+  !forcedText && text.startsWith("-\t-\t")
+    ? { status: "absent", hunks: [] }
+    : lineMapFromDiff(text);
+
+/**
  * How lines between two blobs correspond to each other: identical blobs
  * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
  */
@@ -1471,21 +1659,8 @@ export const lineMapBlobs = (
 ): LineMapPayload => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  if (!forcedText && blobsAreBinary(fromBlob, toBlob, dir)) return { status: "absent", hunks: [] };
-  const text =
-    gitOrNull(
-      ...inDir(dir, [
-        "diff",
-        "-U0",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        ...(forcedText ? ["--text"] : []),
-        fromBlob,
-        toBlob,
-      ]),
-    ) ?? "";
-  return lineMapFromDiff(text);
+  const text = gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText))) ?? "";
+  return lineMapFromBlobDiff(text, forcedText);
 };
 
 export const lineMap = (
@@ -1513,13 +1688,25 @@ export const diffAttrForcesText = (path: string, dir?: string): boolean =>
     ?.trim()
     .endsWith(": diff: set") ?? false;
 
-/** Git's own verdict on a blob pair: `--numstat` prints `-\t-` for binary. */
-const blobsAreBinary = (fromBlob: string, toBlob: string, dir?: string): boolean =>
-  (
-    gitOrNull(
-      ...inDir(dir, ["diff", "--numstat", "--no-ext-diff", "--no-textconv", fromBlob, toBlob]),
-    ) ?? ""
-  ).startsWith("-\t-\t");
+/** `lineMapBlobs`, without blocking the event loop. */
+export const lineMapBlobsAsync = async (
+  fromBlob: string,
+  toBlob: string,
+  dir?: string,
+  forcedText = false,
+): Promise<LineMapPayload> => {
+  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  const text =
+    (await gitOrNullAsync(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
+  return lineMapFromBlobDiff(text, forcedText);
+};
+
+/** `diffAttrForcesText`, without blocking the event loop. */
+export const diffAttrForcesTextAsync = async (path: string, dir?: string): Promise<boolean> =>
+  (await gitOrNullAsync(...inDir(dir, ["check-attr", "diff", "--", path])))
+    ?.trim()
+    .endsWith(": diff: set") ?? false;
 
 export const fileContentAt = (rev: string, path: string, dir?: string): string =>
   gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
@@ -2107,6 +2294,8 @@ export const parseDiff = (text: string): DiffFile[] => {
         status: "modified",
         binary: false,
         hunks: [],
+        oldMode: undefined,
+        newMode: undefined,
       };
       files.push(file);
       hunk = null;
@@ -2120,6 +2309,12 @@ export const parseDiff = (text: string): DiffFile[] => {
         file.oldBlob = blobs.oldBlob;
         file.newBlob = blobs.newBlob;
       }
+      // `index <a>..<b> <mode>`: a file whose mode did not change names it here.
+      const mode = line.match(/^index [0-9a-f]+\.\.[0-9a-f]+ (\d+)$/)?.[1];
+      if (mode && file.oldMode === undefined && file.newMode === undefined) {
+        file.oldMode = mode;
+        file.newMode = mode;
+      }
       continue;
     }
     if (line.startsWith("--- ")) {
@@ -2132,14 +2327,26 @@ export const parseDiff = (text: string): DiffFile[] => {
       file.path = target === "/dev/null" ? null : target.replace(/^b\//, "");
       continue;
     }
+    if (line.startsWith("old mode ")) {
+      file.oldMode = line.slice("old mode ".length).trim();
+      continue;
+    }
+    if (line.startsWith("new mode ")) {
+      file.newMode = line.slice("new mode ".length).trim();
+      continue;
+    }
     if (line.startsWith("new file mode")) {
       file.status = "added";
       file.oldPath = null;
+      file.newMode = line.slice("new file mode ".length).trim();
+      file.oldMode = null;
       continue;
     }
     if (line.startsWith("deleted file mode")) {
       file.status = "removed";
       file.path = null;
+      file.oldMode = line.slice("deleted file mode ".length).trim();
+      file.newMode = null;
       continue;
     }
     if (line.startsWith("rename from ")) {

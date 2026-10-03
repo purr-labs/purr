@@ -1,14 +1,16 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useState, type ReactNode } from "react";
+
+import type { FileView } from "@purr/api-types";
 
 import {
   bulkSetReviewed,
   openFolderView,
   openInSplit,
+  resetFileReview,
   selectFile,
   setReviewed,
 } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
-import { bulkReviewedKey, reviewedKey, useInflight, useInflightKeys } from "../lib/inflight.ts";
 import {
   directoryOf,
   filesInScope,
@@ -29,8 +31,10 @@ import {
 } from "../lib/tree.ts";
 import { useReview, useSession } from "../queries.ts";
 import { setFileSort, setGroupByDirectory, setTreeView, toggleDir, useUi } from "../store.ts";
+import { Menu } from "../ui/Menu/Menu.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { LoadingLine } from "./Spinner.tsx";
+import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** A sort option's spoken direction, appended to its accessible name only while it's the
@@ -40,28 +44,25 @@ const directionWord: Record<SortDirection, string> = { asc: "ascending", desc: "
 const directionArrow: Record<SortDirection, string> = { asc: "↑", desc: "↓" };
 
 /**
- * A folder's "mark viewed" checkbox: checked when every file the folder's
- * badge counts is reviewed, unchecked when none are, and indeterminate (a
+ * The directory row's bulk-reviewed checkbox. Tri-state: checked when every
+ * contained file is reviewed, unchecked when none are, indeterminate (a
  * DOM-only property, not a JSX attribute — set imperatively via ref) in
  * between. Toggling marks or unmarks that same set — the files aggregated
  * into `dir.fileCount`/`reviewedCount` (post filter/hide-reviewed, per tree
  * mode's shared file list), so the checkbox and the count badge always agree
  * about what "this folder" covers.
+ *
+ * A folder mark is one POST reviewed/bulk request applied as one server write.
+ * Writes queue per-PR and apply optimistically, with nothing disabled.
  */
 const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
   const allReviewed = dir.fileCount > 0 && dir.reviewedCount === dir.fileCount;
   const someReviewed = dir.reviewedCount > 0 && dir.reviewedCount < dir.fileCount;
-  // A folder mark is a bulk write: one request per path server-side, so it stays
-  // slow even after the per-file path got fast. Every bulk surface in the PR
-  // shares the key, so they disable together while one runs.
-  const pr = useUi((state) => state.pr);
-  const busy = useInflight(pr ? bulkReviewedKey(pr) : null);
   return (
     <input
       type="checkbox"
       className="dir-check sb-dir-check"
       checked={allReviewed}
-      disabled={busy}
       ref={(el) => {
         if (el) el.indeterminate = someReviewed;
       }}
@@ -71,6 +72,59 @@ const DirCheckbox = ({ dir }: { dir: DirNode }): ReactNode => {
     />
   );
 };
+
+/** Where a file row's menu opens: the pointer for a right-click, the row itself from the keyboard. */
+type RowMenuAnchor = Element | { getBoundingClientRect: () => DOMRect };
+
+interface RowMenuTarget {
+  path: string;
+  anchor: RowMenuAnchor;
+}
+
+/** A zero-size anchor at a viewport point (a right-click's position). */
+const pointAnchor = (x: number, y: number): RowMenuAnchor => ({
+  getBoundingClientRect: () => new DOMRect(x, y, 0, 0),
+});
+
+/** Whether a file has any review coverage in this view — what Reset review here clears. */
+const hasCoverage = (file: FileView): boolean => file.reviewed || (file.coverage?.covered ?? 0) > 0;
+
+/**
+ * The file rows' one shared menu (right-click, or Shift+F10 / the menu key on
+ * a focused row), mounted once for the list rather than once per row.
+ */
+const FileRowMenu = ({
+  target,
+  file,
+  onClose,
+}: {
+  target: RowMenuTarget | null;
+  file: FileView | undefined;
+  onClose: () => void;
+}): ReactNode => (
+  <Menu.Root
+    open={target !== null && file !== undefined}
+    modal={false}
+    onOpenChange={(open) => {
+      if (!open) onClose();
+    }}
+  >
+    <Menu.Portal>
+      <Menu.Positioner anchor={target?.anchor} side="bottom" align="start" sideOffset={2}>
+        <Menu.Popup role="menu" aria-label={file ? `Actions for ${file.path}` : "File actions"}>
+          <Menu.Item
+            disabled={!file || !hasCoverage(file)}
+            onClick={() => {
+              if (file) void resetFileReview(file.path);
+            }}
+          >
+            Reset review here
+          </Menu.Item>
+        </Menu.Popup>
+      </Menu.Positioner>
+    </Menu.Portal>
+  </Menu.Root>
+);
 
 export const FileToolsRow = (): ReactNode => {
   const treeView = useUi((state) => state.treeView);
@@ -221,10 +275,7 @@ export const FileList = (): ReactNode => {
   const fileSort = useUi((state) => state.fileSort);
   const fileSortDirection = useUi((state) => state.fileSortDirection);
   const collapsedDirs = useUi((state) => state.collapsedDirs);
-  const activeRef = useUi((state) => state.pr);
-  // One snapshot of the whole registry, not a hook per row: `fileRow` runs
-  // inside a `.map`, where a per-row hook would make the hook count vary.
-  const inflight = useInflightKeys();
+  const [rowMenu, setRowMenu] = useState<RowMenuTarget | null>(null);
 
   const files = session
     ? visibleFiles(filesInScope(session, scope), filter, hideReviewed, fileSort, fileSortDirection)
@@ -278,6 +329,21 @@ export const FileList = (): ReactNode => {
           }}
           onKeyDown={(event) => {
             if (event.key === "Enter") selectFile(file.path);
+            if (event.key === "F10" && event.shiftKey) {
+              event.preventDefault();
+              setRowMenu({ path: file.path, anchor: event.currentTarget });
+            }
+          }}
+          onContextMenu={(event) => {
+            event.preventDefault();
+            // The menu key reports no pointer position: anchor to the row.
+            const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+            setRowMenu({
+              path: file.path,
+              anchor: fromKeyboard
+                ? event.currentTarget
+                : pointAnchor(event.clientX, event.clientY),
+            });
           }}
         >
           <span className="sb-lead lead">
@@ -294,16 +360,18 @@ export const FileList = (): ReactNode => {
                 checked={file.reviewed}
                 ref={(el) => {
                   if (el) {
+                    // A file with a changed-since-review entry is never
+                    // checked while the entry stands, even fully covered (spec §5.7).
                     el.indeterminate =
                       !file.reviewed &&
-                      Boolean(
-                        file.coverage &&
-                        file.coverage.covered > 0 &&
-                        file.coverage.covered < file.coverage.total,
-                      );
+                      ((file.coverage?.outstanding ?? 0) > 0 ||
+                        Boolean(
+                          file.coverage &&
+                          file.coverage.covered > 0 &&
+                          file.coverage.covered < file.coverage.total,
+                        ));
                   }
                 }}
-                disabled={activeRef !== null && inflight.has(reviewedKey(activeRef, file.path))}
                 onClick={(event) => event.stopPropagation()}
                 onChange={(event) =>
                   void setReviewed(file.path, event.target.checked, { advance: true })
@@ -347,6 +415,7 @@ export const FileList = (): ReactNode => {
                 </span>
               )}
             </span>
+            <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
             {commentCount(file.path) > 0 && (
               <Tooltip content={`${commentCount(file.path)} comment(s)`}>
                 <span className="cc churn">💬{commentCount(file.path)}</span>
@@ -422,8 +491,13 @@ export const FileList = (): ReactNode => {
     ? isFetchedScope(scope) && rangeViewOf(session, scope) === undefined
     : false;
 
+  const rowMenuFile = rowMenu
+    ? allFilesInScope.find((file) => file.path === rowMenu.path)
+    : undefined;
+
   return (
     <ul className="file-list srclist sb-srclist">
+      <FileRowMenu target={rowMenu} file={rowMenuFile} onClose={() => setRowMenu(null)} />
       <li className="group sb-group">
         Files{" "}
         <span className="muted sb-group-meta" style={{ fontWeight: 400 }}>

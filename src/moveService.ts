@@ -168,6 +168,36 @@ export class MoveService {
 
   private isTerminated = false;
   private activePhaseB: { cacheKey: string } | null = null;
+  private phaseBWaiters: Array<() => void> = [];
+
+  private historicalWorker: Worker | null = null;
+  private activeHistoricalTask: {
+    id: number;
+    worker: Worker;
+    timer?: NodeJS.Timeout;
+    resolve: (res: {
+      moves: CodeMove[];
+      curtailed: boolean;
+      skippedFiles: number;
+      skippedPaths: string[];
+    }) => void;
+    reject: (err: Error) => void;
+  } | null = null;
+
+  private historicalQueue: Array<{
+    key: string;
+    repoDir: string;
+    baseRev: string;
+    headRev: string;
+    prRef?: { owner: string; repo: string; number: number };
+    publish?: MoveEventPublisher;
+    generation?: number;
+  }> = [];
+  private isProcessingHistorical = false;
+  private runningHistoricalKey: string | null = null;
+  private historicalBudgetStart: number | null = null;
+  private failedHistorical = new Map<string, { headRev: string; generation?: number }>();
+  private historicalIdleResolvers: Array<() => void> = [];
 
   private progressNotifyTimer?: NodeJS.Timeout;
   private pendingProgressEvent?: {
@@ -189,7 +219,11 @@ export class MoveService {
   }
 
   get isWorkerSpawned(): boolean {
-    return this.interactiveWorker !== null || this.backgroundWorker !== null;
+    return (
+      this.interactiveWorker !== null ||
+      this.backgroundWorker !== null ||
+      this.historicalWorker !== null
+    );
   }
 
   get isInteractiveWorkerSpawned(): boolean {
@@ -198,6 +232,10 @@ export class MoveService {
 
   get isBackgroundWorkerSpawned(): boolean {
     return this.backgroundWorker !== null;
+  }
+
+  get isHistoricalWorkerSpawned(): boolean {
+    return this.historicalWorker !== null;
   }
 
   get hasActivePhaseB(): boolean {
@@ -585,6 +623,22 @@ export class MoveService {
       void workerToKill.terminate();
     }
     this.activePhaseB = null;
+    this.notifyPhaseBIdle();
+  }
+
+  private notifyPhaseBIdle(): void {
+    const waiters = this.phaseBWaiters;
+    this.phaseBWaiters = [];
+    for (const waiter of waiters) {
+      waiter();
+    }
+  }
+
+  private waitForInteractivePhaseB(): Promise<void> {
+    if (this.activePhaseB === null) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.phaseBWaiters.push(resolve);
+    });
   }
 
   private dispatchBackgroundTask(
@@ -966,6 +1020,7 @@ export class MoveService {
     } finally {
       if (this.activePhaseB?.cacheKey === cacheKey) {
         this.activePhaseB = null;
+        this.notifyPhaseBIdle();
       }
     }
   }
@@ -1124,32 +1179,403 @@ export class MoveService {
       throw new MoveNotFoundError(options.id);
     }
 
-    // Callers cannot provide arbitrary paths:
-    // Only indexed paths and 1-based inclusive line numbers are fetched asynchronously
+    return await this.buildMoveComparison({
+      repoDir: options.repoDir,
+      baseRev: options.baseRev,
+      headRev: options.headRev,
+      move,
+    });
+  }
+
+  /**
+   * Builds the comparison response for a single move by loading the source and target slices.
+   */
+  async buildMoveComparison(options: {
+    repoDir: string;
+    baseRev: string;
+    headRev: string;
+    move: CodeMove;
+  }): Promise<MoveComparisonResponse> {
     const [sourceLines, targetLines] = await Promise.all([
       this.getFileSliceAsync(
         options.repoDir,
         options.baseRev,
-        move.source.path,
-        move.source.startLine,
-        move.source.endLine,
+        options.move.source.path,
+        options.move.source.startLine,
+        options.move.source.endLine,
       ),
       this.getFileSliceAsync(
         options.repoDir,
         options.headRev,
-        move.target.path,
-        move.target.startLine,
-        move.target.endLine,
+        options.move.target.path,
+        options.move.target.startLine,
+        options.move.target.endLine,
       ),
     ]);
 
     return {
       base: options.baseRev,
       head: options.headRev,
-      move,
+      move: options.move,
       sourceLines,
       targetLines,
     };
+  }
+
+  private getPairKey(repoDir: string, baseRev: string, headRev: string): string {
+    return `${repoDir}::${baseRev}::${headRev}`;
+  }
+
+  private isHistoricalFailed(key: string, headRev: string, generation?: number): boolean {
+    const failure = this.failedHistorical.get(key);
+    if (!failure) return false;
+    if (failure.headRev !== headRev) {
+      this.failedHistorical.delete(key);
+      return false;
+    }
+    if (
+      generation !== undefined &&
+      failure.generation !== undefined &&
+      generation > failure.generation
+    ) {
+      this.failedHistorical.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  /**
+   * Peek the cached moves result for a revision pair from memory or disk without starting work.
+   */
+  peek(pair: { repoDir: string; baseRev: string; headRev: string }): MovesResponse | null {
+    const key = this.getCacheKey(pair.repoDir, pair.baseRev, pair.headRev);
+    const mem = this.cache.get(key);
+    if (mem && mem.complete) {
+      return mem;
+    }
+    const repo = this.resolveRepoName(pair.repoDir);
+    const disk = this.moveCache.read(repo, pair.baseRev, pair.headRev, DETECTOR_VERSION);
+    if (disk && disk.complete) {
+      const diskSeq = "seq" in disk && typeof disk.seq === "number" ? disk.seq : undefined;
+      this.setMemoryCache(key, disk, diskSeq);
+      return disk;
+    }
+    return null;
+  }
+
+  historicalStatus(
+    pair: { repoDir: string; baseRev: string; headRev: string },
+    generation?: number,
+  ): "cached" | "queued" | "running" | "failed" {
+    if (this.peek(pair) !== null) return "cached";
+    const key = this.getPairKey(pair.repoDir, pair.baseRev, pair.headRev);
+    if (this.runningHistoricalKey === key) return "running";
+    if (this.historicalQueue.some((j) => j.key === key)) return "queued";
+    if (this.isHistoricalFailed(key, pair.headRev, generation)) return "failed";
+    return "queued";
+  }
+
+  enqueueHistorical(options: {
+    repoDir: string;
+    baseRev: string;
+    headRev: string;
+    prRef?: { owner: string; repo: string; number: number };
+    publish?: MoveEventPublisher;
+    generation?: number;
+  }): void {
+    if (this.isTerminated) return;
+    if (this.peek(options) !== null) return;
+    const key = this.getPairKey(options.repoDir, options.baseRev, options.headRev);
+    if (this.isHistoricalFailed(key, options.headRev, options.generation)) return;
+    if (this.runningHistoricalKey === key) return;
+
+    const existing = this.historicalQueue.find((j) => j.key === key);
+    if (existing) {
+      if (options.prRef) existing.prRef = options.prRef;
+      if (options.publish) existing.publish = options.publish;
+      return;
+    }
+
+    if (
+      this.historicalBudgetStart === null &&
+      this.historicalQueue.length === 0 &&
+      this.runningHistoricalKey === null
+    ) {
+      this.historicalBudgetStart = Date.now();
+    }
+
+    this.historicalQueue.push({
+      key,
+      repoDir: options.repoDir,
+      baseRev: options.baseRev,
+      headRev: options.headRev,
+      prRef: options.prRef,
+      publish: options.publish,
+      generation: options.generation,
+    });
+
+    void this.processHistoricalQueue();
+  }
+
+  historicalIdle(): Promise<void> {
+    if (
+      this.historicalQueue.length === 0 &&
+      this.runningHistoricalKey === null &&
+      !this.isProcessingHistorical
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.historicalIdleResolvers.push(resolve);
+    });
+  }
+
+  private updateHistoricalWorkerRef(): void {
+    if (!this.historicalWorker) return;
+    if (this.activeHistoricalTask !== null) {
+      this.historicalWorker.ref();
+    } else {
+      this.historicalWorker.unref();
+    }
+  }
+
+  private ensureHistoricalWorker(): Worker {
+    if (this.isTerminated) {
+      throw new Error("MoveService terminated");
+    }
+
+    if (this.historicalWorker) {
+      this.updateHistoricalWorkerRef();
+      return this.historicalWorker;
+    }
+
+    const worker = new Worker(this.workerUrl);
+    worker.unref();
+    this.historicalWorker = worker;
+
+    worker.on("message", (msg: unknown) => {
+      if (!isRecord(msg)) return;
+      if (typeof msg.id !== "number") return;
+      if (!("ok" in msg)) return;
+      const task = this.activeHistoricalTask;
+      if (!task || task.worker !== worker || task.id !== msg.id) return;
+      this.activeHistoricalTask = null;
+      if (task.timer) clearTimeout(task.timer);
+      this.updateHistoricalWorkerRef();
+
+      if ("ok" in msg && msg.ok === true && isWorkerSuccessResult(msg.result)) {
+        task.resolve(msg.result);
+      } else {
+        const errorMsg =
+          "error" in msg && typeof msg.error === "string" ? msg.error : "Unknown worker error";
+        if ("isRepoMissing" in msg && msg.isRepoMissing === true) {
+          task.reject(new git.RepoMissingError(errorMsg));
+        } else {
+          task.reject(new Error(errorMsg));
+        }
+      }
+    });
+
+    worker.on("error", (err: unknown) => {
+      const message = err instanceof Error ? err.message : String(err);
+      this.handleHistoricalWorkerFailure(
+        worker,
+        new Error(`Move detection historical worker error: ${message}`),
+      );
+    });
+
+    worker.on("exit", (code) => {
+      this.handleHistoricalWorkerFailure(
+        worker,
+        new Error(`Move detection historical worker exited with code ${code}`),
+      );
+    });
+
+    this.updateHistoricalWorkerRef();
+    return worker;
+  }
+
+  private handleHistoricalWorkerFailure(failedWorker: Worker, error: Error): void {
+    if (this.historicalWorker === failedWorker) {
+      this.historicalWorker = null;
+    }
+    if (this.activeHistoricalTask && this.activeHistoricalTask.worker === failedWorker) {
+      if (this.activeHistoricalTask.timer) clearTimeout(this.activeHistoricalTask.timer);
+      this.activeHistoricalTask.reject(error);
+      this.activeHistoricalTask = null;
+    }
+    this.updateHistoricalWorkerRef();
+  }
+
+  /** Stops the historical worker; resolves once it has exited (immediately when there is none). */
+  private terminateHistoricalWorker(): Promise<number | void> {
+    if (this.historicalWorker) {
+      const workerToKill = this.historicalWorker;
+      this.historicalWorker = null;
+      if (this.activeHistoricalTask && this.activeHistoricalTask.worker === workerToKill) {
+        if (this.activeHistoricalTask.timer) clearTimeout(this.activeHistoricalTask.timer);
+        this.activeHistoricalTask.reject(new Error("Historical worker terminated"));
+        this.activeHistoricalTask = null;
+      }
+      this.updateHistoricalWorkerRef();
+      return workerToKill.terminate();
+    }
+    return Promise.resolve();
+  }
+
+  private dispatchHistoricalTask(
+    job: { repoDir: string; baseRev: string; headRev: string },
+    detectOptions: MoveDetectionOptions & { maxFiles?: number; cpuBurnMs?: number },
+    timeoutMs: number,
+  ): Promise<{
+    moves: CodeMove[];
+    curtailed: boolean;
+    skippedFiles: number;
+    skippedPaths: string[];
+  }> {
+    if (this.isTerminated) {
+      return Promise.reject(new Error("MoveService terminated"));
+    }
+    const worker = this.ensureHistoricalWorker();
+
+    return new Promise((resolve, reject) => {
+      const id = this.nextTaskId++;
+      let timer: NodeJS.Timeout | undefined;
+
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          void this.terminateHistoricalWorker();
+          reject(new Error(`Historical move detection timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      }
+
+      this.activeHistoricalTask = {
+        id,
+        worker,
+        timer,
+        resolve,
+        reject,
+      };
+
+      this.updateHistoricalWorkerRef();
+
+      try {
+        const msg: MoveWorkerDetectRequest = {
+          id,
+          type: "detect",
+          repoDir: job.repoDir,
+          baseRev: job.baseRev,
+          headRev: job.headRev,
+          options: detectOptions,
+        };
+        // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
+        worker.postMessage(msg);
+      } catch (err) {
+        this.activeHistoricalTask = null;
+        if (timer) clearTimeout(timer);
+        this.updateHistoricalWorkerRef();
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
+  }
+
+  private async processHistoricalQueue(): Promise<void> {
+    if (this.isProcessingHistorical || this.isTerminated) return;
+    this.isProcessingHistorical = true;
+
+    try {
+      while (this.historicalQueue.length > 0 && !this.isTerminated) {
+        while (this.activePhaseB !== null && !this.isTerminated) {
+          await this.waitForInteractivePhaseB();
+        }
+        if (this.isTerminated) break;
+
+        const now = Date.now();
+        const budgetStart = this.historicalBudgetStart ?? now;
+        const elapsed = now - budgetStart;
+        const remainingBudgetMs = Math.max(0, PHASE_B_OPTIONS.maxTimeMs - elapsed);
+
+        const job = this.historicalQueue.shift()!;
+        this.runningHistoricalKey = job.key;
+
+        if (remainingBudgetMs <= 0) {
+          this.failedHistorical.set(job.key, {
+            headRev: job.headRev,
+            generation: job.generation,
+          });
+          this.runningHistoricalKey = null;
+          continue;
+        }
+
+        if (this.peek(job) !== null) {
+          this.runningHistoricalKey = null;
+          continue;
+        }
+
+        try {
+          const detectOptions: MoveDetectionOptions & {
+            maxFiles?: number;
+          } = {
+            ...PHASE_B_OPTIONS,
+            maxTimeMs: Math.min(PHASE_B_OPTIONS.maxTimeMs, remainingBudgetMs),
+          };
+          const timeoutMs = Math.min(PHASE_B_OPTIONS.maxTimeMs, remainingBudgetMs);
+
+          const res = await this.dispatchHistoricalTask(job, detectOptions, timeoutMs);
+
+          const finalResponse: MovesResponse = {
+            base: job.baseRev,
+            head: job.headRev,
+            moves: res.moves,
+            limited: res.curtailed,
+            complete: true,
+            skippedFiles: res.skippedFiles,
+            skippedPaths: res.skippedPaths,
+          };
+
+          const cacheKey = this.getCacheKey(job.repoDir, job.baseRev, job.headRev);
+          const repo = this.resolveRepoName(job.repoDir, undefined, job.prRef);
+          const seq = this.nextScopeSeq(cacheKey);
+
+          this.setMemoryCache(cacheKey, finalResponse, seq);
+          this.moveCache.write(repo, job.baseRev, job.headRev, DETECTOR_VERSION, {
+            ...finalResponse,
+            seq,
+          });
+
+          const publisher = job.publish ?? this.publisher;
+          const prRef = job.prRef;
+          if (prRef) {
+            const event: MoveIndexUpdatedEvent = {
+              owner: prRef.owner,
+              repo: prRef.repo,
+              number: prRef.number,
+              scope: "head",
+              base: job.baseRev,
+              head: job.headRev,
+            };
+            this.emitEvent(event, publisher);
+          }
+        } catch {
+          this.failedHistorical.set(job.key, {
+            headRev: job.headRev,
+            generation: job.generation,
+          });
+        } finally {
+          this.runningHistoricalKey = null;
+        }
+      }
+    } finally {
+      this.isProcessingHistorical = false;
+      if (this.historicalQueue.length === 0 && this.runningHistoricalKey === null) {
+        this.historicalBudgetStart = null;
+        const resolvers = this.historicalIdleResolvers;
+        this.historicalIdleResolvers = [];
+        for (const resolve of resolvers) {
+          resolve();
+        }
+      }
+    }
   }
 
   /**
@@ -1199,11 +1625,17 @@ export class MoveService {
   clearCache(repoDir?: string): void {
     if (!repoDir) {
       this.cache.clear();
+      this.failedHistorical.clear();
       return;
     }
     for (const key of Array.from(this.cache.keys())) {
       if (key.startsWith(`${repoDir}::`)) {
         this.cache.delete(key);
+      }
+    }
+    for (const key of Array.from(this.failedHistorical.keys())) {
+      if (key.startsWith(`${repoDir}::`)) {
+        this.failedHistorical.delete(key);
       }
     }
   }
@@ -1212,11 +1644,23 @@ export class MoveService {
     this.isTerminated = true;
     this.cancelProgressNotification();
     this.terminateBackgroundWorker();
+    const historicalExit = this.terminateHistoricalWorker();
+    this.historicalQueue = [];
+    this.runningHistoricalKey = null;
+    this.historicalBudgetStart = null;
     this.cache.clear();
     this.inFlight.clear();
     this.scopeSequences.clear();
+    this.failedHistorical.clear();
+    this.notifyPhaseBIdle();
 
-    const toTerminate: Promise<number>[] = [];
+    const resolvers = this.historicalIdleResolvers;
+    this.historicalIdleResolvers = [];
+    for (const resolve of resolvers) {
+      resolve();
+    }
+
+    const toTerminate: Promise<number | void>[] = [historicalExit];
 
     if (this.interactiveWorker) {
       const iw = this.interactiveWorker;

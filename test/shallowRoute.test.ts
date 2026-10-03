@@ -463,7 +463,7 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
       process.env.PURR_STATE_DIR ?? "",
       `${h.fixture.owner}__${h.fixture.repo}__${h.fixture.number}.json`,
     ),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: ownDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: ownDir }),
   );
 
   const session = await openSession(h);
@@ -586,7 +586,7 @@ void test("under on-demand, a blame on a clone purr did NOT create starts no dow
       process.env.PURR_STATE_DIR ?? "",
       `${h.fixture.owner}__${h.fixture.repo}__${h.fixture.number}.json`,
     ),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: ownDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: ownDir }),
   );
 
   const session = await openSession(h);

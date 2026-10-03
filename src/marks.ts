@@ -1,9 +1,4 @@
-import { formatScope, type Scope } from "@purr/scope";
-import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
 // Line-level review marks data model, interval algebra, projection, and rollup.
-
-const isResolved = (s: any): s is ResolvedScope =>
-  typeof s === "object" && s !== null && "left" in s;
 
 import { randomUUID } from "node:crypto";
 import type {
@@ -14,8 +9,23 @@ import type {
   Mark,
   Side,
 } from "@purr/api-types";
+import { formatScope, parseScope, type Scope, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
+import { historyGeneration } from "./historyGeneration.ts";
+import {
+  claimedPaths,
+  indexRecords,
+  recordRelates,
+  relationTarget,
+  sessionIncarnations,
+  type Incarnations,
+  type RecordIndex,
+  type RelatableRecord,
+  type RelationTarget,
+} from "./incarnations.ts";
 import * as review from "./review.ts";
+import type { ResolvedScopeOids } from "./scope.ts";
+import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB, type ReviewState } from "./state.ts";
 
@@ -107,6 +117,30 @@ export const setToIntervals = (lines: Iterable<number>): [number, number][] => {
   return intervals;
 };
 
+/**
+ * Intersects one requested side range with the view's changed lines. Both
+ * directions are clipped: an unclipped `off` range would also punch holes in
+ * other views' marks on this view's context lines (a hunk toggle sends one
+ * range from its first to its last changed line).
+ */
+export const clipToChangedLines = (
+  change: { side: Side; start: number; end: number; on: boolean },
+  addLines: ReadonlySet<number>,
+  delLines: ReadonlySet<number>,
+): SideChange[] => {
+  const target = change.side === "RIGHT" ? addLines : delLines;
+  // Walk the changed lines, not the range: a file check sends one range over
+  // every line, and a hunk toggle's range spans its context lines too.
+  const lines: number[] = [];
+  for (const l of target) if (l >= change.start && l <= change.end) lines.push(l);
+  return setToIntervals(lines).map(([start, end]) => ({
+    side: change.side,
+    start,
+    end,
+    on: change.on,
+  }));
+};
+
 /* ----------------------------------------------------------------- line map helper */
 
 /**
@@ -127,10 +161,78 @@ export const mapLine = (hunks: readonly LineMapHunk[], line: number): number | n
   return line + delta;
 };
 
+/**
+ * Visits every line of an inclusive `range` that survives into the other
+ * blob, with the line it maps to — `mapLine` for each line, but walking the
+ * hunks once: lines only increase, so each hunk is passed at most once and a
+ * removed region is skipped whole.
+ */
+export const walkRange = (
+  hunks: readonly LineMapHunk[],
+  range: readonly [number, number],
+  visit: (line: number, mapped: number) => void,
+): void => {
+  let delta = 0;
+  let i = 0;
+  let line = range[0];
+  while (line <= range[1]) {
+    while (i < hunks.length) {
+      const hunk = hunks[i]!;
+      const passed =
+        hunk.fromCount === 0 ? line > hunk.fromStart : line >= hunk.fromStart + hunk.fromCount;
+      if (!passed) break;
+      delta += hunk.toCount - hunk.fromCount;
+      i++;
+    }
+    const hunk = hunks[i];
+    if (hunk && hunk.fromCount > 0 && line >= hunk.fromStart) {
+      line = hunk.fromStart + hunk.fromCount;
+      continue;
+    }
+    visit(line, line + delta);
+    line++;
+  }
+};
+
+/** The lines an inclusive `range` maps to, in order (see `walkRange`). */
+export const mapRange = (
+  hunks: readonly LineMapHunk[],
+  range: readonly [number, number],
+): number[] => {
+  const mapped: number[] = [];
+  walkRange(hunks, range, (_line, to) => mapped.push(to));
+  return mapped;
+};
+
+/**
+ * The sub-intervals of an inclusive `range` the hunks remove — the lines
+ * `mapLine` answers null for — in order.
+ */
+export const unmappedIntervals = (
+  hunks: readonly LineMapHunk[],
+  range: readonly [number, number],
+): [number, number][] => {
+  const out: [number, number][] = [];
+  for (const hunk of hunks) {
+    if (hunk.fromCount === 0) continue;
+    const start = Math.max(range[0], hunk.fromStart);
+    const end = Math.min(range[1], hunk.fromStart + hunk.fromCount - 1);
+    if (start <= end) out.push([start, end]);
+  }
+  return out;
+};
+
 /* ---------------------------------------------------------------- line map caching */
 
-const blobLineMapCache = new WeakMap<Session, Map<string, LineMapPayload>>();
+const blobLineMapCache = new WeakMap<
+  Session,
+  Map<string, { result: LineMapPayload; generation: number }>
+>();
+/** Line maps git is still computing, per key: concurrent readers share one call. */
+const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload>>>();
 const diffAttrForcesTextCache = new WeakMap<Session, Map<string, boolean>>();
+/** `check-attr` lookups git is still answering, per path. */
+const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean>>>();
 
 const checkAttrForcesText = (session: Session, path: string): boolean => {
   if (!session.dir) return false;
@@ -158,84 +260,107 @@ export const getBlobLineMap = (
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
 
+  const gen = historyGeneration(session);
   let cache = blobLineMapCache.get(session);
   if (!cache) {
-    cache = new Map<string, LineMapPayload>();
+    cache = new Map<string, { result: LineMapPayload; generation: number }>();
     blobLineMapCache.set(session, cache);
   }
   const key = `${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`;
   const existing = cache.get(key);
-  if (existing) return existing;
+  if (existing) {
+    if (existing.result.status !== "absent" || existing.generation === gen) {
+      return existing.result;
+    }
+  }
 
   const forcedText = path ? checkAttrForcesText(session, path) : false;
   const result = git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
-  cache.set(key, result);
+  cache.set(key, { result, generation: gen });
   return result;
 };
 
-/* --------------------------------------------------------------- rename lineage */
+/** `checkAttrForcesText`, without blocking the event loop; the same cache. */
+const checkAttrForcesTextAsync = async (session: Session, path: string): Promise<boolean> => {
+  if (!session.dir) return false;
+  let cache = diffAttrForcesTextCache.get(session);
+  if (!cache) {
+    cache = new Map<string, boolean>();
+    diffAttrForcesTextCache.set(session, cache);
+  }
+  const forced = cache.get(path);
+  if (forced !== undefined) return forced;
+  let inFlight = inFlightAttrs.get(session);
+  if (!inFlight) {
+    inFlight = new Map<string, Promise<boolean>>();
+    inFlightAttrs.set(session, inFlight);
+  }
+  const pending = inFlight.get(path);
+  if (pending) return pending;
+  const promise = (async () => {
+    const value = await git.diffAttrForcesTextAsync(path, session.dir);
+    cache.set(path, value);
+    return value;
+  })().finally(() => {
+    inFlight.delete(path);
+  });
+  inFlight.set(path, promise);
+  return promise;
+};
 
-export interface RenameLineage {
-  find: (path: string) => string;
-}
-
-const sessionLineageCache = new WeakMap<Session, RenameLineage>();
-
-export const buildRenameLineage = (
+/**
+ * `getBlobLineMap`, without blocking the event loop: the same cache and key,
+ * so a later synchronous lookup of the pair is a cache hit.
+ */
+export const getBlobLineMapAsync = async (
   session: Session,
-  diffFiles?: readonly { path?: string | null; oldPath?: string | null }[],
-): RenameLineage => {
-  if (!diffFiles && sessionLineageCache.has(session)) {
-    return sessionLineageCache.get(session)!;
+  fromBlob: string,
+  toBlob: string,
+  path?: string,
+): Promise<LineMapPayload> => {
+  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+
+  const gen = historyGeneration(session);
+  let cache = blobLineMapCache.get(session);
+  if (!cache) {
+    cache = new Map<string, { result: LineMapPayload; generation: number }>();
+    blobLineMapCache.set(session, cache);
   }
-
-  const parent = new Map<string, string>();
-  const find = (p: string): string => {
-    if (!p) return "";
-    if (!parent.has(p)) parent.set(p, p);
-    if (parent.get(p) !== p) parent.set(p, find(parent.get(p)!));
-    return parent.get(p)!;
-  };
-  const union = (p1: string, p2: string): void => {
-    if (!p1 || !p2) return;
-    const r1 = find(p1);
-    const r2 = find(p2);
-    if (r1 !== r2) parent.set(r1, r2);
-  };
-
-  if (diffFiles) {
-    for (const f of diffFiles) {
-      if (f.oldPath && f.path) union(f.path, f.oldPath);
+  const key = `${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`;
+  const existing = cache.get(key);
+  if (existing) {
+    if (existing.result.status !== "absent" || existing.generation === gen) {
+      return existing.result;
     }
   }
 
-  if (session.dir) {
-    try {
-      const hFiles = review.headShape(session).files;
-      for (const f of hFiles) {
-        if (f.oldPath) union(f.path, f.oldPath);
-      }
-    } catch {
-      // Test fixture or shallow fallback
-    }
-
-    try {
-      const cShapes = review.commitShapes(session);
-      for (const cs of cShapes) {
-        for (const f of cs.files) {
-          if (f.oldPath) union(f.path, f.oldPath);
-        }
-      }
-    } catch {
-      // Test fixture or shallow fallback
-    }
+  let inFlight = inFlightLineMaps.get(session);
+  if (!inFlight) {
+    inFlight = new Map<string, Promise<LineMapPayload>>();
+    inFlightLineMaps.set(session, inFlight);
   }
+  const inFlightKey = `${gen}\x1f${key}`;
+  const pending = inFlight.get(inFlightKey);
+  if (pending) return pending;
 
-  const lineage: RenameLineage = { find };
-  if (!diffFiles) {
-    sessionLineageCache.set(session, lineage);
-  }
-  return lineage;
+  let promise: Promise<LineMapPayload>;
+  promise = (async () => {
+    const forcedText = path ? await checkAttrForcesTextAsync(session, path) : false;
+    const result = await git.lineMapBlobsAsync(fromBlob, toBlob, session.dir, forcedText);
+    const currentGen = historyGeneration(session);
+    if (currentGen === gen || result.status !== "absent") {
+      cache.set(key, { result, generation: currentGen });
+    }
+    return result;
+  })().finally(() => {
+    if (inFlight.get(inFlightKey) === promise) {
+      inFlight.delete(inFlightKey);
+    }
+  });
+
+  inFlight.set(inFlightKey, promise);
+  return promise;
 };
 
 /* ------------------------------------------------------------- mark mutations */
@@ -248,10 +373,44 @@ export interface SideChange {
 }
 
 /**
+ * Stands in for a session's incarnations when a write has no session: every
+ * revision counts as resolvable but no path resolves, so records relate by
+ * their stored incarnation when they carry one and by blob otherwise.
+ */
+const SESSIONLESS: Incarnations = {
+  at: () => null,
+  atParent: () => null,
+  pathAt: () => null,
+  hasRev: () => true,
+};
+
+/**
  * Applies a batch of changes to marks for a specific (oldBlob, newBlob) pair.
  * Normalizes coverage independently per side, merging adjacent/overlapping ranges
  * without filling gaps. Deletes the old marks and writes remaining sub-ranges as new one-sided marks.
+ *
+ * `target` is the written file's relation target in the view (see
+ * `relationTarget`); `identityAt` is the revision its identity was read at,
+ * stored on every record this write produces.
  */
+const sameInterval = (a: LineInterval, b: LineInterval): boolean => a[0] === b[0] && a[1] === b[1];
+
+/**
+ * `m` with its new-side range replaced by `pieces`, each a fresh record — or
+ * `m` itself, id and all, when the cut missed it. An unchanged record keeps
+ * its id, so an older Undo entry that added it stays safe to revert.
+ */
+const cutNew = (m: Mark, pieces: readonly LineInterval[]): Mark[] =>
+  pieces.length === 1 && m.newRange !== null && sameInterval(pieces[0]!, m.newRange)
+    ? [m]
+    : pieces.map((r) => ({ ...m, id: randomUUID(), newRange: [r[0], r[1]] }));
+
+/** `cutNew` for the old side. */
+const cutOld = (m: Mark, pieces: readonly LineInterval[]): Mark[] =>
+  pieces.length === 1 && m.oldRange !== null && sameInterval(pieces[0]!, m.oldRange)
+    ? [m]
+    : pieces.map((r) => ({ ...m, id: randomUUID(), oldRange: [r[0], r[1]] }));
+
 export const updateMarksForBlobPair = (
   state: ReviewState,
   {
@@ -260,26 +419,36 @@ export const updateMarksForBlobPair = (
     changes,
     markedAt,
     path,
+    context,
+    target,
+    identityAt,
+    nameId,
   }: {
     oldBlob: string;
     newBlob: string;
     changes: SideChange[];
     markedAt: string;
     path?: string;
+    context: ViewContext;
+    target: RelationTarget;
+    identityAt?: string | null;
+    nameId?: string | null;
   },
-  lineage?: RenameLineage,
   session?: Session,
 ): void => {
   state.marks ??= [];
-  const targetLineage = path && lineage ? lineage.find(path) : path;
 
-  // Match only marks belonging to THIS file's lineage
-  const isMatch = (m: Mark): boolean => {
-    if (m.oldBlob !== oldBlob || m.newBlob !== newBlob) return false;
-    if (!targetLineage || !m.path) return true;
-    const mLineage = lineage ? lineage.find(m.path) : m.path;
-    return mLineage === targetLineage;
-  };
+  const inc = session ? sessionIncarnations(session) : SESSIONLESS;
+
+  // Match only marks belonging to THIS file target AND this view context.
+  // A mark from a different context is a different owner's coverage record;
+  // normalizing it into this write would merge checklists that must stay
+  // independent (§4).
+  const isMatch = (m: Mark): boolean =>
+    m.context === context &&
+    m.oldBlob === oldBlob &&
+    m.newBlob === newBlob &&
+    recordRelates(inc, m, target);
 
   const matchingMarks = state.marks.filter(isMatch);
 
@@ -307,358 +476,170 @@ export const updateMarksForBlobPair = (
     }
   }
 
-  // 3. Remove old marks matching this file's lineage
+  // 3. Remove old marks matching this file incarnation
   state.marks = state.marks.filter((m) => !isMatch(m));
 
-  // Also punch holes in any other marks belonging to this file's lineage that share the same blob
-  for (const ch of changes) {
-    if (ch.on) continue;
+  // Also punch holes in any other owner's marks on this file incarnation.
+  // Each related mark takes every `off` change in turn, its pieces staying
+  // where it was: the file identity is checked once per mark, not once per
+  // mark per change (a file uncheck sends one change per changed interval).
+  const punch = (m: Mark, ch: SideChange): Mark[] => {
     const range: LineInterval = [ch.start, ch.end];
 
-    state.marks = state.marks.flatMap((m) => {
-      if (!targetLineage || !m.path) return [m];
-      const mLineage = lineage ? lineage.find(m.path) : m.path;
-      if (mLineage !== targetLineage) return [m];
-
-      if (ch.side === "RIGHT" && m.newRange !== null) {
-        if (m.newBlob === newBlob) {
+    if (ch.side === "RIGHT" && m.newRange !== null) {
+      if (m.newBlob === newBlob) {
+        const remaining = subtractInterval([m.newRange], range);
+        return cutNew(m, remaining);
+      } else if (session && m.newBlob !== ABSENT_BLOB && newBlob !== ABSENT_BLOB) {
+        const lm = getBlobLineMap(session, m.newBlob, newBlob, path);
+        if (lm.status === "same") {
           const remaining = subtractInterval([m.newRange], range);
-          return remaining.map((r) => ({
-            ...m,
-            id: randomUUID(),
-            newRange: r,
-          }));
-        } else if (session && m.newBlob !== ABSENT_BLOB && newBlob !== ABSENT_BLOB) {
-          const lm = getBlobLineMap(session, m.newBlob, newBlob, path);
-          if (lm.status === "same") {
-            const remaining = subtractInterval([m.newRange], range);
-            return remaining.map((r) => ({
-              ...m,
-              id: randomUUID(),
-              newRange: r,
-            }));
-          } else if (lm.status === "mapped") {
-            const linesToSubtract: number[] = [];
-            for (let l = m.newRange[0]; l <= m.newRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && mapped >= ch.start && mapped <= ch.end) {
-                linesToSubtract.push(l);
-              }
+          return cutNew(m, remaining);
+        } else if (lm.status === "mapped") {
+          const linesToSubtract: number[] = [];
+          walkRange(lm.hunks, m.newRange, (l, mapped) => {
+            if (mapped >= ch.start && mapped <= ch.end) linesToSubtract.push(l);
+          });
+          if (linesToSubtract.length > 0) {
+            const subIntervals = setToIntervals(linesToSubtract);
+            let rem = [m.newRange];
+            for (const sub of subIntervals) {
+              rem = subtractInterval(rem, sub);
             }
-            if (linesToSubtract.length > 0) {
-              const subIntervals = setToIntervals(linesToSubtract);
-              let rem = [m.newRange];
-              for (const sub of subIntervals) {
-                rem = subtractInterval(rem, sub);
-              }
-              return rem.map((r) => ({
-                ...m,
-                id: randomUUID(),
-                newRange: r,
-              }));
-            }
+            return cutNew(m, rem);
           }
         }
       }
+    }
 
-      if (ch.side === "LEFT" && m.oldRange !== null) {
-        if (m.oldBlob === oldBlob) {
+    if (ch.side === "LEFT" && m.oldRange !== null) {
+      if (m.oldBlob === oldBlob) {
+        const remaining = subtractInterval([m.oldRange], range);
+        return cutOld(m, remaining);
+      } else if (session && m.oldBlob !== ABSENT_BLOB && oldBlob !== ABSENT_BLOB) {
+        const lm = getBlobLineMap(session, m.oldBlob, oldBlob, path);
+        if (lm.status === "same") {
           const remaining = subtractInterval([m.oldRange], range);
-          return remaining.map((r) => ({
-            ...m,
-            id: randomUUID(),
-            oldRange: r,
-          }));
-        } else if (session && m.oldBlob !== ABSENT_BLOB && oldBlob !== ABSENT_BLOB) {
-          const lm = getBlobLineMap(session, m.oldBlob, oldBlob, path);
-          if (lm.status === "same") {
-            const remaining = subtractInterval([m.oldRange], range);
-            return remaining.map((r) => ({
-              ...m,
-              id: randomUUID(),
-              oldRange: r,
-            }));
-          } else if (lm.status === "mapped") {
-            const linesToSubtract: number[] = [];
-            for (let l = m.oldRange[0]; l <= m.oldRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && mapped >= ch.start && mapped <= ch.end) {
-                linesToSubtract.push(l);
-              }
+          return cutOld(m, remaining);
+        } else if (lm.status === "mapped") {
+          const linesToSubtract: number[] = [];
+          walkRange(lm.hunks, m.oldRange, (l, mapped) => {
+            if (mapped >= ch.start && mapped <= ch.end) linesToSubtract.push(l);
+          });
+          if (linesToSubtract.length > 0) {
+            const subIntervals = setToIntervals(linesToSubtract);
+            let rem = [m.oldRange];
+            for (const sub of subIntervals) {
+              rem = subtractInterval(rem, sub);
             }
-            if (linesToSubtract.length > 0) {
-              const subIntervals = setToIntervals(linesToSubtract);
-              let rem = [m.oldRange];
-              for (const sub of subIntervals) {
-                rem = subtractInterval(rem, sub);
-              }
-              return rem.map((r) => ({
-                ...m,
-                id: randomUUID(),
-                oldRange: r,
-              }));
-            }
+            return cutOld(m, rem);
           }
         }
       }
+    }
 
-      return [m];
+    return [m];
+  };
+  const offs = changes.filter((ch) => !ch.on);
+  if (offs.length > 0) {
+    state.marks = state.marks.flatMap((m) => {
+      if (!recordRelates(inc, m, target)) return [m];
+      let pieces = [m];
+      for (const ch of offs) pieces = pieces.flatMap((piece) => punch(piece, ch));
+      return pieces;
     });
   }
 
-  // 4. Write remaining coverage as new one-sided marks
+  // 4. Write remaining coverage as one-sided marks. An interval a matching
+  // record already holds exactly, on the same path, keeps that record, id and
+  // all, whichever head it was made at (the same blob pair means the file is
+  // unchanged since): a re-check (the Viewed import re-applying a verdict,
+  // before or after a push) then changes nothing, and an older Undo entry
+  // that added the record stays safe to revert. File acks are kept the same way.
+  const keptLeft = (range: LineInterval): Mark | undefined =>
+    matchingMarks.find(
+      (m) =>
+        m.newRange === null &&
+        m.oldRange !== null &&
+        sameInterval(m.oldRange, range) &&
+        m.path === path,
+    );
+  const keptRight = (range: LineInterval): Mark | undefined =>
+    matchingMarks.find(
+      (m) =>
+        m.oldRange === null &&
+        m.newRange !== null &&
+        sameInterval(m.newRange, range) &&
+        m.path === path,
+    );
   for (const range of leftIntervals) {
-    state.marks.push({
-      id: randomUUID(),
-      oldBlob,
-      newBlob,
-      oldRange: [range[0], range[1]],
-      newRange: null,
-      markedAt,
-      path,
-    });
-  }
-  for (const range of rightIntervals) {
-    state.marks.push({
-      id: randomUUID(),
-      oldBlob,
-      newBlob,
-      oldRange: null,
-      newRange: [range[0], range[1]],
-      markedAt,
-      path,
-    });
-  }
-};
-
-/**
- * Deletes a file's marks contributing coverage in the scope.
- * Identifies the file's marks through its full file-local blob pair and established lineage;
- * never clears marks by a single matching blob or ABSENT_BLOB alone.
- */
-export const clearMarksForFileInScope = (
-  session: Session,
-  path: string,
-  scope?: ResolvedScope | Scope | string | null,
-  options?: {
-    lineMapFn?: (from: string, to: string) => LineMapPayload;
-    targetBlobs?: { oldBlob: string; headBlob: string };
-    diffFiles?: DiffFileInput[];
-  },
-): void => {
-  if (!session.state.marks || session.state.marks.length === 0) return;
-  const lineage = buildRenameLineage(session, options?.diffFiles);
-  const targetLineage = lineage.find(path);
-  const hasMatchingMark = session.state.marks.some((m) => {
-    if (!m.path) return true;
-    return lineage.find(m.path) === targetLineage;
-  });
-  if (!hasMatchingMark) return;
-
-  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
-  const revs = { base: resolved.left, head: resolved.right };
-
-  let fileDiff: DiffFileInput | undefined;
-  if (options?.diffFiles) {
-    fileDiff = options.diffFiles.find((f) => (f.path ?? f.oldPath) === path || f.oldPath === path);
-  } else if (session.dir) {
-    try {
-      const raw = git.rawDiff({
-        base: revs.base,
-        head: revs.head,
-        paths: review.resolveDiffPaths(session, [revs.base, revs.head], path),
-        context: 0,
-        dir: session.dir,
-        ignoreWhitespace: false,
+    const kept = keptLeft(range);
+    if (kept) {
+      state.marks.push(kept);
+    } else {
+      let markNameId: string | undefined;
+      if (nameId) {
+        markNameId = nameId;
+      } else {
+        const source =
+          matchingMarks.find(
+            (m) => m.oldRange !== null && m.oldRange[0] <= range[0] && m.oldRange[1] >= range[1],
+          ) ??
+          matchingMarks.find(
+            (m) =>
+              m.oldRange !== null &&
+              Math.max(m.oldRange[0], range[0]) <= Math.min(m.oldRange[1], range[1]),
+          );
+        markNameId = source?.nameId;
+      }
+      state.marks.push({
+        id: randomUUID(),
+        oldBlob,
+        newBlob,
+        oldRange: [range[0], range[1]],
+        newRange: null,
+        markedAt,
+        path,
+        context,
+        ...(identityAt ? { identityAt } : {}),
+        ...(markNameId ? { nameId: markNameId } : {}),
       });
-      const parsed = git.parseDiff(raw);
-      fileDiff =
-        parsed.find((f) => (f.path ?? f.oldPath) === path || f.oldPath === path) ?? parsed[0];
-    } catch {
-      // Offline / tests
     }
   }
-
-  // Determine the file's before/after blobs in this scope
-  const headBlob = options?.targetBlobs?.headBlob ?? git.blobAt(revs.head, path, session.dir);
-  const oldPath = fileDiff?.oldPath ?? path;
-  const oldBlob = options?.targetBlobs?.oldBlob ?? git.blobAt(revs.base, oldPath, session.dir);
-
-  const addLines = new Set<number>();
-  const delLines = new Set<number>();
-  if (fileDiff) {
-    for (const hunk of fileDiff.hunks) {
-      for (const line of hunk.lines) {
-        if (line.type === "add" && line.newNumber !== null) addLines.add(line.newNumber);
-        if (line.type === "del" && line.oldNumber !== null) delLines.add(line.oldNumber);
-      }
-    }
-  }
-  const hasDiffInfo = fileDiff !== undefined;
-
-  session.state.marks = session.state.marks.filter((m) => {
-    const markLineage = m.path ? lineage.find(m.path) : null;
-    const matchesLineage = markLineage === targetLineage;
-
-    if (matchesLineage) {
-      // If mark was created directly for this scope's exact blob pair, clear it
-      if (
-        m.oldBlob === oldBlob &&
-        m.newBlob === headBlob &&
-        (oldBlob !== ABSENT_BLOB || headBlob !== ABSENT_BLOB)
-      ) {
-        return false; // remove
-      }
-
-      let touchesScopeDiff = false;
-
-      // Check if mark projects cleanly via line map onto this scope's actual changed lines
-      if (m.newRange !== null && m.newBlob !== ABSENT_BLOB && headBlob !== ABSENT_BLOB) {
-        if (m.newBlob === headBlob) {
-          for (let l = m.newRange[0]; l <= m.newRange[1]; l++) {
-            if (!hasDiffInfo || addLines.has(l)) {
-              touchesScopeDiff = true;
-              break;
-            }
-          }
-        } else {
-          const lm = getBlobLineMap(session, m.newBlob, headBlob, path, options?.lineMapFn);
-          if (lm.status === "same") {
-            for (let l = m.newRange[0]; l <= m.newRange[1]; l++) {
-              if (!hasDiffInfo || addLines.has(l)) {
-                touchesScopeDiff = true;
-                break;
-              }
-            }
-          } else if (lm.status === "mapped") {
-            for (let l = m.newRange[0]; l <= m.newRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && (!hasDiffInfo || addLines.has(mapped))) {
-                touchesScopeDiff = true;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (m.oldRange !== null && m.oldBlob !== ABSENT_BLOB && oldBlob !== ABSENT_BLOB) {
-        if (m.oldBlob === oldBlob) {
-          for (let l = m.oldRange[0]; l <= m.oldRange[1]; l++) {
-            if (!hasDiffInfo || delLines.has(l)) {
-              touchesScopeDiff = true;
-              break;
-            }
-          }
-        } else {
-          const lm = getBlobLineMap(session, m.oldBlob, oldBlob, path, options?.lineMapFn);
-          if (lm.status === "same") {
-            for (let l = m.oldRange[0]; l <= m.oldRange[1]; l++) {
-              if (!hasDiffInfo || delLines.has(l)) {
-                touchesScopeDiff = true;
-                break;
-              }
-            }
-          } else if (lm.status === "mapped") {
-            for (let l = m.oldRange[0]; l <= m.oldRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && (!hasDiffInfo || delLines.has(mapped))) {
-                touchesScopeDiff = true;
-                break;
-              }
-            }
-          }
-        }
-      }
-
-      if (touchesScopeDiff) return false; // remove
-    } else if (!m.path) {
-      if (
-        m.oldBlob === oldBlob &&
-        m.newBlob === headBlob &&
-        (oldBlob !== ABSENT_BLOB || headBlob !== ABSENT_BLOB)
-      ) {
-        return false; // remove
-      }
-    }
-    return true; // keep
-  });
-};
-
-/**
- * Materializes an approved file's effective coverage as file-local marks for that scope.
- * Converts all add and del lines into inclusive intervals and writes them as marks.
- */
-export const materializeApprovalForFile = (
-  session: Session,
-  path: string,
-  scope?: ResolvedScope | Scope | string | null,
-  diffFiles?: DiffFileInput[],
-): { oldBlob: string; newBlob: string } => {
-  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
-  const revs = { base: resolved.left, head: resolved.right };
-  session.state.marks ??= [];
-
-  let fileDiff: DiffFileInput | undefined;
-  if (diffFiles) {
-    fileDiff = diffFiles.find((f) => (f.path ?? f.oldPath) === path || f.oldPath === path);
-  } else {
-    const raw = git.rawDiff({
-      base: revs.base,
-      head: revs.head,
-      paths: review.resolveDiffPaths(session, [revs.base, revs.head], path),
-      context: 0,
-      dir: session.dir,
-      ignoreWhitespace: false,
-    });
-    const parsed = git.parseDiff(raw);
-    fileDiff = parsed[0];
-  }
-
-  const newBlob = git.blobAt(revs.head, path, session.dir);
-  const oldBlob = git.blobAt(revs.base, fileDiff?.oldPath ?? path, session.dir);
-
-  if (!fileDiff) {
-    return { oldBlob, newBlob };
-  }
-
-  const addLines: number[] = [];
-  const delLines: number[] = [];
-  for (const hunk of fileDiff.hunks) {
-    for (const line of hunk.lines) {
-      if (line.type === "add" && line.newNumber !== null) addLines.push(line.newNumber);
-      if (line.type === "del" && line.oldNumber !== null) delLines.push(line.oldNumber);
-    }
-  }
-
-  const rightIntervals = setToIntervals(addLines);
-  const leftIntervals = setToIntervals(delLines);
-
   for (const range of rightIntervals) {
-    session.state.marks.push({
-      id: randomUUID(),
-      oldBlob,
-      newBlob,
-      oldRange: null,
-      newRange: range,
-      markedAt: revs.head,
-      path,
-    });
+    const kept = keptRight(range);
+    if (kept) {
+      state.marks.push(kept);
+    } else {
+      let markNameId: string | undefined;
+      if (nameId) {
+        markNameId = nameId;
+      } else {
+        const source =
+          matchingMarks.find(
+            (m) => m.newRange !== null && m.newRange[0] <= range[0] && m.newRange[1] >= range[1],
+          ) ??
+          matchingMarks.find(
+            (m) =>
+              m.newRange !== null &&
+              Math.max(m.newRange[0], range[0]) <= Math.min(m.newRange[1], range[1]),
+          );
+        markNameId = source?.nameId;
+      }
+      state.marks.push({
+        id: randomUUID(),
+        oldBlob,
+        newBlob,
+        oldRange: null,
+        newRange: [range[0], range[1]],
+        markedAt,
+        path,
+        context,
+        ...(identityAt ? { identityAt } : {}),
+        ...(markNameId ? { nameId: markNameId } : {}),
+      });
+    }
   }
-
-  for (const range of leftIntervals) {
-    session.state.marks.push({
-      id: randomUUID(),
-      oldBlob,
-      newBlob,
-      oldRange: range,
-      newRange: null,
-      markedAt: revs.head,
-      path,
-    });
-  }
-
-  return { oldBlob, newBlob };
 };
 
 /* ----------------------------------------------------------------- projection */
@@ -671,8 +652,539 @@ export interface DiffFileInput extends DiffFile {
 export interface ProjectMarksOptions {
   lineMapFn?: (fromBlob: string, toBlob: string) => LineMapPayload;
   diffFiles?: DiffFileInput[];
-  renameLineage?: RenameLineage;
+  /** Overrides the session's incarnations (pure tests without a clone). */
+  incarnations?: Incarnations;
 }
+
+/** Every form of scope projection and coverage accept: a scope string, a parsed `Scope`, or a scope `resolvedScope` already resolved. */
+export type ScopeArg = ResolvedScope | Scope | string | null | undefined;
+
+const isResolved = (scope: ScopeArg): scope is ResolvedScope =>
+  typeof scope === "object" && scope !== null && "left" in scope;
+
+/**
+ * A key naming a scope argument: equal scopes share it, whichever form names
+ * them. A string `parseScope` rejects keys as itself (resolving it throws
+ * before anything is cached).
+ */
+export const scopeKeyOf = (scope: ScopeArg): string => {
+  if (isResolved(scope)) return formatScope(scope.scope);
+  if (typeof scope === "string") {
+    const parsed = parseScope(scope);
+    return parsed ? formatScope(parsed) : scope;
+  }
+  if (scope) return formatScope(scope);
+  return formatScope({ kind: "head" });
+};
+
+/**
+ * The two revisions a scope diffs, its resolved left and right sides. The
+ * resolver owns a scope's resolution, which can move (a provisional since
+ * settles, a replay is redone), so nothing here memoises it: a cache over a
+ * scope keys on these revisions too (`revsKeyOf`).
+ */
+export const scopeRevs = (session: Session, scope: ScopeArg): ResolvedScopeOids => {
+  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
+  return { base: resolved.left, head: resolved.right };
+};
+
+/** A cache key for `scope` as resolved now: its name and the revisions it diffs. */
+export const revsKeyOf = (scope: ScopeArg, revs: ResolvedScopeOids): string =>
+  `${scopeKeyOf(scope)}\x1f${revs.base}\x1f${revs.head}`;
+
+/** Collects paths that lack a resolved blob and must be queried via git. */
+const pendingBlobLookups = (
+  files: DiffFileInput[],
+): { headPaths: string[]; basePaths: string[] } => {
+  const headPaths: string[] = [];
+  const basePaths: string[] = [];
+  for (const f of files) {
+    const removed = f.status === "removed";
+    const added = f.status === "added";
+    const hasHead = f.blob != null || f.newBlob != null || removed;
+    const hasBase = f.oldBlob != null || added;
+    if (!hasHead && f.path) headPaths.push(f.path);
+    if (!hasBase && (f.oldPath || f.path)) basePaths.push((f.oldPath ?? f.path)!);
+  }
+  return { headPaths, basePaths };
+};
+
+/** Merges parseDiff blobs and looked-up blobs into each file. */
+const mergeFileBlobs = (
+  files: DiffFileInput[],
+  headBlobMap: Record<string, string> = {},
+  baseBlobMap: Record<string, string> = {},
+): DiffFileInput[] =>
+  files.map((f) => {
+    const removed = f.status === "removed";
+    const added = f.status === "added";
+    return {
+      ...f,
+      blob: f.blob ?? f.newBlob ?? (removed ? ABSENT_BLOB : (headBlobMap[f.path!] ?? ABSENT_BLOB)),
+      oldBlob:
+        f.oldBlob ?? (added ? ABSENT_BLOB : (baseBlobMap[(f.oldPath ?? f.path)!] ?? ABSENT_BLOB)),
+    };
+  });
+
+/** Collects paths that lack a resolved mode and must be queried via git. */
+const pendingModeLookups = (
+  files: DiffFileInput[],
+): { headModePaths: string[]; baseModePaths: string[] } => {
+  const headModePaths: string[] = [];
+  const baseModePaths: string[] = [];
+  for (const f of files) {
+    const removed = f.status === "removed";
+    const added = f.status === "added";
+    if (!removed && f.newMode === undefined && f.path) {
+      headModePaths.push(f.path);
+    }
+    if (!added && f.oldMode === undefined && (f.oldPath || f.path)) {
+      baseModePaths.push((f.oldPath ?? f.path)!);
+    }
+  }
+  return {
+    headModePaths: [...new Set(headModePaths)],
+    baseModePaths: [...new Set(baseModePaths)],
+  };
+};
+
+/** Merges parseDiff modes and looked-up modes into each file. */
+const mergeFileModes = (
+  files: DiffFileInput[],
+  headModeMap: Record<string, string> = {},
+  baseModeMap: Record<string, string> = {},
+): DiffFileInput[] =>
+  files.map((f) => {
+    const removed = f.status === "removed";
+    const added = f.status === "added";
+    const oldMode = added
+      ? null
+      : f.oldMode !== undefined
+        ? f.oldMode
+        : (baseModeMap[(f.oldPath ?? f.path)!] ?? null);
+    const newMode = removed
+      ? null
+      : f.newMode !== undefined
+        ? f.newMode
+        : (headModeMap[f.path!] ?? null);
+    return {
+      ...f,
+      oldMode,
+      newMode,
+    };
+  });
+
+/**
+ * Fills in each file's pre- and post-image blobs (`ABSENT_BLOB` for a side
+ * the file lacks), using parseDiff's blobs and looking up any that remain.
+ * Also completes missing modes for existing sides via `git ls-tree`.
+ * `complete` is false when a blob or mode lookup failed (see `git.blobsAtChecked`
+ * and `git.modesAt`), so a caller caching the result can skip it. Prefetched
+ * by `prefetchScopeDiff` before writes and coverage reads.
+ */
+const withBlobs = (
+  session: Session,
+  revs: ResolvedScopeOids,
+  files: DiffFileInput[],
+): { files: DiffFileInput[]; complete: boolean } => {
+  const { headPaths, basePaths } = pendingBlobLookups(files);
+  let headBlobMap: Record<string, string> = {};
+  let baseBlobMap: Record<string, string> = {};
+  let complete = true;
+  if (session.dir) {
+    if (headPaths.length > 0) {
+      const head = git.blobsAtChecked(revs.head, headPaths, session.dir);
+      if (head) headBlobMap = head;
+      else complete = false;
+    }
+    if (basePaths.length > 0) {
+      const base = git.blobsAtChecked(revs.base, basePaths, session.dir);
+      if (base) baseBlobMap = base;
+      else complete = false;
+    }
+  }
+  const filesWithBlobs = mergeFileBlobs(files, headBlobMap, baseBlobMap);
+
+  const { headModePaths, baseModePaths } = pendingModeLookups(filesWithBlobs);
+  let headModeMap: Record<string, string> = {};
+  let baseModeMap: Record<string, string> = {};
+  if (session.dir) {
+    if (headModePaths.length > 0) {
+      const head = git.modesAt(revs.head, headModePaths, session.dir);
+      if (head && headModePaths.every((p) => p in head)) headModeMap = head;
+      else complete = false;
+    }
+    if (baseModePaths.length > 0) {
+      const base = git.modesAt(revs.base, baseModePaths, session.dir);
+      if (base && baseModePaths.every((p) => p in base)) baseModeMap = base;
+      else complete = false;
+    }
+  }
+  return {
+    files: mergeFileModes(filesWithBlobs, headModeMap, baseModeMap),
+    complete,
+  };
+};
+
+const withBlobsAsync = async (
+  session: Session,
+  revs: ResolvedScopeOids,
+  files: DiffFileInput[],
+): Promise<{ files: DiffFileInput[]; complete: boolean }> => {
+  const { headPaths, basePaths } = pendingBlobLookups(files);
+  let headBlobMap: Record<string, string> = {};
+  let baseBlobMap: Record<string, string> = {};
+  let complete = true;
+  if (session.dir) {
+    const [head, base] = await Promise.all([
+      headPaths.length > 0
+        ? git.blobsAtCheckedAsync(revs.head, headPaths, session.dir)
+        : Promise.resolve({}),
+      basePaths.length > 0
+        ? git.blobsAtCheckedAsync(revs.base, basePaths, session.dir)
+        : Promise.resolve({}),
+    ]);
+    if (head) headBlobMap = head;
+    else complete = false;
+    if (base) baseBlobMap = base;
+    else complete = false;
+  }
+  const filesWithBlobs = mergeFileBlobs(files, headBlobMap, baseBlobMap);
+
+  const { headModePaths, baseModePaths } = pendingModeLookups(filesWithBlobs);
+  let headModeMap: Record<string, string> = {};
+  let baseModeMap: Record<string, string> = {};
+  if (session.dir) {
+    const [headModes, baseModes] = await Promise.all([
+      headModePaths.length > 0
+        ? git.modesAtAsync(revs.head, headModePaths, session.dir)
+        : Promise.resolve({}),
+      baseModePaths.length > 0
+        ? git.modesAtAsync(revs.base, baseModePaths, session.dir)
+        : Promise.resolve({}),
+    ]);
+    if (headModes && headModePaths.every((p) => p in headModes)) headModeMap = headModes;
+    else complete = false;
+    if (baseModes && baseModePaths.every((p) => p in baseModes)) baseModeMap = baseModes;
+    else complete = false;
+  }
+  return {
+    files: mergeFileModes(filesWithBlobs, headModeMap, baseModeMap),
+    complete,
+  };
+};
+
+const scopeDiffCache = new WeakMap<Session, Map<string, DiffFileInput[]>>();
+const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
+
+/**
+ * Prefetches and caches a scope's `-U0` diff with all blobs asynchronously,
+ * warming the same `scopeDiffCache` entry that synchronous `scopeDiffLoad`
+ * reads.
+ */
+export const prefetchScopeDiff = async (
+  session: Session,
+  revs: ResolvedScopeOids,
+): Promise<void> => {
+  let cache = scopeDiffCache.get(session);
+  if (!cache) {
+    cache = new Map();
+    scopeDiffCache.set(session, cache);
+  }
+  const key = `${revs.base}\x1f${revs.head}`;
+  if (cache.has(key)) return;
+
+  let inFlight = inFlightPrefetch.get(session);
+  if (!inFlight) {
+    inFlight = new Map();
+    inFlightPrefetch.set(session, inFlight);
+  }
+  const existing = inFlight.get(key);
+  if (existing) return existing;
+
+  const promise = (async () => {
+    const raw = await git.rawDiffOrNullAsync({
+      base: revs.base,
+      head: revs.head,
+      context: 0,
+      dir: session.dir,
+      ignoreWhitespace: false,
+    });
+    const { files, complete } = await withBlobsAsync(session, revs, git.parseDiff(raw ?? ""));
+    const cached = raw !== null && complete;
+    if (cached) cache.set(key, files);
+  })().finally(() => {
+    inFlight.delete(key);
+  });
+
+  inFlight.set(key, promise);
+  return promise;
+};
+
+/**
+ * A scope's whitespace-sensitive `-U0` diff, every file carrying its blobs —
+ * what projection and coverage read. Cached per session and revision pair
+ * for the session's lifetime: revisions never change, so no review write
+ * invalidates it. A failed diff or blob lookup is not cached (a successful
+ * empty diff is), so a transient git failure does not stick; `cached` says which it was, so
+ * anything derived from an uncached load is not cached either. Callers must
+ * not mutate the files. Prefetched asynchronously by `prefetchScopeDiff` before
+ * critical sections so this hits the cache without blocking the event loop.
+ */
+export const scopeDiffLoad = (
+  session: Session,
+  revs: ResolvedScopeOids,
+): { files: DiffFileInput[]; cached: boolean } => {
+  let cache = scopeDiffCache.get(session);
+  if (!cache) {
+    cache = new Map();
+    scopeDiffCache.set(session, cache);
+  }
+  const key = `${revs.base}\x1f${revs.head}`;
+  const hit = cache.get(key);
+  if (hit) return { files: hit, cached: true };
+  const raw = git.rawDiffOrNull({
+    base: revs.base,
+    head: revs.head,
+    context: 0,
+    dir: session.dir,
+    ignoreWhitespace: false,
+  });
+  const { files, complete } = withBlobs(session, revs, git.parseDiff(raw ?? ""));
+  const cached = raw !== null && complete;
+  if (cached) cache.set(key, files);
+  return { files, cached };
+};
+
+/** The files of `scopeDiffLoad`. */
+export const scopeDiffFiles = (session: Session, revs: ResolvedScopeOids): DiffFileInput[] =>
+  scopeDiffLoad(session, revs).files;
+
+/** One file's projected coverage in a scope. */
+export interface ProjectedFile {
+  newLines: Set<number>;
+  oldLines: Set<number>;
+  /** Each covered new-side line's owners: the contexts of the marks covering it ("" for none). */
+  newOwners: Map<number, Set<ViewContext>>;
+  /** Each covered old-side line's owners, as `newOwners`. */
+  oldOwners: Map<number, Set<ViewContext>>;
+}
+
+/**
+ * The projection per session and scope, valid while `session.state.marks` is
+ * the same array — the only record kind projection reads. Every writer
+ * replaces that array rather than mutating it, which is what makes
+ * reference equality a valid key.
+ */
+const projectMarksCache = new WeakMap<
+  Session,
+  Map<string, { marksRef: unknown; generation: number; result: Map<string, ProjectedFile> }>
+>();
+
+/** A scope file's identity as `recordRelates` compares a record against it. */
+type ProjectionTarget = RelationTarget & {
+  oldBlob: string;
+  newBlob: string;
+};
+
+const projectionTarget = (
+  inc: Incarnations,
+  file: DiffFileInput,
+  revs: ResolvedScopeOids,
+  claimed: ReadonlySet<string>,
+): ProjectionTarget => ({
+  ...relationTarget(inc, file, revs, claimed),
+  oldBlob: file.oldBlob ?? ABSENT_BLOB,
+  newBlob: file.blob ?? ABSENT_BLOB,
+});
+
+/**
+ * `indexRecords` over `session.state.marks`, kept while that array and the
+ * session's incarnations are the same: every projection of one write (every
+ * view `viewsOf` reports) shares one index.
+ */
+const markIndexCache = new WeakMap<
+  readonly RelatableRecord[],
+  { inc: Incarnations; index: RecordIndex }
+>();
+
+const markIndex = (inc: Incarnations, records: readonly RelatableRecord[]): RecordIndex => {
+  const hit = markIndexCache.get(records);
+  if (hit && hit.inc === inc) return hit.index;
+  const index = indexRecords(inc, records);
+  markIndexCache.set(records, { inc, index });
+  return index;
+};
+
+export interface RelatedRecordSide {
+  mark: Mark;
+  markBlob: string;
+  targetBlob: string;
+  path: string;
+  range: readonly [number, number];
+  owner: ViewContext;
+  file: DiffFileInput;
+  targetPath: string;
+  side: "new" | "old";
+}
+
+function* walkRelatedRecordSides(
+  session: Session,
+  revs: ResolvedScopeOids,
+  diffFiles: readonly DiffFileInput[],
+  records: readonly Mark[],
+  incarnations?: Incarnations,
+): Generator<RelatedRecordSide> {
+  if (records.length === 0 || diffFiles.length === 0) return;
+  const claimed = claimedPaths(diffFiles);
+  const inc = incarnations ?? sessionIncarnations(session);
+  const index = markIndex(inc, records);
+
+  for (const file of diffFiles) {
+    const targetPath = file.path ?? file.oldPath!;
+    if (!targetPath) continue;
+
+    const fileBlob = file.blob ?? ABSENT_BLOB;
+    const fileOldBlob = file.oldBlob ?? ABSENT_BLOB;
+    const target = projectionTarget(inc, file, revs, claimed);
+
+    for (const i of index.candidates(target)) {
+      const mark = records[i]!;
+      if (!recordRelates(inc, mark, target)) continue;
+      const owner = mark.context ?? "";
+      if (mark.newRange !== null) {
+        yield {
+          mark,
+          markBlob: mark.newBlob,
+          targetBlob: fileBlob,
+          path: targetPath,
+          range: mark.newRange,
+          owner,
+          file,
+          targetPath,
+          side: "new",
+        };
+      }
+      if (mark.oldRange !== null) {
+        yield {
+          mark,
+          markBlob: mark.oldBlob,
+          targetBlob: fileOldBlob,
+          path: file.oldPath ?? targetPath,
+          range: mark.oldRange,
+          owner,
+          file,
+          targetPath,
+          side: "old",
+        };
+      }
+    }
+  }
+}
+
+/**
+ * The line maps projecting `records` onto `scope` reads: distinct
+ * (from blob, to blob, path) pairs whose blobs differ and are both present.
+ * Reads the scope diff from the cache `prefetchScopeDiff` warms.
+ */
+export const lineMapPairsFor = (
+  session: Session,
+  scope: ScopeArg,
+  records: readonly Mark[],
+): { from: string; to: string; path: string }[] => {
+  if (records.length === 0) return [];
+  const revs = scopeRevs(session, scope);
+  const diffFiles = scopeDiffLoad(session, revs).files;
+  const seen = new Set<string>();
+  const pairs: { from: string; to: string; path: string }[] = [];
+  for (const item of walkRelatedRecordSides(session, revs, diffFiles, records)) {
+    if (
+      item.markBlob !== item.targetBlob &&
+      item.markBlob !== ABSENT_BLOB &&
+      item.targetBlob !== ABSENT_BLOB
+    ) {
+      const key = `${item.markBlob}\x1f${item.targetBlob}\x1f${item.path}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        pairs.push({ from: item.markBlob, to: item.targetBlob, path: item.path });
+      }
+    }
+  }
+  return pairs;
+};
+
+/**
+ * Warms every line map projecting the session's marks (plus `planned`, the
+ * records a write is about to create) onto each of `scopes` will read, with
+ * at most 8 git processes at a time.
+ */
+export const prefetchLineMaps = async (
+  session: Session,
+  scopes: readonly ScopeArg[],
+  planned: readonly Mark[] = [],
+): Promise<void> => {
+  const currentMarks = session.state.marks ?? [];
+  if (currentMarks.length === 0 && planned.length === 0) return;
+
+  const allRecords = [...currentMarks, ...planned];
+  const pairMap = new Map<string, { from: string; to: string; path: string }>();
+
+  for (const scope of scopes) {
+    try {
+      await prefetchScopeDiff(session, scopeRevs(session, scope));
+    } catch {
+      // Errors are swallowed
+    }
+    const pairs = lineMapPairsFor(session, scope, allRecords);
+    for (const pair of pairs) {
+      const key = `${pair.from}\x1f${pair.to}\x1f${pair.path}`;
+      if (!pairMap.has(key)) {
+        pairMap.set(key, pair);
+      }
+    }
+  }
+
+  const pool = new Set<Promise<unknown>>();
+  for (const pair of pairMap.values()) {
+    const promise = getBlobLineMapAsync(session, pair.from, pair.to, pair.path)
+      .catch(() => {})
+      .finally(() => {
+        pool.delete(promise);
+      });
+    pool.add(promise);
+    if (pool.size >= 8) {
+      await Promise.race(pool);
+    }
+  }
+  await Promise.all(pool);
+};
+
+/**
+ * Runs `prepare` until the records and history it prepared against are
+ * still current, at most three times (spec F5): a write or deepen that lands
+ * during the awaits makes it prepare again; after the third try the caller
+ * proceeds and projects synchronously against the current state.
+ */
+export const prepareUntilStable = async (
+  session: Session,
+  prepare: () => Promise<void>,
+): Promise<void> => {
+  for (let tryCount = 0; tryCount < 3; tryCount++) {
+    const marksBefore = session.state.marks;
+    const acksBefore = session.state.acks;
+    const genBefore = historyGeneration(session);
+
+    await prepare();
+
+    const marksAfter = session.state.marks;
+    const acksAfter = session.state.acks;
+    const genAfter = historyGeneration(session);
+
+    if (marksBefore === marksAfter && acksBefore === acksAfter && genBefore === genAfter) {
+      return;
+    }
+  }
+};
 
 /**
  * Projects all marks onto the target scope's diff.
@@ -680,98 +1192,85 @@ export interface ProjectMarksOptions {
  *
  * For each mark and each file in the target scope whose blobs relate to mark:
  * 1. If file.blob === mark.newBlob: newRange is covered.
- * 2. Else compute lineMap(mark.newBlob -> file.blob), map each line with mapLine.
+ * 2. Else compute lineMap(mark.newBlob -> file.blob), map the range with mapRange.
  * 3. Same for oldBlob / oldRange against file pre-image blob.
  * 4. line map 'absent' covers nothing.
- * Coverage is intersected with actual changed lines (add lines by newNumber, del by oldNumber).
+ * Coverage is intersected with actual changed lines (add lines by newNumber,
+ * del by oldNumber), and each covered line records the contexts of the marks
+ * covering it.
  */
-const projectMarksCache = new WeakMap<
-  Session,
-  Map<
-    string,
-    {
-      marksRef: unknown;
-      result: Map<string, { newLines: Set<number>; oldLines: Set<number> }>;
-    }
-  >
->();
-
 export const projectMarks = (
   session: Session,
-  commitOrRange?: ResolvedScope | Scope | string | null,
+  commitOrRange?: ScopeArg,
   options?: ProjectMarksOptions,
-): Map<string, { newLines: Set<number>; oldLines: Set<number> }> => {
-  const resolved = isResolved(commitOrRange)
-    ? commitOrRange
-    : resolvedScope(session, commitOrRange);
-  const scopeKey = formatScope(resolved.scope);
+): Map<string, ProjectedFile> => {
+  const marks = session.state.marks ?? [];
+  if (marks.length === 0) {
+    return new Map();
+  }
+
+  const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
+  const revs = scopeRevs(session, commitOrRange);
+  const scopeKey = revsKeyOf(commitOrRange, revs);
+  const gen = historyGeneration(session);
 
   let sessionCache = projectMarksCache.get(session);
-  if (!options?.diffFiles && !options?.lineMapFn) {
+  if (cacheable) {
     if (!sessionCache) {
       sessionCache = new Map();
       projectMarksCache.set(session, sessionCache);
     }
     const cached = sessionCache.get(scopeKey);
-    if (cached && cached.marksRef === session.state.marks) {
+    if (cached && cached.marksRef === session.state.marks && cached.generation === gen) {
       return cached.result;
     }
   }
 
-  const revs = { base: resolved.left, head: resolved.right };
-  let diffFiles: DiffFileInput[];
-  if (options?.diffFiles) {
-    diffFiles = options.diffFiles;
-  } else {
-    const raw = git.rawDiff({
-      base: revs.base,
-      head: revs.head,
-      context: 0,
-      dir: session.dir,
-      ignoreWhitespace: false,
-    });
-    diffFiles = git.parseDiff(raw);
-  }
+  const load = options?.diffFiles
+    ? { files: withBlobs(session, revs, options.diffFiles).files, cached: false }
+    : scopeDiffLoad(session, revs);
+  const diffFiles = load.files;
 
-  const lineage = options?.renameLineage ?? buildRenameLineage(session, diffFiles);
+  const inc = options?.incarnations ?? sessionIncarnations(session);
 
-  // Pre-load blobs for diff files if not already set
-  const headPaths = diffFiles.filter((f) => f.path && f.status !== "removed").map((f) => f.path!);
-  const basePaths = diffFiles
-    .filter((f) => (f.oldPath || f.path) && f.status !== "added")
-    .map((f) => (f.oldPath ?? f.path)!);
+  const result = new Map<string, ProjectedFile>();
 
-  const needsBlobs = diffFiles.some(
-    (f) => (f.status !== "removed" && !f.blob) || (f.status !== "added" && !f.oldBlob),
-  );
-  let headBlobMap: Record<string, string> = {};
-  let baseBlobMap: Record<string, string> = {};
-  if (needsBlobs && session.dir) {
-    try {
-      headBlobMap = git.blobsAt(revs.head, headPaths, session.dir);
-      baseBlobMap = git.blobsAt(revs.base, basePaths, session.dir);
-    } catch {
-      // Tests or offline mock
+  /** Adds `range`'s lines that land on `changed` in the target blob, owned by `owner`. */
+  const cover = (
+    range: readonly [number, number],
+    markBlob: string,
+    targetBlob: string,
+    path: string,
+    changed: ReadonlySet<number>,
+    covered: Set<number>,
+    owners: Map<number, Set<ViewContext>>,
+    owner: ViewContext,
+  ): void => {
+    const add = (line: number): void => {
+      if (!changed.has(line)) return;
+      covered.add(line);
+      const set = owners.get(line);
+      if (set) set.add(owner);
+      else owners.set(line, new Set([owner]));
+    };
+    if (markBlob === targetBlob) {
+      for (let l = range[0]; l <= range[1]; l++) add(l);
+      return;
     }
-  }
+    if (markBlob === ABSENT_BLOB || targetBlob === ABSENT_BLOB) return;
+    const lm = getBlobLineMap(session, markBlob, targetBlob, path, options?.lineMapFn);
+    if (lm.status === "same") {
+      for (let l = range[0]; l <= range[1]; l++) add(l);
+    } else if (lm.status === "mapped") {
+      for (const l of mapRange(lm.hunks, range)) add(l);
+    }
+  };
 
-  const result = new Map<string, { newLines: Set<number>; oldLines: Set<number> }>();
-  const marks = session.state.marks ?? [];
-
+  const fileLines = new Map<DiffFileInput, { addLines: Set<number>; delLines: Set<number> }>();
   for (const file of diffFiles) {
     const targetPath = file.path ?? file.oldPath!;
     if (!targetPath) continue;
 
-    const fileBlob =
-      file.blob ??
-      (file.status === "removed" ? ABSENT_BLOB : (headBlobMap[file.path!] ?? ABSENT_BLOB));
-    const fileOldBlob =
-      file.oldBlob ??
-      (file.status === "added"
-        ? ABSENT_BLOB
-        : (baseBlobMap[(file.oldPath ?? file.path)!] ?? ABSENT_BLOB));
-
-    // Extract actual changed lines
     const addLines = new Set<number>();
     const delLines = new Set<number>();
     for (const hunk of file.hunks) {
@@ -780,89 +1279,51 @@ export const projectMarks = (
         if (line.type === "del" && line.oldNumber !== null) delLines.add(line.oldNumber);
       }
     }
+    fileLines.set(file, { addLines, delLines });
 
-    const coveredNew = new Set<number>();
-    const coveredOld = new Set<number>();
-    const targetLineage = lineage.find(targetPath);
-
-    for (const mark of marks) {
-      // Check if mark relates to target file through established file/rename lineage
-      let relates = false;
-      if (mark.path) {
-        relates = lineage.find(mark.path) === targetLineage;
-      } else {
-        // Fallback when path is not directly recorded on mark
-        relates =
-          (mark.newBlob !== ABSENT_BLOB && mark.newBlob === fileBlob) ||
-          (mark.oldBlob !== ABSENT_BLOB && mark.oldBlob === fileOldBlob);
-      }
-      if (!relates) continue;
-
-      // RIGHT side (newRange) -> targetBlob
-      if (mark.newRange !== null) {
-        if (mark.newBlob === fileBlob) {
-          for (let l = mark.newRange[0]; l <= mark.newRange[1]; l++) {
-            if (addLines.has(l)) coveredNew.add(l);
-          }
-        } else if (mark.newBlob !== ABSENT_BLOB && fileBlob !== ABSENT_BLOB) {
-          const lm = getBlobLineMap(
-            session,
-            mark.newBlob,
-            fileBlob,
-            targetPath,
-            options?.lineMapFn,
-          );
-          if (lm.status === "same") {
-            for (let l = mark.newRange[0]; l <= mark.newRange[1]; l++) {
-              if (addLines.has(l)) coveredNew.add(l);
-            }
-          } else if (lm.status === "mapped") {
-            for (let l = mark.newRange[0]; l <= mark.newRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && addLines.has(mapped)) {
-                coveredNew.add(mapped);
-              }
-            }
-          }
-        }
-      }
-
-      // LEFT side (oldRange) -> targetOldBlob
-      if (mark.oldRange !== null) {
-        if (mark.oldBlob === fileOldBlob) {
-          for (let l = mark.oldRange[0]; l <= mark.oldRange[1]; l++) {
-            if (delLines.has(l)) coveredOld.add(l);
-          }
-        } else if (mark.oldBlob !== ABSENT_BLOB && fileOldBlob !== ABSENT_BLOB) {
-          const lm = getBlobLineMap(
-            session,
-            mark.oldBlob,
-            fileOldBlob,
-            file.oldPath ?? targetPath,
-            options?.lineMapFn,
-          );
-          if (lm.status === "same") {
-            for (let l = mark.oldRange[0]; l <= mark.oldRange[1]; l++) {
-              if (delLines.has(l)) coveredOld.add(l);
-            }
-          } else if (lm.status === "mapped") {
-            for (let l = mark.oldRange[0]; l <= mark.oldRange[1]; l++) {
-              const mapped = mapLine(lm.hunks, l);
-              if (mapped !== null && delLines.has(mapped)) {
-                coveredOld.add(mapped);
-              }
-            }
-          }
-        }
-      }
-    }
-
-    result.set(targetPath, { newLines: coveredNew, oldLines: coveredOld });
+    result.set(targetPath, {
+      newLines: new Set(),
+      oldLines: new Set(),
+      newOwners: new Map(),
+      oldOwners: new Map(),
+    });
   }
 
-  if (!options?.diffFiles && !options?.lineMapFn && sessionCache) {
+  for (const item of walkRelatedRecordSides(session, revs, diffFiles, marks, inc)) {
+    const projected = result.get(item.targetPath);
+    if (!projected) continue;
+    const lines = fileLines.get(item.file)!;
+    if (item.side === "new") {
+      cover(
+        item.range,
+        item.markBlob,
+        item.targetBlob,
+        item.path,
+        lines.addLines,
+        projected.newLines,
+        projected.newOwners,
+        item.owner,
+      );
+    } else {
+      cover(
+        item.range,
+        item.markBlob,
+        item.targetBlob,
+        item.path,
+        lines.delLines,
+        projected.oldLines,
+        projected.oldOwners,
+        item.owner,
+      );
+    }
+  }
+
+  // A projection over a load that was not cached (a failed lookup) is not
+  // cached either, so the next read retries instead of keeping its gaps.
+  if (cacheable && load.cached && sessionCache) {
     sessionCache.set(scopeKey, {
       marksRef: session.state.marks,
+      generation: gen,
       result,
     });
   }
@@ -870,28 +1331,44 @@ export const projectMarks = (
   return result;
 };
 
-/** Serializes projected coverage map into a JSON-safe object sorted by line numbers. */
+/** One side of a projection as sorted lines and each line's sorted owners, in parallel. */
+const serializeSide = (
+  lines: Set<number>,
+  owners: Map<number, Set<ViewContext>>,
+): { lines: number[]; owners: string[][] } => {
+  const sorted = Array.from(lines).toSorted((a, b) => a - b);
+  return {
+    lines: sorted,
+    owners: sorted.map((line) => Array.from(owners.get(line) ?? []).toSorted()),
+  };
+};
+
+/**
+ * Serializes projected coverage into a JSON-safe object: each side's lines
+ * sorted, with each line's owning contexts (sorted) in a parallel array.
+ */
 export const serializeCoverage = (
-  coverage: Map<string, { newLines: Set<number>; oldLines: Set<number> }>,
+  coverage: Map<string, ProjectedFile>,
 ): Record<string, FileCoveragePayload> => {
   const obj: Record<string, FileCoveragePayload> = {};
   for (const [path, cov] of coverage.entries()) {
-    obj[path] = {
-      newLines: Array.from(cov.newLines).toSorted((a, b) => a - b),
-      oldLines: Array.from(cov.oldLines).toSorted((a, b) => a - b),
-    };
+    const n = serializeSide(cov.newLines, cov.newOwners);
+    const o = serializeSide(cov.oldLines, cov.oldOwners);
+    obj[path] = { newLines: n.lines, oldLines: o.lines, newOwners: n.owners, oldOwners: o.owners };
   }
   return obj;
 };
 
-/* ------------------------------------------------------------- stale marks */
+/* -------------------------------------------------------- unplaced reviews */
 
-/**
- * Counts how many marks in the session no longer match any head or commit file.
- */
 const knownBlobsCache = new WeakMap<Session, Set<string>>();
 
-export const staleMarksCount = (session: Session): number => {
+/**
+ * How many marks match no file of this PR at any revision (spec §5.9): their
+ * blobs are neither at head, nor in any commit, nor at base for a file
+ * removed at head — typically reviews made before a force-push.
+ */
+export const unplacedReviewCount = (session: Session): number => {
   const marks = session.state.marks;
   if (!marks || marks.length === 0) return 0;
 
@@ -926,13 +1403,13 @@ export const staleMarksCount = (session: Session): number => {
     knownBlobsCache.set(session, knownBlobs);
   }
 
-  let stale = 0;
+  let unplaced = 0;
   for (const mark of marks) {
     const hasNew = mark.newBlob !== ABSENT_BLOB && knownBlobs.has(mark.newBlob);
     const hasOld = mark.oldBlob !== ABSENT_BLOB && knownBlobs.has(mark.oldBlob);
     if (!hasNew && !hasOld) {
-      stale++;
+      unplaced++;
     }
   }
-  return stale;
+  return unplaced;
 };

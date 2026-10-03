@@ -1,14 +1,18 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { CodeMove, DiffLine } from "@purr/api-types";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
 import {
   MoveIndexStatusBanner,
   MoveMarkerRow,
   MoveContext,
+  SinceReviewMarkerRow,
   SplitMoveMarkers,
   UnifiedMoveMarkers,
   groupSourceMoves,
   groupTargetMoves,
+  formatLocation,
+  formatDestinations,
   formatSources,
   formatTogetherWith,
   type MoveContextValue,
@@ -146,6 +150,111 @@ describe("MoveMarkerRow", () => {
     expect(jumpSpy).toHaveBeenCalledWith(targetMove.source, "LEFT");
   });
 
+  it("same-file move reads 'Moved from lines 4–9' / 'Moved to lines 35–40' and contains no path", () => {
+    const sameFileMove: CodeMove = {
+      id: "m-same",
+      kind: "exact",
+      source: { path: "src/config/parse.ts", startLine: 4, endLine: 9 },
+      target: { path: "src/config/parse.ts", startLine: 35, endLine: 40 },
+    };
+
+    const { unmount: unmountSource } = render(
+      <table>
+        <tbody>
+          <MoveMarkerRow move={sameFileMove} role="source" columns={3} onCompare={vi.fn()} />
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("Moved to lines 35–40")).toBeTruthy();
+    expect(screen.queryByText(/src\/config\/parse\.ts/)).toBeNull();
+    unmountSource();
+
+    render(
+      <table>
+        <tbody>
+          <MoveMarkerRow move={sameFileMove} role="target" columns={4} onCompare={vi.fn()} />
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("Moved from lines 4–9")).toBeTruthy();
+    expect(screen.queryByText(/src\/config\/parse\.ts/)).toBeNull();
+  });
+
+  it("cross-file move still reads 'Moved from src/a.ts:4–9'", () => {
+    const crossMove: CodeMove = {
+      id: "m-cross",
+      kind: "exact",
+      source: { path: "src/a.ts", startLine: 4, endLine: 9 },
+      target: { path: "src/b.ts", startLine: 35, endLine: 40 },
+    };
+
+    render(
+      <table>
+        <tbody>
+          <MoveMarkerRow move={crossMove} role="target" columns={4} onCompare={vi.fn()} />
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("Moved from src/a.ts:4–9")).toBeTruthy();
+  });
+
+  it("single-line range reads 'line 4'", () => {
+    const singleLineMove: CodeMove = {
+      id: "m-single",
+      kind: "exact",
+      source: { path: "src/a.ts", startLine: 4, endLine: 4 },
+      target: { path: "src/a.ts", startLine: 35, endLine: 35 },
+    };
+
+    const { unmount: unmountSource } = render(
+      <table>
+        <tbody>
+          <MoveMarkerRow move={singleLineMove} role="source" columns={3} onCompare={vi.fn()} />
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("Moved to line 35")).toBeTruthy();
+    unmountSource();
+
+    render(
+      <table>
+        <tbody>
+          <MoveMarkerRow move={singleLineMove} role="target" columns={4} onCompare={vi.fn()} />
+        </tbody>
+      </table>,
+    );
+    expect(screen.getByText("Moved from line 4")).toBeTruthy();
+  });
+
+  it("since-review marker: same-file witness reads 'Moved from lines 4–9'", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const witness: MovedSinceReview = {
+      id: "w-same",
+      reviewedAt: "aaaa111122223333444455556666777788889999",
+      comparison: { base: "aaaa111122223333444455556666777788889999", head: "head-sha" },
+      source: { path: "src/config/parse.ts", startLine: 4, endLine: 9 },
+      reviewed: [[4, 9]],
+      target: { path: "src/config/parse.ts", startLine: 35, endLine: 40 },
+      changed: [[35, 40]],
+      allChanges: { base: "base-sha", head: "head-sha" },
+      anchorLine: 35,
+    };
+
+    render(
+      <QueryClientProvider client={client}>
+        <table>
+          <tbody>
+            <SinceReviewMarkerRow witness={witness} columns={4} />
+          </tbody>
+        </table>
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText("Moved from lines 4–9")).toBeTruthy();
+    expect(screen.queryByText(/src\/config\/parse\.ts/)).toBeNull();
+  });
+
   describe("duplicated code (1 -> N copy groups)", () => {
     const copyMoveA: CodeMove = {
       id: "m-copy-1",
@@ -263,6 +372,89 @@ describe("MoveMarkerRow", () => {
         screen.getByText("Copied from src/shared.ts:10–20 (also in src/destA.ts)"),
       ).toBeTruthy();
       expect(screen.getByText("Copied unchanged")).toBeTruthy();
+    });
+
+    it("copy group with one same-file and one other-file destination renders 'Copied to lines 10–12, src/b.ts:3–5'", () => {
+      const copySame: CodeMove = {
+        id: "m-copy-same",
+        kind: "exact",
+        source: { path: "src/a.ts", startLine: 1, endLine: 2 },
+        target: { path: "src/a.ts", startLine: 10, endLine: 12 },
+        groupId: "group-mix",
+        groupSize: 2,
+        groupRole: "source",
+      };
+      const copyOther: CodeMove = {
+        id: "m-copy-other",
+        kind: "exact",
+        source: { path: "src/a.ts", startLine: 1, endLine: 2 },
+        target: { path: "src/b.ts", startLine: 3, endLine: 5 },
+        groupId: "group-mix",
+        groupSize: 2,
+        groupRole: "source",
+      };
+
+      render(
+        <table>
+          <tbody>
+            <MoveMarkerRow
+              move={copySame}
+              groupMoves={[copySame, copyOther]}
+              role="source"
+              columns={3}
+              onCompare={vi.fn()}
+            />
+          </tbody>
+        </table>,
+      );
+
+      expect(screen.getByText("Copied to lines 10–12, src/b.ts:3–5")).toBeTruthy();
+    });
+
+    it("copy group destination in same file with another same-file destination notes 'also at lines a–b'", () => {
+      const copySame1: CodeMove = {
+        id: "m-copy-s1",
+        kind: "exact",
+        source: { path: "src/a.ts", startLine: 1, endLine: 2 },
+        target: { path: "src/a.ts", startLine: 10, endLine: 12 },
+        groupId: "group-same-both",
+        groupSize: 2,
+        groupRole: "source",
+      };
+      const copySame2: CodeMove = {
+        id: "m-copy-s2",
+        kind: "exact",
+        source: { path: "src/a.ts", startLine: 1, endLine: 2 },
+        target: { path: "src/a.ts", startLine: 20, endLine: 22 },
+        groupId: "group-same-both",
+        groupSize: 2,
+        groupRole: "source",
+      };
+
+      const moveContext: MoveContextValue = {
+        fileMoves: {
+          sources: new Map(),
+          targets: new Map([[10, [copySame1]]]),
+          sourceRangeLines: new Set(),
+          targetRangeLines: new Set([10, 11, 12]),
+          all: [copySame1, copySame2],
+        },
+        onCompare: vi.fn(),
+        base: "b1",
+        head: "h1",
+        allMoves: [copySame1, copySame2],
+      };
+
+      render(
+        <MoveContext.Provider value={moveContext}>
+          <table>
+            <tbody>
+              <MoveMarkerRow move={copySame1} role="target" columns={3} onCompare={vi.fn()} />
+            </tbody>
+          </table>
+        </MoveContext.Provider>,
+      );
+      expect(screen.getByText("Copied from lines 1–2 (also at lines 20–22)")).toBeTruthy();
     });
 
     it("UnifiedMoveMarkers renders ONE marker at the source for a copy group with multiple destinations", () => {
@@ -505,6 +697,51 @@ describe("MoveMarkerRow", () => {
     };
 
     describe("formatting helpers", () => {
+      it("formatLocation returns lines when inPath matches, line when single line, and path:range otherwise", () => {
+        expect(formatLocation({ path: "src/a.ts", startLine: 4, endLine: 9 }, "src/a.ts")).toBe(
+          "lines 4–9",
+        );
+        expect(formatLocation({ path: "src/a.ts", startLine: 4, endLine: 4 }, "src/a.ts")).toBe(
+          "line 4",
+        );
+        expect(formatLocation({ path: "src/a.ts", startLine: 4, endLine: 9 }, "src/b.ts")).toBe(
+          "src/a.ts:4–9",
+        );
+        expect(formatLocation({ path: "src/a.ts", startLine: 4, endLine: 9 })).toBe("src/a.ts:4–9");
+      });
+
+      it("formatDestinations formats mixed same-file and other-file destinations", () => {
+        expect(
+          formatDestinations(
+            [
+              { path: "src/a.ts", startLine: 10, endLine: 12 },
+              { path: "src/b.ts", startLine: 3, endLine: 5 },
+            ],
+            2,
+            "src/a.ts",
+          ),
+        ).toBe("lines 10–12, src/b.ts:3–5");
+      });
+
+      it("formatSources formats same-file sources as lines only", () => {
+        expect(
+          formatSources(
+            [
+              { path: "src/a.ts", startLine: 3, endLine: 11 },
+              { path: "src/b.ts", startLine: 7, endLine: 15 },
+            ],
+            undefined,
+            "src/a.ts",
+          ),
+        ).toBe("lines 3–11, src/b.ts:7–15");
+      });
+
+      it("formatTogetherWith formats same-file sibling as lines only", () => {
+        expect(
+          formatTogetherWith([{ path: "src/a.ts", startLine: 7, endLine: 15 }], 1, "src/a.ts"),
+        ).toBe("together with lines 7–15");
+      });
+
       it("formatSources formats 2 sources correctly", () => {
         expect(formatSources([fanIn2A.source, fanIn2B.source])).toBe(
           "src/priority-a.ts:3–11, src/priority-b.ts:7–15",

@@ -57,6 +57,7 @@ import type {
   Side,
   ScopeBaseline,
   ScopeBaselineReason,
+  MovedSinceReview,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { useQuery } from "@tanstack/react-query";
@@ -127,6 +128,7 @@ import { isPrAuthor } from "../lib/author.ts";
 import { hunkLayout, whitespaceMarks, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
+import { provenanceTitle } from "../lib/viewContext.ts";
 import {
   blockScope,
   chunkId,
@@ -251,6 +253,7 @@ import {
   useMentionUrlResolver,
   useMarks,
   useMoves,
+  useMovedSinceReview,
   useNotes,
   useReview,
   useSession,
@@ -370,10 +373,23 @@ const handleMarkdownImageClick = (e: React.MouseEvent<HTMLDivElement>): void => 
 export interface MarksCoverageState {
   coveredNew: ReadonlySet<number>;
   coveredOld: ReadonlySet<number>;
+  /** Each covered new-side line's provenance hover (absent while its owners are unknown). */
+  titlesNew: ReadonlyMap<number, string>;
+  /** As `titlesNew`, for old-side lines. */
+  titlesOld: ReadonlyMap<number, string>;
   path: string;
 }
 
-const NO_COVERAGE: MarksCoverageState = { coveredNew: new Set(), coveredOld: new Set(), path: "" };
+const NO_TITLES: ReadonlyMap<number, string> = new Map();
+const NO_LINES: ReadonlySet<number> = new Set();
+
+const NO_COVERAGE: MarksCoverageState = {
+  coveredNew: NO_LINES,
+  coveredOld: NO_LINES,
+  titlesNew: NO_TITLES,
+  titlesOld: NO_TITLES,
+  path: "",
+};
 
 export const MarksCoverageContext = createContext<MarksCoverageState>(NO_COVERAGE);
 
@@ -413,6 +429,25 @@ const createCoverageRegistry = (): CoverageRegistry => {
 };
 
 const CoverageRegistryContext = createContext<CoverageRegistry | null>(null);
+
+/**
+ * One side's provenance hovers, from a marks payload's parallel line/owner
+ * arrays — built once per payload (and session history), never per row.
+ */
+const provenanceTitles = (
+  lines: readonly number[],
+  owners: readonly string[][] | undefined,
+  commits: readonly { oid: string }[],
+  base: string,
+): ReadonlyMap<number, string> => {
+  if (!owners || owners.length === 0) return NO_TITLES;
+  const titles = new Map<number, string>();
+  lines.forEach((line, i) => {
+    const title = provenanceTitle(owners[i], commits, base);
+    if (title !== undefined) titles.set(line, title);
+  });
+  return titles;
+};
 
 /**
  * The rendered-markdown element itself, split out so its
@@ -2712,6 +2747,8 @@ const MarkButton = ({
   line: number;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const rowRevs = useContext(RowRevsContext);
+  const revs = rowRevs ? { left: rowRevs.left, right: rowRevs.right } : undefined;
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const isCovered = side === "RIGHT" ? coveredNew.has(line) : coveredOld.has(line);
   const lineSelection = useUi((state) => state.lineSelection);
@@ -2750,7 +2787,9 @@ const MarkButton = ({
             activeSel.side === side &&
             inSelection(activeSel, path, side, line),
           );
-          startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget));
+          startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget), {
+            revs,
+          });
           if (!isCoveredBySelection) {
             beginLineSelection(path, side, line, event.shiftKey, panelId);
           }
@@ -2768,7 +2807,7 @@ const MarkButton = ({
             activeSel.side === side &&
             inSelection(activeSel, path, side, line),
           );
-          startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget));
+          startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget), { revs });
           if (!isCoveredBySelection) {
             beginLineSelection(path, side, line, event.shiftKey, panelId);
           }
@@ -2778,7 +2817,7 @@ const MarkButton = ({
           if (panelId && useUi.getState().panels.active !== panelId) {
             setActivePanel(panelId);
           }
-          void toggleLineMark(path, side, line, event.shiftKey, panelId);
+          void toggleLineMark(path, side, line, event.shiftKey, panelId, revs);
         }}
       >
         <Check size={11} strokeWidth={2.6} aria-hidden="true" />
@@ -3601,6 +3640,8 @@ const HunkHead = ({
   path: string;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
+  const rowRevs = useContext(RowRevsContext);
+  const revs = rowRevs ? { left: rowRevs.left, right: rowRevs.right } : undefined;
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
 
   let totalChanged = 0;
@@ -3637,7 +3678,7 @@ const HunkHead = ({
                 setActivePanel(panelId);
               }
             }}
-            onChange={() => void toggleHunkMark(path, hunk)}
+            onChange={() => void toggleHunkMark(path, hunk, revs)}
           />
         )}
         @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
@@ -3863,10 +3904,15 @@ const UnifiedRow = memo(function UnifiedRow({
     handleUnifiedGutterPress(colSide, event.shiftKey);
   };
 
-  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const isCovered =
     (line.type === "add" && line.newNumber !== null && coveredNew.has(line.newNumber)) ||
     (line.type === "del" && line.oldNumber !== null && coveredOld.has(line.oldNumber));
+  const provenance = !isCovered
+    ? undefined
+    : line.type === "add"
+      ? titlesNew.get(line.newNumber!)
+      : titlesOld.get(line.oldNumber!);
 
   return (
     <>
@@ -3921,12 +3967,16 @@ const UnifiedRow = memo(function UnifiedRow({
           {line.newNumber}
           {number !== null && <ActionSlot />}
         </td>
+        {/* The provenance hover sits on the code cell (as in split view), not
+            the row, so it never competes with the gutter mark button's own
+            tooltip. */}
         <td
           className={`code${
             rowAnnotations.strongest
               ? ` annotation-range-${rowAnnotations.strongest.toLowerCase()}`
               : ""
           }`}
+          title={provenance}
         >
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
@@ -4244,12 +4294,13 @@ const SplitCell = ({
   const tone =
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
-  const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
+  const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
   const isCovered =
     number !== null &&
     (side === "RIGHT"
       ? line.type === "add" && coveredNew.has(number)
       : line.type === "del" && coveredOld.has(number));
+  const provenance = isCovered ? (side === "RIGHT" ? titlesNew : titlesOld).get(number) : undefined;
   return (
     <>
       {side === "RIGHT" && (
@@ -4278,6 +4329,7 @@ const SplitCell = ({
         }`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
+        title={provenance}
         onClick={(e) => {
           if (number !== null) {
             e.stopPropagation();
@@ -5052,6 +5104,26 @@ const IndentationKeptNote = (): ReactNode => (
   </div>
 );
 
+export const ModeChangedNote = ({
+  oldMode,
+  newMode,
+}: {
+  oldMode: string;
+  newMode: string;
+}): ReactNode => {
+  let suffix = "";
+  if (oldMode === "100644" && newMode === "100755") {
+    suffix = " · now executable";
+  } else if (oldMode === "100755" && newMode === "100644") {
+    suffix = " · no longer executable";
+  }
+  return (
+    <div className="scope-context-banner" role="note">
+      <span>{`File mode changed from ${oldMode} to ${newMode}${suffix}`}</span>
+    </div>
+  );
+};
+
 /**
  * On a file whose replay conflicted with the base (`DiffFile.replayConflict`,
  * design 2026-10-01): its left side is the scope's own version of the file,
@@ -5328,12 +5400,25 @@ export const FileDiffBody = memo(function FileDiffBody({
   );
 
   const movesQuery = useMoves({ enabled: !gate.collapsed });
-  const [activeComparison, setActiveComparison] = useState<{
-    move: CodeMove;
-    opener: HTMLElement | null;
-    head?: string;
-    base?: string;
-  } | null>(null);
+  const isHeadScope = !scope || scope === "head";
+  const movedSinceReviewQuery = useMovedSinceReview(pr, {
+    enabled: !gate.collapsed && isHeadScope,
+  });
+  const [activeComparison, setActiveComparison] = useState<
+    | {
+        kind?: "move";
+        move: CodeMove;
+        opener: HTMLElement | null;
+        head?: string;
+        base?: string;
+      }
+    | {
+        kind: "sinceReview";
+        witness: MovedSinceReview;
+        opener: HTMLElement | null;
+      }
+    | null
+  >(null);
 
   // Validate that the returned moves response actually matches current session scope revisions.
   // Stale data from a race with PR refresh must never decorate current rows.
@@ -5354,6 +5439,7 @@ export const FileDiffBody = memo(function FileDiffBody({
 
   const isOpenStale = Boolean(
     activeComparison &&
+    activeComparison.kind !== "sinceReview" &&
     (activeComparison.head !== (appliedMoves?.head ?? movesQuery.data?.head) ||
       activeComparison.base !== (appliedMoves?.base ?? movesQuery.data?.base)),
   );
@@ -5366,6 +5452,7 @@ export const FileDiffBody = memo(function FileDiffBody({
   const handleCompare = useCallback(
     (move: CodeMove, opener: HTMLElement | null) => {
       setActiveComparison({
+        kind: "move",
         move,
         opener,
         head: appliedMoves?.head ?? movesQuery.data?.head,
@@ -5373,6 +5460,17 @@ export const FileDiffBody = memo(function FileDiffBody({
       });
     },
     [appliedMoves?.head, appliedMoves?.base, movesQuery.data?.head, movesQuery.data?.base],
+  );
+
+  const handleCompareSinceReview = useCallback(
+    (witness: MovedSinceReview, opener: HTMLElement | null) => {
+      setActiveComparison({
+        kind: "sinceReview",
+        witness,
+        opener,
+      });
+    },
+    [],
   );
 
   // While a new file's diff loads, `diff.data` is the previous file's
@@ -5420,6 +5518,59 @@ export const FileDiffBody = memo(function FileDiffBody({
     [coverageCache, session, marksPayload, scope, appliedMoves?.moves],
   );
 
+  const sinceReviewMap = useMemo(() => {
+    if (!isHeadScope) return undefined;
+    const moves = movedSinceReviewQuery.data?.moves;
+    if (!moves || moves.length === 0) return undefined;
+    const targetPath = file?.path ?? file?.oldPath ?? path;
+    if (!targetPath) return undefined;
+
+    const isReviewed = Boolean(
+      session &&
+      (fileInScope(session, scope ?? "head", targetPath)?.reviewed ??
+        (file?.oldPath ? fileInScope(session, scope ?? "head", file.oldPath)?.reviewed : false)),
+    );
+    const fileCov =
+      targetPath && marksPayload?.coverage ? marksPayload.coverage[targetPath] : undefined;
+
+    const coveredNewSet = fileCov
+      ? new Set(fileCov.newLines)
+      : isReviewed && file
+        ? new Set(
+            file.hunks.flatMap((h) =>
+              h.lines
+                .filter((l) => l.type === "add" && l.newNumber !== null)
+                .map((l) => l.newNumber!),
+            ),
+          )
+        : isReviewed
+          ? "all"
+          : new Set<number>();
+
+    const map = new Map<number, MovedSinceReview[]>();
+    for (const witness of moves) {
+      if (witness.target.path !== targetPath || witness.anchorLine === null) {
+        continue;
+      }
+      const allCovered =
+        coveredNewSet === "all" ||
+        (witness.changed.length > 0 &&
+          witness.changed.every(([start, end]) => {
+            for (let l = start; l <= end; l++) {
+              if (coveredNewSet instanceof Set && !coveredNewSet.has(l)) return false;
+            }
+            return true;
+          }));
+
+      if (!allCovered) {
+        const list = map.get(witness.anchorLine) ?? [];
+        list.push(witness);
+        map.set(witness.anchorLine, list);
+      }
+    }
+    return map.size > 0 ? map : undefined;
+  }, [isHeadScope, movedSinceReviewQuery.data?.moves, file, path, session, scope, marksPayload]);
+
   const moveContextValue: MoveUI.MoveContextValue = useMemo(
     () => ({
       fileMoves,
@@ -5428,16 +5579,20 @@ export const FileDiffBody = memo(function FileDiffBody({
       head: appliedMoves?.head ?? rowRevs?.right ?? "",
       coverageFor,
       allMoves: appliedMoves?.moves,
+      sinceReview: sinceReviewMap,
+      onCompareSinceReview: handleCompareSinceReview,
     }),
     [
       fileMoves,
       handleCompare,
+      handleCompareSinceReview,
       appliedMoves?.base,
       appliedMoves?.head,
       appliedMoves?.moves,
       rowRevs?.left,
       rowRevs?.right,
       coverageFor,
+      sinceReviewMap,
     ],
   );
 
@@ -5569,12 +5724,21 @@ export const FileDiffBody = memo(function FileDiffBody({
   const filePath = activeFile.path ?? activeFile.oldPath ?? activeFile.displayPath;
   const isSvg = isSvgFilename(filePath);
   const canToggleRaw = isSvg && (!activeFile.binary || activeFile.hunks.length > 0);
+  const hasModeChange = Boolean(
+    activeFile.oldMode && activeFile.newMode && activeFile.oldMode !== activeFile.newMode,
+  );
+  const modeChangedNote = hasModeChange ? (
+    <PlaceBlock>
+      <ModeChangedNote oldMode={activeFile.oldMode!} newMode={activeFile.newMode!} />
+    </PlaceBlock>
+  ) : null;
 
   if (activeFile.status === "renamed" && !activeFile.binary && activeFile.hunks.length === 0) {
     if (isSvg && svgMode === "rendered") {
       return (
         <PlacementsProvider file={activeFile} revs={diffRevs}>
           {banner}
+          {modeChangedNote}
           {moveStatusBanner}
           {fileThreads}
           <ImageDiffView
@@ -5590,6 +5754,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     return (
       <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
+        {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
         {isSvg && canToggleRaw && (
@@ -5611,6 +5776,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     return (
       <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
+        {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
         <ImageDiffView
@@ -5628,6 +5794,7 @@ export const FileDiffBody = memo(function FileDiffBody({
       return (
         <PlacementsProvider file={activeFile} revs={diffRevs}>
           {banner}
+          {modeChangedNote}
           {moveStatusBanner}
           {fileThreads}
           <ImageDiffView
@@ -5643,6 +5810,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     return (
       <PlacementsProvider file={activeFile} revs={diffRevs}>
         {banner}
+        {modeChangedNote}
         {moveStatusBanner}
         {fileThreads}
         <div className="empty">Binary file</div>
@@ -5664,6 +5832,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                       <IndentationKeptNote />
                     </PlaceBlock>
                   )}
+                  {modeChangedNote}
                   {moveStatusBanner}
                   {fileThreads}
                   {isSvg && canToggleRaw && (
@@ -5701,7 +5870,12 @@ export const FileDiffBody = memo(function FileDiffBody({
                       }
                     }}
                   >
-                    <DiffTableWithMarks shown={shown} scope={scope} tablePath={path}>
+                    <DiffTableWithMarks
+                      shown={shown}
+                      scope={scope}
+                      tablePath={path}
+                      revs={rowIdentity ?? undefined}
+                    >
                       <table
                         ref={splitTableRef}
                         className={`diff-table${wrap ? "" : " nowrap"}${view === "split" ? " split" : ""}`}
@@ -5796,19 +5970,28 @@ export const FileDiffBody = memo(function FileDiffBody({
                       </div>
                     )}
                   </div>
-                  {activeComparison && !isOpenStale && (
-                    <MoveComparison
-                      move={activeComparison.move}
-                      expectedBase={
-                        activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
-                      }
-                      expectedHead={
-                        activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
-                      }
-                      onClose={() => setActiveComparison(null)}
-                      opener={activeComparison.opener}
-                    />
-                  )}
+                  {activeComparison &&
+                    !isOpenStale &&
+                    (activeComparison.kind === "sinceReview" ? (
+                      <MoveComparison
+                        witness={activeComparison.witness}
+                        source={{ kind: "sinceReview", witness: activeComparison.witness }}
+                        onClose={() => setActiveComparison(null)}
+                        opener={activeComparison.opener}
+                      />
+                    ) : (
+                      <MoveComparison
+                        move={activeComparison.move}
+                        expectedBase={
+                          activeComparison.base ?? appliedMoves?.base ?? movesQuery.data?.base ?? ""
+                        }
+                        expectedHead={
+                          activeComparison.head ?? appliedMoves?.head ?? movesQuery.data?.head ?? ""
+                        }
+                        onClose={() => setActiveComparison(null)}
+                        opener={activeComparison.opener}
+                      />
+                    ))}
                 </MoveUI.MoveContext.Provider>
               </RowRevsContext.Provider>
             </DiffFileContext.Provider>
@@ -5972,29 +6155,41 @@ const DiffTableWithMarks = ({
   shown,
   scope,
   tablePath,
+  revs: propRevs,
   children,
 }: {
   shown: DiffFile;
   scope: string;
   /** The wrapped table's `data-path`, under which its coverage is published. */
   tablePath: string;
+  revs?: { left: string; right: string };
   children: ReactNode;
 }): ReactNode => {
+  const rowRevs = useContext(RowRevsContext);
+  const revs = propRevs ?? rowRevs;
   const { data: marksPayload } = useMarks(scope);
   const session = useSession().data;
   const targetPath = shown.path ?? shown.oldPath ?? "";
+
+  const revsMatch = Boolean(
+    revs && marksPayload && marksPayload.base === revs.left && marksPayload.head === revs.right,
+  );
+
   const isReviewed = useMemo(() => {
-    if (!session || !targetPath) return false;
+    if (!revsMatch || !session || !targetPath) return false;
     const file =
       fileInScope(session, scope, targetPath) ??
       (shown.oldPath ? fileInScope(session, scope, shown.oldPath) : null);
     return file?.reviewed ?? false;
-  }, [session, targetPath, scope, shown.oldPath]);
+  }, [revsMatch, session, targetPath, scope, shown.oldPath]);
 
   const fileCov =
-    targetPath && marksPayload?.coverage ? marksPayload.coverage[targetPath] : undefined;
+    revsMatch && targetPath && marksPayload?.coverage
+      ? marksPayload.coverage[targetPath]
+      : undefined;
 
   const coveredNew = useMemo(() => {
+    if (!revsMatch) return NO_LINES;
     if (fileCov) {
       return new Set(fileCov.newLines);
     }
@@ -6007,10 +6202,11 @@ const DiffTableWithMarks = ({
       }
       return adds;
     }
-    return new Set<number>();
-  }, [isReviewed, shown.hunks, fileCov]);
+    return NO_LINES;
+  }, [revsMatch, isReviewed, shown.hunks, fileCov]);
 
   const coveredOld = useMemo(() => {
+    if (!revsMatch) return NO_LINES;
     if (fileCov) {
       return new Set(fileCov.oldLines);
     }
@@ -6023,12 +6219,36 @@ const DiffTableWithMarks = ({
       }
       return dels;
     }
-    return new Set<number>();
-  }, [isReviewed, shown.hunks, fileCov]);
+    return NO_LINES;
+  }, [revsMatch, isReviewed, shown.hunks, fileCov]);
+
+  // Labels depend on the PR's commit list, not on the session object: every
+  // review write replaces the session, and keying on it would hand every row
+  // a new context value (a re-render) for a history that did not change.
+  const commitOids = session ? session.commits.map((commit) => commit.oid).join(" ") : "";
+  const labelCommits = useMemo(
+    () => (commitOids === "" ? [] : commitOids.split(" ").map((oid) => ({ oid }))),
+    [commitOids],
+  );
+  const base = session?.base ?? "";
+  const titlesNew = useMemo(
+    () =>
+      fileCov
+        ? provenanceTitles(fileCov.newLines, fileCov.newOwners, labelCommits, base)
+        : NO_TITLES,
+    [fileCov, labelCommits, base],
+  );
+  const titlesOld = useMemo(
+    () =>
+      fileCov
+        ? provenanceTitles(fileCov.oldLines, fileCov.oldOwners, labelCommits, base)
+        : NO_TITLES,
+    [fileCov, labelCommits, base],
+  );
 
   const marksCoverage = useMemo(
-    () => ({ coveredNew, coveredOld, path: targetPath }),
-    [coveredNew, coveredOld, targetPath],
+    () => ({ coveredNew, coveredOld, titlesNew, titlesOld, path: targetPath }),
+    [coveredNew, coveredOld, titlesNew, titlesOld, targetPath],
   );
   const registry = useContext(CoverageRegistryContext);
   useEffect(

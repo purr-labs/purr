@@ -141,7 +141,7 @@ const setup = async (
   const repo = makeRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: repo.cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: repo.cloneDir }),
   );
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });

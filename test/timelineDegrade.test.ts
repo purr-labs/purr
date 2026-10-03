@@ -95,7 +95,7 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

@@ -15,6 +15,7 @@ import { scopeViewMoved } from "../actions.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  movedSinceReviewKey,
   rereadSession,
   movesKey,
   prKey,
@@ -106,16 +107,33 @@ export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryC
   if (!pr) return false;
 
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
-  if (!isCurrentScopeMatch(payload, pr, scope, session)) {
+  const scopeMatches = isCurrentScopeMatch(payload, pr, scope, session);
+  const isHeadScope =
+    payload.owner === pr.owner &&
+    payload.repo === pr.repo &&
+    payload.number === pr.number &&
+    sameScope(payload.scope, "head");
+
+  if (!scopeMatches && !isHeadScope) {
     return false;
   }
 
-  const targetKey = movesKey(pr, scope);
+  const targetKey = scopeMatches ? movesKey(pr, scope) : null;
 
   pendingInvalidation = () => {
-    void currentQueryClient.invalidateQueries({
-      queryKey: targetKey,
-    });
+    if (targetKey) {
+      void currentQueryClient.invalidateQueries({
+        queryKey: targetKey,
+      });
+    }
+    if (
+      isHeadScope &&
+      currentQueryClient.getQueryCache().find({ queryKey: movedSinceReviewKey(pr) })
+    ) {
+      void currentQueryClient.invalidateQueries({
+        queryKey: movedSinceReviewKey(pr),
+      });
+    }
   };
 
   if (coalesceTimer !== null) {
@@ -416,6 +434,11 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   void currentQueryClient.invalidateQueries({
     queryKey: movesKey(pr, scope),
   });
+  if (currentQueryClient.getQueryCache().find({ queryKey: movedSinceReviewKey(pr) })) {
+    void currentQueryClient.invalidateQueries({
+      queryKey: movedSinceReviewKey(pr),
+    });
+  }
 };
 
 /**

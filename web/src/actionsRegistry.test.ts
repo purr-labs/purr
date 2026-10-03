@@ -40,7 +40,7 @@ import {
  * write, but a double-click would fire a second round of requests, so it holds
  * a key like the rest).
  */
-const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
+const MUTATIONS: Array<{ name: string; call: () => unknown; keys?: number }> = [
   { name: "addComment", call: () => actions.addComment({ side: "RIGHT", line: 3, body: "x" }) },
   { name: "addFileComment", call: () => actions.addFileComment("src/widget.ts", "x") },
   { name: "updateComment", call: () => actions.updateComment("PRRC_1", "x") },
@@ -94,6 +94,7 @@ const MUTATIONS: Array<{ name: string; call: () => unknown }> = [
   { name: "disableAutoMerge", call: () => actions.disableAutoMerge() },
   { name: "deleteHeadBranch", call: () => actions.deleteHeadBranch() },
   { name: "retryThreadPlacement", call: () => actions.retryThreadPlacement() },
+  { name: "undoLastReview", call: () => actions.undoLastReview() },
   {
     name: "batchSetMarks",
     call: () =>
@@ -124,12 +125,12 @@ describe("every exported server write registers an in-flight key", () => {
     resetInflight();
   });
 
-  for (const { name, call } of MUTATIONS) {
+  for (const { name, call, keys: expected = 1 } of MUTATIONS) {
     it(`${name} holds a registry key while it runs`, () => {
       resetInflight();
       void call();
       const keys = [...inflightKeys()];
-      expect(keys, `${name} registered no key`).toHaveLength(1);
+      expect(keys, `${name} registered no key`).toHaveLength(expected);
     });
   }
 
@@ -147,7 +148,6 @@ describe("every exported server write registers an in-flight key", () => {
       [
         "assigneeKey",
         "autoMergeKey",
-        "bulkReviewedKey",
         "commentKey",
         "conversationCommentKey",
         "createNoteKey",
@@ -166,10 +166,10 @@ describe("every exported server write registers an in-flight key", () => {
         "replyKey",
         "resolveKey",
         "reviewBodyKey",
-        "reviewedKey",
         "reviewerAddKey",
         "reviewerKey",
         "submitKey",
+        "undoKey",
       ].toSorted(),
     );
     // `uploadAttachment` is the one exported write with no key, deliberately: one

@@ -28,10 +28,12 @@ import type {
   NotesPayload,
   MarksPayload,
   LineMapPayload,
+  MarkChange,
   MentionablePayload,
   MergeBoxPayload,
   MoveComparisonResponse,
   MovesResponse,
+  MovedSinceReviewPayload,
   PrActivityPayload,
   PrChecksPayload,
   PrIdentitiesPayload,
@@ -308,6 +310,41 @@ export const useCommentLinkContext = (): CommentLinkContext => {
     }),
     [repo, pr?.number, commits, headFiles, confirmedPulls],
   );
+};
+
+/**
+ * Each PR's review-write generation: bumped when a review write starts (its
+ * optimistic patch), when it lands, and when an Undo lands. Any read of
+ * review state that was out across a bump may predate that write, so it is
+ * never adopted over it.
+ */
+const reviewWriteGens = new Map<string, number>();
+
+export const reviewWriteGen = (ref: PrRefPayload): number =>
+  reviewWriteGens.get(prTabKey(ref)) ?? 0;
+
+export const bumpReviewWriteGen = (ref: PrRefPayload): void => {
+  reviewWriteGens.set(prTabKey(ref), reviewWriteGen(ref) + 1);
+};
+
+/** Test-only: forgets every PR's generation. */
+export const resetReviewWriteGens = (): void => {
+  reviewWriteGens.clear();
+};
+
+/**
+ * The one guard every session read shares: runs `read` and reports whether
+ * a review write started or landed (or an Undo landed) while it was out. An
+ * answer that is not `current` may predate that write — its caller must not
+ * put it in the cache, and reads again instead.
+ */
+export const guardedSessionRead = async <T>(
+  ref: PrRefPayload,
+  read: () => Promise<T>,
+): Promise<{ value: T; current: boolean }> => {
+  const gen = reviewWriteGen(ref);
+  const value = await read();
+  return { value, current: reviewWriteGen(ref) === gen };
 };
 
 /**
@@ -618,6 +655,24 @@ export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | 
   return composeSession(session, useRangeViews(ref));
 };
 
+/**
+ * The session query. An answer a review write overtook keeps the cached
+ * session (the write's own patch, or a newer adopted read) and invalidates
+ * the query, so one fresh read follows once this one settles. Views refresh
+ * beside every read (`fetchSession`).
+ */
+export const sessionQueryOptions = (ref: PrRefPayload) => ({
+  queryKey: sessionKey(ref),
+  queryFn: async (): Promise<SessionPayload> => {
+    const { value, current } = await guardedSessionRead(ref, () => fetchSession(ref));
+    if (current) return value;
+    const cached = queryClient.getQueryData<SessionPayload>(sessionKey(ref));
+    if (!cached) return value;
+    setTimeout(() => void queryClient.invalidateQueries({ queryKey: sessionKey(ref) }), 0);
+    return cached;
+  },
+});
+
 export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const pr = useRoutedPr();
   const views = useRangeViews(pr);
@@ -626,9 +681,13 @@ export const useSession = (): UseQueryResult<SessionWithRanges> => {
     [views],
   );
   return useQuery({
-    queryKey: pr ? sessionKey(pr) : ["session", "none"],
+    ...(pr
+      ? sessionQueryOptions(pr)
+      : {
+          queryKey: ["session", "none"],
+          queryFn: (): Promise<SessionPayload> => Promise.reject(new Error("no PR open")),
+        }),
     enabled: pr !== null,
-    queryFn: ({ client }) => fetchSession(pr!, client),
     select,
   });
 };
@@ -704,6 +763,148 @@ export const useNotes = (): UseQueryResult<NotesPayload> => {
 /**
  * Projected line-level coverage for the current scope.
  */
+/* ------------------------------------------------ marks write registry */
+
+// The marks cache of a scope is written by two parties: its GET and the
+// review writes (optimism, then the merged answer). A GET that was out
+// while the scope's coverage changed under it may carry coverage from
+// before that change, so it must never land over it. The scope's
+// generation therefore advances at every such point: when a marks batch
+// for the scope registers and when it settles, and whenever a write made
+// in ANY view invalidates the scope (a file check, an undo, a batch in
+// another view whose lines this scope also shows). The GET compares.
+// Invalidation alone is not enough: it cancels and restarts only a GET
+// that has an observer; one running unobserved completes, lands, and
+// marks the query fresh.
+
+/** `<prKey>|<scope>` for the per-scope registries below. */
+const marksScopeKey = (ref: PrRefPayload, scope: string): string =>
+  `${prKey(ref)}|${scope || "head"}`;
+
+/** Each scope's marks batches not yet settled, in queue order. */
+const pendingMarkBatches = new Map<string, readonly MarkChange[][]>();
+/** Each scope's marks generation (see the note above). */
+const marksGens = new Map<string, number>();
+/** Scopes whose refetch waits for their queue to drain. */
+const marksRefetchWhenIdle = new Set<string>();
+/** Each scope's latest marks GET, numbered per scope. */
+const marksGetSeqs = new Map<string, number>();
+
+const marksGen = (ref: PrRefPayload, scope: string): number =>
+  marksGens.get(marksScopeKey(ref, scope)) ?? 0;
+
+const bumpMarksGen = (ref: PrRefPayload, scope: string): void => {
+  const key = marksScopeKey(ref, scope);
+  marksGens.set(key, (marksGens.get(key) ?? 0) + 1);
+};
+
+/** Numbers a new marks GET for `key`; the previous one, if still out, is superseded. */
+const startMarksGet = (key: string): number => {
+  const seq = (marksGetSeqs.get(key) ?? 0) + 1;
+  marksGetSeqs.set(key, seq);
+  return seq;
+};
+
+/** The batches still queued for `scope`, oldest first. */
+export const queuedMarkBatches = (ref: PrRefPayload, scope: string): readonly MarkChange[][] =>
+  pendingMarkBatches.get(marksScopeKey(ref, scope)) ?? [];
+
+/** Registers a marks batch for `scope` as its optimism is applied. */
+export const registerMarksBatch = (ref: PrRefPayload, scope: string, batch: MarkChange[]): void => {
+  const key = marksScopeKey(ref, scope);
+  pendingMarkBatches.set(key, [...(pendingMarkBatches.get(key) ?? []), batch]);
+  bumpMarksGen(ref, scope);
+};
+
+/**
+ * Refetches `scope`'s marks now (or marks them stale if not on screen), or
+ * once its queue drains if batches are still queued. Either way the scope's
+ * generation advances, so a GET already out — one that invalidation alone
+ * would neither cancel nor restart while the scope has no observer — is
+ * overtaken and cannot land its pre-write answer or mark the query fresh.
+ */
+const refetchMarksWhenIdle = (ref: PrRefPayload, scope: string): void => {
+  bumpMarksGen(ref, scope);
+  if (queuedMarkBatches(ref, scope).length > 0) {
+    marksRefetchWhenIdle.add(marksScopeKey(ref, scope));
+    return;
+  }
+  void queryClient.invalidateQueries({ queryKey: marksKey(ref, scope) });
+};
+
+/**
+ * Settles a batch — call once the scope's cache holds its final value for
+ * it (the merged answer, or the restored snapshot of a failure). The last
+ * batch out releases a deferred refetch.
+ */
+export const settleMarksBatch = (ref: PrRefPayload, scope: string, batch: MarkChange[]): void => {
+  const key = marksScopeKey(ref, scope);
+  const rest = (pendingMarkBatches.get(key) ?? []).filter((b) => b !== batch);
+  if (rest.length > 0) pendingMarkBatches.set(key, rest);
+  else pendingMarkBatches.delete(key);
+  bumpMarksGen(ref, scope);
+  if (rest.length === 0 && marksRefetchWhenIdle.delete(key)) refetchMarksWhenIdle(ref, scope);
+};
+
+/**
+ * After a review write: every one of `ref`'s marks views except `except`
+ * refetches (now if on screen, else when next shown); a view with batches
+ * still queued does so once its queue drains.
+ */
+export const invalidateMarks = (ref: PrRefPayload, except?: string): void => {
+  const scopes = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: ["marks", prKey(ref)] })
+    .map((query) => String(query.queryKey[2]))
+    .filter((scope) => scope !== except);
+  for (const scope of new Set(scopes)) refetchMarksWhenIdle(ref, scope);
+  invalidateMovedSinceReview(ref);
+};
+
+/** Test-only: drops the registry. */
+export const resetMarksWrites = (): void => {
+  pendingMarkBatches.clear();
+  marksGens.clear();
+  marksRefetchWhenIdle.clear();
+  marksGetSeqs.clear();
+};
+
+/**
+ * The marks query for one scope. Its answer is adopted only if the scope's
+ * generation did not move while it was out (no marks write for the scope
+ * registered or settled, no write elsewhere invalidated it) and no batch is
+ * queued now; otherwise the cache keeps what the writes left, and the scope
+ * is asked again (once its queue drains, if batches are queued). A GET that
+ * a later GET has already superseded — invalidation restarts an observed
+ * query's fetch, and the abandoned one still runs to completion — returns
+ * quietly: its answer is discarded by the query, and its replacement, which
+ * started after the move, does the asking.
+ */
+export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
+  const normalizedScope = scope || "head";
+  return {
+    queryKey: marksKey(ref, normalizedScope),
+    queryFn: async (): Promise<MarksPayload> => {
+      const key = marksScopeKey(ref, normalizedScope);
+      const seq = startMarksGet(key);
+      const gen = marksGen(ref, normalizedScope);
+      const payload = await api<MarksPayload>(
+        `${prPath(ref)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
+      );
+      const current = queryClient.getQueryData<MarksPayload>(marksKey(ref, normalizedScope));
+      const overtaken =
+        marksGen(ref, normalizedScope) !== gen ||
+        queuedMarkBatches(ref, normalizedScope).length > 0;
+      if (!overtaken) return payload;
+      // Outside this fetch, so the refetch is a new request, not a cancel of this one.
+      if (marksGetSeqs.get(key) === seq) {
+        setTimeout(() => refetchMarksWhenIdle(ref, normalizedScope), 0);
+      }
+      return current ?? payload;
+    },
+  };
+};
+
 export const useMarks = (
   scope: string,
   options?: { enabled?: boolean },
@@ -711,12 +912,13 @@ export const useMarks = (
   const pr = useRoutedPr();
   const normalizedScope = scope || "head";
   return useQuery({
-    queryKey: pr ? marksKey(pr, normalizedScope) : ["marks", "none", normalizedScope],
+    ...(pr
+      ? marksQueryOptions(pr, normalizedScope)
+      : {
+          queryKey: ["marks", "none", normalizedScope],
+          queryFn: (): Promise<MarksPayload> => Promise.reject(new Error("no PR open")),
+        }),
     enabled: pr !== null && (options?.enabled ?? true),
-    queryFn: () =>
-      api<MarksPayload>(
-        `${prPath(pr!)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
-      ),
   });
 };
 
@@ -1385,6 +1587,56 @@ export const useMoveComparison = (
   });
 };
 
+export const movedSinceReviewKey = (ref: PrRefPayload) =>
+  ["moves-since-review", prKey(ref)] as const;
+
+export const invalidateMovedSinceReview = (ref: PrRefPayload): void => {
+  void queryClient.invalidateQueries({ queryKey: movedSinceReviewKey(ref) });
+};
+
+/**
+ * Witnesses of code reviewed at an earlier push that has since moved.
+ */
+export const useMovedSinceReview = (
+  ref?: PrRefPayload | null,
+  options: { enabled?: boolean } = {},
+): UseQueryResult<MovedSinceReviewPayload> => {
+  const currentPr = useUi((state) => state.pr);
+  const pr = ref !== undefined ? ref : currentPr;
+  const booted = useUi((state) => state.booted);
+  const isEnabled = (options.enabled ?? true) && pr !== null && booted;
+  return useQuery({
+    queryKey: pr ? movedSinceReviewKey(pr) : ["moves-since-review", "none"],
+    enabled: isEnabled,
+    queryFn: () => {
+      return api<MovedSinceReviewPayload>(`${prPath(pr!)}/moves/since-review`);
+    },
+  });
+};
+
+export const movedSinceReviewComparisonKey = (ref: PrRefPayload, id: string) =>
+  ["move-since-review-compare", prKey(ref), id] as const;
+
+/**
+ * Placement comparison for a moved-since-review witness.
+ */
+export const useMovedSinceReviewComparison = (
+  id: string | null,
+): UseQueryResult<MoveComparisonResponse> => {
+  const pr = useUi((state) => state.pr);
+  const booted = useUi((state) => state.booted);
+  return useQuery({
+    queryKey:
+      pr && id ? movedSinceReviewComparisonKey(pr, id) : ["move-since-review-compare", "none"],
+    enabled: pr !== null && booted && Boolean(id),
+    retry: false,
+    queryFn: () => {
+      const params = new URLSearchParams({ id: id! });
+      return api<MoveComparisonResponse>(`${prPath(pr!)}/moves/since-review/compare?${params}`);
+    },
+  });
+};
+
 /** The cache key `useDiff` reads one file's diff at one set of display prefs under. */
 export const diffKey = (
   pr: PrRefPayload,
@@ -1393,6 +1645,23 @@ export const diffKey = (
   context: number,
   hideWhitespace: boolean,
 ) => ["diff", prKey(pr), scope, path, context, hideWhitespace] as const;
+
+/** How many context lines a changed-since-review snippet shows around its change. */
+export const SNIPPET_CONTEXT = 3;
+
+/**
+ * One file's diff at a scope other than the view's own: a changed-since-review
+ * snippet (spec §5.8). Three lines of context, and whitespace changes always
+ * shown, since the server clips a write to the whitespace-sensitive diff.
+ */
+export const useScopeDiff = (scope: string, path: string): UseQueryResult<DiffResponse> => {
+  const pr = useUi((state) => state.pr);
+  return useQuery({
+    queryKey: pr ? diffKey(pr, scope, path, SNIPPET_CONTEXT, false) : ["diff", "none"],
+    enabled: pr !== null,
+    queryFn: () => api<DiffResponse>(diffUrl(pr!, scope, path, SNIPPET_CONTEXT, false)),
+  });
+};
 
 export const shapeKey = (pr: PrRefPayload, scope: string, head: string, hideWhitespace: boolean) =>
   ["shape", prKey(pr), scope, head, hideWhitespace] as const;

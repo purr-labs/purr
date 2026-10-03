@@ -5,12 +5,12 @@ import { writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
+import { ALL_CONTEXT } from "@purr/scope";
 
 import {
   decodeDiffPath,
   parseDiff,
   filesInCommit,
-  filesInRange,
   blobsAt,
   rawDiff,
   fileContentAt,
@@ -21,10 +21,6 @@ import {
   RepoMissingError,
 } from "../src/git.ts";
 import {
-  approve,
-  isApproved,
-  toggle,
-  unapprove,
   stateDir,
   save,
   load,
@@ -139,22 +135,31 @@ Binary files a/del.png and /dev/null differ
   assert.equal(files[2]!.status, "removed");
 });
 
-/* ------------------------------------------------------- blob-keyed verdict */
-
-void test("approval is keyed by blob, so a later rewrite clears it", () => {
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
-  approve(state, "a.ts", "blob-v1");
-
-  assert.equal(isApproved(state, "a.ts", "blob-v1"), true);
-  assert.equal(isApproved(state, "a.ts", "blob-v2"), false, "a rewritten file is unreviewed again");
-
-  approve(state, "a.ts", "blob-v2");
-  assert.equal(isApproved(state, "a.ts", "blob-v1"), true, "the old revision stays approved");
-  assert.equal(isApproved(state, "a.ts", "blob-v2"), true);
-
-  unapprove(state, "a.ts", "blob-v2");
-  assert.equal(isApproved(state, "a.ts", "blob-v2"), false);
-  assert.equal(toggle(state, "a.ts", "blob-v2"), true);
+void test("parseDiff records file modes for mode-only, modified, added and deleted files", () => {
+  const text = [
+    "diff --git a/run.sh b/run.sh",
+    "old mode 100644",
+    "new mode 100755",
+    "diff --git a/app.ts b/app.ts",
+    "index 1111111..2222222 100644",
+    "diff --git a/new.ts b/new.ts",
+    "new file mode 100644",
+    "index 0000000..e69de29",
+    "diff --git a/gone.ts b/gone.ts",
+    "deleted file mode 100644",
+    "index e69de29..0000000",
+    "",
+  ].join("\n");
+  const files = parseDiff(text);
+  assert.deepEqual(
+    files.map((f) => [f.oldMode, f.newMode]),
+    [
+      ["100644", "100755"],
+      ["100644", "100644"],
+      [null, "100644"],
+      ["100644", null],
+    ],
+  );
 });
 
 /* ----------------------------------------------------- state dir resolution */
@@ -192,8 +197,7 @@ void test("sessions round-trip through the resolved state dir", (t) => {
 
   assert.deepEqual(listSessions(), [], "a fresh dir has no sessions");
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
-  approve(state, "src/a.ts", "blob-v1");
+  const state: ReviewState = { collapsed: ["src/a.ts"], notes: [], marks: [], acks: [] };
   save("owner/repo", 42, state);
 
   const [summary] = listSessions();
@@ -202,7 +206,7 @@ void test("sessions round-trip through the resolved state dir", (t) => {
     pr: 42,
   });
   assert.equal(typeof summary?.lastInteractionAt, "string", "listSessions stamps a sort key");
-  assert.equal(isApproved(load("owner/repo", 42), "src/a.ts", "blob-v1"), true);
+  assert.deepEqual(load("owner/repo", 42).collapsed, ["src/a.ts"]);
 });
 
 // #3: a saved session's recents row is blank without this — `title` rides
@@ -215,10 +219,10 @@ void test("listSessions surfaces a session's recorded title", (t) => {
   withEnv(t, { PURR_STATE_DIR: dir });
 
   const state: ReviewState = {
-    approved: {},
     collapsed: [],
     notes: [],
     marks: [],
+    acks: [],
     title: "Fix the thing",
   };
   save("owner/repo", 42, state);
@@ -244,22 +248,128 @@ void test("save and load accept { owner, repo } objects interchangeably with own
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
-  approve(state, "src/foo.ts", "blob-123");
+  const state: ReviewState = { collapsed: ["src/foo.ts"], notes: [], marks: [], acks: [] };
   save({ owner: "octo", repo: "widget" }, 42, state);
 
-  const fromString = load("octo/widget", 42);
-  assert.equal(isApproved(fromString, "src/foo.ts", "blob-123"), true);
+  assert.deepEqual(load("octo/widget", 42).collapsed, ["src/foo.ts"]);
+  assert.deepEqual(load({ owner: "octo", repo: "widget" }, 42).collapsed, ["src/foo.ts"]);
+});
 
-  const fromObject = load({ owner: "octo", repo: "widget" }, 42);
-  assert.equal(isApproved(fromObject, "src/foo.ts", "blob-123"), true);
+void test("load fills acks: [] for a state file with no acks key", (t) => {
+  const dir = tmpDir(t, "purr-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({ collapsed: [], notes: [], marks: [] }),
+  );
+
+  const state = load("octo/smoke", 1);
+  assert.deepEqual(state.acks, []);
+});
+
+void test("load ignores legacy approved and fills acks", (t) => {
+  const dir = tmpDir(t, "purr-legacy-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({ approved: { "a.ts": ["x"] }, collapsed: [], notes: [], marks: [] }),
+  );
+  const state = load("octo/smoke", 1);
+  assert.equal("approved" in state, false);
+  assert.deepEqual(state.acks, []);
+});
+
+void test("load preserves a valid acks array", (t) => {
+  const dir = tmpDir(t, "purr-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+  const acks = [
+    {
+      id: "ack-1",
+      change: {
+        oldPath: "run.sh",
+        newPath: "run.sh",
+        oldBlob: "x",
+        newBlob: "x",
+        oldMode: "100644",
+        newMode: "100755",
+      },
+      context: ALL_CONTEXT,
+    },
+  ];
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({ collapsed: [], notes: [], marks: [], acks }),
+  );
+
+  const state = load("octo/smoke", 1);
+  assert.deepEqual(state.acks, acks);
+});
+
+void test("load discards a non-array acks value", (t) => {
+  const dir = tmpDir(t, "purr-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({
+      collapsed: [],
+      notes: [],
+      marks: [],
+      acks: { not: "an array" },
+    }),
+  );
+
+  const state = load("octo/smoke", 1);
+  assert.deepEqual(state.acks, []);
+});
+
+void test("load filters out malformed ack entries, keeping only the structurally valid one", (t) => {
+  const dir = tmpDir(t, "purr-state-");
+  withEnv(t, { PURR_STATE_DIR: dir });
+  const valid = {
+    id: "ack-1",
+    change: {
+      oldPath: "run.sh",
+      newPath: "run.sh",
+      oldBlob: "x",
+      newBlob: "x",
+      oldMode: "100644",
+      newMode: "100755",
+    },
+    context: ALL_CONTEXT,
+  };
+  const acks = [
+    null,
+    {},
+    // Missing `change` entirely.
+    { id: "ack-2", context: ALL_CONTEXT },
+    // `change` present but with wrong field types — a consumer reading
+    // `change.oldBlob` as a string would misbehave on this one.
+    {
+      id: "ack-3",
+      change: { oldPath: 1, newPath: null, oldBlob: 2, newBlob: 3 },
+      context: ALL_CONTEXT,
+    },
+    // `context` has the wrong type.
+    { id: "ack-4", change: valid.change, context: 42 },
+    // `markedAt` has the wrong type.
+    { id: "ack-5", change: valid.change, context: ALL_CONTEXT, markedAt: 7 },
+    valid,
+    { ...valid, id: "ack-6", markedAt: "c".repeat(40) },
+  ];
+  writeFileSync(
+    join(dir, "octo__smoke__1.json"),
+    JSON.stringify({ collapsed: [], notes: [], marks: [], acks }),
+  );
+
+  const state = load("octo/smoke", 1);
+  assert.deepEqual(state.acks, [valid, { ...valid, id: "ack-6", markedAt: "c".repeat(40) }]);
 });
 
 void test("listSessions omits title honestly when the state file predates recording one", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
+  const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
   save("owner/repo", 42, state);
 
   const [summary] = listSessions();
@@ -276,10 +386,10 @@ void test("savedIdentity reports a state file's title, dated by its mtime", (t) 
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   save("owner/repo", 42, {
-    approved: {},
     collapsed: [],
     notes: [],
     marks: [],
+    acks: [],
     title: "Fix the thing",
   });
   // A distinctly old mtime, so "the file's own time" is distinguishable from "now".
@@ -298,9 +408,9 @@ void test("savedIdentity is null for no file, no title, and unreadable JSON", (t
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
   assert.equal(savedIdentity("owner/repo", 1), null, "no state file at all");
-  save("owner/repo", 2, { approved: {}, collapsed: [], notes: [], marks: [] });
+  save("owner/repo", 2, { collapsed: [], notes: [], marks: [], acks: [] });
   assert.equal(savedIdentity("owner/repo", 2), null, "a file written before titles were recorded");
-  save("owner/repo", 3, { approved: {}, collapsed: [], notes: [], marks: [], title: "" });
+  save("owner/repo", 3, { collapsed: [], notes: [], marks: [], acks: [], title: "" });
   assert.equal(savedIdentity("owner/repo", 3), null, "an empty title is not a title");
   writeFileSync(join(dir, "owner__repo__4.json"), "{ not json");
   assert.equal(savedIdentity("owner/repo", 4), null, "a torn file degrades, never throws");
@@ -310,13 +420,12 @@ void test("case-variant repo names map to one state file", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
-  approve(state, "src/a.ts", "blob-v1");
+  const state: ReviewState = { collapsed: ["src/a.ts"], notes: [], marks: [], acks: [] };
   save("Faux-Org/Demo", 1, state);
 
-  assert.equal(
-    isApproved(load("faux-org/demo", 1), "src/a.ts", "blob-v1"),
-    true,
+  assert.deepEqual(
+    load("faux-org/demo", 1).collapsed,
+    ["src/a.ts"],
     "GitHub names are case-insensitive, so both spellings read the same history",
   );
   const [summary] = listSessions();
@@ -333,7 +442,7 @@ void test("listSessions orders by last interaction, most recent first", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
+  const state: ReviewState = { collapsed: [], notes: [], marks: [], acks: [] };
   save("first/repo", 1, state);
   save("second/repo", 2, state);
   // Backdate the second's file: mtime, not filename order, decides recency —
@@ -382,45 +491,6 @@ const buildFixture = (t: TestContext) => {
 
   return { root, base, first, head };
 };
-
-void test("a file reviewed at an earlier commit stays reviewed only if untouched later", (t) => {
-  const { root, base, first, head } = buildFixture(t);
-  const cwd = process.cwd();
-  process.chdir(root);
-  t.after(() => process.chdir(cwd));
-
-  assert.deepEqual(
-    filesInCommit(first)
-      .map((file) => file.path)
-      .toSorted(),
-    ["src/churn.ts", "src/stable.ts"],
-  );
-
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
-  const atFirst = blobsAt(first, ["src/stable.ts", "src/churn.ts"]);
-  approve(state, "src/stable.ts", atFirst["src/stable.ts"] ?? ABSENT_BLOB);
-  approve(state, "src/churn.ts", atFirst["src/churn.ts"] ?? ABSENT_BLOB);
-
-  const atHead = blobsAt(head, ["src/stable.ts", "src/churn.ts"]);
-  assert.equal(
-    isApproved(state, "src/stable.ts", atHead["src/stable.ts"] ?? ABSENT_BLOB),
-    true,
-    "untouched by the later commit, so it stays reviewed at head",
-  );
-  assert.equal(
-    isApproved(state, "src/churn.ts", atHead["src/churn.ts"] ?? ABSENT_BLOB),
-    false,
-    "rewritten by the later commit, so it reverts to unreviewed",
-  );
-
-  approve(state, "src/churn.ts", atHead["src/churn.ts"] ?? ABSENT_BLOB);
-  const cumulative = filesInRange(base, head);
-  assert.equal(
-    cumulative.every((file) => isApproved(state, file.path, atHead[file.path] ?? ABSENT_BLOB)),
-    true,
-    "reviewing every touching commit leaves the cumulative diff fully reviewed",
-  );
-});
 
 void test("filesInCommit on a merge commit lists files modified relative to the first parent", (t) => {
   const root = tmpDir(t, "purr-merge-");
@@ -650,7 +720,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -695,7 +765,7 @@ void test("shapeFor names each file's change regions and counts its changed line
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -738,7 +808,7 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -766,7 +836,7 @@ void test("diffsFor answers each path exactly as diffFor does for that path alon
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -817,7 +887,7 @@ void test("diffFor detects renames without changes and with changes when queried
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

@@ -110,7 +110,16 @@ void test("the reconcile step spawns nothing when no resolution is provisional",
     },
     () => assert.fail("no event"),
   );
-  assert.equal(asked, 0);
+  assert.equal(asked, 1);
+  await reconcileScopes(
+    session,
+    () => {
+      asked += 1;
+      return true;
+    },
+    () => assert.fail("no event"),
+  );
+  assert.equal(asked, 1);
 });
 
 void test("an unresolved merge commit throws in commitShapes", async (t) => {

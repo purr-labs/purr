@@ -1,0 +1,139 @@
+// A compact driver for review-write route tests: a PR described as a list of
+// commits, a real server over it, and one-call helpers for the review routes,
+// the projected coverage, the session payload, the on-disk records, and a
+// push (a new commit and a server restart on the same state directory).
+
+import type { TestContext } from "node:test";
+import { execFileSync } from "node:child_process";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { FileAck, Mark, SessionPayload } from "@purr/api-types";
+import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
+import { initRepo, startPrServer } from "./prServer.ts";
+
+export type FileWrite = string | null | { chmod: "+x" | "-x" };
+export type Commit = Record<string, FileWrite>;
+
+const git = (root: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+
+/** Writes `files` onto the working tree and commits them; returns the new oid. */
+export const commitTree = (root: string, files: Commit, message: string): string => {
+  for (const [path, w] of Object.entries(files)) {
+    const file = join(root, path);
+    if (w === null) {
+      git(root, "rm", "-q", path);
+      continue;
+    }
+    if (typeof w === "string") {
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, w);
+    } else {
+      chmodSync(file, w.chmod === "+x" ? 0o755 : 0o644);
+    }
+    git(root, "add", path);
+  }
+  git(root, "commit", "-qm", message);
+  return git(root, "rev-parse", "HEAD");
+};
+
+/** The revision a scope string resolves its head to, given the PR's head. */
+const scopeHead = (scope: string, prHead: string): string => {
+  if (scope === "head" || scope.startsWith("since:")) return prHead;
+  if (scope.includes("..")) return scope.split("..")[1]!;
+  return scope;
+};
+
+export interface Scenario {
+  /** [base, c1, c2, …]; grows on push. */
+  oids: string[];
+  write: (
+    route: "marks/batch" | "reviewed" | "reviewed/bulk" | "review/undo",
+    body: unknown,
+  ) => Promise<Response>;
+  check: (path: string, scope: string, reviewed: boolean) => Promise<Response>;
+  lines: (
+    scope: string,
+    path: string,
+    side: "RIGHT" | "LEFT",
+    start: number,
+    end: number,
+    on: boolean,
+  ) => Promise<Response>;
+  coverage: (scope: string, path: string) => Promise<{ newLines: number[]; oldLines: number[] }>;
+  session: () => Promise<SessionPayload>;
+  records: () => { marks: Mark[]; acks: FileAck[] };
+  push: (files: Commit) => Promise<void>;
+}
+
+/** `commits[0]` is the base tree; each later entry is one PR commit. */
+export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scenario> => {
+  resetUndo();
+  const root = initRepo(t, "purr-scenario-");
+  const oids = commits.map((files, i) => commitTree(root, files, i === 0 ? "base" : `c${i}`));
+  const boot = async (stateDirectory?: string) =>
+    startPrServer(t, {
+      repoDir: root,
+      baseOid: oids[0]!,
+      headOid: oids.at(-1)!,
+      commits: oids.slice(1).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+      stateDirectory,
+    });
+  let server = await boot();
+  const post = (route: string, body: unknown) =>
+    fetch(`${server.pr}/${route}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  const marksPayload = async (scope: string) => {
+    const res = await fetch(`${server.pr}/marks?scope=${scope}`);
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+    return (await res.json()) as {
+      base: string;
+      head: string;
+      coverage: Record<string, { newLines: number[]; oldLines: number[] }>;
+    };
+  };
+  return {
+    oids,
+    write: post,
+    check: (path, scope, reviewed) =>
+      post("reviewed", {
+        path,
+        commit: scope,
+        reviewed,
+        expectedHead: scopeHead(scope, oids.at(-1)!),
+      }),
+    lines: async (scope, path, side, start, end, on) => {
+      const { base, head } = await marksPayload(scope);
+      return post("marks/batch", {
+        scope,
+        expectedBase: base,
+        expectedHead: head,
+        changes: [{ path, side, start, end, on }],
+      });
+    },
+    coverage: async (scope, path) => {
+      const cov = (await marksPayload(scope)).coverage[path];
+      return { newLines: cov?.newLines ?? [], oldLines: cov?.oldLines ?? [] };
+    },
+    session: async () => {
+      const res = await fetch(`${server.pr}/session`);
+      // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+      return (await res.json()) as SessionPayload;
+    },
+    records: () => {
+      const raw: unknown = JSON.parse(
+        readFileSync(join(server.stateDirectory, "octo__smoke__1.json"), "utf8"),
+      );
+      // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
+      const state = raw as { marks?: Mark[]; acks?: FileAck[] };
+      return { marks: state.marks ?? [], acks: state.acks ?? [] };
+    },
+    push: async (files) => {
+      oids.push(commitTree(root, files, `c${oids.length}`));
+      server = await boot(server.stateDirectory);
+    },
+  };
+};

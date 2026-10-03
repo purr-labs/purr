@@ -237,7 +237,7 @@ describe("AssigneeStrip", () => {
       const { container } = renderOpen([{ login: "octocat" }]);
       fireEvent.click(container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!);
       await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
-      expect(useUi.getState().toast).toBe("Unassigned octocat");
+      expect(useUi.getState().toast?.message).toBe("Unassigned octocat");
     });
   });
 

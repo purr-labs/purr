@@ -18,7 +18,12 @@ import type { Session } from "../src/review.ts";
 
 /* --------------------------------------------------------------- state CRUD */
 
-const freshState = (): ReviewState => ({ approved: {}, collapsed: [], notes: [], marks: [] });
+const freshState = (): ReviewState => ({
+  collapsed: [],
+  notes: [],
+  marks: [],
+  acks: [],
+});
 
 void test("addNote appends a note with a generated id", () => {
   const state = freshState();
@@ -296,10 +301,7 @@ void test("load() migrates a legacy `labels` array onto `notes` and strips `labe
   mkdirSync(stateDir(), { recursive: true });
   const repo = "o/r";
   const pr = 7;
-  writeFileSync(
-    statePath(repo, pr),
-    JSON.stringify({ approved: {}, collapsed: [], labels: [legacyNote] }),
-  );
+  writeFileSync(statePath(repo, pr), JSON.stringify({ collapsed: [], labels: [legacyNote] }));
 
   const state = load(repo, pr);
   assert.deepEqual(state.notes, [legacyNote]);
@@ -329,7 +331,6 @@ void test("load() prefers `notes` over a legacy `labels` array when a file someh
   writeFileSync(
     statePath(repo, pr),
     JSON.stringify({
-      approved: {},
       collapsed: [],
       notes: [currentNote],
       labels: [legacyNote],

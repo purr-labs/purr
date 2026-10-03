@@ -613,7 +613,7 @@ describe("ReviewStatusPill", () => {
       );
       fireEvent.click(requestButton(container));
       await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
-      expect(useUi.getState().toast).toBe("Review re-requested from alice");
+      expect(useUi.getState().toast?.message).toBe("Review re-requested from alice");
     });
 
     it("toasts the failure and re-enables the button when the request fails", async () => {
@@ -629,7 +629,7 @@ describe("ReviewStatusPill", () => {
       );
       fireEvent.click(requestButton(container));
       await waitFor(() =>
-        expect(useUi.getState().toast).toBe("Re-request review failed: gh said no"),
+        expect(useUi.getState().toast?.message).toBe("Re-request review failed: gh said no"),
       );
       expect(requestButton(container).disabled).toBe(false);
     });
@@ -892,7 +892,9 @@ describe("ReviewStatusPill", () => {
         });
         pressKey(input, "Enter");
 
-        await waitFor(() => expect(useUi.getState().toast).toBe("Add reviewer failed: gh said no"));
+        await waitFor(() =>
+          expect(useUi.getState().toast?.message).toBe("Add reviewer failed: gh said no"),
+        );
         // The failure (and its optimistic-add rollback) must not have taken
         // the whole popover down with it — only the picker's own dropdown
         // closes when a candidate is chosen; the dialog stays reachable so

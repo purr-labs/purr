@@ -10,7 +10,9 @@ import type {
   CommentMode,
   CommitRefPayload,
   DiffFile,
+  FileCoveragePayload,
   FileView,
+  FileViewUpdate,
   DeleteBranchResultPayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeRequestBody,
@@ -32,18 +34,23 @@ import type {
   ReviewThreadPayload,
   ReviewedBulkResult,
   ReviewedResult,
+  ReviewSummary,
   SearchResult,
   SessionPayload,
   Side,
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
+  UndoLocation,
+  UndoResult,
+  ChangedSinceReviewEntry,
   DiffHunk,
   DiffLine,
   DiffResponse,
   MarkBatchResponse,
   MarkChange,
   MarksPayload,
+  MovedSinceReview,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
@@ -59,7 +66,6 @@ import {
   assigneeKey,
   autoMergeKey,
   deleteBranchKey,
-  bulkReviewedKey,
   commentKey,
   conversationCommentKey,
   createNoteKey,
@@ -67,10 +73,11 @@ import {
   discardKey,
   editCommentKey,
   fileCommentKey,
+  inflightKeys,
+  isReviewWriteOf,
   noteKey,
   openPrKey,
   marksWriteKey,
-  queuedCount,
   placementRetryKey,
   reactionKey,
   refreshKey,
@@ -80,10 +87,11 @@ import {
   mergeKey,
   reviewerAddKey,
   reviewerKey,
-  reviewedKey,
   runExclusive,
   runQueued,
   submitKey,
+  undoKey,
+  whenSettled,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
 import {
@@ -125,6 +133,7 @@ import {
 } from "./lib/scopeMemory.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
+  bumpReviewWriteGen,
   checkAnnotationsKey,
   checkAnnotationsPrefix,
   checksKey,
@@ -132,16 +141,25 @@ import {
   fetchCloneState,
   fetchLineMap,
   fetchReview,
+  guardedSessionRead,
+  invalidateMarks,
   invalidatePlacementFetches,
-  marksKey,
   marksPrefix,
-  notesKey,
   lineMapKey,
+  marksKey,
+  diffKey,
+  SNIPPET_CONTEXT,
   mergeBoxKey,
+  movedSinceReviewKey,
+  notesKey,
   excerptPrefix,
   prefetchFullDiff,
   prKey as prQueryKey,
   prPath,
+  queuedMarkBatches,
+  registerMarksBatch,
+  resetMarksWrites,
+  resetReviewWriteGens,
   adoptServerSession,
   cachedRangeViews,
   cachedSession,
@@ -151,7 +169,9 @@ import {
   rangeViewQuery,
   retryFailedPlacementFetches,
   reviewKey,
+  reviewWriteGen,
   sessionKey,
+  settleMarksBatch,
   statusKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
@@ -162,6 +182,7 @@ import {
   beginLineSelection,
   clearLineSelection,
   closeNoteForm,
+  closeSinceNotice,
   effectiveContext,
   expandThread,
   fileDraftKey,
@@ -170,6 +191,7 @@ import {
   loadLargeDiff,
   markSeen,
   openBlobPanel,
+  openSinceNotice,
   openSplitPanel,
   openTab,
   openTabBackground,
@@ -182,9 +204,13 @@ import {
   setView,
   setWrap,
   toast,
+  dismissToast,
+  type ToastAction,
   useUi,
   type UiState,
 } from "./store.ts";
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 /**
  * Every action here mutates the PR that is active when the action STARTS;
@@ -413,6 +439,11 @@ export const resetActionLatches = (): void => {
   reviewWrites.clear();
   checksWrites.clear();
   marksWrites.clear();
+  resetMarksWrites();
+  resetReviewWriteGens();
+  for (const timer of sessionReconciles.values()) clearTimeout(timer);
+  sessionReconciles.clear();
+  offeredUndo = null;
   staleToastedEpoch.clear();
   pendingResolve = null;
   blameClosedAt = 0;
@@ -530,19 +561,11 @@ const fileEntry = (path: string | null): FileView | null =>
   scopeFiles().find((file) => file.path === path) ?? null;
 
 /**
- * The commit blobs (and so reviewed-state writes) resolve at for the current
- * scope: none at head, the commit itself in a single-commit scope, and the
- * range's END commit in a range scope — the same commit the range's own
- * file blobs come from (see `rangeView` in src/review.ts). A since scope's
- * far end IS head, so it resolves at head like the head scope does — which is
- * what keeps a file marked reviewed there marked reviewed in "All changes".
+ * The scope a reviewed-state write is made in: the active canonical scope
+ * string, verbatim — the same string the marks writes send — so a check in
+ * a range or since view covers exactly the lines that view shows.
  */
-const currentCommit = (): string | undefined => {
-  const { scope } = useUi.getState();
-  const parsed = parseScope(scope);
-  if (!parsed || parsed.kind === "head" || parsed.kind === "since") return undefined;
-  return parsed.kind === "range" ? parsed.to : parsed.oid;
-};
+const currentCommit = (): string => useUi.getState().scope;
 
 /* ------------------------------------------------------------- selection */
 
@@ -1088,6 +1111,101 @@ const checkSyncStatus = (statusUrl: string, paths: string[]): void => {
   }, SYNC_STATUS_CHECK_DELAY_MS);
 };
 
+/** What a review write toasts when the session it pins revisions from has not loaded. */
+const REVIEW_NOT_READY_TOAST = "Review marks are not ready yet";
+
+/**
+ * The scope's resolved head, which every file check pins as `expectedHead`:
+ * the session head for All changes and since-my-review, the commit for a
+ * commit view, the range's last commit for a range — what the server
+ * resolves the same scope string to, so a push the reviewer hasn't loaded
+ * rejects the write instead of applying it to lines they never saw.
+ */
+const expectedHeadFor = (session: SessionWithRanges, scope: string): string =>
+  scopeRevs(session, scope).head;
+
+/**
+ * Refetches a view that may be on screen, keeping what it shows until the
+ * answer lands (its query keeps its data); a failure is the query's error
+ * state, as for every view. Writes in flight hold view answers
+ * (`holdRangeViewFetches`), so none lands over a write.
+ */
+const refreshRangeView = (ref: PrRefPayload, scope: string): void => {
+  if (fetchedScopeQuery(scope) === null) return;
+  void queryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {});
+};
+
+/**
+ * Applies a review write's per-view verdicts to `pr`'s cached session: a
+ * `head` entry patches `headFiles`, a commit oid that commit's files (and its
+ * `reviewedCount`), a cached range key that range's files. The server does
+ * not report range views, so a cached range listing a written path is
+ * dropped and refetches when next shown — except the written scope's own
+ * (its caller patched it), and the one on screen, which is refetched in
+ * place. The one owner of this for every review write.
+ */
+const applyViewUpdates = (
+  pr: PrRefPayload,
+  write: {
+    scope: string;
+    paths: Iterable<string>;
+    views: readonly FileViewUpdate[];
+    summary?: ReviewSummary;
+  },
+): void => {
+  const { views, summary } = write;
+  const cached = getSessionFor(pr);
+  if (!cached) return;
+  const byScope = new Map<string, Map<string, FileViewUpdate>>();
+  for (const view of views) {
+    let forScope = byScope.get(view.scope);
+    if (!forScope) byScope.set(view.scope, (forScope = new Map()));
+    forScope.set(view.path, view);
+  }
+  const patch = (files: FileView[], scope: string): FileView[] => {
+    const updates = byScope.get(scope);
+    if (!updates) return files;
+    return files.map((file) => {
+      const update = updates.get(file.path);
+      return update ? { ...file, reviewed: update.reviewed, coverage: update.coverage } : file;
+    });
+  };
+  const written = new Set([...write.paths, ...views.map((view) => view.path)]);
+  const onScreen = isActive(pr) ? useUi.getState().scope : null;
+  const ranges: NonNullable<SessionWithRanges["ranges"]> = {};
+  const refetch: string[] = [];
+  const dropped: string[] = [];
+  for (const [scope, range] of Object.entries(cached.ranges ?? {})) {
+    const files = patch(range.files, scope);
+    if (scope === write.scope || !files.some((file) => written.has(file.path))) {
+      ranges[scope] = files === range.files ? range : { ...range, files };
+    } else if (scope === onScreen) {
+      ranges[scope] = { ...range, files };
+      refetch.push(scope);
+    } else {
+      dropped.push(scope);
+    }
+  }
+  setSessionFor(pr, {
+    ...cached,
+    ...(summary ? { summary } : {}),
+    headFiles: patch(cached.headFiles, "head"),
+    commits: cached.commits.map((commit) => {
+      const files = patch(commit.files, commit.oid);
+      return files === commit.files
+        ? commit
+        : { ...commit, files, reviewedCount: files.filter((file) => file.reviewed).length };
+    }),
+    ranges,
+  });
+  // A view's query outlives the session payload: a dropped view is removed,
+  // so the next time it is shown it is fetched as of this write.
+  for (const scope of dropped) {
+    queryClient.removeQueries({ queryKey: rangeViewKey(pr, scope), exact: true });
+  }
+  for (const scope of refetch) refreshRangeView(pr, scope);
+};
+
 const setReviewedFor = async (
   pr: PrRefPayload,
   path: string,
@@ -1096,37 +1214,41 @@ const setReviewedFor = async (
 ): Promise<void> => {
   const before = orderedVisible().map((file) => file.path);
   const syncStatusUrl = prUrl(pr, "/sync-status");
-  // A view response asked for before this write must not land over it.
-  const releaseViews = holdRangeViewFetches(queryClient, pr);
   const cached = getSessionFor(pr);
-  // What the optimistic flip changed, per place, so the confirmation can put
-  // back the files whose blob the server didn't name.
-  const flipped = new Map<string, Pick<FileView, "reviewed" | "coverage">>();
+  if (!cached) {
+    toast(REVIEW_NOT_READY_TOAST);
+    return;
+  }
+  const scope = currentCommit();
 
-  if (cached) {
-    const session = structuredClone(cached);
-    const applyTo =
-      (place: string) =>
-      (entry: FileView): void => {
-        if (entry.path === path) {
-          flipped.set(`${place}\u0000${entry.path}`, {
-            reviewed: entry.reviewed,
-            coverage: entry.coverage,
-          });
-          entry.reviewed = reviewed;
-          const churn = entry.additions + entry.deletions;
-          entry.coverage = { covered: reviewed ? churn : 0, total: churn };
-        }
-      };
-    session.headFiles.forEach(applyTo("head"));
-    for (const commit of session.commits) {
-      commit.files.forEach(applyTo(`commit:${commit.oid}`));
+  // A file with a changed-since-review entry is never checked while the
+  // entry stands (spec §3.3). When the server says a check has nothing to
+  // write, the click opens the file's entry instead.
+  const current = filesInScope(cached, scope).find((entry) => entry.path === path);
+  if (reviewed && current?.coverage?.checkWritesNothing === true) {
+    if (isActive(pr)) openSinceNotice(path);
+    return;
+  }
+
+  // Optimistic: only the view on screen. Every other view's verdict depends
+  // on how the check projects there, which the server reports in `views`.
+  // An entry still stands after a check, so its file stays unchecked.
+  const session = structuredClone(cached);
+  for (const entry of filesInScope(session, scope)) {
+    if (entry.path !== path) continue;
+    const total = entry.coverage?.total ?? entry.additions + entry.deletions;
+    entry.reviewed = reviewed && (entry.coverage?.outstanding ?? 0) === 0;
+    entry.coverage = { ...entry.coverage, covered: reviewed ? total : 0, total };
+  }
+  for (const commit of session.commits) {
+    if (commit.oid === scope) {
       commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
     }
-    for (const [scope, range] of Object.entries(session.ranges ?? {}))
-      range.files.forEach(applyTo(`range:${scope}`));
-    setSessionFor(pr, session);
   }
+  // A view response asked for before this write must not land over it.
+  const releaseViews = holdRangeViewFetches(queryClient, pr);
+  bumpReviewWriteGen(pr);
+  setSessionFor(pr, session);
 
   // Auto-advance moves the ACTIVE tab's selection immediately — in folder
   // view the advance stays inside the document (selectFile then scrolls to
@@ -1145,45 +1267,60 @@ const setReviewedFor = async (
   try {
     const result = await post<ReviewedResult>(prUrl(pr, "/reviewed"), {
       path,
-      commit: currentCommit(),
+      commit: scope,
       reviewed,
+      expectedHead: expectedHeadFor(cached, scope),
     });
-    const currentCached = getSessionFor(pr);
-    if (currentCached) {
-      const session = structuredClone(currentCached);
-      session.summary = result.summary;
-      // The verdict is per blob, so every view showing that same blob flips
-      // with it, and one showing another version of the file goes back to
-      // what it said before the optimistic flip.
-      const applyTo =
-        (place: string) =>
-        (entry: FileView): void => {
-          if (entry.path !== path) return;
-          if (entry.blob === result.blob) {
-            entry.reviewed = reviewed;
-            const churn = entry.additions + entry.deletions;
-            entry.coverage = { covered: reviewed ? churn : 0, total: churn };
-            return;
-          }
-          const prior = flipped.get(`${place}\u0000${entry.path}`);
-          if (prior) {
-            entry.reviewed = prior.reviewed;
-            entry.coverage = prior.coverage;
-          }
-        };
-      session.headFiles.forEach(applyTo("head"));
-      for (const commit of session.commits) {
-        commit.files.forEach(applyTo(`commit:${commit.oid}`));
-        commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
+    reviewWriteLanded(pr);
+    if (getSessionFor(pr)) {
+      applyViewUpdates(pr, {
+        scope,
+        paths: [path],
+        views: result.views,
+        summary: result.summary,
+      });
+      invalidateMarks(pr);
+    }
+    // A check that leaves the file's entry standing says what is left, and
+    // Show opens the entry (spec §3.3). `u` still undoes the write.
+    const headView = result.views.find((view) => view.scope === "head");
+    const left = headView?.coverage.outstanding ?? 0;
+    if (reviewed && headView && left > 0) {
+      const headPath = headView.path;
+      const entry = result.summary.changedSinceReview.find(
+        (e) => e.headPath === headPath || e.path === headPath,
+      );
+      const isRename = Boolean(entry?.renamedFrom);
+      const isMode = !isRename && Boolean(entry?.modeFrom);
+      const seenCount = isRename || isMode ? 1 : 0;
+      const lines = entry ? entry.lines : left - seenCount;
+      let detail: string;
+      if (lines > 0 && isRename) {
+        detail = `${plural(lines, "line", "lines")} and a rename changed since your review`;
+      } else if (lines > 0 && isMode) {
+        detail = `${plural(lines, "line", "lines")} and a mode change changed since your review`;
+      } else if (isRename) {
+        detail = "renamed since your review";
+      } else if (isMode) {
+        detail = "mode changed since your review";
+      } else {
+        detail = `${plural(lines, "line", "lines")} changed since your review`;
       }
-      for (const [scope, range] of Object.entries(session.ranges ?? {}))
-        range.files.forEach(applyTo(`range:${scope}`));
-      setSessionFor(pr, session);
-      void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
+      toast(`Marked reviewed; ${detail}`, {
+        label: "Show",
+        run: () => {
+          if (!isActive(pr)) return;
+          if (useUi.getState().scope !== "head") switchScope("head");
+          openSinceNotice(headPath);
+        },
+      });
+    } else {
+      offerUndo(pr, reviewed ? "Marked reviewed" : "Marked unreviewed", result.transactionId);
     }
     if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
   } catch (err) {
-    if (cached) setSessionFor(pr, cached);
+    bumpReviewWriteGen(pr);
+    setSessionFor(pr, cached);
     throw err;
   } finally {
     releaseViews();
@@ -1191,10 +1328,164 @@ const setReviewedFor = async (
 };
 
 /**
- * Toggles one file's reviewed verdict. Both directions share one key, so a
- * rapid double-toggle can't race to decide the file's final state — the second
- * click rides the first's request (which is also what the checkbox's `disabled`
- * shows).
+ * The Undo toast on screen and the PR it belongs to. The toast's Undo
+ * reverts its own transaction only while it is the newest on the PR's
+ * stack, so any later review write on that PR withdraws it (spec §7.2);
+ * `u` keeps going further back.
+ */
+let offeredUndo: { prKey: string; transactionId: string; action: ToastAction } | null = null;
+
+/**
+ * Withdraws `pr`'s Undo toast, if one is still up — or, given
+ * `transactionId`, only when the Undo up is that transaction's (a late
+ * answer for an older Undo must not take down a newer one).
+ */
+const withdrawUndo = (pr: PrRefPayload, transactionId?: string): void => {
+  if (offeredUndo?.prKey !== prTabKey(pr)) return;
+  if (transactionId !== undefined && offeredUndo.transactionId !== transactionId) return;
+  if (useUi.getState().toast?.action === offeredUndo.action) dismissToast();
+  offeredUndo = null;
+};
+
+/** What every successful review write does first: newer than any range answer in flight, and the end of the previous write's Undo. */
+const reviewWriteLanded = (pr: PrRefPayload): void => {
+  bumpReviewWriteGen(pr);
+  withdrawUndo(pr);
+};
+
+/** Toasts `text` with an Undo of `transactionId` (none when the write recorded no transaction). */
+export const offerUndo = (pr: PrRefPayload, text: string, transactionId: string): void => {
+  if (transactionId === "") {
+    toast(text);
+    return;
+  }
+  const action: ToastAction = {
+    label: "Undo",
+    run: () => void undoLastReview(transactionId, pr),
+  };
+  offeredUndo = { prKey: prTabKey(pr), transactionId, action };
+  toast(text, action);
+};
+
+/**
+ * Adopts a refetched session after a review write that touched too much to
+ * patch: every view keeps what it shows and is refetched in place, so no
+ * file list blanks (`adoptServerSession`).
+ */
+const adoptReviewedSession = (pr: PrRefPayload, fresh: SessionPayload): void => {
+  adoptServerSession(queryClient, pr, fresh);
+};
+
+/** PRs with a reconciling session re-read scheduled and not yet started. */
+const sessionReconciles = new Map<string, ReturnType<typeof setTimeout>>();
+
+/**
+ * One session re-read after the writes now in flight settle: the reply to a
+ * read a later write overtook. Coalesced per PR; a failure leaves the
+ * session as the writes patched it (their own feedback already spoke).
+ */
+const scheduleSessionReconcile = (pr: PrRefPayload): void => {
+  const key = prTabKey(pr);
+  if (sessionReconciles.has(key)) return;
+  sessionReconciles.set(
+    key,
+    setTimeout(() => {
+      sessionReconciles.delete(key);
+      rereadSession(pr).catch(() => undefined);
+    }, 0),
+  );
+};
+
+/**
+ * Re-reads the session after a review write, an Undo, or a refresh, and
+ * adopts it — unless a later write or Undo overtook the read (the shared
+ * `guardedSessionRead`), in which case that answer may predate it and one
+ * reconciling re-read is scheduled instead. Throws when the read fails.
+ */
+const rereadSession = async (pr: PrRefPayload): Promise<void> => {
+  const { value, current } = await guardedSessionRead(pr, () =>
+    api<SessionPayload>(prUrl(pr, "/session")),
+  );
+  if (current) adoptReviewedSession(pr, value);
+  else scheduleSessionReconcile(pr);
+};
+
+/**
+ * Reverts `pr`'s newest review action or, given `transactionId`, that one
+ * only while it is still the newest (a toast's Undo). The server refuses,
+ * and changes nothing, when the stack is empty, a later action came after
+ * the toast's, or a background write touched its records. After an undo
+ * the reviewer is told what was undone and taken back to where it happened.
+ */
+const undoLastReviewFor = async (
+  pr: PrRefPayload,
+  transactionId: string | undefined,
+): Promise<void> => {
+  // A review write that starts after this Undo supersedes it: its own toast
+  // (and Undo) is the one the reviewer is looking at, and this one's outcome
+  // must not replace it.
+  let asOf = reviewWriteGen(pr);
+  const superseded = (): boolean => reviewWriteGen(pr) !== asOf;
+  let result: UndoResult;
+  try {
+    result = await post<UndoResult>(
+      prUrl(pr, "/review/undo"),
+      transactionId === undefined ? {} : { transactionId },
+    );
+  } catch (error) {
+    // Nothing was undone that we know of, and the server keeps the entry:
+    // offer the toast's Undo again, unless a later write happened.
+    if (superseded()) return;
+    if (transactionId === undefined) failureToast("Undo failed", error);
+    else offerUndo(pr, failureText("Undo failed", error), transactionId);
+    return;
+  }
+  if (transactionId !== undefined) withdrawUndo(pr, transactionId);
+  else if (!superseded()) withdrawUndo(pr);
+  if (!result.undone) {
+    if (superseded()) return;
+    toast(result.reason === "empty" ? "Nothing to undo" : "Can't undo: the review changed since");
+    return;
+  }
+  const quiet = superseded();
+  bumpReviewWriteGen(pr);
+  asOf = reviewWriteGen(pr);
+  // The undo happened; a failed refresh must not hide that the coverage moved.
+  invalidateMarks(pr);
+  if (!quiet) {
+    toast(`Undone: ${result.label ?? "last review action"}`);
+    // Before the refetch: `adoptReviewedSession` keeps the range on screen,
+    // which is then the one the reviewer is taken to.
+    if (result.location) jumpToUndoLocation(pr, result.location);
+  }
+  try {
+    await rereadSession(pr);
+  } catch (error) {
+    if (!quiet && !superseded()) {
+      failureToast("Undone, but the review couldn't be refreshed", error);
+    }
+  }
+};
+
+/**
+ * Undoes `pr`'s newest review action — `transactionId`'s only, from a
+ * toast. Presses queue, so each goes one step further back, and each waits
+ * for every review write of the PR still landing: Undo reverts the newest
+ * action, never an older one that happened to land first.
+ */
+export const undoLastReview = (
+  transactionId?: string,
+  pr: PrRefPayload = activePr(),
+): Promise<void> =>
+  runQueued(undoKey(pr), async () => {
+    const reviewWrite = isReviewWriteOf(pr);
+    while ([...inflightKeys()].some(reviewWrite)) await whenSettled(reviewWrite);
+    await undoLastReviewFor(pr, transactionId);
+  });
+
+/**
+ * Toggles one file's reviewed verdict. Writes queue per-PR in click order
+ * (`marksWriteKey`) and apply optimistically.
  */
 export const setReviewed = (
   path: string,
@@ -1202,8 +1493,14 @@ export const setReviewed = (
   { advance = false }: { advance?: boolean } = {},
 ): Promise<void> => {
   const pr = activePr();
-  return runExclusive(reviewedKey(pr, path), () => setReviewedFor(pr, path, reviewed, advance));
+  return runQueued(marksWriteKey(pr), () => setReviewedFor(pr, path, reviewed, advance));
 };
+
+/**
+ * The file row menu's Reset review here: one write that unmarks every changed
+ * line of the file in the current view. In stage 1 that is exactly an uncheck.
+ */
+export const resetFileReview = (path: string): Promise<void> => setReviewed(path, false);
 
 export const toggleReviewed = (): void => {
   const { path } = useUi.getState();
@@ -1213,11 +1510,9 @@ export const toggleReviewed = (): void => {
 /**
  * Marks (or unmarks) an explicit list of paths as reviewed in one request —
  * the shared plumbing behind both "mark all in scope" and "mark this folder
- * viewed": one `/reviewed/bulk` POST (blob resolution happens server-side,
- * same as a single `setReviewed` call, just looped per path), then a full
- * session refetch (bulk changes touch enough of the session that patching it
- * locally isn't worth it — unlike `setReviewed`'s single-file optimistic
- * patch) and the same implicit-viewed-sync check every mutation gets.
+ * viewed": one `/reviewed/bulk` POST applied as one server write.
+ * Applies changes optimistically, and replaces with the server response.
+ * Either direction offers Undo.
  */
 const bulkSetReviewedFor = async (
   pr: PrRefPayload,
@@ -1225,27 +1520,72 @@ const bulkSetReviewedFor = async (
   reviewed: boolean,
 ): Promise<void> => {
   const syncStatusUrl = prUrl(pr, "/sync-status");
-  const result = await post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
-    paths,
-    commit: currentCommit(),
-    reviewed,
-  });
-  adoptServerSession(queryClient, pr, await api<SessionPayload>(prUrl(pr, "/session")));
-  void queryClient.invalidateQueries({ queryKey: ["marks", prTabKey(pr)] });
-  toast(`Marked ${paths.length} file(s) ${reviewed ? "reviewed" : "unreviewed"}`);
-  checkSyncStatus(syncStatusUrl, result.syncPaths);
+  const cached = getSessionFor(pr);
+  if (!cached) {
+    toast(REVIEW_NOT_READY_TOAST);
+    return;
+  }
+  const scope = currentCommit();
+
+  // Optimistic: only the view on screen. Every other view's verdict depends
+  // on how the check projects there, which the server reports in `views`.
+  const pathSet = new Set(paths);
+  const session = structuredClone(cached);
+  for (const entry of filesInScope(session, scope)) {
+    if (!pathSet.has(entry.path)) continue;
+    const total = entry.coverage?.total ?? entry.additions + entry.deletions;
+    entry.reviewed = reviewed && (entry.coverage?.outstanding ?? 0) === 0;
+    entry.coverage = { ...entry.coverage, covered: reviewed ? total : 0, total };
+  }
+  for (const commit of session.commits) {
+    if (commit.oid === scope) {
+      commit.reviewedCount = commit.files.filter((entry) => entry.reviewed).length;
+    }
+  }
+
+  // A view response asked for before this write must not land over it.
+  const releaseViews = holdRangeViewFetches(queryClient, pr);
+  bumpReviewWriteGen(pr);
+  setSessionFor(pr, session);
+
+  try {
+    const result = await post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
+      paths,
+      commit: scope,
+      reviewed,
+      expectedHead: expectedHeadFor(cached, scope),
+    });
+    reviewWriteLanded(pr);
+    if (getSessionFor(pr)) {
+      applyViewUpdates(pr, {
+        scope,
+        paths,
+        views: result.views,
+        summary: result.summary,
+      });
+      invalidateMarks(pr);
+    }
+    const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
+    offerUndo(pr, `Marked ${files} ${reviewed ? "reviewed" : "unreviewed"}`, result.transactionId);
+    checkSyncStatus(syncStatusUrl, result.syncPaths);
+  } catch (err) {
+    bumpReviewWriteGen(pr);
+    setSessionFor(pr, cached);
+    failureToast("Mark failed", err);
+    throw err;
+  } finally {
+    releaseViews();
+  }
 };
 
 /**
- * One key per PR (not per folder): bulk writes take long enough — and rewrite
- * enough of the session — that two overlapping ones would fight over the
- * refetched payload. Every bulk surface (mark-all, each folder checkbox) shares
- * the key, so all of them show pending together and only one runs.
+ * Bulk review writes queue on the PR's review-write queue (`marksWriteKey`)
+ * in click order and apply optimistically, with nothing disabled.
  */
 export const bulkSetReviewed = (paths: string[], reviewed: boolean): Promise<void> => {
   if (paths.length === 0) return Promise.resolve();
   const pr = activePr();
-  return runExclusive(bulkReviewedKey(pr), () => bulkSetReviewedFor(pr, paths, reviewed));
+  return runQueued(marksWriteKey(pr), () => bulkSetReviewedFor(pr, paths, reviewed));
 };
 
 export const markAllInScope = async (): Promise<void> => {
@@ -2506,15 +2846,68 @@ export const deleteNote = (id: string): Promise<void> => {
 
 /* ---------------------------------------------------------------- marks */
 
+/** One file's coverage as editable line → owners maps (owners [] when unknown). */
+interface OwnedCoverage {
+  newLines: Map<number, string[]>;
+  oldLines: Map<number, string[]>;
+}
+
+const ownedCoverage = (cov: FileCoveragePayload): OwnedCoverage => ({
+  newLines: new Map(cov.newLines.map((line, i) => [line, cov.newOwners?.[i] ?? []])),
+  oldLines: new Map(cov.oldLines.map((line, i) => [line, cov.oldOwners?.[i] ?? []])),
+});
+
+/** One side back to the wire shape: sorted lines with their owners in parallel. */
+const payloadSide = (lines: Map<number, string[]>): { lines: number[]; owners: string[][] } => {
+  const sorted = [...lines.keys()].toSorted((a, b) => a - b);
+  return { lines: sorted, owners: sorted.map((line) => lines.get(line) ?? []) };
+};
+
+const coveragePayload = (cov: OwnedCoverage): FileCoveragePayload => {
+  const n = payloadSide(cov.newLines);
+  const o = payloadSide(cov.oldLines);
+  return { newLines: n.lines, oldLines: o.lines, newOwners: n.owners, oldOwners: o.owners };
+};
+
+/** `coverage` with `changes` applied in order (a line turned on has unknown owners). */
+const withMarkChanges = (
+  coverage: Record<string, FileCoveragePayload>,
+  changes: readonly MarkChange[],
+): Record<string, FileCoveragePayload> => {
+  if (changes.length === 0) return coverage;
+  const editing = new Map<string, OwnedCoverage>();
+  for (const [p, cov] of Object.entries(coverage)) editing.set(p, ownedCoverage(cov));
+  for (const ch of changes) {
+    const fileCov = editing.get(ch.path) ?? { newLines: new Map(), oldLines: new Map() };
+    const side = ch.side === "RIGHT" ? fileCov.newLines : fileCov.oldLines;
+    for (let l = ch.start; l <= ch.end; l++) {
+      if (!ch.on) side.delete(l);
+      else if (!side.has(l)) side.set(l, []);
+    }
+    editing.set(ch.path, fileCov);
+  }
+  const next: Record<string, FileCoveragePayload> = {};
+  for (const [p, cov] of editing) next[p] = coveragePayload(cov);
+  return next;
+};
+
 export const batchSetMarks = async (
   changes: MarkChange[],
-  options?: { expectedBase?: string; expectedHead?: string },
+  options?: {
+    scope?: string;
+    expectedBase?: string;
+    expectedHead?: string;
+    names?: { path: string }[];
+  },
 ): Promise<MarkBatchResponse | undefined> => {
   const pr = useUi.getState().pr;
-  if (!pr || changes.length === 0) return undefined;
+  if (!pr || (changes.length === 0 && (!options?.names || options.names.length === 0))) {
+    return undefined;
+  }
   const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return undefined;
-  const scope = useUi.getState().scope ?? "head";
+  // A write names its own scope when it is not the view's: a changed-since-review snippet writes in `since:<oid>` from All changes.
+  const scope = options?.scope ?? useUi.getState().scope ?? "head";
 
   const currentMarksKey = marksKey(pr, scope);
   const prevMarks = queryClient.getQueryData<MarksPayload>(currentMarksKey);
@@ -2528,40 +2921,20 @@ export const batchSetMarks = async (
     options?.expectedHead ?? prevMarks?.head ?? (isHeadScope ? session.head : undefined);
 
   if (!expectedBase || !expectedHead) {
-    toast("Review marks are not ready yet");
+    toast(REVIEW_NOT_READY_TOAST);
     return undefined;
   }
 
   const prevSession = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
-  // 1. Optimistic update (runs synchronously immediately upon user action)
-  const existingCoverage = prevMarks?.coverage ?? {};
-  const nextCoverage: Record<string, { newLines: number[]; oldLines: number[] }> = {};
-  for (const [p, cov] of Object.entries(existingCoverage)) {
-    nextCoverage[p] = { newLines: [...cov.newLines], oldLines: [...cov.oldLines] };
-  }
-  for (const ch of changes) {
-    const fileCov = nextCoverage[ch.path] ?? { newLines: [], oldLines: [] };
-    if (ch.side === "RIGHT") {
-      const set = new Set(fileCov.newLines);
-      for (let l = ch.start; l <= ch.end; l++) {
-        if (ch.on) set.add(l);
-        else set.delete(l);
-      }
-      fileCov.newLines = Array.from(set).toSorted((a, b) => a - b);
-    } else {
-      const set = new Set(fileCov.oldLines);
-      for (let l = ch.start; l <= ch.end; l++) {
-        if (ch.on) set.add(l);
-        else set.delete(l);
-      }
-      fileCov.oldLines = Array.from(set).toSorted((a, b) => a - b);
-    }
-    nextCoverage[ch.path] = fileCov;
-  }
+  // 1. Optimistic update (runs synchronously immediately upon user action).
+  // A line marked here has no known owners until the server answers.
+  const nextCoverage = withMarkChanges(prevMarks?.coverage ?? {}, changes);
+  const batch = [...changes];
+  registerMarksBatch(pr, scope, batch);
+  bumpReviewWriteGen(pr);
   queryClient.setQueryData(currentMarksKey, {
     base: prevMarks?.base ?? "",
     head: prevMarks?.head ?? "",
-    staleCount: prevMarks?.staleCount ?? 0,
     ...prevMarks,
     coverage: nextCoverage,
   });
@@ -2589,6 +2962,10 @@ export const batchSetMarks = async (
     });
   }
 
+  const changedPaths = new Set([
+    ...changes.map((ch) => ch.path),
+    ...(options?.names ?? []).map((n) => n.path),
+  ]);
   return runQueued(marksWriteKey(pr), async () => {
     const since = marksWriteSeq(pr);
     // A view response asked for before this write must not land over it.
@@ -2599,22 +2976,28 @@ export const batchSetMarks = async (
         expectedBase,
         expectedHead,
         changes,
+        ...(options?.names ? { names: options.names } : {}),
       });
+      reviewWriteLanded(pr);
+      // Every other view's owners (its hover provenance) may have changed:
+      // refetch them when next shown. The written scope's cache is the
+      // response with the still-queued batches re-applied, below.
+      invalidateMarks(pr, scope);
 
       if (marksWriteSeq(pr) === since) {
-        // The response is the scope's whole coverage as of THIS write, so it
-        // predates any write still queued behind it — adopting it would drop
-        // those writes' optimistic marks (or bring back lines they unmarked).
-        // The cache already holds every queued change optimistically; the
-        // queue's last response is the one that settles it.
-        if (queuedCount(marksWriteKey(pr)) === 1) {
-          setMarksFor(pr, scope, {
-            base: res.base,
-            head: res.head,
-            coverage: res.coverage,
-            staleCount: res.staleCount,
-          });
-        }
+        const currentData = queryClient.getQueryData<MarksPayload>(currentMarksKey);
+        // The server's answer is the truth for every line it projects —
+        // including a line this batch turned off that a cached payload
+        // still shows — and the batches queued behind this one keep their
+        // optimism by being re-applied on top.
+        const later = queuedMarkBatches(pr, scope).filter((b) => b !== batch);
+        const merged = withMarkChanges({ ...currentData?.coverage, ...res.coverage }, later.flat());
+
+        setMarksFor(pr, scope, {
+          base: res.base,
+          head: res.head,
+          coverage: merged,
+        });
 
         const filesMap = new Map(res.files.map((f) => [f.path, f]));
         if (scope !== "head") {
@@ -2686,17 +3069,50 @@ export const batchSetMarks = async (
             };
           }
         });
+        applyViewUpdates(pr, { scope, paths: changedPaths, views: res.views });
       }
 
+      settleMarksBatch(pr, scope, batch);
       return res;
     } catch (err) {
-      queryClient.setQueryData(currentMarksKey, prevMarks);
+      bumpReviewWriteGen(pr);
+      // Restore first: settling may release a deferred invalidation, which a
+      // later write of the cache would mark fresh again.
+      // With nothing cached before (a since write from All changes), drop the optimistic entry rather than leave it standing as the scope's marks.
+      if (prevMarks) queryClient.setQueryData(currentMarksKey, prevMarks);
+      else void queryClient.resetQueries({ queryKey: currentMarksKey, exact: true });
       queryClient.setQueryData(sessionKey(pr), prevSession);
+      settleMarksBatch(pr, scope, batch);
       throw err;
     } finally {
       releaseViews();
     }
   });
+};
+
+/**
+ * What a row write sees as already reviewed in `path`: the scope's marks and
+ * the file's reviewed flag, but only when the marks are for the rows' `revs`
+ * (the table draws nothing otherwise, see `DiffTableWithMarks`), so a click
+ * acts on what the row shows.
+ */
+const rowCoverage = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  revs: { left: string; right: string } | undefined,
+): { isFileReviewed: boolean; fileCov: FileCoveragePayload | undefined } => {
+  const session = getSessionFor(pr);
+  const marksData = queryClient.getQueryData<MarksPayload>(marksKey(pr, scope));
+  const revsMatch = revs
+    ? Boolean(marksData && marksData.base === revs.left && marksData.head === revs.right)
+    : true;
+  if (!revsMatch) return { isFileReviewed: false, fileCov: undefined };
+  const isFileReviewed = session
+    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
+      false)
+    : false;
+  return { isFileReviewed, fileCov: marksData?.coverage?.[path] };
 };
 
 export const toggleLineMark = async (
@@ -2705,19 +3121,12 @@ export const toggleLineMark = async (
   line: number,
   shiftKey = false,
   panelId?: string,
+  revs?: { left: string; right: string },
 ): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
   const scope = useUi.getState().scope ?? "head";
-  const session = getSessionFor(pr);
-  const isFileReviewed = session
-    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
-      false)
-    : false;
-
-  const marksData = queryClient.getQueryData<MarksPayload>(marksKey(pr, scope));
-
-  const fileCov = marksData?.coverage ? marksData.coverage[path] : undefined;
+  const { isFileReviewed, fileCov } = rowCoverage(pr, scope, path, revs);
   const isCovered =
     isFileReviewed ||
     (side === "RIGHT"
@@ -2751,20 +3160,43 @@ export const toggleLineMark = async (
     focusOn(side, line, path, panelId);
   }
 
-  await batchSetMarks([{ path, side, start, end, on: !isCovered }]);
+  await batchSetMarks(
+    [{ path, side, start, end, on: !isCovered }],
+    revs ? { expectedBase: revs.left, expectedHead: revs.right } : undefined,
+  );
 };
 
-export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void> => {
+/**
+ * A hunk's changed lines as mark changes: its added lines on the new side and
+ * its deleted lines on the old, each as one span from first to last. The
+ * server clips a span to the changed lines, so context inside it writes nothing.
+ */
+export const hunkChanges = (path: string, hunk: DiffHunk, on: boolean): MarkChange[] => {
+  const adds = hunk.lines
+    .filter((l) => l.type === "add" && l.newNumber !== null)
+    .map((l) => l.newNumber!);
+  const dels = hunk.lines
+    .filter((l) => l.type === "del" && l.oldNumber !== null)
+    .map((l) => l.oldNumber!);
+  const changes: MarkChange[] = [];
+  if (adds.length > 0) {
+    changes.push({ path, side: "RIGHT", start: Math.min(...adds), end: Math.max(...adds), on });
+  }
+  if (dels.length > 0) {
+    changes.push({ path, side: "LEFT", start: Math.min(...dels), end: Math.max(...dels), on });
+  }
+  return changes;
+};
+
+export const toggleHunkMark = async (
+  path: string,
+  hunk: DiffHunk,
+  revs?: { left: string; right: string },
+): Promise<void> => {
   const pr = useUi.getState().pr;
   if (!pr) return;
   const scope = useUi.getState().scope ?? "head";
-  const session = getSessionFor(pr);
-  const isFileReviewed = session
-    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
-      false)
-    : false;
-
-  const marksData = queryClient.getQueryData<MarksPayload>(marksKey(pr, scope));
+  const { isFileReviewed, fileCov } = rowCoverage(pr, scope, path, revs);
 
   const hunkAddLines = hunk.lines
     .filter((l) => l.type === "add" && l.newNumber !== null)
@@ -2776,7 +3208,6 @@ export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void
   const totalChanged = hunkAddLines.length + hunkDelLines.length;
   if (totalChanged === 0) return;
 
-  const fileCov = marksData?.coverage ? marksData.coverage[path] : undefined;
   const coveredAdds = isFileReviewed
     ? hunkAddLines.length
     : hunkAddLines.filter((l) => fileCov?.newLines.includes(l)).length;
@@ -2787,29 +3218,72 @@ export const toggleHunkMark = async (path: string, hunk: DiffHunk): Promise<void
 
   const nextOn = totalCovered !== totalChanged;
 
-  const changes: MarkChange[] = [];
-  if (hunkAddLines.length > 0) {
-    const minAdd = Math.min(...hunkAddLines);
-    const maxAdd = Math.max(...hunkAddLines);
-    changes.push({ path, side: "RIGHT", start: minAdd, end: maxAdd, on: nextOn });
-  }
-  if (hunkDelLines.length > 0) {
-    const minDel = Math.min(...hunkDelLines);
-    const maxDel = Math.max(...hunkDelLines);
-    changes.push({ path, side: "LEFT", start: minDel, end: maxDel, on: nextOn });
-  }
+  await batchSetMarks(
+    hunkChanges(path, hunk, nextOn),
+    revs ? { expectedBase: revs.left, expectedHead: revs.right } : undefined,
+  );
+};
 
-  await batchSetMarks(changes);
+/**
+ * Marks one changed-since-review snippet hunk reviewed (spec §5.8): the hunk
+ * toggle of the since view, written from wherever the panel is. `since` is the
+ * group's scope, `since:<oid>`; `path` is the file as that scope's diff lists it.
+ */
+export const markChangedSinceReviewed = async (
+  since: string,
+  path: string,
+  hunk: DiffHunk,
+  diff?: Pick<DiffResponse, "revs"> | null,
+): Promise<void> => {
+  const pr = useUi.getState().pr;
+  if (!pr) return;
+  const parsed = parseScope(since);
+  if (parsed?.kind !== "since") return;
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  if (!session) return;
+  const changes = hunkChanges(path, hunk, true);
+  if (changes.length === 0) return;
+  const diffData =
+    diff ??
+    queryClient.getQueryData<DiffResponse>(diffKey(pr, since, path, SNIPPET_CONTEXT, false));
+  const expectedBase = diffData ? diffData.revs.left : parsed.oid;
+  const expectedHead = diffData ? diffData.revs.right : session.head;
+  try {
+    const res = await batchSetMarks(changes, {
+      scope: since,
+      expectedBase,
+      expectedHead,
+    });
+    if (res?.transactionId) offerUndo(pr, "Marked reviewed", res.transactionId);
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
+};
+
+/**
+ * Marks a renamed file reviewed (design 2026-10-01 §4): sends a name write at head.
+ */
+export const markRenameReviewed = async (headPath: string): Promise<void> => {
+  const pr = useUi.getState().pr;
+  if (!pr) return;
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  if (!session) return;
+  try {
+    const res = await batchSetMarks([], {
+      scope: "head",
+      names: [{ path: headPath }],
+      expectedBase: session.base,
+      expectedHead: session.head,
+    });
+    if (res?.transactionId) offerUndo(pr, "Marked reviewed", res.transactionId);
+  } catch (error) {
+    failureToast("Mark failed", error);
+  }
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   const { pr, path, scope, focusLine, lineSelection, hideWhitespace } = useUi.getState();
   if (!pr || !path) return;
-
-  if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
-    await toggleLineMark(path, lineSelection.side, lineSelection.head);
-    return;
-  }
 
   const context = effectiveContext(useUi.getState());
   const diffData = queryClient.getQueryData<DiffResponse>([
@@ -2820,6 +3294,13 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
     context,
     hideWhitespace,
   ]);
+  const revs = diffData?.revs;
+
+  if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
+    await toggleLineMark(path, lineSelection.side, lineSelection.head, false, undefined, revs);
+    return;
+  }
+
   const diffFile = diffData?.files.find((f: DiffFile) => (f.path ?? f.oldPath) === path);
   if (!diffFile || diffFile.hunks.length === 0) return;
 
@@ -2837,7 +3318,7 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
   }
   targetHunk ??= diffFile.hunks[0];
   if (targetHunk) {
-    await toggleHunkMark(path, targetHunk);
+    await toggleHunkMark(path, targetHunk, revs);
   }
 };
 
@@ -2857,6 +3338,95 @@ const focusAndFlash = (side: Side, line: number): void => {
   setTimeout(() => {
     if (useUi.getState().flashLine === key) useUi.setState({ flashLine: null });
   }, JUMP_FLASH_MS);
+};
+
+/**
+ * Takes the reviewer back to where an undone action happened (spec §7.2).
+ * The server already resolved the place as the PR stands now — All changes
+ * once the action's own scope no longer holds the file, the line re-mapped
+ * and left out once it is gone — so this only goes there, through the same
+ * helpers as every other jump. `prefer: "current"` because the undo names
+ * the file: a scope whose view is still loading must not swap it for the
+ * file that scope remembers. Only for the PR on screen.
+ */
+const jumpToUndoLocation = (pr: PrRefPayload, location: UndoLocation): void => {
+  if (!isActive(pr)) return;
+  switchScope(location.scope, { prefer: "current" });
+  selectFile(location.path);
+  // Same as every jump: a collapsed large/generated diff must load to flash.
+  loadLargeDiff(location.path);
+  if (location.side !== undefined && location.line !== undefined) {
+    focusAndFlash(location.side, location.line);
+  }
+};
+
+type SinceGroup = ChangedSinceReviewEntry["groups"][number];
+
+/**
+ * Opens a changed-since-review group in its since view (spec §5.8): the file
+ * selected and the first listed row focused. `path` is the file as that scope
+ * lists it (a rename's new path), when the snippet's diff has loaded.
+ */
+export const openChangedSince = (group: SinceGroup, path: string = group.path): void => {
+  closeSinceNotice();
+  switchScope(group.since, { prefer: "current" });
+  selectFile(path);
+  // Same as every jump: a collapsed large/generated diff must load to flash.
+  loadLargeDiff(path);
+  const first = group.rows[0];
+  if (first) focusAndFlash(first.side, first.start);
+};
+
+/**
+ * Opens a file in All changes from the changed-since-review notice.
+ */
+export const openChangedSinceHead = (path: string): void => {
+  closeSinceNotice();
+  if (useUi.getState().scope !== "head") switchScope("head");
+  selectFile(path);
+  loadLargeDiff(path);
+};
+
+/**
+ * Opens a moved-since-review witness's source at its since:R view.
+ * Scrolls to the mapped line only when the client can map it — otherwise opens at the file.
+ */
+export const openSinceSource = async (witness: MovedSinceReview): Promise<void> => {
+  const pr = useUi.getState().pr;
+  const session = getSession();
+  const scope = `since:${witness.reviewedAt}`;
+  switchScope(scope, { prefer: "current" });
+  selectFile(witness.source.path);
+  loadLargeDiff(witness.source.path);
+
+  let mappedLine: number | null = null;
+  const view =
+    session?.ranges?.[scope] ??
+    (pr ? queryClient.getQueryData<RangeViewPayload>(rangeViewKey(pr, scope)) : undefined);
+  if (view) {
+    if (view.left === witness.reviewedAt) {
+      mappedLine = witness.source.startLine;
+    } else if (view.left && pr) {
+      try {
+        const lineMap = await fetchLineMap(
+          pr,
+          { rev: witness.reviewedAt, path: witness.source.path },
+          { rev: view.left, path: witness.source.path },
+        );
+        if (lineMap.status === "same") {
+          mappedLine = witness.source.startLine;
+        } else if (lineMap.status !== "absent") {
+          mappedLine = mapLine(lineMap.hunks, witness.source.startLine);
+        }
+      } catch {
+        // Line map unavailable
+      }
+    }
+  }
+
+  if (mappedLine !== null) {
+    focusAndFlash("LEFT", mappedLine);
+  }
 };
 
 /**
@@ -3335,8 +3905,11 @@ const refreshPr = async (
 ): Promise<void> => {
   if (!options?.quiet) toast("Refreshing…");
   let refreshed: SessionPayload;
+  let current: boolean;
   try {
-    refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
+    ({ value: refreshed, current } = await guardedSessionRead(pr, () =>
+      post<SessionPayload>(prUrl(pr, "/refresh")),
+    ));
   } catch (error) {
     // `clone_busy` is neither offline nor a failure: nothing was attempted,
     // because this repo's history download is in its closing fetch and holds the
@@ -3354,7 +3927,8 @@ const refreshPr = async (
     failureToast("Refresh failed", error);
     return;
   }
-  adoptServerSession(queryClient, pr, refreshed);
+  if (current) adoptServerSession(queryClient, pr, refreshed);
+  else scheduleSessionReconcile(pr);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), {
@@ -3424,6 +3998,8 @@ const refreshPr = async (
   // a scope's revs stay put (another window marking, a missed event), so a
   // refresh re-reads every scope's for this PR.
   await queryClient.invalidateQueries({ queryKey: marksPrefix(pr) });
+  // Moved-since-review witnesses compare reviewed revisions with head.
+  await queryClient.invalidateQueries({ queryKey: movedSinceReviewKey(pr) });
   // THIS PR's two placement lookups, which the panes cache forever (blobs are
   // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
   // otherwise sticks for the life of the tab, which is exactly what the

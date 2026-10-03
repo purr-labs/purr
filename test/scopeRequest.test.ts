@@ -44,7 +44,7 @@ const p2Session = (t: import("node:test").TestContext) => {
   const session = {
     dir,
     repo: "owner/repo",
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     base: p2.base,
     head: p2.change3,
     pr: { commits: p2.commits.map((oid) => ({ oid })) },
@@ -114,15 +114,15 @@ void test("a line map's revisions are not a scope: no range is resolved, so noth
   assert.equal(entryStateOf(session, { kind: "range", from: p2.merge, to: p2.change3 }), undefined);
 });
 
-void test("a reviewed toggle's commit is not a scope, so `<oid>^` is never a 400", (t) => {
+void test("a reviewed toggle's commit is the scope its check is written in", (t) => {
   const { p2, session } = p2Session(t);
   const scopes = requestScopes(
     session,
     url(""),
-    { commit: `${p2.change1}^`, path: "b.txt" },
+    { commit: p2.change1, path: "b.txt" },
     routeScopeParams("POST reviewed"),
   );
-  assert.deepEqual(scopes.resolved, {});
+  assert.equal(scopes.resolved["body.commit"]?.right, p2.change1);
 });
 
 void test("a declared scope parameter is validated once, with today's message", (t) => {

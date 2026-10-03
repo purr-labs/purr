@@ -164,10 +164,10 @@ void test("disk session cache allows instant restore on server reopen without ca
   // Setup saved session pointing to cloneDir so resolveRepoDir uses it
   const store = await import("../src/state.ts");
   store.save("octo/diskcacheroute", 1, {
-    approved: {},
     collapsed: [],
     notes: [],
     marks: [],
+    acks: [],
     repoPath: cloneDir,
     title: "Smoke PR",
   });
@@ -192,7 +192,7 @@ void test("disk session cache allows instant restore on server reopen without ca
   const markRes = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/reviewed`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: "file.txt", reviewed: true }),
+    body: JSON.stringify({ path: "file.txt", reviewed: true, expectedHead: headOid }),
   });
   assert.equal(markRes.status, 200);
 

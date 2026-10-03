@@ -38,7 +38,7 @@ const fakeSession = (headRefOid: string, updatedAt: string): Session =>
     },
     head: headRefOid,
     base: "base",
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
   }) as unknown as Session;
 
@@ -283,7 +283,7 @@ const fakeSessionMissingAssignees = (headRefOid: string, updatedAt: string): Ses
     },
     head: headRefOid,
     base: "base",
-    state: { approved: {}, collapsed: [], notes: [] },
+    state: { collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
   }) as unknown as Session;
 

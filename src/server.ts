@@ -17,16 +17,25 @@ import {
   type ResolvedScope,
 } from "./scopeResolver.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as git from "./git.ts";
+import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
+import {
+  applyReviewWrite,
+  prefetchWriteDiffs,
+  undoReviewWrite,
+  type ReviewWrite,
+} from "./reviewWrites.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
 import { classifyMergeError } from "./mergeErrors.ts";
@@ -61,7 +70,14 @@ import {
 } from "./sessions.ts";
 import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
-import { isPrRev, prCommitOf, parseScope, type PrCommitRef, type Scope } from "@purr/scope";
+import {
+  HEAD_SCOPE,
+  isPrRev,
+  prCommitOf,
+  parseScope,
+  type PrCommitRef,
+  type Scope,
+} from "@purr/scope";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
 import * as diffSearch from "./diffSearch.ts";
@@ -103,12 +119,10 @@ import type {
   CommitDetailPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
-  DiffFile,
   DiffResponse,
   DisableAutoMergeResultPayload,
   EnableAutoMergeRequestBody,
   EnableAutoMergeResultPayload,
-  FileRollupResult,
   GcResult,
   HighlightPayload,
   HistoryPayload,
@@ -142,6 +156,7 @@ import type {
   ReviewPayload,
   ReviewedBulkResult,
   ReviewedResult,
+  UndoResult,
   SearchResponse,
   SessionPayload,
   Side,
@@ -159,7 +174,9 @@ import type {
   HighlightBulkPayload,
   DiffBulkPayload,
   DiffShapePayload,
+  MovedSinceReviewPayload,
 } from "@purr/api-types";
+import { movedSinceReview } from "./movedSinceReview.ts";
 import {
   MAX_DIFF_BULK_PATHS,
   MAX_HIGHLIGHT_BULK_SIDES,
@@ -200,6 +217,14 @@ export { BadRequest };
 
 /** Thrown when a requested resource is not found; mapped to an HTTP 404. */
 class NotFound extends Error {}
+
+/** Thrown when move comparison detection is still in flight; mapped to HTTP 409 { pending: true }. */
+export class MoveComparisonPendingError extends Error {
+  constructor(message = "detection pending") {
+    super(message);
+    this.name = "MoveComparisonPendingError";
+  }
+}
 
 /**
  * The one message every not-outboxable-while-offline mutation fails with —
@@ -621,14 +646,25 @@ interface ReviewedBody {
   path: string;
   commit?: string;
   reviewed: boolean;
+  /** The scope's resolved head the client saw; a mismatch is a 400 and writes nothing. */
+  expectedHead: string;
 }
 
-const asReviewedBody = (body: unknown): ReviewedBody => {
+/** A file check's required `expectedHead`: a non-empty string. */
+const requireExpectedHead = (value: unknown): string => {
+  const head = requireString(value, "expectedHead");
+  if (!head) throw new BadRequest("expectedHead must not be empty");
+  return head;
+};
+
+/** POST .../reviewed — exported for direct unit-testing of the validation. */
+export const asReviewedBody = (body: unknown): ReviewedBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
     path: requireString(body.path, "path"),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
+    expectedHead: requireExpectedHead(body.expectedHead),
   };
 };
 
@@ -636,6 +672,8 @@ interface ReviewedBulkBody {
   paths: string[];
   commit?: string;
   reviewed: boolean;
+  /** As `ReviewedBody.expectedHead`. */
+  expectedHead: string;
 }
 
 const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
@@ -644,7 +682,15 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
     paths: requireStringArray(body.paths, "paths"),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
+    expectedHead: requireExpectedHead(body.expectedHead),
   };
+};
+
+/** POST .../review/undo — exported for direct unit-testing of the validation. */
+export const asUndoBody = (body: unknown): { transactionId?: string } => {
+  if (!isRecord(body)) throw new BadRequest("expected an object body");
+  if (body.transactionId === undefined) return {};
+  return { transactionId: requireString(body.transactionId, "transactionId") };
 };
 
 /* ------------------------------------------- native-review request bodies
@@ -1111,34 +1157,76 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     throw new BadRequest("expectedBase and expectedHead must not be empty");
   }
   const scope = optionalString(body.scope, "scope");
-  if (!Array.isArray(body.changes)) {
-    throw new BadRequest("changes must be an array");
-  }
-  if (body.changes.length === 0) {
-    throw new BadRequest("changes must not be empty");
-  }
-  if (body.changes.length > MAX_MARK_CHANGES) {
-    throw new BadRequest(`changes must not exceed ${MAX_MARK_CHANGES} entries`);
+
+  const hasChanges = "changes" in body;
+  const hasFiles = "files" in body;
+  const hasNames = "names" in body;
+
+  if (!hasChanges && !hasFiles && !hasNames) {
+    throw new BadRequest("batch must name at least one of changes, files, names");
   }
 
-  const changes: MarkChange[] = [];
-  for (let i = 0; i < body.changes.length; i++) {
-    changes.push(asMarkChange(body.changes[i], i));
-  }
+  let changes: MarkChange[] | undefined;
+  if (hasChanges) {
+    if (!Array.isArray(body.changes)) {
+      throw new BadRequest("changes must be an array");
+    }
+    if (!hasFiles && !hasNames && body.changes.length === 0) {
+      throw new BadRequest("changes must not be empty");
+    }
+    if (body.changes.length > MAX_MARK_CHANGES) {
+      throw new BadRequest(`changes must not exceed ${MAX_MARK_CHANGES} entries`);
+    }
 
-  // Reject contradictory overlapping on/off operations in one batch
-  for (let i = 0; i < changes.length; i++) {
-    for (let j = i + 1; j < changes.length; j++) {
-      const c1 = changes[i]!;
-      const c2 = changes[j]!;
-      if (c1.path === c2.path && c1.side === c2.side) {
-        const overlaps = Math.max(c1.start, c2.start) <= Math.min(c1.end, c2.end);
-        if (overlaps && c1.on !== c2.on) {
-          throw new BadRequest(
-            `changes contain contradictory overlapping operations on ${c1.path} (${c1.side}:${c1.start}..${c1.end})`,
-          );
+    changes = [];
+    for (let i = 0; i < body.changes.length; i++) {
+      changes.push(asMarkChange(body.changes[i], i));
+    }
+
+    // Reject contradictory overlapping on/off operations in one batch
+    for (let i = 0; i < changes.length; i++) {
+      for (let j = i + 1; j < changes.length; j++) {
+        const c1 = changes[i]!;
+        const c2 = changes[j]!;
+        if (c1.path === c2.path && c1.side === c2.side) {
+          const overlaps = Math.max(c1.start, c2.start) <= Math.min(c1.end, c2.end);
+          if (overlaps && c1.on !== c2.on) {
+            throw new BadRequest(
+              `changes contain contradictory overlapping operations on ${c1.path} (${c1.side}:${c1.start}..${c1.end})`,
+            );
+          }
         }
       }
+    }
+  }
+
+  let files: { path: string; reviewed: boolean }[] | undefined;
+  if (hasFiles) {
+    if (!Array.isArray(body.files)) {
+      throw new BadRequest("files must be an array");
+    }
+    files = [];
+    for (let i = 0; i < body.files.length; i++) {
+      const item = body.files[i];
+      if (!isRecord(item)) throw new BadRequest(`files[${i}] must be an object`);
+      const path = requireString(item.path, `files[${i}].path`);
+      const reviewed = requireBoolean(item.reviewed, `files[${i}].reviewed`);
+      files.push({ path, reviewed });
+    }
+  }
+
+  let names: { path: string }[] | undefined;
+  if (hasNames) {
+    if (!Array.isArray(body.names)) {
+      throw new BadRequest("names must be an array");
+    }
+    names = [];
+    for (let i = 0; i < body.names.length; i++) {
+      const item = body.names[i];
+      if (!isRecord(item)) throw new BadRequest(`names[${i}] must be an object`);
+      const path = requireString(item.path, `names[${i}].path`);
+      if (!path) throw new BadRequest(`names[${i}].path must not be empty`);
+      names.push({ path });
     }
   }
 
@@ -1146,7 +1234,9 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     expectedBase,
     expectedHead,
     ...(scope ? { scope } : {}),
-    changes,
+    changes: changes ?? [],
+    ...(files ? { files } : {}),
+    ...(names ? { names } : {}),
   };
 };
 
@@ -2104,8 +2194,8 @@ const fingerprintKey = (ref: PrRef, commit: string): string => `${refKey(ref)}@$
  * Every place a request can name a scope (design 2026-09-29 §3). A route
  * declares which of these it takes (`ROUTE_SCOPES`); the request step
  * resolves exactly those, so a revision or commit parameter of another
- * route (a line map's `from`/`to`, a reviewed toggle's `commit`) is never
- * read as a scope.
+ * route (a line map's `from`/`to`) is never read as a scope. A reviewed
+ * toggle's `commit` is the scope the check is written in.
  */
 export type ScopeParam =
   | "query.commit"
@@ -2131,11 +2221,14 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "POST diff/bulk": ["body.commit"],
   "GET moves": ["query.commit"],
   "GET moves/compare": ["query.commit"],
+  "GET moves/since-review": [],
   "GET range": ["query.since", "query.from+to"],
   "GET annotations": ["query.scope"],
   "GET marks": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],
+  "POST reviewed": ["body.commit"],
+  "POST reviewed/bulk": ["body.commit"],
 };
 
 export const routeScopeParams = (route: string): readonly ScopeParam[] => ROUTE_SCOPES[route] ?? [];
@@ -2396,6 +2489,7 @@ const scopeChangedEvent = (
  * can't stand in for one that needs to re-resolve.
  */
 const reconciles = new WeakMap<Session, Promise<boolean>>();
+const historyCompletedSessions = new WeakSet<Session>();
 
 /** Resolves true when a scope's baseline moved, so the caller drops the
  * session's served views (the commit rows carry merge-commit baselines). */
@@ -2423,6 +2517,10 @@ const reconcileOnce = async (
   publish: (event: ScopeBaselineChangedEvent) => void,
   deps: ScopeDeps,
 ): Promise<boolean> => {
+  if (session.dir && !historyCompletedSessions.has(session) && historyComplete(session.dir)) {
+    historyCompletedSessions.add(session);
+    advanceHistoryGeneration(session);
+  }
   let moved: ResolvedScope[] = [];
   if (hasProvisionalScopes(session) && historyComplete(session.dir)) {
     try {
@@ -2581,6 +2679,9 @@ export const startServer = async ({
     const params = routeScopeParams(route);
     await ensureScopesForRequest(session, url, body, params);
     await ensureScopeRevs(session, revParamsOf(url));
+    // The changed-since signal maps each group into its since view, which
+    // must be resolved before a handler reads the signal synchronously.
+    await ensureSignalScopes(session);
     return requestScopes(session, url, body, params);
   };
   const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
@@ -3325,264 +3426,54 @@ export const startServer = async ({
     return payload;
   };
 
-  const scopeDiffCache = new WeakMap<Session, Map<string, DiffFile[]>>();
-  const scopeBlobsCache = new WeakMap<Session, Map<string, Record<string, string>>>();
+  /**
+   * Runs one review write through the single write path, then the shared
+   * after-write steps: derived views are reset, and any All-changes verdict
+   * flip is pushed to GitHub's Viewed checkbox (after local persistence).
+   */
+  const runReviewWrite = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    write: ReviewWrite,
+  ): Promise<MarkBatchResponse> => {
+    // Everything awaited comes first, so from applyReviewWrite on the write
+    // runs to its end without yielding and two writes never interleave their
+    // read-modify-write; applyReviewWrite does its own staleness check. The
+    // state is the one every session of the PR shares, so a write a Refresh
+    // overtook is in the session it swapped in.
+    await marks.prepareUntilStable(entry.session, () => prefetchWriteDiffs(entry.session, write));
+    const { response, headChanges } = applyReviewWrite(entry.session, write);
+    sessions.invalidateViews(ref);
+    if (headChanges.length > 0) pushImplicitViewed(entry.session, ref, headChanges);
+    return response;
+  };
 
   const handleMarksBatch = async (
     entry: SessionEntry,
     ref: PrRef,
     batch: MarkBatchRequest,
-    resolved: ResolvedScope,
-  ): Promise<MarkBatchResponse> => {
-    const session = entry.session;
-    const revs = { base: resolved.left, head: resolved.right };
-
-    const baseMatches =
-      revs.base === batch.expectedBase ||
-      (revs.base === git.EMPTY_TREE_SHA && batch.expectedBase === `${revs.head}^`);
-    const headMatches = revs.head === batch.expectedHead;
-
-    if (!baseMatches || !headMatches) {
-      throw new BadRequest(
-        `stale revisions: expected base ${batch.expectedBase}, head ${batch.expectedHead}, got base ${revs.base}, head ${revs.head}`,
-      );
-    }
-
-    const scopeKey = `${revs.base}\x1f${revs.head}`;
-    let diffCache = scopeDiffCache.get(session);
-    if (!diffCache) {
-      diffCache = new Map();
-      scopeDiffCache.set(session, diffCache);
-    }
-    let diffFiles = diffCache.get(scopeKey);
-    // Everything awaited here comes before the state is read below: from the
-    // snapshot on, the batch runs to its end without yielding, so two batches
-    // never interleave their read-modify-write.
-    if (!diffFiles) {
-      const scopeDiff = await review.diffFor(session, {
-        scope: resolved,
-        context: 0,
-        ignoreWhitespace: false,
-      });
-      diffFiles = scopeDiff.files;
-      diffCache.set(scopeKey, diffFiles);
-    }
-
-    let blobsCache = scopeBlobsCache.get(session);
-    if (!blobsCache) {
-      blobsCache = new Map();
-      scopeBlobsCache.set(session, blobsCache);
-    }
-    let headBlobs = blobsCache.get(revs.head);
-    if (!headBlobs) {
-      const headPaths = diffFiles
-        .filter((f) => f.path && f.status !== "removed")
-        .map((f) => f.path!);
-      headBlobs = await git.blobsAtAsync(revs.head, headPaths, session.dir);
-      blobsCache.set(revs.head, headBlobs);
-    }
-    let baseBlobs = blobsCache.get(revs.base);
-    if (!baseBlobs) {
-      const basePaths = diffFiles
-        .filter((f) => (f.oldPath || f.path) && f.status !== "added")
-        .map((f) => (f.oldPath ?? f.path)!);
-      baseBlobs = await git.blobsAtAsync(revs.base, basePaths, session.dir);
-      blobsCache.set(revs.base, baseBlobs);
-    }
-    // The session may have moved on (a push) while git ran: the same staleness rule.
-    const settled = resolvedScope(session, resolved.scope);
-    if (settled.left !== revs.base || settled.right !== revs.head) {
-      throw new BadRequest(
-        `stale revisions: expected base ${revs.base}, head ${revs.head}, got base ${settled.left}, head ${settled.right}`,
-      );
-    }
-
-    // Save current state for atomic rollback on any error
-    session.state.marks ??= [];
-    const savedMarks = session.state.marks.map((m) => ({ ...m }));
-    const savedApproved: store.ApprovedMap = Object.fromEntries(
-      Object.entries(session.state.approved).map(([k, v]) => [k, [...v]]),
-    );
-
-    try {
-      interface ResolvedEndpoint {
-        filePath: string;
-        oldBlob: string;
-        newBlob: string;
-        diffFile: DiffFile;
-        sideChanges: marks.SideChange[];
-      }
-      const endpoints = new Map<string, ResolvedEndpoint>();
-      const wasHeadReviewedMap = new Map<string, boolean>();
-
-      for (const ch of batch.changes) {
-        let diffFile: DiffFile | undefined;
-        let oldBlob = store.ABSENT_BLOB;
-        let newBlob = store.ABSENT_BLOB;
-        let filePath = "";
-
-        diffFile = diffFiles.find(
-          (f) => f.path === ch.path || f.oldPath === ch.path || f.displayPath === ch.path,
-        );
-        if (!diffFile) {
-          throw new BadRequest(`unknown ${ch.side} path in scope: ${ch.path}`);
-        }
-        filePath = diffFile.path ?? diffFile.oldPath ?? ch.path;
-        const beforeFileRef = diffFile.oldPath ?? filePath;
-        const afterFileRef = diffFile.path ?? filePath;
-
-        oldBlob =
-          diffFile.status === "added"
-            ? store.ABSENT_BLOB
-            : (baseBlobs[beforeFileRef] ?? store.ABSENT_BLOB);
-        newBlob =
-          diffFile.status === "removed"
-            ? store.ABSENT_BLOB
-            : (headBlobs[afterFileRef] ?? store.ABSENT_BLOB);
-
-        if (!wasHeadReviewedMap.has(filePath)) {
-          const fileHeadBlob =
-            diffFile.status === "removed"
-              ? store.ABSENT_BLOB
-              : git.blobAt(session.head, filePath, session.dir);
-          wasHeadReviewedMap.set(filePath, review.isHeadReviewed(session, filePath, fileHeadBlob));
-        }
-
-        // Intersect ranges with actual changed lines, excluding context
-        const addLines = new Set<number>();
-        const delLines = new Set<number>();
-        for (const hunk of diffFile.hunks) {
-          for (const line of hunk.lines) {
-            if (line.type === "add" && line.newNumber !== null) addLines.add(line.newNumber);
-            if (line.type === "del" && line.oldNumber !== null) delLines.add(line.oldNumber);
-          }
-        }
-
-        const endpointKey = `${filePath}\x1f${oldBlob}\x1f${newBlob}`;
-        let ep = endpoints.get(endpointKey);
-        if (!ep) {
-          ep = {
-            filePath,
-            oldBlob,
-            newBlob,
-            diffFile,
-            sideChanges: [],
-          };
-          endpoints.set(endpointKey, ep);
-        }
-
-        if (ch.on) {
-          const targetLines = ch.side === "RIGHT" ? addLines : delLines;
-          const matchingLines: number[] = [];
-          for (let l = ch.start; l <= ch.end; l++) {
-            if (targetLines.has(l)) matchingLines.push(l);
-          }
-          const intervals = marks.setToIntervals(matchingLines);
-          for (const [start, end] of intervals) {
-            ep.sideChanges.push({ side: ch.side, start, end, on: true });
-          }
-        } else {
-          ep.sideChanges.push({ side: ch.side, start: ch.start, end: ch.end, on: false });
-        }
-      }
-
-      // Check if unmarking lines in an approved file requires materializing approval
-      for (const ep of endpoints.values()) {
-        const hasUnmark = ep.sideChanges.some((c) => !c.on);
-        if (hasUnmark && store.isApproved(session.state, ep.filePath, ep.newBlob)) {
-          marks.materializeApprovalForFile(session, ep.filePath, resolved.scope, diffFiles);
-          store.unapprove(session.state, ep.filePath, ep.newBlob);
-        }
-      }
-
-      // Apply all grouped changes
-      const lineage = marks.buildRenameLineage(session, diffFiles);
-      for (const ep of endpoints.values()) {
-        marks.updateMarksForBlobPair(
-          session.state,
-          {
-            oldBlob: ep.oldBlob,
-            newBlob: ep.newBlob,
-            changes: ep.sideChanges,
-            markedAt: revs.head,
-            path: ep.filePath,
-          },
-          lineage,
-          session,
-        );
-      }
-
-      const headChanges: ViewedChange[] = [];
-      const filesRollup: FileRollupResult[] = [];
-      const projected = marks.projectMarks(session, resolved.scope, {
-        diffFiles,
-        renameLineage: lineage,
-      });
-
-      for (const [filePath, wasHeadReviewed] of wasHeadReviewedMap.entries()) {
-        const targetFile = diffFiles.find((f) => (f.path ?? f.oldPath) === filePath);
-        const fileHeadBlob =
-          targetFile?.status === "removed"
-            ? store.ABSENT_BLOB
-            : git.blobAt(session.head, filePath, session.dir);
-        const nowHeadReviewed = review.isHeadReviewed(session, filePath, fileHeadBlob);
-        const headChanged = nowHeadReviewed !== wasHeadReviewed;
-        if (headChanged) {
-          headChanges.push({ path: filePath, reviewed: nowHeadReviewed });
-        }
-
-        const churn = (targetFile?.additions ?? 0) + (targetFile?.deletions ?? 0);
-        const targetBlob = headBlobs[filePath] ?? store.ABSENT_BLOB;
-        const approved = store.isApproved(session.state, filePath, targetBlob);
-
-        if (approved) {
-          filesRollup.push({
-            path: filePath,
-            reviewed: true,
-            headReviewed: nowHeadReviewed,
-            coverage: { covered: churn, total: churn },
-            headCoverage: { covered: churn, total: churn },
-            headChanged,
-          });
-        } else {
-          const cov = projected.get(filePath);
-          const covered = (cov?.newLines.size ?? 0) + (cov?.oldLines.size ?? 0);
-          const reviewed = churn > 0 && covered === churn;
-          filesRollup.push({
-            path: filePath,
-            reviewed,
-            headReviewed: nowHeadReviewed,
-            coverage: { covered, total: churn },
-            headChanged,
-          });
-        }
-      }
-
-      review.persist(session);
-      sessions.invalidateViews(ref);
-
-      if (headChanges.length > 0) {
-        pushImplicitViewed(session, ref, headChanges);
-      }
-
-      return {
-        base: revs.base,
-        head: revs.head,
-        coverage: marks.serializeCoverage(projected),
-        files: filesRollup,
-        summary: review.summary(session),
-        staleCount: marks.staleMarksCount(session),
-      };
-    } catch (err) {
-      session.state.marks = savedMarks;
-      session.state.approved = savedApproved;
-      review.persist(session);
-      throw err;
-    }
-  };
+  ): Promise<MarkBatchResponse> =>
+    await runReviewWrite(entry, ref, {
+      scope: batch.scope ?? HEAD_SCOPE,
+      expectedBase: batch.expectedBase,
+      expectedHead: batch.expectedHead,
+      changes: batch.changes ?? [],
+      ...(batch.files ? { files: batch.files } : {}),
+      ...(batch.names ? { names: batch.names } : {}),
+    });
 
   const prRoutes: Record<string, PrRouteHandler> = {
-    "GET session": (entry) => sessionPayload(entry),
+    "GET session": async (entry): Promise<SessionPayload> => {
+      await marks.prepareUntilStable(entry.session, () =>
+        marks.prefetchLineMaps(entry.session, [
+          undefined,
+          ...review
+            .commitShapes(entry.session)
+            .map((s) => ({ kind: "commit" as const, oid: s.oid })),
+        ]),
+      );
+      return sessionPayload(entry);
+    },
 
     "GET diff": ({ session }, ref, url, body, scopes) =>
       review.diffFor(session, {
@@ -3661,12 +3552,66 @@ export const startServer = async ({
       });
     },
 
+    "GET moves/since-review": ({ session }): MovedSinceReviewPayload => {
+      return movedSinceReview(session, moveService);
+    },
+
+    "GET moves/since-review/compare": async (
+      { session },
+      ref,
+      url,
+    ): Promise<MoveComparisonResponse> => {
+      const id = url.searchParams.get("id");
+      if (!id) {
+        throw new BadRequest("id query parameter is required");
+      }
+      const payload = movedSinceReview(session, moveService);
+      const witness = payload.moves.find((m) => m.id === id);
+      if (!witness) {
+        throw new NotFound(`witness not found: ${id}`);
+      }
+      const cached = moveService.peek({
+        repoDir: session.dir,
+        baseRev: witness.reviewedAt,
+        headRev: witness.comparison.head,
+      });
+      if (!cached) {
+        throw new MoveComparisonPendingError();
+      }
+      const move = cached.moves.find(
+        (m) =>
+          createHash("sha256")
+            .update(`${witness.reviewedAt}\0${witness.comparison.head}\0${m.id}`)
+            .digest("hex") === id,
+      );
+      if (!move) {
+        throw new NotFound(`move not found for witness: ${id}`);
+      }
+      if (
+        move.kind !== "exact" ||
+        move.groupId !== undefined ||
+        move.source.startColumn !== undefined ||
+        move.source.endColumn !== undefined ||
+        move.target.startColumn !== undefined ||
+        move.target.endColumn !== undefined
+      ) {
+        throw new NotFound(`move is no longer eligible: ${id}`);
+      }
+      return await moveService.buildMoveComparison({
+        repoDir: session.dir,
+        baseRev: witness.reviewedAt,
+        headRev: witness.comparison.head,
+        move,
+      });
+    },
+
     // One route for both multi-commit scopes: `?from=&to=` is the rail's
     // commit span (`from^..to`), `?since=` the last-review anchor
     // (`since..head`, exclusive) — same payload, same client-side cache.
-    "GET range": ({ session }, ref, url, body, scopes) => {
+    "GET range": async ({ session }, ref, url, body, scopes) => {
       const resolved = scopes.resolved["query.since"] ?? scopes.resolved["query.from+to"];
       if (!resolved) throw new BadRequest("from and to are required");
+      await marks.prepareUntilStable(session, () => marks.prefetchLineMaps(session, [resolved]));
       return review.rangeView(session, resolved);
     },
 
@@ -3824,25 +3769,50 @@ export const startServer = async ({
         },
       ),
 
-    "POST reviewed": (entry, ref, url, body): ReviewedResult => {
-      const result = review.setFileReviewed(entry.session, asReviewedBody(body));
-      sessions.invalidateViews(ref);
-      if (result.headChanged) {
-        pushImplicitViewed(entry.session, ref, [{ path: result.path, reviewed: result.reviewed }]);
-      }
-      return { ...result, summary: review.summary(entry.session) };
+    "POST reviewed": async (entry, ref, url, body): Promise<ReviewedResult> => {
+      const { path, commit, reviewed, expectedHead } = asReviewedBody(body);
+      const response = await runReviewWrite(entry, ref, {
+        scope: commit ?? HEAD_SCOPE,
+        expectedHead,
+        changes: [],
+        files: [{ path, reviewed }],
+      });
+      const file = response.files[0];
+      if (!file) throw new Error(`review write reported nothing for ${path}`);
+      return {
+        path: file.path,
+        reviewed: file.reviewed,
+        headChanged: file.headChanged,
+        summary: response.summary,
+        views: response.views,
+        transactionId: response.transactionId,
+      };
     },
 
-    "POST reviewed/bulk": (entry, ref, url, body): ReviewedBulkResult => {
-      const { paths, commit, reviewed } = asReviewedBulkBody(body);
-      const changes: ViewedChange[] = [];
-      for (const path of paths) {
-        const result = review.setFileReviewed(entry.session, { path, commit, reviewed });
-        if (result.headChanged) changes.push({ path, reviewed: result.reviewed });
+    "POST reviewed/bulk": async (entry, ref, url, body): Promise<ReviewedBulkResult> => {
+      const { paths, commit, reviewed, expectedHead } = asReviewedBulkBody(body);
+      const response = await runReviewWrite(entry, ref, {
+        scope: commit ?? HEAD_SCOPE,
+        expectedHead,
+        changes: [],
+        files: paths.map((path) => ({ path, reviewed })),
+      });
+      return {
+        summary: response.summary,
+        syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
+        views: response.views,
+        transactionId: response.transactionId,
+      };
+    },
+
+    "POST review/undo": (entry, ref, url, body): UndoResult => {
+      const { transactionId } = asUndoBody(body);
+      const { headChanges, ...outcome } = undoReviewWrite(entry.session, transactionId);
+      if (outcome.undone) {
+        sessions.invalidateViews(ref);
+        pushImplicitViewed(entry.session, ref, headChanges);
       }
-      sessions.invalidateViews(ref);
-      pushImplicitViewed(entry.session, ref, changes);
-      return { summary: review.summary(entry.session), syncPaths: changes.map((c) => c.path) };
+      return { ...outcome, summary: review.summary(entry.session) };
     },
 
     "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
@@ -4269,6 +4239,14 @@ export const startServer = async ({
       void viewedSync.reconcileAfterRefresh(refKey(ref), async () => {
         await review.syncViewedAsync(refreshed.session);
       });
+      await marks.prepareUntilStable(refreshed.session, () =>
+        marks.prefetchLineMaps(refreshed.session, [
+          undefined,
+          ...review
+            .commitShapes(refreshed.session)
+            .map((s) => ({ kind: "commit" as const, oid: s.oid })),
+        ]),
+      );
       return sessionPayload(refreshed);
     },
 
@@ -4678,43 +4656,38 @@ export const startServer = async ({
       return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
     },
 
-    "GET marks": ({ session }, ref, url, body, scopes): MarksPayload => {
+    "GET marks": async ({ session }, ref, url, body, scopes): Promise<MarksPayload> => {
       const resolved = scopeFor(session, scopes, "query.scope");
+      await marks.prepareUntilStable(session, () => marks.prefetchLineMaps(session, [resolved]));
       const projected = marks.projectMarks(session, resolved);
       return {
         base: resolved.left,
         head: resolved.right,
         coverage: marks.serializeCoverage(projected),
-        staleCount: marks.staleMarksCount(session),
       };
     },
 
-    "POST marks/batch": (entry, ref, url, body, scopes): Promise<MarkBatchResponse> => {
+    "POST marks/batch": async (entry, ref, url, body): Promise<MarkBatchResponse> => {
       const batch = asMarkBatchBody(body);
-      return handleMarksBatch(entry, ref, batch, scopeFor(entry.session, scopes, "body.scope"));
+      return await handleMarksBatch(entry, ref, batch);
     },
 
-    "POST marks": (entry, ref, url, body, scopes): Promise<MarkBatchResponse> => {
+    "POST marks": async (entry, ref, url, body): Promise<MarkBatchResponse> => {
       const single = asMarkBody(body);
-      return handleMarksBatch(
-        entry,
-        ref,
-        {
-          expectedBase: single.expectedBase,
-          expectedHead: single.expectedHead,
-          scope: single.scope,
-          changes: [
-            {
-              path: single.path,
-              side: single.side,
-              start: single.start,
-              end: single.end,
-              on: single.on,
-            },
-          ],
-        },
-        scopeFor(entry.session, scopes, "body.scope"),
-      );
+      return await handleMarksBatch(entry, ref, {
+        expectedBase: single.expectedBase,
+        expectedHead: single.expectedHead,
+        scope: single.scope,
+        changes: [
+          {
+            path: single.path,
+            side: single.side,
+            start: single.start,
+            end: single.end,
+            on: single.on,
+          },
+        ],
+      });
     },
   };
 
@@ -5342,6 +5315,9 @@ export const startServer = async ({
           : undefined;
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });
+      }
+      if (error instanceof MoveComparisonPendingError) {
+        return sendJson(res, 409, { pending: true });
       }
       // Validation failures FIRST: a BadRequest whose message happens to echo
       // a network-looking string (e.g. user input quoting gh stderr) is still

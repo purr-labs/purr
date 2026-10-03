@@ -3,6 +3,8 @@
 // feeds it DOM events and carries out its commands.
 // See docs/superpowers/specs/2026-09-24-reader-place-design.md.
 
+import { isTypingTarget, type KeyTarget } from "./keyTarget.ts";
+
 /** What the hook must do after an event. */
 export type PlaceCommand = "capture" | "align" | "centre-focus" | "none";
 
@@ -154,13 +156,19 @@ const SCROLL_KEYS: ReadonlySet<string> = new Set([
   "ArrowDown",
 ]);
 
-/** Whether a key press scrolls the pane: a scroll key not typed into an editor (which scrolls itself). */
-export const isPaneScrollKey = (
-  key: string,
-  target: { tagName?: string; isContentEditable?: boolean } | null,
-): boolean => {
+/**
+ * Whether a key press scrolls the pane: a scroll key not typed into an editor
+ * (which scrolls itself) and not taken by a focused control — Space presses a
+ * button or toggles a checkbox, the arrows move a radio group's selection, and
+ * a range slider takes every scroll key to move its value. After a click on a
+ * reviewed checkbox, PageDown and the arrows still scroll.
+ */
+export const isPaneScrollKey = (key: string, target: KeyTarget | null): boolean => {
   if (!SCROLL_KEYS.has(key)) return false;
   if (!target) return true;
-  if (target.isContentEditable) return false;
-  return !["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName ?? "");
+  if (isTypingTarget(target)) return false;
+  const tag = target.tagName ?? "";
+  if (tag === "INPUT" && target.type === "range") return false;
+  if (key === " " && (tag === "INPUT" || tag === "BUTTON")) return false;
+  return !(tag === "INPUT" && target.type === "radio" && key.startsWith("Arrow"));
 };

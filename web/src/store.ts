@@ -354,6 +354,18 @@ export interface LightboxImage {
   title?: string;
 }
 
+/** A toast's optional button: its label and what choosing it does. */
+export interface ToastAction {
+  label: string;
+  run: () => void;
+}
+
+/** The toast on screen. */
+export interface ToastState {
+  message: string;
+  action?: ToastAction;
+}
+
 export interface UiState extends PrSnapshot {
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrRefPayload | null;
@@ -464,11 +476,13 @@ export interface UiState extends PrSnapshot {
   searchPanelOpen: boolean;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
+  /** The changed-since-review panel (spec §7.3): open for one PR, at the entry it opened at (a file-list marker names one), or null. */
+  sinceNotice: { prKey: string; focus: string | null } | null;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
   searchCtx: number;
-  toast: string | null;
+  toast: ToastState | null;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
@@ -747,6 +761,7 @@ export const useUi = create<UiState>(() => ({
   notesPanelOpen: false,
   searchPanelOpen: false,
   sessionsMenuOpen: false,
+  sinceNotice: null,
   searchMode: initialSearchMode(),
   searchCtx: initialSearchCtx(),
   toast: null,
@@ -2252,6 +2267,18 @@ export const setSessionsMenuOpen = (open: boolean): void =>
 export const toggleSessionsMenu = (): void =>
   useUi.setState((state) => ({ sessionsMenuOpen: !state.sessionsMenuOpen }));
 
+/** Opens the changed-since-review panel for the PR on screen, at `focus`'s entry when given. */
+export const openSinceNotice = (focus: string | null = null): void => {
+  const pr = useUi.getState().pr;
+  if (!pr) return;
+  useUi.setState({ sinceNotice: { prKey: prTabKey(pr), focus } });
+};
+
+/** Closes the changed-since-review panel. */
+export const closeSinceNotice = (): void => {
+  if (useUi.getState().sinceNotice !== null) useUi.setState({ sinceNotice: null });
+};
+
 /**
  * Focus-restoring last-resort chain: when a modal closes and NEITHER its
  * captured opener nor the opener's tooltip-trigger fallback survives in the
@@ -2396,10 +2423,27 @@ export const closeNoteForm = (): void => useUi.setState({ noteForm: null });
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 
-export const toast = (message: string): void => {
-  useUi.setState({ toast: message });
+/** How long a plain toast stays up, and one offering an action (time to reach it). */
+export const TOAST_MS = 2600;
+export const ACTION_TOAST_MS = 6000;
+
+/**
+ * Shows `message`, replacing any toast already up. An `action` renders as a
+ * button that runs it and dismisses the toast; a later toast withdraws it.
+ */
+export const toast = (message: string, action?: ToastAction): void => {
+  useUi.setState({ toast: action ? { message, action } : { message } });
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => useUi.setState({ toast: null }), 2600);
+  toastTimer = setTimeout(
+    () => useUi.setState({ toast: null }),
+    action ? ACTION_TOAST_MS : TOAST_MS,
+  );
+};
+
+/** Dismisses the current toast (and its timer). */
+export const dismissToast = (): void => {
+  clearTimeout(toastTimer);
+  useUi.setState({ toast: null });
 };
 
 export const setView = (view: ViewMode): void => {

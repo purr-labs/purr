@@ -57,7 +57,7 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
   assert.equal(requireKnownRev(session, null), "head-oid");
@@ -74,7 +74,7 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
   assert.equal(requireKnownRev(session, "commit-oid^"), "commit-oid^");
@@ -126,7 +126,7 @@ void test("requireKnownPath: rejects a path this PR never touched", () => {
     pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
     base: head,
     head,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
   const entry: SessionEntry = { session, commitViews: () => [] };
@@ -238,7 +238,7 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const { cloneDir, midOid, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__blamesmoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

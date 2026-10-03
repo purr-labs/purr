@@ -10,14 +10,20 @@ import { join } from "node:path";
 import type { DiffFile, LineMapPayload, MarkBatchResponse, MarksPayload } from "@purr/api-types";
 import {
   addInterval,
-  clearMarksForFileInScope,
-  materializeApprovalForFile,
+  clipToChangedLines,
   mergeIntervals,
   projectMarks,
-  staleMarksCount,
+  serializeCoverage,
   subtractInterval,
+  unplacedReviewCount,
   updateMarksForBlobPair,
 } from "../src/marks.ts";
+import {
+  fileIncarnation,
+  relationTarget,
+  sessionIncarnations,
+  type RelationTarget,
+} from "../src/incarnations.ts";
 import { asMarkBatchBody, asMarkBody, asMarkChange, startServer } from "../src/server.ts";
 import { ABSENT_BLOB, load, type ReviewState } from "../src/state.ts";
 import { type Session } from "../src/review.ts";
@@ -25,11 +31,16 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
-import { ensureScope } from "../src/scopeResolver.ts";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
-const freshState = (): ReviewState => ({ approved: {}, collapsed: [], notes: [], marks: [] });
+const freshState = (): ReviewState => ({
+  collapsed: [],
+  notes: [],
+  marks: [],
+  acks: [],
+});
 
 /* ----------------------------------------------------------- interval algebra */
 
@@ -131,6 +142,17 @@ void test("subtractInterval punches holes and splits ranges correctly", () => {
 
 /* ---------------------------------------------------------- normalization & model */
 
+const targetFor = (
+  path: string,
+  incarnation: string | null = null,
+  claimed?: Set<string>,
+): RelationTarget => ({
+  incarnation,
+  path,
+  oldPath: null,
+  claimed: claimed ?? new Set([path]),
+});
+
 void test("updateMarksForBlobPair merges adjacent ranges into one mark on on=true", () => {
   const state = freshState();
   updateMarksForBlobPair(state, {
@@ -142,6 +164,8 @@ void test("updateMarksForBlobPair merges adjacent ranges into one mark on on=tru
     ],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
 
   assert.equal(state.marks.length, 1);
@@ -159,6 +183,8 @@ void test("updateMarksForBlobPair splits a mark into two marks when unmarking th
     changes: [{ side: "RIGHT", start: 1, end: 10, on: true }],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
 
   updateMarksForBlobPair(state, {
@@ -167,6 +193,8 @@ void test("updateMarksForBlobPair splits a mark into two marks when unmarking th
     changes: [{ side: "RIGHT", start: 4, end: 6, on: false }],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
 
   assert.equal(state.marks.length, 2);
@@ -188,6 +216,8 @@ void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides
     ],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
 
   // Coverage is represented as one-sided marks
@@ -205,6 +235,8 @@ void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides
     changes: [{ side: "RIGHT", start: 25, end: 27, on: false }],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
 
   const leftAfter = state.marks.filter((m) => m.oldRange !== null);
@@ -229,6 +261,8 @@ void test("unmarking entire range deletes mark completely", () => {
     changes: [{ side: "RIGHT", start: 5, end: 10, on: true }],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
   assert.equal(state.marks.length, 1);
 
@@ -238,8 +272,107 @@ void test("unmarking entire range deletes mark completely", () => {
     changes: [{ side: "RIGHT", start: 1, end: 20, on: false }],
     markedAt: "commit1",
     path: "src/a.ts",
+    context: "all",
+    target: targetFor("src/a.ts"),
   });
   assert.equal(state.marks.length, 0);
+});
+
+/** `[context, newRange]` for every mark, sorted for stable comparison. */
+const sortedOwners = (state: ReviewState): unknown[][] =>
+  state.marks
+    .map((m) => [m.context, m.newRange])
+    .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+
+void test("marking an already-covered line from a second context keeps both owners", () => {
+  const state = freshState();
+  const args = {
+    oldBlob: "o",
+    newBlob: "n",
+    markedAt: "h",
+    path: "a.ts",
+    target: targetFor("a.ts"),
+  };
+  updateMarksForBlobPair(state, {
+    ...args,
+    context: "all",
+    changes: [{ side: "RIGHT", start: 1, end: 3, on: true }],
+  });
+  updateMarksForBlobPair(state, {
+    ...args,
+    context: "pair:x..y",
+    changes: [{ side: "RIGHT", start: 2, end: 2, on: true }],
+  });
+  assert.deepEqual(sortedOwners(state), [
+    ["all", [1, 3]],
+    ["pair:x..y", [2, 2]],
+  ]);
+});
+
+void test("serializeCoverage lists each covered line's owners parallel to its lines", () => {
+  const payload = serializeCoverage(
+    new Map([
+      [
+        "a.ts",
+        {
+          newLines: new Set([3, 1]),
+          oldLines: new Set([2]),
+          newOwners: new Map([
+            [3, new Set(["pair:x..y", "all"])],
+            [1, new Set(["all"])],
+          ]),
+          oldOwners: new Map([[2, new Set(["since:z"])]]),
+        },
+      ],
+    ]),
+  );
+  assert.deepEqual(payload["a.ts"], {
+    newLines: [1, 3],
+    oldLines: [2],
+    newOwners: [["all"], ["all", "pair:x..y"]],
+    oldOwners: [["since:z"]],
+  });
+});
+
+void test("stage-1 unmark removes the line from every owner", () => {
+  const state = freshState();
+  const args = {
+    oldBlob: "o",
+    newBlob: "n",
+    markedAt: "h",
+    path: "a.ts",
+    target: targetFor("a.ts"),
+  };
+  updateMarksForBlobPair(state, {
+    ...args,
+    context: "all",
+    changes: [{ side: "RIGHT", start: 1, end: 3, on: true }],
+  });
+  updateMarksForBlobPair(state, {
+    ...args,
+    context: "pair:x..y",
+    changes: [{ side: "RIGHT", start: 2, end: 2, on: true }],
+  });
+
+  // Establish the premise: two owners both cover line 2 before any unmark.
+  assert.deepEqual(sortedOwners(state), [
+    ["all", [1, 3]],
+    ["pair:x..y", [2, 2]],
+  ]);
+
+  updateMarksForBlobPair(state, {
+    ...args,
+    context: "all",
+    changes: [{ side: "RIGHT", start: 2, end: 2, on: false }],
+  });
+
+  // Unmarking from the "all" view removes line 2 from every owner: "all"'s
+  // [1, 3] splits around the hole into [1, 1] and [3, 3], and "pair:x..y"'s
+  // [2, 2] is fully consumed and leaves no record.
+  assert.deepEqual(sortedOwners(state), [
+    ["all", [1, 1]],
+    ["all", [3, 3]],
+  ]);
 });
 
 /* ------------------------------------------------------------- validation */
@@ -720,112 +853,26 @@ void test("projectMarks context lines are never included in coverage", () => {
 
 /* --------------------------------------------------- batch API routes & atomicity */
 
-const makeScratchRepos = (root: string): { cloneDir: string; headOid: string; baseOid: string } => {
-  const originDir = join(root, "github.com", "octo", "smoke.git");
-  mkdirSync(originDir, { recursive: true });
-  execFileSync("git", ["init", "--bare", "-q", "-b", "main", originDir]);
-  const cloneDir = join(root, "clone");
-  execFileSync("git", ["clone", "-q", originDir, cloneDir]);
-  execFileSync("git", ["-C", cloneDir, "config", "user.name", "tester"]);
-  execFileSync("git", ["-C", cloneDir, "config", "user.email", "tester@example.com"]);
-  writeFileSync(join(cloneDir, "file.ts"), "line 1\nline 2\nline 3\n");
-  execFileSync("git", ["-C", cloneDir, "add", "file.ts"]);
-  execFileSync("git", ["-C", cloneDir, "commit", "-qm", "initial"]);
-  const baseOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  writeFileSync(join(cloneDir, "file.ts"), "line 1\nline 2 mod\nline 3\nline 4 new\n");
-  execFileSync("git", ["-C", cloneDir, "commit", "-aqm", "update"]);
-  const headOid = execFileSync("git", ["-C", cloneDir, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  execFileSync("git", ["-C", cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`]);
-  execFileSync("git", ["-C", cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`]);
-  execFileSync("git", ["-C", cloneDir, "checkout", "-qB", "main", baseOid]);
-  return { cloneDir, headOid, baseOid };
-};
-
 void test("POST /api/pr/.../marks/batch applies marks atomically and returns projected coverage", async (t) => {
-  const root = tmpDir(t, "purr-marks-route-");
-  const stateDirectory = join(root, "state");
-  mkdirSync(stateDirectory);
-  const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = stateDirectory;
-  resetConnectivity();
-  resetViewedSync();
+  const root = initRepo(t, "purr-marks-route-");
+  const base = commitFile(root, "file.ts", "line 1\nline 2\nline 3\n", "initial");
+  const head = commitFile(root, "file.ts", "line 1\nline 2 mod\nline 3\nline 4 new\n", "update");
+  const baseOid = base.oid;
+  const headOid = head.oid;
 
-  const { cloneDir, headOid, baseOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDirectory, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
-
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
-  t.after(async () => {
-    resetViewedSync();
-    resetConnectivity();
-    process.env.PURR_STATE_DIR = prev;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid,
+    headOid,
+    commits: [
+      { oid: baseOid, headline: "initial" },
+      { oid: headOid, headline: "update" },
+    ],
+    additions: 2,
+    deletions: 1,
+    changedFiles: 1,
+    files: [{ path: "file.ts", additions: 2, deletions: 1 }],
   });
-  const address = server.address();
-  assert.ok(address && typeof address !== "string");
-  const base = `http://127.0.0.1:${address.port}`;
-  const pr = `${base}/api/pr/octo/smoke/1`;
-
-  gh.respondWhen(
-    "viewer",
-    JSON.stringify({
-      data: {
-        viewer: { login: "author" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
-      },
-    }),
-  );
-
-  gh.respond(
-    JSON.stringify({
-      id: "PR_smoke1",
-      number: 1,
-      title: "PR 1",
-      body: "",
-      url: "https://github.com/octo/smoke/pull/1",
-      author: { login: "author" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: 2,
-      deletions: 1,
-      changedFiles: 1,
-      commits: [
-        {
-          oid: baseOid,
-          messageHeadline: "initial",
-          authoredDate: "2026-09-01T00:00:00Z",
-          committedDate: "2026-09-01T00:00:00Z",
-          authors: [{ login: "author" }],
-        },
-        {
-          oid: headOid,
-          messageHeadline: "update",
-          authoredDate: "2026-09-01T00:01:00Z",
-          committedDate: "2026-09-01T00:01:00Z",
-          authors: [{ login: "author" }],
-        },
-      ],
-      files: [{ path: "file.ts", additions: 2, deletions: 1 }],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:01:00Z",
-    }),
-  );
 
   // 1. GET /marks returns empty coverage
   const getRes = await fetch(`${pr}/marks?scope=head`);
@@ -834,7 +881,7 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   const getPayload = (await getRes.json()) as MarksPayload;
   assert.equal(getPayload.base, baseOid);
   assert.equal(getPayload.head, headOid);
-  assert.equal(getPayload.staleCount, 0);
+  assert.equal(Object.hasOwn(getPayload, "staleCount"), false);
 
   // 2. POST /marks/batch with stale expectedBase is rejected with 400
   const staleRes = await fetch(`${pr}/marks/batch`, {
@@ -972,37 +1019,161 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.deepEqual(emptyTreePayload.coverage["file.ts"]?.newLines, [1]);
 });
 
+void test("check, unmark, and re-mark in the same view normalizes into that view's context (no context-less residue)", async (t) => {
+  const root = initRepo(t, "purr-marks-check-remark-");
+  const base = commitFile(root, "file.ts", "line 1\n", "initial");
+  const head = commitFile(root, "file.ts", "line 1\nline 2\nline 3\n", "update");
+  const baseOid = base.oid;
+  const headOid = head.oid;
+
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid,
+    headOid,
+    commits: [
+      { oid: baseOid, headline: "initial" },
+      { oid: headOid, headline: "update" },
+    ],
+    additions: 2,
+    deletions: 0,
+    changedFiles: 1,
+    files: [{ path: "file.ts", additions: 2, deletions: 0 }],
+  });
+
+  // 1. Check the file at head: marks on every changed line, in this view's context.
+  const reviewedRes = await fetch(`${pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ path: "file.ts", reviewed: true, expectedHead: headOid }),
+  });
+  assert.equal(reviewedRes.status, 200, await reviewedRes.clone().text());
+
+  // 2. Unmark line 3. The check's marks carry this view's context, so the
+  // unmark normalizes against them.
+  const unmarkRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: "head",
+      expectedBase: baseOid,
+      expectedHead: headOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: false }],
+    }),
+  });
+  assert.equal(unmarkRes.status, 200, await unmarkRes.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const unmarkPayload = (await unmarkRes.json()) as MarkBatchResponse;
+  assert.deepEqual(unmarkPayload.coverage["file.ts"]?.newLines, [2]);
+
+  // 3. Re-mark line 3 in the SAME view. If the check's marks kept a context
+  // different from this write's (or none at all), this would create a
+  // second, disjoint owner instead of restoring full coverage.
+  const remarkRes = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: "head",
+      expectedBase: baseOid,
+      expectedHead: headOid,
+      changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: true }],
+    }),
+  });
+  assert.equal(remarkRes.status, 200, await remarkRes.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const remarkPayload = (await remarkRes.json()) as MarkBatchResponse;
+  assert.deepEqual(remarkPayload.coverage["file.ts"]?.newLines, [2, 3]);
+
+  // 4. No context-less residue: the checked-then-unmarked-then-remarked
+  // coverage normalized into exactly one owner's record, carrying this
+  // view's context.
+  const persistedState = load("octo/smoke", 1);
+  const fileMarks = persistedState.marks.filter((m) => m.path === "file.ts");
+  assert.equal(fileMarks.length, 1, "the check and the re-mark must normalize into one record");
+  assert.equal(fileMarks[0]?.context, "all");
+  assert.deepEqual(fileMarks[0]?.newRange, [2, 3]);
+});
+
+void test("clipToChangedLines keeps only changed lines in both directions", () => {
+  const adds = new Set([2, 4]);
+  const dels = new Set<number>();
+  assert.deepEqual(clipToChangedLines({ side: "RIGHT", start: 2, end: 4, on: false }, adds, dels), [
+    { side: "RIGHT", start: 2, end: 2, on: false },
+    { side: "RIGHT", start: 4, end: 4, on: false },
+  ]);
+  assert.deepEqual(
+    clipToChangedLines({ side: "LEFT", start: 1, end: 9, on: true }, adds, dels),
+    [],
+  );
+});
+
+void test("hunk unmark in a commit view keeps another commit's coverage of its context line", async (t) => {
+  const root = initRepo(t, "purr-clip-");
+  const base = commitFile(root, "a.ts", "l1\nl2\nl3\nl4\nl5\n", "base");
+  const c1 = commitFile(root, "a.ts", "l1\nl2\nNEW3\nl4\nl5\n", "c1");
+  const c2 = commitFile(root, "a.ts", "l1\nNEW2\nNEW3\nNEW4\nl5\n", "c2");
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c2.oid,
+    commits: [
+      { oid: c1.oid, headline: "c1" },
+      { oid: c2.oid, headline: "c2" },
+    ],
+  });
+  const post = (body: unknown) =>
+    fetch(`${pr}/marks/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  // Review c1's line 3.
+  let res = await post({
+    scope: c1.oid,
+    expectedBase: base.oid,
+    expectedHead: c1.oid,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 3, end: 3, on: true }],
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  // In c2, line 3 is context between changed lines 2 and 4. A hunk toggle sends 2..4.
+  res = await post({
+    scope: c2.oid,
+    expectedBase: c1.oid,
+    expectedHead: c2.oid,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 4, on: false }],
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const c1Marks = (await (await fetch(`${pr}/marks?scope=${c1.oid}`)).json()) as MarksPayload;
+  assert.deepEqual(c1Marks.coverage["a.ts"]?.newLines, [3]);
+});
+
 void test("marks on byte-identical files do not hijack each other", () => {
   const state = freshState();
-  const lineage = {
-    find: (p: string) => p,
-  };
-
+  const targetA = targetFor("src/a.ts", "c1:src/a.ts", new Set(["src/a.ts", "src/b.ts"]));
+  const targetB = targetFor("src/b.ts", "c1:src/b.ts", new Set(["src/a.ts", "src/b.ts"]));
   // Mark file A (empty file, newBlob = "empty_sha")
-  updateMarksForBlobPair(
-    state,
-    {
-      oldBlob: ABSENT_BLOB,
-      newBlob: "empty_sha",
-      changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
-      markedAt: "head",
-      path: "src/a.ts",
-    },
-    lineage,
-  );
+  updateMarksForBlobPair(state, {
+    oldBlob: ABSENT_BLOB,
+    newBlob: "empty_sha",
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
+    markedAt: "head",
+    path: "src/a.ts",
+    context: "all",
+    target: targetA,
+    identityAt: "c1",
+  });
 
   // Mark file B (also empty file, newBlob = "empty_sha")
-  updateMarksForBlobPair(
-    state,
-    {
-      oldBlob: ABSENT_BLOB,
-      newBlob: "empty_sha",
-      changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
-      markedAt: "head",
-      path: "src/b.ts",
-    },
-    lineage,
-  );
+  updateMarksForBlobPair(state, {
+    oldBlob: ABSENT_BLOB,
+    newBlob: "empty_sha",
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
+    markedAt: "head",
+    path: "src/b.ts",
+    context: "all",
+    target: targetB,
+    identityAt: "c1",
+  });
 
   assert.equal(state.marks.length, 2);
   const markA = state.marks.find((m) => m.path === "src/a.ts");
@@ -1013,17 +1184,16 @@ void test("marks on byte-identical files do not hijack each other", () => {
   assert.equal(markB.path, "src/b.ts");
 
   // Unmarking file A leaves file B completely untouched
-  updateMarksForBlobPair(
-    state,
-    {
-      oldBlob: ABSENT_BLOB,
-      newBlob: "empty_sha",
-      changes: [{ side: "RIGHT", start: 1, end: 1, on: false }],
-      markedAt: "head",
-      path: "src/a.ts",
-    },
-    lineage,
-  );
+  updateMarksForBlobPair(state, {
+    oldBlob: ABSENT_BLOB,
+    newBlob: "empty_sha",
+    changes: [{ side: "RIGHT", start: 1, end: 1, on: false }],
+    markedAt: "head",
+    path: "src/a.ts",
+    context: "all",
+    target: targetA,
+    identityAt: "c1",
+  });
 
   assert.equal(state.marks.length, 1);
   assert.equal(state.marks[0]?.path, "src/b.ts");
@@ -1086,7 +1256,8 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
     oldRange: [1, 1],
     newRange: null,
     markedAt: "head",
-    path: "src/old.ts",
+    // A write names a renamed file by its destination path.
+    path: "src/new.ts",
   });
 
   const session = dummySession(state);
@@ -1097,7 +1268,8 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
     ],
   });
 
-  // Coverage lands on the renamed destination new.ts, not on the recreated old.ts
+  // The deletion lands on the renamed file's pre-image, never on the file
+  // recreated at the old path.
   const newCov = coverage.get("src/new.ts");
   const recreatedCov = coverage.get("src/old.ts");
   assert.ok(newCov);
@@ -1147,7 +1319,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
 
   writeFileSync(
     join(stateDirectory, "octo__renamesmoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);
@@ -1226,162 +1398,254 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   assert.deepEqual(payload.coverage["new.ts"]?.oldLines, [5]);
 });
 
-void test("clearMarksForFileInScope removes marks from earlier commit scope that still project onto head", () => {
-  const state = freshState();
-  // Mark created in earlier commit scope C1
-  state.marks.push({
-    id: "m1",
-    oldBlob: "old_blob",
-    newBlob: "blob_c1",
-    oldRange: null,
-    newRange: [2, 3],
-    markedAt: "c1_oid",
-    path: "src/widget.ts",
-  });
-
-  const session = dummySession(state);
-  // Line map C1 -> head maps cleanly (same content)
-  const lineMapPayload: LineMapPayload = { status: "same", hunks: [] };
-
-  // Clearing marks for widget.ts at head removes m1 because it projects onto head
-  clearMarksForFileInScope(session, "src/widget.ts", "head", {
-    lineMapFn: () => lineMapPayload,
-    targetBlobs: { oldBlob: "old_blob", headBlob: "blob_head" },
-  });
-
-  assert.equal(session.state.marks.length, 0, "mark projecting from earlier scope must be cleared");
-});
-
-void test("materializeApprovalForFile in multi-commit PR allows unmarking a line cleanly", (t) => {
-  const root = tmpDir(t, "purr-marks-multi-commit-");
-  execFileSync("git", ["init", "-q", "-b", "main", root]);
-  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
-  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
-
-  writeFileSync(join(root, "file.txt"), "base\n");
-  execFileSync("git", ["-C", root, "add", "file.txt"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "base commit"]);
-  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
+void test("a file recreated at a renamed-away path does not inherit the renamed file's coverage", async (t) => {
+  const root = initRepo(t, "purr-marks-recreated-");
+  const base = commitFile(root, "a.ts", "a1\n", "base");
+  const c1 = commitFile(root, "a.ts", "a1\nA2\nA3\n", "c1");
+  execFileSync("git", ["-C", root, "mv", "a.ts", "b.ts"]);
+  execFileSync("git", ["-C", root, "commit", "-qm", "c2 rename"]);
+  const c2Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
     encoding: "utf8",
   }).trim();
-
-  // Commit 1
-  writeFileSync(join(root, "file.txt"), "base\nline 2\nline 3\nline 4\nline 5\n");
-  execFileSync("git", ["-C", root, "commit", "-aqm", "commit 1"]);
-  const c1Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-
-  // Commit 2 (head)
-  writeFileSync(join(root, "file.txt"), "base\nline 2\nline 3\nline 4\nline 5\nline 6\n");
-  execFileSync("git", ["-C", root, "commit", "-aqm", "commit 2"]);
-  const headOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  const state = freshState();
-  const session: Session = {
-    repo: "octo/repo",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
-      id: "pr_1",
-      number: 1,
-      commits: [
-        { oid: c1Oid, messageHeadline: "c1" },
-        { oid: headOid, messageHeadline: "c2" },
-      ],
-    } as unknown as Session["pr"],
-    base: baseOid,
-    head: headOid,
-    state,
-    dir: root,
-  };
-
-  // 1. Materialize approval for file.txt at head
-  const { oldBlob, newBlob } = materializeApprovalForFile(session, "file.txt", "head");
-
-  // 2. Unmark line 5
-  updateMarksForBlobPair(session.state, {
-    oldBlob,
-    newBlob,
-    changes: [{ side: "RIGHT", start: 5, end: 5, on: false }],
-    markedAt: headOid,
-    path: "file.txt",
+  // The new a.ts shares the renamed file's lines, so a path-keyed record
+  // would line-map onto it.
+  const c3 = commitFile(root, "a.ts", "a1\nA2\nA3\nextra\n", "c3 recreate");
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c3.oid,
+    commits: [
+      { oid: c1.oid, headline: "c1" },
+      { oid: c2Oid, headline: "c2 rename" },
+      { oid: c3.oid, headline: "c3 recreate" },
+    ],
   });
 
-  // 3. Project marks at head: line 5 must NOT be covered!
-  const projected = projectMarks(session, "head");
-  const coveredLines = projected.get("file.txt")?.newLines;
-  assert.ok(coveredLines);
-  assert.equal(coveredLines.has(5), false, "line 5 must no longer be covered after unmarking");
-  assert.equal(coveredLines.has(2), true, "line 2 must still be covered");
-  assert.equal(coveredLines.has(6), true, "line 6 must still be covered");
-});
+  // Mark a.ts's added lines in the base..c1 view.
+  const res = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: c1.oid,
+      expectedBase: base.oid,
+      expectedHead: c1.oid,
+      changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 3, on: true }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
 
-void test("clearMarksForFileInScope does not clear marks covering context lines in subsequent commits", (t) => {
-  const root = tmpDir(t, "purr-marks-context-uncheck-");
-  execFileSync("git", ["init", "-q", "-b", "main", root]);
-  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
-  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
-
-  writeFileSync(join(root, "file.txt"), "base\n");
-  execFileSync("git", ["-C", root, "add", "file.txt"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "base commit"]);
-  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  // Commit 1: adds lines 2-5
-  writeFileSync(join(root, "file.txt"), "base\nline 2\nline 3\nline 4\nline 5\n");
-  execFileSync("git", ["-C", root, "commit", "-aqm", "commit 1"]);
-  const c1Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-
-  // Commit 2: appends line 20
-  writeFileSync(join(root, "file.txt"), "base\nline 2\nline 3\nline 4\nline 5\nline 20\n");
-  execFileSync("git", ["-C", root, "commit", "-aqm", "commit 2"]);
-  const c2Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-
-  const state = freshState();
-  const session: Session = {
-    repo: "octo/repo",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
-      id: "pr_1",
-      number: 1,
-      commits: [
-        { oid: c1Oid, messageHeadline: "c1" },
-        { oid: c2Oid, messageHeadline: "c2" },
-      ],
-    } as unknown as Session["pr"],
-    base: baseOid,
-    head: c2Oid,
-    state,
-    dir: root,
-  };
-
-  // Mark lines 2-3 in commit 1
-  const { oldBlob: c1OldBlob, newBlob: c1NewBlob } = materializeApprovalForFile(
-    session,
-    "file.txt",
-    c1Oid,
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const head = (await (await fetch(`${pr}/marks?scope=head`)).json()) as MarksPayload;
+  assert.deepEqual(head.coverage["b.ts"]?.newLines, [2, 3], "coverage follows the rename");
+  assert.deepEqual(
+    head.coverage["a.ts"]?.newLines ?? [],
+    [],
+    "the recreated a.ts is a different file",
   );
-
-  // Filter down to only line 2
-  updateMarksForBlobPair(session.state, {
-    oldBlob: c1OldBlob,
-    newBlob: c1NewBlob,
-    changes: [{ side: "RIGHT", start: 3, end: 5, on: false }],
-    markedAt: c1Oid,
-    path: "file.txt",
-  });
-  assert.equal(session.state.marks.length, 1);
-
-  // Unchecking file in commit 2 (where line 2 is just a context line)
-  clearMarksForFileInScope(session, "file.txt", c2Oid);
-
-  // The mark from commit 1 must NOT be deleted!
-  assert.equal(session.state.marks.length, 1, "mark on context line must not be cleared");
 });
 
-void test("staleMarksCount includes pre-image blobs of deleted files", (t) => {
+void test("marks made in a merged side-branch commit's view still cover its file at head", async (t) => {
+  const root = initRepo(t, "purr-marks-merge-");
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  const base = commitFile(root, "x.ts", "x1\n", "base");
+  const c1 = commitFile(root, "x.ts", "x1\nx2\n", "c1");
+  git("checkout", "-qb", "side", base.oid);
+  const side = commitFile(root, "a.ts", "a1\na2\n", "side adds a.ts");
+  git("checkout", "-q", "-");
+  git("merge", "-q", "--no-ff", "-m", "merge side", "side");
+  const merge = git("rev-parse", "HEAD");
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: merge,
+    commits: [
+      { oid: c1.oid, headline: "c1" },
+      { oid: side.oid, headline: "side adds a.ts" },
+      { oid: merge, headline: "merge side" },
+    ],
+  });
+
+  const res = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: side.oid,
+      expectedBase: base.oid,
+      expectedHead: side.oid,
+      changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const head = (await (await fetch(`${pr}/marks?scope=head`)).json()) as MarksPayload;
+  assert.deepEqual(head.coverage["a.ts"]?.newLines, [1, 2]);
+});
+
+void test("marks on a side branch's recreated file still cover it after a merge git calls a modify", async (t) => {
+  const root = initRepo(t, "purr-marks-merge-recreated-");
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  writeFileSync(join(root, "a.ts"), "a1\na2\n");
+  git("add", "a.ts");
+  const base = commitFile(root, "x.ts", "x1\n", "base");
+  const c1 = commitFile(root, "x.ts", "x1\nx2\n", "c1");
+  git("checkout", "-qb", "side", base.oid);
+  const s = commitFile(root, "a.ts", null, "S deletes a.ts");
+  const tc = commitFile(root, "a.ts", "t1\nt2\n", "T recreates a.ts");
+  git("checkout", "-q", "-");
+  git("merge", "-q", "--no-ff", "-m", "merge side", "side");
+  const merge = git("rev-parse", "HEAD");
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: merge,
+    commits: [
+      { oid: c1.oid, headline: "c1" },
+      { oid: s.oid, headline: "S deletes a.ts" },
+      { oid: tc.oid, headline: "T recreates a.ts" },
+      { oid: merge, headline: "merge side" },
+    ],
+  });
+
+  const res = await fetch(`${pr}/marks/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      scope: tc.oid,
+      expectedBase: s.oid,
+      expectedHead: tc.oid,
+      changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
+    }),
+  });
+  assert.equal(res.status, 200, await res.clone().text());
+
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const head = (await (await fetch(`${pr}/marks?scope=head`)).json()) as MarksPayload;
+  assert.deepEqual(head.coverage["a.ts"]?.newLines, [1, 2]);
+});
+
+void test("a file removed by a first commit whose parent is not the session base keeps its incarnation", (t) => {
+  // session.base is the base branch tip, ahead of the merge base the PR's
+  // first commit sits on — so that commit view's base is off the chain.
+  const root = tmpDir(t, "purr-marks-offchain-parent-");
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "tester");
+  git("config", "user.email", "tester@example.com");
+  writeFileSync(join(root, "a.ts"), "a1\na2\n");
+  writeFileSync(join(root, "keep.ts"), "k\n");
+  git("add", ".");
+  git("commit", "-qm", "merge base");
+  const mergeBase = git("rev-parse", "HEAD");
+  writeFileSync(join(root, "keep.ts"), "k\nk2\n");
+  git("commit", "-qam", "main moves on");
+  const baseTip = git("rev-parse", "HEAD");
+  git("checkout", "-qb", "feature", mergeBase);
+  git("rm", "-q", "a.ts");
+  git("commit", "-qm", "c1 removes a.ts");
+  const c1 = git("rev-parse", "HEAD");
+
+  const session: Session = {
+    repo: "octo/repo",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "pr_1",
+      number: 1,
+      commits: [{ oid: c1, messageHeadline: "c1" }],
+    } as unknown as Session["pr"],
+    base: baseTip,
+    head: c1,
+    state: freshState(),
+    dir: root,
+  };
+  assert.equal(
+    fileIncarnation(
+      sessionIncarnations(session),
+      { status: "removed", oldPath: "a.ts", path: null },
+      { base: mergeBase, head: c1 },
+    ),
+    "base:a.ts",
+  );
+});
+
+void test("an incarnation-less mark does not cover a byte-identical file or fall to its unmark", (t) => {
+  const root = tmpDir(t, "purr-marks-legacy-identical-");
+  const git = (...args: string[]): string =>
+    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  git("init", "-q", "-b", "main");
+  git("config", "user.name", "tester");
+  git("config", "user.email", "tester@example.com");
+  writeFileSync(join(root, "base.txt"), "base\n");
+  git("add", "base.txt");
+  git("commit", "-qm", "base");
+  const baseOid = git("rev-parse", "HEAD");
+  writeFileSync(join(root, "a.ts"), "same\n");
+  writeFileSync(join(root, "b.ts"), "same\n");
+  git("add", "a.ts", "b.ts");
+  git("commit", "-qm", "c1 adds two identical files");
+  const c1 = git("rev-parse", "HEAD");
+  const blob = git("rev-parse", `${c1}:a.ts`);
+
+  const state = freshState();
+  // Written before incarnations existed: path and markedAt, no incarnation.
+  state.marks.push({
+    id: "legacy-a",
+    oldBlob: ABSENT_BLOB,
+    newBlob: blob,
+    oldRange: null,
+    newRange: [1, 1],
+    markedAt: c1,
+    path: "a.ts",
+    context: "all",
+  });
+  const session: Session = {
+    repo: "octo/repo",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "pr_1",
+      number: 1,
+      commits: [{ oid: c1, messageHeadline: "c1" }],
+    } as unknown as Session["pr"],
+    base: baseOid,
+    head: c1,
+    state,
+    dir: root,
+  };
+
+  const cov = projectMarks(session, "head");
+  assert.deepEqual(Array.from(cov.get("a.ts")?.newLines ?? []), [1]);
+  assert.deepEqual(Array.from(cov.get("b.ts")?.newLines ?? []), []);
+
+  // Unmarking b.ts (as another owner, so no normalisation) punches only b.ts.
+  updateMarksForBlobPair(
+    session.state,
+    {
+      oldBlob: ABSENT_BLOB,
+      newBlob: blob,
+      changes: [{ side: "RIGHT", start: 1, end: 1, on: false }],
+      markedAt: c1,
+      path: "b.ts",
+      context: `commit:${c1}`,
+      target: relationTarget(
+        sessionIncarnations(session),
+        { status: "added", path: "b.ts" },
+        { base: baseOid, head: c1 },
+        new Set(["a.ts", "b.ts"]),
+      ),
+      identityAt: c1,
+    },
+    session,
+  );
+  assert.deepEqual(
+    session.state.marks.map((m) => m.id),
+    ["legacy-a"],
+  );
+});
+
+void test("unplacedReviewCount places a review on a file removed at head by the base's blob", (t) => {
   const root = tmpDir(t, "purr-marks-deleted-file-");
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
@@ -1429,8 +1693,8 @@ void test("staleMarksCount includes pre-image blobs of deleted files", (t) => {
     dir: root,
   };
 
-  // Must not be considered stale!
-  assert.equal(staleMarksCount(session), 0);
+  // The pre-image at base places it.
+  assert.equal(unplacedReviewCount(session), 0);
 });
 
 void test("cross-scope unmark removes coverage from marks created in earlier commits sharing blob", (t) => {
@@ -1473,6 +1737,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     newRange: [4, 6],
     markedAt: c1Oid,
     path: "a.ts",
+    identityAt: c1Oid,
   });
 
   const session: Session = {
@@ -1506,8 +1771,15 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
       changes: [{ side: "RIGHT", start: 5, end: 5, on: false }],
       markedAt: c2Oid,
       path: "a.ts",
+      context: "all",
+      target: relationTarget(
+        sessionIncarnations(session),
+        { status: "modified", path: "a.ts" },
+        { base: baseOid, head: c2Oid },
+        new Set(["a.ts"]),
+      ),
+      identityAt: c2Oid,
     },
-    undefined,
     session,
   );
 
@@ -1522,133 +1794,42 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   assert.equal(cov.get("a.ts")?.newLines.has(6), true, "line 6 must still be covered");
 });
 
-void test("clearMarksForFileInScope clears LEFT marks on renamed file", (t) => {
-  const root = tmpDir(t, "purr-marks-rename-clear-");
-  execFileSync("git", ["init", "-q", "-b", "main", root]);
-  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
-  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
-
-  writeFileSync(join(root, "old.ts"), "line 1\nline 2\nline 3\nline 4\nline 5\n");
-  execFileSync("git", ["-C", root, "add", "old.ts"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "base commit"]);
-  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-  const oldBlob = execFileSync("git", ["-C", root, "rev-parse", `${baseOid}:old.ts`], {
-    encoding: "utf8",
-  }).trim();
-
-  execFileSync("git", ["-C", root, "mv", "old.ts", "new.ts"]);
-  // Delete line 3
-  writeFileSync(join(root, "new.ts"), "line 1\nline 2\nline 4\nline 5\n");
-  execFileSync("git", ["-C", root, "commit", "-aqm", "rename and delete line 3"]);
-  const headOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-  const newBlob = execFileSync("git", ["-C", root, "rev-parse", `${headOid}:new.ts`], {
-    encoding: "utf8",
-  }).trim();
-
-  const state = freshState();
-  // LEFT mark on deleted line 3
-  state.marks.push({
-    id: "m_del",
-    oldBlob,
-    newBlob,
-    oldRange: [3, 3],
-    newRange: null,
-    markedAt: headOid,
-    path: "new.ts",
+void test("unmarking a commit view's last covering record reports zero head coverage, not none", async (t) => {
+  const root = initRepo(t, "purr-marks-head-zero-");
+  const base = commitFile(root, "a.ts", "a0\n", "base");
+  const c1 = commitFile(root, "a.ts", "a0\na1\na2\na3\n", "c1");
+  const c2 = commitFile(root, "b.ts", "b1\n", "c2");
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: c2.oid,
+    commits: [
+      { oid: c1.oid, headline: "c1" },
+      { oid: c2.oid, headline: "c2" },
+    ],
   });
-
-  const session: Session = {
-    repo: "octo/repo",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
-      id: "pr_1",
-      number: 1,
-      commits: [{ oid: headOid, messageHeadline: "rename" }],
-    } as unknown as Session["pr"],
-    base: baseOid,
-    head: headOid,
-    state,
-    dir: root,
+  const write = async (on: boolean): Promise<MarkBatchResponse> => {
+    const res = await fetch(`${pr}/marks/batch`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        scope: c1.oid,
+        expectedBase: base.oid,
+        expectedHead: c1.oid,
+        changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 4, on }],
+      }),
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+    return (await res.json()) as MarkBatchResponse;
   };
 
-  assert.equal(session.state.marks.length, 1);
+  const marked = await write(true);
+  assert.equal(marked.files[0]?.headReviewed, true);
+  assert.deepEqual(marked.files[0]?.headCoverage, { covered: 3, total: 3 });
 
-  // Unchecking the file at head should clear the LEFT mark on the renamed file
-  clearMarksForFileInScope(session, "new.ts", "head");
-
-  assert.equal(
-    session.state.marks.length,
-    0,
-    "LEFT mark on renamed file must be cleared when unchecking",
-  );
-});
-
-void test("materializeApprovalForFile resolves a rename against the SCOPE, not head", async (t) => {
-  // A file added AFTER the PR base and renamed later is NOT a rename in the
-  // base..head shape — it is a plain add of the new path. Resolving the diff
-  // pathspec from `headShape` therefore hands `git diff` only the new path
-  // for a since/range scope, where the file genuinely IS a rename, and git
-  // (with nothing to pair it against) reports the whole file as added.
-  const root = tmpDir(t, "purr-marks-scope-rename-");
-  execFileSync("git", ["init", "-q", "-b", "main", root]);
-  execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
-  execFileSync("git", ["-C", root, "config", "user.email", "tester@example.com"]);
-
-  // Base: old.ts does not exist yet.
-  writeFileSync(join(root, "other.txt"), "untouched\n");
-  execFileSync("git", ["-C", root, "add", "other.txt"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "base commit"]);
-  const baseOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  // C1 — the review anchor: adds old.ts.
-  const content = Array.from({ length: 10 }, (_, i) => `line ${i + 1}`).join("\n") + "\n";
-  writeFileSync(join(root, "old.ts"), content);
-  execFileSync("git", ["-C", root, "add", "old.ts"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "commit 1"]);
-  const c1Oid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-
-  // Head: a PURE rename, no content change.
-  execFileSync("git", ["-C", root, "mv", "old.ts", "new.ts"]);
-  execFileSync("git", ["-C", root, "commit", "-qm", "rename only"]);
-  const headOid = execFileSync("git", ["-C", root, "rev-parse", "HEAD"], {
-    encoding: "utf8",
-  }).trim();
-
-  const state = freshState();
-  const session: Session = {
-    repo: "octo/repo",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {
-      id: "pr_1",
-      number: 1,
-      commits: [
-        { oid: c1Oid, messageHeadline: "c1" },
-        { oid: headOid, messageHeadline: "c2" },
-      ],
-    } as unknown as Session["pr"],
-    base: baseOid,
-    head: headOid,
-    state,
-    dir: root,
-  };
-
-  await ensureScope(session, { kind: "since", oid: c1Oid });
-  const { oldBlob } = materializeApprovalForFile(session, "new.ts", `since:${c1Oid}`);
-
-  // Nothing CHANGED between the anchor and head — only the path moved — so
-  // approving the file in that scope must materialize no line coverage.
-  assert.deepEqual(
-    session.state.marks,
-    [],
-    "a pure rename in the scope has no changed lines to materialize",
-  );
-  // And the pre-image must resolve to old.ts's blob at the anchor, not to
-  // "new.ts did not exist there".
-  assert.notEqual(oldBlob, ABSENT_BLOB, "the pre-image blob must resolve through the rename");
+  const unmarked = await write(false);
+  assert.equal(unmarked.files[0]?.headChanged, true);
+  assert.equal(unmarked.files[0]?.headReviewed, false);
+  assert.deepEqual(unmarked.files[0]?.headCoverage, { covered: 0, total: 3 });
 });

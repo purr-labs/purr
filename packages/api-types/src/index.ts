@@ -74,6 +74,23 @@ export interface ReactionGroup {
 }
 
 /**
+ * A file's changed-line coverage in one scope. `outstanding`, in All changes
+ * only: reviewed lines a later push took away that still stand out (spec
+ * §5.7); absent when there are none.
+ */
+export interface CoverageCounts {
+  covered: number;
+  total: number;
+  outstanding?: number;
+  /**
+   * All changes only: every changed line is covered while reviewed lines a
+   * later push took away still stand out (spec §3.3), so a check has nothing
+   * to write; absent otherwise.
+   */
+  checkWritesNothing?: true;
+}
+
+/**
  * One file within a commit or the head diff, carrying its blob, review
  * status, and its own line churn (`additions`/`deletions`) plus whether it
  * counts as generated (`src/generated.ts`'s detection, resolved at the same
@@ -96,7 +113,7 @@ export interface FileView {
    */
   survivesToHead?: boolean;
   /** Changed-line coverage from projected marks in this scope. */
-  coverage?: { covered: number; total: number };
+  coverage?: CoverageCounts;
   /**
    * In every scope's view, the commit holding exactly this file's left-side
    * blob: for blame and commit-anchored comments, never scope identity
@@ -157,7 +174,10 @@ export interface CommitView {
   checks: ChecksRollupPayload | null;
 }
 
-/** Aggregate review progress across the head diff. */
+/**
+ * Aggregate review progress across the head diff, with what a later push
+ * took away from a review (spec §5.7).
+ */
 export interface ReviewSummary {
   total: number;
   reviewed: number;
@@ -170,6 +190,44 @@ export interface ReviewSummary {
     total: number;
     reviewed: number;
   };
+  /** Files where something reviewed no longer stands at head (§5). */
+  changedSinceReview: ChangedSinceReviewEntry[];
+  /** Marks that match no file of this PR at any revision (§5.9). */
+  unplacedReviews: number;
+}
+
+/**
+ * One file with reviewed lines a later push took away (spec §5): an added
+ * or changed line head no longer has, or a reviewed deletion head brings back.
+ */
+export interface ChangedSinceReviewEntry {
+  /** The file's path where it was last reviewed: the newest group's path. */
+  path: string;
+  /** Its path in All changes (the old path for a removal), or null when All changes does not list it. */
+  headPath: string | null;
+  /** "removed": the file is not at head. */
+  status: "changed" | "removed";
+  /** Items still standing out, after de-duplication. */
+  lines: number;
+  /**
+   * One group per review revision, newest first. `path` is the file's path
+   * at that revision, else at head — where the `since` diff lists it. LEFT
+   * rows are gone lines (the since diff's old side), RIGHT rows are lines
+   * head brought back (its new side).
+   */
+  groups: {
+    since: string;
+    path: string;
+    viewPath: string | null;
+    rows: { side: Side; start: number; end: number }[];
+    viewRows: { side: Side; start: number; end: number }[];
+  }[];
+  /** The path the file was seen under when reviewed, or null when not renamed since review. */
+  renamedFrom?: string | null;
+  /** The file mode seen when reviewed, or null when mode not changed since review. */
+  modeFrom?: string | null;
+  /** The file's mode at head, for the label. */
+  headMode?: string | null;
 }
 
 /** One line of a parsed diff hunk. */
@@ -223,6 +281,9 @@ export interface DiffFile {
   displayPath: string | null;
   additions: number;
   deletions: number;
+  /** Octal file mode strings (e.g. "100644"); null when that side is absent. */
+  oldMode?: string | null;
+  newMode?: string | null;
   /**
    * In a PR scope's diff, the commit holding exactly this file's left-side
    * blob, as the scope's resolution states it (the same answer its view
@@ -1236,22 +1297,69 @@ export type SubmitEvent = "COMMENT" | "APPROVE" | "REQUEST_CHANGES";
  */
 export interface FileReviewResult {
   path: string;
-  blob: string;
   reviewed: boolean;
   headChanged: boolean;
 }
 
-/** The POST /api/reviewed response: a file's new verdict plus the refreshed summary. */
-export type ReviewedResult = FileReviewResult & { summary: ReviewSummary };
+/**
+ * One file's verdict and coverage in one view after a review write: the
+ * head view (`scope: "head"`) and every commit view the file appears in, so
+ * the client patches those without refetching. Range views are not listed;
+ * the client drops cached range entries naming the path and refetches.
+ */
+export interface FileViewUpdate {
+  scope: string;
+  path: string;
+  reviewed: boolean;
+  coverage: CoverageCounts;
+}
 
 /**
- * The POST /api/reviewed/bulk response: the refreshed summary, plus which
- * paths had a head-status flip and so got an implicit Viewed push kicked
- * off — the client polls /sync-status for just these after a short delay.
+ * The POST .../reviewed response: the file's new verdict, the refreshed
+ * summary, every affected view, and the transaction Undo can revert.
+ */
+export interface ReviewedResult extends FileReviewResult {
+  summary: ReviewSummary;
+  views: FileViewUpdate[];
+  transactionId: string;
+}
+
+/**
+ * The POST .../reviewed/bulk response: the refreshed summary, which paths
+ * had a head-status flip and so got an implicit Viewed push kicked off (the
+ * client polls /sync-status for just these after a short delay), every
+ * affected view, and the one transaction the whole bulk write made.
  */
 export interface ReviewedBulkResult {
   summary: ReviewSummary;
   syncPaths: string[];
+  views: FileViewUpdate[];
+  transactionId: string;
+}
+
+/** Where an undone review action happened, as the PR stands now (spec §7.2). */
+export interface UndoLocation {
+  /** The canonical scope string; "head" once the action's scope no longer resolves or holds the file. */
+  scope: string;
+  path: string;
+  /** The action's first changed line, re-mapped; absent for a file check, or once that line is gone. */
+  side?: Side;
+  line?: number;
+}
+
+/**
+ * The POST .../review/undo response. `undone` is false, and nothing changed,
+ * when the stack is empty, the toast's transaction is no longer the newest,
+ * or a background write touched its records since (the stack is then
+ * cleared). `remaining` is the stack's depth after the call.
+ */
+export interface UndoResult {
+  undone: boolean;
+  reason?: "empty" | "notTop" | "unsafe";
+  summary: ReviewSummary;
+  label?: string;
+  location?: UndoLocation;
+  remaining: number;
 }
 
 /** The POST /api/sync response: how many files' Viewed state was pushed to GitHub. */
@@ -2660,6 +2768,47 @@ export interface MoveComparisonResponse {
   targetLines: string[];
 }
 
+export interface MovedSinceReview {
+  /** Server-issued, opaque: names the move in its comparison for Compare and for revalidation. */
+  id: string;
+  reviewedAt: string; // R
+  /** Pins of the comparison it was found in. */
+  comparison: { base: string; head: string };
+  /** Old place, in R's blob at `path` (review coordinates). */
+  source: { path: string; startLine: number; endLine: number };
+  /** The reviewed lines within the source, as intervals of R's blob. */
+  reviewed: [number, number][];
+  /** New place, in head. */
+  target: { path: string; startLine: number; endLine: number };
+  /**
+   * The target's lines All changes shows as changed (RIGHT), as intervals, and the All-changes
+   * revisions they were read at. Empty when All changes shows none of them.
+   */
+  changed: [number, number][];
+  allChanges: { base: string; head: string };
+  /** The first changed target line: where the inline marker sits. Null when `changed` is empty. */
+  anchorLine: number | null;
+}
+
+export interface MovedSinceReviewPayload {
+  moves: MovedSinceReview[];
+  pending: boolean; // some anchor's detection is queued or running
+  incomplete: boolean; // anchors skipped (more than four), a detection failed or was limited
+}
+
+/** Observation of a file's name when reviewed (design 2026-10-01 §2). */
+export interface NameObservation {
+  id: string;
+  /** The name the reviewer saw the file under. Set once; nothing rewrites it. */
+  seen: string;
+  /** Placement anchors, as on marks: where the file is now, for relation (identity spec §2–§3). */
+  path: string;
+  identityAt: string;
+  markedAt: string;
+  /** The file mode seen when reviewed. Undefined only on records written before this field existed. */
+  seenMode?: string;
+}
+
 /** A purr-local "I have seen these lines" mark. Immutable once written. */
 export interface Mark {
   id: string; // randomUUID
@@ -2669,6 +2818,59 @@ export interface Mark {
   oldRange: [number, number] | null; // inclusive 1-based lines in oldBlob; null if no LEFT lines marked
   markedAt: string; // commit oid the user was viewing ("head" resolves to the head oid)
   path?: string;
+  // The persistent checklist ("view context") the mark was made in — see
+  // @purr/scope's ViewContext, the one definition of the key format.
+  // Undefined only on records written before this field existed.
+  context?: string;
+  // The revision the write read the file's identity at: the view's right side
+  // for a file it shows present, its resolved left for a file it shows
+  // removed. Relation recomputes the identity from the current commit chain
+  // (src/incarnations.ts). Undefined, the record relates by path alone.
+  identityAt?: string;
+  // The id of the observation the write that produced the record added for its file
+  // (spec §2 "Association"). Kept across cuts and unchanged records; absent on records
+  // that predate name observations.
+  nameId?: string;
+}
+
+/**
+ * Identifies one change to a file, independent of any particular commit
+ * range: which path and blob it has on each side, plus each side's file
+ * mode. Two changes count as the same change (see `src/records.ts`'
+ * `sameChange`) only when every field matches — a mode flip alone (same
+ * paths, same blobs, modes swapped) is a DIFFERENT change from its reverse.
+ */
+export interface ChangeIdentity {
+  oldPath: string | null;
+  newPath: string | null;
+  oldBlob: string;
+  newBlob: string;
+  oldMode: string | null;
+  newMode: string | null;
+}
+
+/**
+ * A purr-local acknowledgement of a line-less change (mode-only, binary, or
+ * rename-only — see `src/records.ts`' `isLineless`), the "I have seen this"
+ * counterpart to a `Mark` for a file with no lines to mark.
+ */
+export interface FileAck {
+  id: string; // randomUUID
+  change: ChangeIdentity;
+  // The persistent checklist ("view context") the ack was made in — see
+  // @purr/scope's ViewContext, the one definition of the key format.
+  context: string;
+  // The revision the write read the file's identity at: the view's right side
+  // for a file it shows present, its resolved left for a file it shows
+  // removed. Relation recomputes the identity from the current commit chain
+  // (src/incarnations.ts). Undefined, the record relates by path alone.
+  identityAt?: string;
+  // The review revision (whether the record survives a force-push),
+  // as Mark.markedAt. Undefined, the ack relates by path alone.
+  markedAt?: string;
+  // The id of the observation the write that produced the record added for its file,
+  // as Mark.nameId (spec §2 "Association").
+  nameId?: string;
 }
 
 /** One line range change within a batch marks request. */
@@ -2686,6 +2888,8 @@ export interface MarkBatchRequest {
   expectedBase: string;
   expectedHead: string;
   changes: MarkChange[];
+  files?: { path: string; reviewed: boolean }[];
+  names?: { path: string }[];
 }
 
 /** The POST .../marks convenience request body. */
@@ -2700,10 +2904,18 @@ export interface MarkSingleRequest {
   on: boolean;
 }
 
-/** Projected line coverage for one file. */
+/**
+ * Projected line coverage for one file. `newOwners[i]` lists the view
+ * contexts whose marks cover `newLines[i]` (sorted; "" for a mark that
+ * predates contexts), and `oldOwners` likewise for `oldLines` — the
+ * provenance a reviewed line's hover names. Absent in client-side optimistic
+ * payloads, which know the lines but not yet their owners.
+ */
 export interface FileCoveragePayload {
   newLines: number[];
   oldLines: number[];
+  newOwners?: string[][];
+  oldOwners?: string[][];
 }
 
 /** Resulting review/coverage status for one affected file after a marks write. */
@@ -2711,8 +2923,8 @@ export interface FileRollupResult {
   path: string;
   reviewed: boolean;
   headReviewed?: boolean;
-  coverage?: { covered: number; total: number };
-  headCoverage?: { covered: number; total: number };
+  coverage?: CoverageCounts;
+  headCoverage?: CoverageCounts;
   headChanged: boolean;
 }
 
@@ -2723,7 +2935,10 @@ export interface MarkBatchResponse {
   coverage: Record<string, FileCoveragePayload>;
   files: FileRollupResult[];
   summary: ReviewSummary;
-  staleCount: number;
+  /** Every head and commit view an affected file appears in (see `FileViewUpdate`). */
+  views: FileViewUpdate[];
+  /** The transaction Undo can revert: this write's, or for a background write the reviewer's outstanding one ("" when none). */
+  transactionId: string;
 }
 
 /** The GET .../marks response payload. */
@@ -2731,5 +2946,4 @@ export interface MarksPayload {
   base: string;
   head: string;
   coverage: Record<string, FileCoveragePayload>;
-  staleCount: number;
 }

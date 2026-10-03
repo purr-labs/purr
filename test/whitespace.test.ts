@@ -47,7 +47,7 @@ const sessionFor = async (root: string, base: string, head: string) => {
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { approved: {}, collapsed: [], notes: [], marks: [] },
+    state: { collapsed: [], notes: [], marks: [], acks: [], names: [] },
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

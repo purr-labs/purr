@@ -282,4 +282,26 @@ describe("isPaneScrollKey", () => {
     }
     expect(isPaneScrollKey("PageDown", { tagName: "DIV", isContentEditable: true })).toBe(false);
   });
+
+  it("still scrolls after a click on a checkbox, except for the Space that toggles it", () => {
+    const box = { tagName: "INPUT", type: "checkbox" };
+    for (const key of ["PageDown", "PageUp", "Home", "End", "ArrowDown", "ArrowUp"]) {
+      expect(isPaneScrollKey(key, box), key).toBe(true);
+    }
+    expect(isPaneScrollKey(" ", box)).toBe(false);
+    expect(isPaneScrollKey(" ", { tagName: "BUTTON", type: "button" })).toBe(false);
+  });
+
+  it("leaves a radio group's arrows to the radio", () => {
+    const radio = { tagName: "INPUT", type: "radio" };
+    expect(isPaneScrollKey("ArrowDown", radio)).toBe(false);
+    expect(isPaneScrollKey("PageDown", radio)).toBe(true);
+  });
+
+  it("leaves a range slider every key that moves its value", () => {
+    const slider = { tagName: "INPUT", type: "range" };
+    for (const key of ["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"]) {
+      expect(isPaneScrollKey(key, slider), key).toBe(false);
+    }
+  });
 });

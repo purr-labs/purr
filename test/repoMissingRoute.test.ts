@@ -113,7 +113,7 @@ void test("a clone evicted out from under a live session never serves a silent 2
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

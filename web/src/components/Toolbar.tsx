@@ -16,7 +16,6 @@ import {
   useCheckAnnotations,
   useChecks,
   useCommitDetail,
-  useMarks,
   useReview,
   useSession,
   useStatus,
@@ -35,6 +34,7 @@ import {
 } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 import { ChurnIndicator } from "./ChurnIndicator.tsx";
+import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
 import { CourtIndicator } from "./CourtIndicator.tsx";
 import { conversationAriaLabel } from "./ConversationPane.tsx";
 import { HeaderSettingsSlot } from "./HeaderSettingsSlot.tsx";
@@ -243,10 +243,6 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     else setProgressMode("files");
   };
 
-  const currentScope = useUi((state) => state.scope ?? "head");
-  const marksPayload = useMarks(currentScope).data;
-  const staleMarksCount = marksPayload?.staleCount ?? 0;
-
   const progressElement = (
     <div className={cx("tb-progress-group", styles["tb-progress-group"])}>
       <Tooltip content={`${progressTooltip} (click to cycle mode)`}>
@@ -264,18 +260,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
           </span>
         </button>
       </Tooltip>
-      {staleMarksCount > 0 && (
-        <Tooltip
-          content={`${staleMarksCount} mark${staleMarksCount === 1 ? "" : "s"} went stale on this push (no longer matches any file)`}
-        >
-          <span
-            className={cx("tb-stale-marks", styles["tb-stale-marks"])}
-            aria-label={`${staleMarksCount} marks went stale on this push`}
-          >
-            {staleMarksCount} stale
-          </span>
-        </Tooltip>
-      )}
+      <ChangedSinceNotice />
     </div>
   );
 

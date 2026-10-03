@@ -17,6 +17,7 @@ import {
 // any state logic of its own.
 
 import * as connectivity from "./connectivity.ts";
+import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
 import * as github from "./github.ts";
@@ -26,11 +27,15 @@ import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
-import * as marks from "./marks.ts";
+import { changedSinceReview } from "./changedSinceReview.ts";
+import { coverageCounts, fileReviewedAt, scopeCoverage, type FileCoverage } from "./coverage.ts";
+import { unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
+import { applyReviewWrite, reviewKey } from "./reviewWrites.ts";
+import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
@@ -44,7 +49,6 @@ import type {
   DiffFile,
   DiffLine,
   DiffResponse,
-  FileReviewResult,
   FileView,
   NotePayload,
   LastReviewPayload,
@@ -124,19 +128,6 @@ export interface DiffForOptions {
   ignoreWhitespace?: boolean;
 }
 
-/** Options for flipping a file's reviewed state. */
-export interface ToggleFileOptions {
-  path: string;
-  commit?: string;
-}
-
-/** Options for explicitly setting a file's reviewed state. */
-export interface SetFileReviewedOptions {
-  path: string;
-  commit?: string;
-  reviewed: boolean;
-}
-
 /**
  * How long a session build waits for its clone's fetch lane ONCE that wait has
  * become unbounded — i.e. once the clone's deepen job is in its finishing
@@ -186,7 +177,7 @@ const buildSession = async (
       ? {}
       : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
   });
-  const state = store.load(repo, pr.number);
+  const state = store.stateFor(repo, pr.number);
   const session: Session = { repo, pr, head, base, state, dir, clone: { managed, history } };
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
   // the PR's current title — the ONLY place purr ever learns a PR's title
@@ -269,8 +260,13 @@ export const openSessionFor = ({
  * write deliberately calls `store.save` directly instead, so opening a PR
  * (or its title merely drifting upstream) never promotes it in that order.
  */
-export const persist = (session: Session): void => {
-  session.state.lastInteractionAt = new Date().toISOString();
+export const persist = (
+  session: Session,
+  { interaction = true }: { interaction?: boolean } = {},
+): void => {
+  // A background write (the Viewed import) is not the reviewer acting, so it
+  // leaves the interaction stamp — and the recents order — alone.
+  if (interaction) session.state.lastInteractionAt = new Date().toISOString();
   store.save(session.repo, session.pr.number, session.state);
 };
 
@@ -392,7 +388,7 @@ const commitChecksFor = (
  * `viewShapeBetween` needs `git` for (blob, churn, generated). Splitting this
  * out of `FileView` is what lets `headShapeCache` below cache it across
  * reviewed-state mutations: none of these fields change when a file is
- * marked reviewed, only `store.isApproved`'s answer does. */
+ * reviewed, only the review records `scopeCoverage` reads do. */
 type FileShape = Omit<FileView, "reviewed">;
 
 type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
@@ -403,6 +399,7 @@ export const commitShapeCache = new WeakMap<Session, CommitShape[]>();
 
 export const invalidateCommitShapes = (session: Session): void => {
   commitShapeCache.delete(session);
+  advanceHistoryGeneration(session);
 };
 
 export const commitShapes = (session: Session): CommitShape[] => {
@@ -493,46 +490,13 @@ export const commitViews = (session: Session): CommitView[] => {
     headPaths.add(find(f.path));
   }
 
-  const hasMarks = (session.state.marks?.length ?? 0) > 0;
-  const lineage = hasMarks ? marks.buildRenameLineage(session) : null;
-
   const views = shapes.map((shape) => {
-    const hasUnapprovedMarks =
-      hasMarks &&
-      shape.files.some(
-        (f) =>
-          !store.isApproved(session.state, f.path, f.blob) &&
-          session.state.marks.some(
-            (m) => !m.path || (lineage && lineage.find(m.path) === lineage.find(f.path)),
-          ),
-      );
-    const projected = hasUnapprovedMarks
-      ? marks.projectMarks(session, { kind: "commit", oid: shape.oid })
-      : null;
-
-    const files = shape.files.map((file) => {
-      const churn = file.additions + file.deletions;
-      const approved = store.isApproved(session.state, file.path, file.blob);
-      if (approved) {
-        return {
-          ...file,
-          reviewed: true,
-          survivesToHead: headPaths.has(find(file.path)),
-          coverage: { covered: churn, total: churn },
-        };
-      }
-
-      const fileCov = projected?.get(file.path);
-      const covered = fileCov ? fileCov.newLines.size + fileCov.oldLines.size : 0;
-      const fullyCovered = churn > 0 && covered === churn;
-
-      return {
-        ...file,
-        reviewed: fullyCovered,
-        survivesToHead: headPaths.has(find(file.path)),
-        coverage: { covered, total: churn },
-      };
-    });
+    const coverage = scopeCoverage(session, { kind: "commit", oid: shape.oid });
+    const files = shape.files.map((file) => ({
+      ...file,
+      ...reviewedFields(file, coverage.get(file.path)),
+      survivesToHead: headPaths.has(find(file.path)),
+    }));
     return {
       ...shape,
       files,
@@ -592,7 +556,7 @@ const viewShapeBetween = (
  * spawn set (name-status, batched blob lookups, numstat, check-attr) over
  * every changed file in the PR just to report a `{ total, reviewed,
  * remaining }` count — none of which depends on the git spawns at all, only
- * on `store.isApproved` against blobs this cache already has on hand. The
+ * on the review records projected onto the files this cache has on hand. The
  * `base`/`head` fields are a defensive double-check, not the real guard.
  */
 const headShapeCache = new WeakMap<
@@ -607,6 +571,18 @@ export const headShape = (session: Session): { files: FileShape[]; churn: ChurnP
   headShapeCache.set(session, { base: session.base, head: session.head, ...shape });
   return shape;
 };
+
+/**
+ * A shape file's reviewed verdict and coverage, read off `scopeCoverage`
+ * (see `coverageCounts`).
+ */
+const reviewedFields = (
+  file: FileShape,
+  cov: FileCoverage | undefined,
+): Pick<FileView, "reviewed" | "coverage"> => ({
+  reviewed: cov?.reviewed ?? false,
+  coverage: coverageCounts(cov, file),
+});
 
 /** Applies `session.state`'s current reviewed verdicts onto a cached
  * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
@@ -643,33 +619,14 @@ const applyReviewed = (
     headPaths.add(find(f.path));
   }
 
-  const hasMarks = (session.state.marks?.length ?? 0) > 0;
-  const projected = hasMarks ? marks.projectMarks(session, scope ?? { kind: "head" }) : null;
+  const coverage = scopeCoverage(session, scope);
 
   return {
-    files: shape.files.map((file) => {
-      const churn = file.additions + file.deletions;
-      const approved = store.isApproved(session.state, file.path, file.blob);
-      if (approved) {
-        return {
-          ...file,
-          reviewed: true,
-          survivesToHead: headPaths.has(find(file.path)),
-          coverage: { covered: churn, total: churn },
-        };
-      }
-
-      const fileCov = projected?.get(file.path);
-      const covered = fileCov ? fileCov.newLines.size + fileCov.oldLines.size : 0;
-      const fullyCovered = churn > 0 && covered === churn;
-
-      return {
-        ...file,
-        reviewed: fullyCovered,
-        survivesToHead: headPaths.has(find(file.path)),
-        coverage: { covered, total: churn },
-      };
-    }),
+    files: shape.files.map((file) => ({
+      ...file,
+      ...reviewedFields(file, coverage.get(file.path)),
+      survivesToHead: headPaths.has(find(file.path)),
+    })),
     churn: shape.churn,
   };
 };
@@ -1220,100 +1177,93 @@ export const historyFor = (session: Session, path: string, rev: string): History
   return result;
 };
 
+const unlistedGeneratedCache = new WeakMap<Session, Map<string, boolean>>();
+
+/**
+ * Whether each of `paths` is generated by head's `.gitattributes` (else the
+ * built-in patterns), each path read once per session and head.
+ */
+const unlistedGenerated = (session: Session, paths: string[]): ReadonlyMap<string, boolean> => {
+  let cache = unlistedGeneratedCache.get(session);
+  if (!cache) {
+    cache = new Map();
+    unlistedGeneratedCache.set(session, cache);
+  }
+  const key = (path: string): string => `${session.head}\0${path}`;
+  const unread = [...new Set(paths)].filter((path) => !cache.has(key(path)));
+  if (unread.length > 0) {
+    const attrs = git.checkAttrGenerated(session.head, unread, session.dir);
+    for (const path of unread) cache.set(key(path), isGeneratedFile(path, attrs[path]));
+  }
+  return new Map(paths.map((path) => [path, cache.get(key(path)) ?? false]));
+};
+
+/**
+ * PR progress: All-changes coverage of the final patch (spec §5). `files`
+ * mode counts base..head files reviewed there; the `size` modes count their
+ * covered changed lines over their churn, with and without generated files.
+ * Lines reviewed only in a commit whose change a later commit overwrote are
+ * not part of what merges, so they no longer count. What a later push took
+ * away from a review (§5.7) keeps progress short of done until it is
+ * reviewed: a file All changes no longer lists is one more pending file, and
+ * every standing line adds to the size totals.
+ */
 export const summary = (session: Session): ReviewSummary => {
-  const files = headView(session);
-  const reviewed = files.filter((file) => file.reviewed).length;
-  let sizeTotal = 0;
-  let sizeReviewed = 0;
-  let sizeTotalExclGenerated = 0;
-  let sizeReviewedExclGenerated = 0;
-
-  const parent = new Map<string, string>();
-  const find = (p: string): string => {
-    if (!parent.has(p)) parent.set(p, p);
-    if (parent.get(p) !== p) parent.set(p, find(parent.get(p)!));
-    return parent.get(p)!;
-  };
-  const union = (p1: string, p2: string): void => {
-    if (!p1 || !p2) return;
-    const r1 = find(p1);
-    const r2 = find(p2);
-    if (r1 !== r2) parent.set(r1, r2);
-  };
-
-  const cViews = commitViews(session);
-  for (const f of files) if (f.oldPath) union(f.path, f.oldPath);
-  for (const cv of cViews) for (const f of cv.files) if (f.oldPath) union(f.path, f.oldPath);
-
-  interface ChurnStats {
-    total: number;
-    reviewed: number;
-    totalExclGen: number;
-    reviewedExclGen: number;
-  }
-  const statsByPath = new Map<string, ChurnStats>();
-
-  for (const cv of cViews) {
-    for (const file of cv.files) {
-      const churn = file.additions + file.deletions;
-      const covered = file.reviewed ? churn : (file.coverage?.covered ?? 0);
-      const key = find(file.path);
-      const stats = statsByPath.get(key) ?? {
-        total: 0,
-        reviewed: 0,
-        totalExclGen: 0,
-        reviewedExclGen: 0,
-      };
-      stats.total += churn;
-      stats.reviewed += covered;
-      if (!file.generated) {
-        stats.totalExclGen += churn;
-        stats.reviewedExclGen += covered;
-      }
-      statsByPath.set(key, stats);
-    }
-  }
-
-  const headFilesMap = new Map(files.map((f) => [find(f.path), f]));
-
+  const { files } = headShape(session);
+  const coverage = scopeCoverage(session, undefined);
+  let reviewed = 0;
+  const size = { total: 0, reviewed: 0 };
+  const sizeExcludingGenerated = { total: 0, reviewed: 0 };
   for (const file of files) {
-    const key = find(file.path);
-    if (!statsByPath.has(key)) {
-      const churn = file.additions + file.deletions;
-      const covered = file.reviewed ? churn : (file.coverage?.covered ?? 0);
-      statsByPath.set(key, {
-        total: churn,
-        reviewed: covered,
-        totalExclGen: file.generated ? 0 : churn,
-        reviewedExclGen: file.generated ? 0 : covered,
-      });
+    const cov = coverage.get(file.path);
+    const churn = file.additions + file.deletions;
+    const covered = cov?.reviewed ? churn : (cov?.covered ?? 0);
+    if (cov?.reviewed) reviewed += 1;
+    size.total += churn;
+    size.reviewed += covered;
+    if (!file.generated) {
+      sizeExcludingGenerated.total += churn;
+      sizeExcludingGenerated.reviewed += covered;
     }
   }
-
-  for (const [path, stats] of statsByPath.entries()) {
-    const headFile = headFilesMap.get(path);
-    if (!headFile) continue;
-
-    let fileReviewed = stats.reviewed;
-    let fileReviewedExclGen = stats.reviewedExclGen;
-
-    if (headFile.reviewed) {
-      fileReviewed = stats.total;
-      fileReviewedExclGen = stats.totalExclGen;
+  const signal = changedSinceReview(session);
+  let pending = 0;
+  if (signal.entries.length > 0) {
+    // Keyed the way the signal names a head path: a removal by its old path.
+    const generatedAt = new Map(
+      files.map(
+        (file) =>
+          [
+            file.status === "removed" ? file.oldPath || file.path : file.path,
+            file.generated,
+          ] as const,
+      ),
+    );
+    // A file All changes does not list still has head's attributes: they
+    // match on the path, whether or not head holds the file.
+    const unlisted = unlistedGenerated(
+      session,
+      signal.entries.filter((entry) => entry.headPath === null).map((entry) => entry.path),
+    );
+    for (const entry of signal.entries) {
+      if (entry.headPath === null) pending += 1;
+      const generated =
+        entry.headPath !== null
+          ? (generatedAt.get(entry.headPath) ?? false)
+          : (unlisted.get(entry.path) ?? false);
+      const units = entry.lines + (entry.renamedFrom != null || entry.modeFrom != null ? 1 : 0);
+      size.total += units;
+      if (!generated) sizeExcludingGenerated.total += units;
     }
-
-    sizeTotal += stats.total;
-    sizeReviewed += fileReviewed;
-    sizeTotalExclGenerated += stats.totalExclGen;
-    sizeReviewedExclGenerated += fileReviewedExclGen;
   }
-
   return {
-    total: files.length,
+    total: files.length + pending,
     reviewed,
-    remaining: files.length - reviewed,
-    size: { total: sizeTotal, reviewed: sizeReviewed },
-    sizeExcludingGenerated: { total: sizeTotalExclGenerated, reviewed: sizeReviewedExclGenerated },
+    remaining: files.length + pending - reviewed,
+    size,
+    sizeExcludingGenerated,
+    changedSinceReview: signal.entries,
+    unplacedReviews: unplacedReviewCount(session),
   };
 };
 
@@ -1502,13 +1452,13 @@ export const diffFor = async (
   session: Session,
   { scope, path, context, ignoreWhitespace }: DiffForOptions,
 ): Promise<DiffResponse> => {
+  const span = spanOf(scope);
   // One file's diff is the one-path case of `diffsFor`; only the whole PR's
   // (no path) is its own: nothing to tell whitespace-only apart for.
   if (path !== undefined) {
     const [own] = await diffsFor(session, { scope, paths: [path], context, ignoreWhitespace });
     return own ?? { revs: revsOf(spanOf(scope)), files: [], whitespaceOnly: false };
   }
-  const span = spanOf(scope);
   const files = await withSideBlobs(
     await diffFiles(
       { base: span[0], head: span[1], context, dir: session.dir },
@@ -1645,6 +1595,8 @@ export const diffsFor = async (
       files: own,
       whitespaceOnly:
         ignoreWhitespace === true && own.length === 0 && touching(shown, names).length > 0,
+      base: span[0],
+      head: span[1],
     };
   });
 };
@@ -1821,104 +1773,6 @@ export const commitDiffFor = async (
   return { revs: revsOf([base, oid]), files, whitespaceOnly };
 };
 
-export const headProjectedMarks = (
-  session: Session,
-): Map<string, { newLines: Set<number>; oldLines: Set<number> }> =>
-  marks.projectMarks(session, undefined);
-
-/**
- * Whether `path`'s blob at PR head ("all changes") is currently marked
- * reviewed (either approved, or all changed lines covered by projected marks).
- */
-export const isHeadReviewed = (session: Session, path: string, headBlob: string): boolean => {
-  if (store.isApproved(session.state, path, headBlob)) return true;
-  if (!session.state.marks || session.state.marks.length === 0) return false;
-  const lineage = marks.buildRenameLineage(session);
-  const targetLineage = lineage.find(path);
-  const hasMatchingMark = session.state.marks.some((m) => {
-    if (!m.path) return true;
-    return lineage.find(m.path) === targetLineage;
-  });
-  if (!hasMatchingMark) return false;
-
-  const headFiles = headShape(session).files;
-  const file = headFiles.find((f) => f.path === path);
-  if (!file) return false;
-  const churn = file.additions + file.deletions;
-  if (churn === 0) return false;
-  const projected = headProjectedMarks(session);
-  const cov = projected.get(path);
-  const covered = (cov?.newLines.size ?? 0) + (cov?.oldLines.size ?? 0);
-  return covered === churn;
-};
-
-export const toggleFile = (
-  session: Session,
-  { path, commit }: ToggleFileOptions,
-): FileReviewResult => {
-  const headBlob = git.blobAt(session.head, path, session.dir);
-  const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
-  const rev = commit ?? session.head;
-  const blob = git.blobAt(rev, path, session.dir);
-  const scope: Scope | undefined = commit ? { kind: "commit", oid: commit } : undefined;
-
-  let isCurrentlyReviewed = false;
-  if (commit) {
-    if (store.isApproved(session.state, path, blob)) {
-      isCurrentlyReviewed = true;
-    } else if ((session.state.marks?.length ?? 0) > 0) {
-      const fileCov = marks.projectMarks(session, { kind: "commit", oid: commit }).get(path);
-      if (fileCov) {
-        const cShape = commitShapes(session).find((c) => c.oid === commit);
-        const fShape = cShape?.files.find((f) => f.path === path);
-        const churn = (fShape?.additions ?? 0) + (fShape?.deletions ?? 0);
-        isCurrentlyReviewed = churn > 0 && fileCov.newLines.size + fileCov.oldLines.size === churn;
-      }
-    }
-  } else {
-    isCurrentlyReviewed = wasHeadReviewed;
-  }
-  const nextReviewed = !isCurrentlyReviewed;
-  if (nextReviewed) {
-    store.approve(session.state, path, blob);
-    marks.clearMarksForFileInScope(session, path, scope);
-  } else {
-    store.unapprove(session.state, path, blob);
-    marks.clearMarksForFileInScope(session, path, scope);
-  }
-  persist(session);
-  const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
-  return { path, blob, reviewed: nextReviewed, headChanged };
-};
-
-/**
- * Sets one file's reviewed state at `commit` (or head), scoped by blob as
- * everywhere else. `headChanged` reports whether the PR-head ("all changes")
- * reviewed status flipped as a side effect — marking reviewed in a commit
- * scope only sometimes flips it, since the file may be touched again later —
- * and is the signal the server uses to push GitHub's native Viewed checkbox.
- */
-export const setFileReviewed = (
-  session: Session,
-  { path, commit, reviewed }: SetFileReviewedOptions,
-): FileReviewResult => {
-  const headBlob = git.blobAt(session.head, path, session.dir);
-  const wasHeadReviewed = isHeadReviewed(session, path, headBlob);
-  const rev = commit ?? session.head;
-  const blob = git.blobAt(rev, path, session.dir);
-  const scope: Scope | undefined = commit ? { kind: "commit", oid: commit } : undefined;
-  if (reviewed) {
-    store.approve(session.state, path, blob);
-    marks.clearMarksForFileInScope(session, path, scope);
-  } else {
-    store.unapprove(session.state, path, blob);
-    marks.clearMarksForFileInScope(session, path, scope);
-  }
-  persist(session);
-  const headChanged = isHeadReviewed(session, path, headBlob) !== wasHeadReviewed;
-  return { path, blob, reviewed, headChanged };
-};
-
 /**
  * Pushes the head-blob verdict onto GitHub's native Viewed checkboxes. Only
  * files whose remote state disagrees are touched, so a re-sync is nearly free.
@@ -1948,54 +1802,71 @@ export const syncViewedAsync = async (session: Session): Promise<SyncViewedResul
   return { pushed: changes.length, total: files.length };
 };
 
+/** The ids of `state`'s records on `path`, as one comparable string. */
+const recordIdsOn = (state: store.ReviewState, path: string): string =>
+  [
+    ...state.marks.filter((m) => m.path === path).map((m) => m.id),
+    ...state.acks
+      .filter((a) => a.change.newPath === path || a.change.oldPath === path)
+      .map((a) => a.id),
+    ...(state.names ?? []).filter((n) => n.path === path).map((n) => n.id),
+  ]
+    .toSorted()
+    .join(",");
+
+/** The head files VIEWED on GitHub that `session` does not count reviewed in All changes. */
+const viewedToImport = (
+  session: Session,
+  remote: Awaited<ReturnType<typeof github.viewedStatesAsync>>,
+): { path: string }[] => {
+  const sessionKey = reviewKey(session);
+  return headShape(session).files.filter(
+    (file) =>
+      remote[file.path] === "VIEWED" &&
+      !fileReviewedAt(session, undefined, file.path) &&
+      !viewedSync.hasPendingUnmark(sessionKey, file.path),
+  );
+};
+
 /**
- * Imports GitHub's native Viewed checkboxes into purr's reviewed state.
- * Any file marked "VIEWED" on GitHub whose head blob is not yet approved
- * in purr becomes approved at head. Non-blocking and failure-tolerant:
- * runs on session open/refresh, and an offline/failed lookup never fails the open.
+ * Imports GitHub's native Viewed checkboxes into purr's reviewed state: a
+ * file VIEWED there and not reviewed in All changes becomes a check in All
+ * changes (spec §3.4), written as a background write — no Undo transaction,
+ * no interaction stamp. Non-blocking and failure-tolerant: runs on session
+ * open/refresh, and an offline/failed lookup never fails the open. A file whose
+ * records change while the lookup is in flight is left as the reviewer made it.
+ *
+ * The state is the one every session of the PR shares (`store.stateFor`), so the import is in the session still serving the PR at once.
  */
 export const importViewedStates = async (session: Session): Promise<void> => {
   if (!connectivity.isOnline()) return;
   try {
+    // What the records were when GitHub was asked: a file the reviewer
+    // checked or unchecked while the answer was in flight is theirs, and an
+    // answer that predates the gesture never overrides it.
+    const before = {
+      marks: session.state.marks,
+      acks: session.state.acks,
+      names: session.state.names,
+    };
     const remote = await github.viewedStatesAsync(session.repo, session.pr.number);
     if (!Object.values(remote).some((status) => status === "VIEWED")) return;
 
-    const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
-    const shape = headShape(session);
-    let changed = false;
-    for (const file of shape.files) {
-      if (
-        remote[file.path] === "VIEWED" &&
-        !store.isApproved(session.state, file.path, file.blob) &&
-        !viewedSync.hasPendingUnmark(sessionKey, file.path)
-      ) {
-        store.approve(session.state, file.path, file.blob);
-        changed = true;
-      }
-    }
-    if (changed) {
-      // Reload fresh state from disk before saving so we never clobber
-      // notes or other user interactions written during the async fetch.
-      const freshState = store.load(session.repo, session.pr.number);
-      for (const file of shape.files) {
-        if (store.isApproved(session.state, file.path, file.blob)) {
-          store.approve(freshState, file.path, file.blob);
-        }
-      }
-      session.state.approved = freshState.approved;
-      session.state.notes = freshState.notes;
-      session.state.collapsed = freshState.collapsed;
-      if (freshState.lastInteractionAt !== undefined) {
-        session.state.lastInteractionAt = freshState.lastInteractionAt;
-      } else if (session.state.lastInteractionAt === undefined) {
-        session.state.lastInteractionAt = store.currentInteractionStamp(
-          session.repo,
-          session.pr.number,
-        );
-        freshState.lastInteractionAt = session.state.lastInteractionAt;
-      }
-      store.save(session.repo, session.pr.number, freshState);
-    }
+    const untouched = (path: string): boolean =>
+      (before.marks === session.state.marks &&
+        before.acks === session.state.acks &&
+        before.names === session.state.names) ||
+      recordIdsOn({ ...session.state, ...before }, path) === recordIdsOn(session.state, path);
+    const files = viewedToImport(session, remote).filter((file) => untouched(file.path));
+    if (files.length === 0) return;
+
+    applyReviewWrite(session, {
+      scope: HEAD_SCOPE,
+      expectedHead: session.head,
+      changes: [],
+      files: files.map((file) => ({ path: file.path, reviewed: true })),
+      undoable: false,
+    });
   } catch {
     // Non-blocking and failure-tolerant: errors must never fail session open/refresh.
     return;

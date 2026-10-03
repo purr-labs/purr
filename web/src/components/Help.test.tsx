@@ -15,7 +15,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   BootPayload,
   BrowsePayload,
@@ -48,7 +48,7 @@ import { InboxPanel } from "./InboxPanel.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { PrBrowser } from "./PrBrowser.tsx";
 import { PrSelector } from "./PrSelector.tsx";
-import { Help, SECTIONS } from "./Help.tsx";
+import { Help, RULES, SECTIONS } from "./Help.tsx";
 
 const emptyChurnPayload: ChurnPayload = emptyChurn;
 
@@ -185,6 +185,18 @@ describe("Help content", () => {
         expect(screen.getByText(description)).toBeTruthy();
       }
     }
+  });
+
+  it("states the review rules next to the keymap", () => {
+    useUi.setState({ activeModal: "help" });
+    render(<Help />);
+    const rules = within(screen.getByRole("region", { name: "Review rules" }));
+    expect(rules.getAllByRole("listitem").map((item) => item.textContent)).toEqual(RULES);
+    expect(RULES).toEqual([
+      "Reviewing a line counts in every view.",
+      'When a push removes or undoes something you reviewed, All changes lists it under "changed since review" until you review that change.',
+      "u undoes your last review action; press it again to go further back.",
+    ]);
   });
 });
 
@@ -462,6 +474,18 @@ describe("Files & diff bindings", () => {
     fireEvent.keyDown(document.body, { key: "a" });
     await waitFor(() => {
       expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
+    });
+  });
+
+  it("u undoes the last review action", async () => {
+    covers("u");
+    await bootApp();
+    useUi.setState({ scope: "head", path: "a.ts" });
+    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.keyDown(document.body, { key: "u" });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true);
     });
   });
 

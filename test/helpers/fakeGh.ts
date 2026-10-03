@@ -16,7 +16,7 @@
 // test, where order is trivially deterministic.
 
 import type { TestContext } from "node:test";
-import { writeFileSync, chmodSync, readFileSync, readdirSync } from "node:fs";
+import { writeFileSync, chmodSync, existsSync, readFileSync, readdirSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpDir } from "./tmp.ts";
 
@@ -55,6 +55,17 @@ export interface FakeGh {
    * register one per expected concurrent call.
    */
   respondWhen: (match: string, payload: string) => void;
+  /**
+   * `respondWhen`, but the matching call holds its answer until `release()`:
+   * the process signals `reached()` once it has matched, then waits. Lets a
+   * test act while a caller is awaiting that exact call. Removing the fake's
+   * scratch dir on teardown releases it too, so a failing test never leaves a
+   * fake `gh` process waiting.
+   */
+  respondWhenGated: (
+    match: string,
+    payload: string,
+  ) => { reached: () => Promise<void>; release: () => void };
 }
 
 export interface FakeGhOptions {
@@ -166,6 +177,14 @@ const matchTarget = queryText !== undefined ? queryText : args.join(" ");
     if (!claim(\`claim-rule-\${i}\`)) continue; // already consumed by a concurrent sibling
     next = allRules[i].payload;
     matched = true;
+    const gate = allRules[i].gate;
+    if (gate) {
+      fs.writeFileSync(path.join(dir, gate + ".reached"), "");
+      const pause = new Int32Array(new SharedArrayBuffer(4));
+      // A removed scratch dir (teardown) releases the gate too.
+      const open = path.join(dir, gate + ".open");
+      while (fs.existsSync(dir) && !fs.existsSync(open)) Atomics.wait(pause, 0, 0, 5);
+    }
     break;
   }
 }
@@ -231,6 +250,12 @@ process.stdout.write(next ?? "{}");
   t.after(() => {
     process.env.PATH = previousPath;
   });
+  let gates = 0;
+  const addRule = (rule: { match: string; payload: string; gate?: string }): void => {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
+    const allRules = JSON.parse(readFileSync(rules, "utf8")) as unknown[];
+    writeFileSync(rules, JSON.stringify([...allRules, rule]));
+  };
   const recorded = (): RecordedCall[] =>
     readdirSync(dir)
       .filter((name) => name.startsWith("call-"))
@@ -245,13 +270,19 @@ process.stdout.write(next ?? "{}");
       const queue = JSON.parse(readFileSync(responses, "utf8")) as string[];
       writeFileSync(responses, JSON.stringify([...queue, ...payloads]));
     },
-    respondWhen: (match, payload) => {
-      // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
-      const allRules = JSON.parse(readFileSync(rules, "utf8")) as {
-        match: string;
-        payload: string;
-      }[];
-      writeFileSync(rules, JSON.stringify([...allRules, { match, payload }]));
+    respondWhen: (match, payload) => addRule({ match, payload }),
+    respondWhenGated: (match, payload) => {
+      const gate = `gate-${gates++}`;
+      addRule({ match, payload, gate });
+      const release = (): void => writeFileSync(join(dir, `${gate}.open`), "");
+      const reached = async (): Promise<void> => {
+        const deadline = Date.now() + 10_000;
+        while (!existsSync(join(dir, `${gate}.reached`))) {
+          if (Date.now() > deadline) throw new Error(`no gh call matched gated rule "${match}"`);
+          await new Promise((resolve) => setTimeout(resolve, 5));
+        }
+      };
+      return { reached, release };
     },
   };
 };

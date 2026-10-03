@@ -760,3 +760,26 @@
 .sidebar:focus-within .file.active .status-dot {
   color: color-mix(in srgb, var(--accent-fg) 82%, transparent);
 }
+
+/* A file row's name cell lays its parts out in a row: the name shrinks and
+   ellipsizes on its own, so the badges after it (the comment count, the
+   changed-since-review marker) stay in view on a long name. Only the name
+   is struck through once reviewed, as before; the status letter and the
+   badges are not. */
+.srclist .sb-file .sb-name {
+  display: flex;
+  align-items: baseline;
+}
+
+.srclist .sb-file.reviewed .sb-name {
+  text-decoration: none;
+}
+
+.srclist .sb-file .sb-name .status-dot {
+  flex: none;
+}
+
+.srclist .sb-file .sb-name .file-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}

@@ -552,7 +552,9 @@ describe("SettingsModal", () => {
       });
       fireEvent.click(downloadBtn);
       await waitFor(() =>
-        expect(useUi.getState().toast).toMatch(/Couldn't start the download: .*not a clone purr/),
+        expect(useUi.getState().toast?.message).toMatch(
+          /Couldn't start the download: .*not a clone purr/,
+        ),
       );
       // And the button is usable again, rather than stuck busy.
       await waitFor(() => expect(downloadBtn.hasAttribute("disabled")).toBe(false));
@@ -665,7 +667,7 @@ describe("SettingsModal", () => {
         name: "Stop history download for acme/legacy",
       });
       fireEvent.click(stopBtn);
-      await waitFor(() => expect(useUi.getState().toast).toMatch(/Couldn't stop it/));
+      await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Couldn't stop it/));
     });
 
     it("expanding and collapsing details never issues a fetch or download request", async () => {

@@ -19,6 +19,9 @@ import {
 } from "../src/sessions.ts";
 import { parsePrPath } from "../src/server.ts";
 import type { Session } from "../src/review.ts";
+import * as store from "../src/state.ts";
+import type { Mark } from "../src/state.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 /* ---------------------------------------------------------- PR ref parsing */
 
@@ -291,7 +294,7 @@ const fakeSession = (ref: PrRef): Session => ({
   pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
   head: "head",
   base: "base",
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir: "/tmp/fake",
 });
 
@@ -350,6 +353,50 @@ void test("rebuild swaps in the fresh session on success", async () => {
   assert.equal(opens, 2);
   const served = await manager.open(ref);
   assert.equal(served, rebuilt, "later opens serve the swapped-in session");
+});
+
+void test("a gesture the old session makes while a rebuild is pending is in the swapped-in session", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-state-") });
+  const ref: PrRef = { owner: "o", repo: "r", number: 1 };
+  let gate: Promise<void> | null = null;
+  // Like `buildSession`: the state is read once, at the start of the build.
+  const manager = createSessionManager(async (r) => {
+    const session = { ...fakeSession(r), state: store.stateFor("o/r", r.number) };
+    // The build's own metadata write (`buildSession` records the title).
+    session.state.title = gate ? "rebuilt title" : "opened title";
+    if (gate) await gate;
+    return session;
+  });
+  const original = await manager.open(ref);
+
+  const held = Promise.withResolvers<void>();
+  gate = held.promise;
+  const rebuilding = manager.rebuild(ref);
+  // The rebuild has read its state; the old session keeps serving and saving.
+  const mark: Mark = {
+    id: "m1",
+    oldBlob: "old",
+    newBlob: "new",
+    oldRange: null,
+    newRange: [1, 2],
+    markedAt: "head",
+    path: "a.ts",
+    context: "all",
+  };
+  original.session.state.marks = [...original.session.state.marks, mark];
+  original.session.state.collapsed = ["a.ts"];
+  held.resolve();
+  const rebuilt = await rebuilding;
+
+  assert.notEqual(rebuilt.session, original.session);
+  assert.equal(rebuilt.session.state, original.session.state, "one state per PR");
+  assert.deepEqual(
+    rebuilt.session.state.marks.map((m) => m.id),
+    ["m1"],
+    "the swapped-in session must carry the gesture",
+  );
+  assert.deepEqual(rebuilt.session.state.collapsed, ["a.ts"]);
+  assert.equal(rebuilt.session.state.title, "rebuilt title", "the build's metadata stays");
 });
 
 void test("a failed rebuild keeps the cached session serving (refresh-while-offline)", async () => {
@@ -682,7 +729,6 @@ const sessionWithUnwarmableMerge = async (t: import("node:test").TestContext) =>
 };
 
 const freshSession = async (t: import("node:test").TestContext) => {
-  const { tmpDir } = await import("./helpers/tmp.ts");
   const dir = tmpDir(t, "purr-fresh-session-");
   freshSession.lastDir = dir;
   const { sessionFor } = await import("./helpers/sinceScenarios.ts");

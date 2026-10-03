@@ -488,6 +488,24 @@ describe("Settings and Help work with no PR open", () => {
     expect(useUi.getState().activeModal).toBe("help");
     expect(screen.getByText("Keyboard")).toBeDefined();
   });
+
+  it("? opens Help while a checkbox has focus, but not while a text field does", async () => {
+    renderApp({ initialPr: null });
+    await waitFor(() => expect(onLanding()).toBeDefined());
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    const field = document.createElement("input");
+    document.body.append(box, field);
+    try {
+      fireEvent.keyDown(field, { key: "?", shiftKey: true });
+      expect(useUi.getState().activeModal).toBeNull();
+      fireEvent.keyDown(box, { key: "?", shiftKey: true });
+      expect(useUi.getState().activeModal).toBe("help");
+    } finally {
+      box.remove();
+      field.remove();
+    }
+  });
 });
 
 /**

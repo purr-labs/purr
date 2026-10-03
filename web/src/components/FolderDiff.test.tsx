@@ -576,7 +576,8 @@ describe("FolderDiff", () => {
           json: () =>
             Promise.resolve({
               path: "src/widget.ts",
-              blob: "blob-src/widget.ts",
+              views: [],
+              transactionId: "t1",
               reviewed: true,
               headChanged: false,
               summary: { total: 5, reviewed: 1, remaining: 4 },
@@ -1063,6 +1064,35 @@ describe("FolderDiff range-scope loading", () => {
     render(<DiffPane />, { wrapper });
     expect(screen.getByText("(reverted later)")).toBeTruthy();
     expect(screen.getByText(/This file was reverted or deleted in a later commit/)).toBeTruthy();
+  });
+
+  it("marks a file with a changed-since-review entry in its section header", () => {
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts", {
+          additions: 1,
+          deletions: 1,
+          coverage: { covered: 2, total: 2, outstanding: 1 },
+        }),
+      ],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    seedDiff("src/widget.ts");
+    render(<DiffPane />, { wrapper });
+    const marker = screen.getByRole("button", {
+      name: "1 reviewed line changed since your review",
+    });
+    expect(marker.textContent).toBe("↺ 1");
   });
 });
 

@@ -55,7 +55,7 @@ const useTempStateDir = (t: TestContext): string => {
 const writeSavedState = (dir: string, repo: string, number: number, title: string): void => {
   writeFileSync(
     join(dir, `${repo.replace("/", "__")}__${number}.json`),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], title }),
+    JSON.stringify({ collapsed: [], notes: [], title }),
   );
 };
 

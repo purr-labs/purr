@@ -17,7 +17,6 @@ import {
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
-import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { rangeViewOf, scopeChipLabel, sinceScopeOf } from "../lib/scope.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -33,6 +32,7 @@ import {
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
+import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { cx } from "../lib/cx.ts";
 import styles from "./JumpBar.module.css";
@@ -70,11 +70,6 @@ export const JumpBar = (): ReactNode => {
   const [commitMenuOpen, setCommitMenuOpen] = useState(false);
   const [folderMenuOpen, setFolderMenuOpen] = useState(false);
   const [fileMenuOpen, setFileMenuOpen] = useState(false);
-
-  // Keyed by the file, so this checkbox and the file pane's row for the same file
-  // go inert together — and the second of two rapid toggles is swallowed rather
-  // than racing the first to decide the verdict.
-  const marking = useInflight(activeRef && path ? reviewedKey(activeRef, path) : null);
 
   const [commitRef, commitTruncated] = useIsTruncated();
   const [folderRef, folderTruncated] = useIsTruncated();
@@ -616,17 +611,19 @@ export const JumpBar = (): ReactNode => {
             </span>
           </Tooltip>
           {path && dir === null && (
-            <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
-              <input
-                type="checkbox"
-                checked={file?.reviewed ?? false}
-                disabled={marking}
-                onChange={(event) =>
-                  void setReviewed(path, event.target.checked, { advance: true })
-                }
-              />
-              Reviewed
-            </label>
+            <>
+              <SinceMarker path={path} outstanding={file?.coverage?.outstanding ?? 0} />
+              <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
+                <input
+                  type="checkbox"
+                  checked={file?.reviewed ?? false}
+                  onChange={(event) =>
+                    void setReviewed(path, event.target.checked, { advance: true })
+                  }
+                />
+                Reviewed
+              </label>
+            </>
           )}
         </div>
         <span className={styles["jb-more"]}>
@@ -682,7 +679,6 @@ export const JumpBar = (): ReactNode => {
                       <Menu.CheckboxItem
                         className={styles["jb-menu-item"]}
                         checked={file?.reviewed ?? false}
-                        disabled={marking}
                         onCheckedChange={(checked) =>
                           void setReviewed(path, checked, { advance: true })
                         }

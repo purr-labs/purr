@@ -252,7 +252,7 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   const { cloneDir, midOid, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__mapsmoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

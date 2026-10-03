@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryObserver } from "@tanstack/react-query";
 
 import type {
+  ChangedSinceReviewEntry,
   RangeViewPayload,
   CheckAnnotationPayload,
   CheckAnnotationsPayload,
@@ -15,6 +16,7 @@ import type {
   DiffHunk,
   MarkBatchResponse,
   MarksPayload,
+  UndoResult,
 } from "@purr/api-types";
 
 import {
@@ -30,6 +32,11 @@ import {
   cycleContext,
   bulkSetReviewed,
   batchSetMarks,
+  hunkChanges,
+  markChangedSinceReviewed,
+  markRenameReviewed,
+  openChangedSince,
+  openChangedSinceHead,
   resetActionLatches,
   toggleHunkMark,
   toggleLineMark,
@@ -55,6 +62,7 @@ import {
   OFFLINE_TOAST,
   refresh,
   removeReviewer,
+  resetFileReview,
   replyToThreadFromInbox,
   resolveCommentAnchor,
   commentAnchorQuery,
@@ -69,6 +77,7 @@ import {
   toggleFolderView,
   toggleReviewed,
   toggleCurrentHunkReviewed,
+  undoLastReview,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import {
@@ -78,13 +87,17 @@ import {
   isInflight,
   marksWriteKey,
   mergeKey,
+  queuedCount,
   refreshKey,
 } from "./lib/inflight.ts";
 import {
   checkAnnotationsKey,
   checksKey,
+  diffKey,
+  SNIPPET_CONTEXT,
   excerptKey,
   marksKey,
+  marksQueryOptions,
   mergeBoxKey,
   movesKey,
   prKey,
@@ -563,7 +576,7 @@ describe("a refresh blocked by the repo's own history download", () => {
     let refreshAttempts = 0;
     const toasts: string[] = [];
     const unsubscribe = useUi.subscribe((state) => {
-      if (state.toast) toasts.push(state.toast);
+      if (state.toast) toasts.push(state.toast.message);
     });
     vi.stubGlobal(
       "fetch",
@@ -601,7 +614,7 @@ describe("a refresh blocked by the repo's own history download", () => {
     seedSession(queryClient, fixtureRef, makeSession());
     const toasts: string[] = [];
     const unsubscribe = useUi.subscribe((state) => {
-      if (state.toast) toasts.push(state.toast);
+      if (state.toast) toasts.push(state.toast.message);
     });
     vi.stubGlobal(
       "fetch",
@@ -651,7 +664,8 @@ describe("setReviewed advance in tree mode", () => {
         json: () =>
           Promise.resolve({
             path: "b/current.ts",
-            blob: "blob-b/current.ts",
+            views: [],
+            transactionId: "t1",
             reviewed: true,
             summary: {
               total: 3,
@@ -659,6 +673,8 @@ describe("setReviewed advance in tree mode", () => {
               remaining: 2,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
           }),
       }),
@@ -693,6 +709,7 @@ const fakeFetchSpy = (byUrl: Record<string, unknown>): ReturnType<typeof vi.fn<F
 /** The `/reviewed/bulk` request body shape, for asserting what a POST actually sent. */
 interface BulkReviewedRequest {
   paths: string[];
+  commit: string;
   reviewed: boolean;
 }
 
@@ -701,8 +718,19 @@ const isBulkReviewedRequest = (value: unknown): value is BulkReviewedRequest =>
   value !== null &&
   "paths" in value &&
   Array.isArray(value.paths) &&
+  "commit" in value &&
+  typeof value.commit === "string" &&
   "reviewed" in value &&
   typeof value.reviewed === "boolean";
+
+/** The `commit` field of a fetch call's JSON body (the scope a reviewed write is made in). */
+const jsonCommitField = (init: RequestInit | undefined): unknown => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  return typeof parsed === "object" && parsed !== null && "commit" in parsed
+    ? parsed.commit
+    : undefined;
+};
 
 /** Parses a fetch call's `/reviewed/bulk` JSON body — every such request sends one via `JSON.stringify`. */
 const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
@@ -729,7 +757,8 @@ describe("implicit viewed sync", () => {
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
       "/reviewed": {
         path: "src/widget.ts",
-        blob: "blob-src/widget.ts",
+        views: [],
+        transactionId: "t1",
         reviewed: true,
         headChanged: true,
         summary: {
@@ -738,11 +767,13 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       },
     });
     await setReviewed("src/widget.ts", true);
-    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
   });
 
   it("toasts a failure once the delayed status check reports the pushed path failed", async () => {
@@ -756,7 +787,8 @@ describe("implicit viewed sync", () => {
       },
       "/reviewed": {
         path: "src/widget.ts",
-        blob: "blob-src/widget.ts",
+        views: [],
+        transactionId: "t1",
         reviewed: true,
         headChanged: true,
         summary: {
@@ -765,13 +797,15 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       },
     });
     await setReviewed("src/widget.ts", true);
-    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toMatch(/couldn't sync/i);
+    expect(useUi.getState().toast?.message).toMatch(/couldn't sync/i);
   });
 
   it("never checks sync-status when the toggle reported no head-status change", async () => {
@@ -783,7 +817,8 @@ describe("implicit viewed sync", () => {
         json: () =>
           Promise.resolve({
             path: "src/widget.ts",
-            blob: "blob-src/widget.ts",
+            views: [],
+            transactionId: "t1",
             reviewed: true,
             headChanged: false,
             summary: {
@@ -792,6 +827,8 @@ describe("implicit viewed sync", () => {
               remaining: 0,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
           }),
       });
@@ -799,14 +836,15 @@ describe("implicit viewed sync", () => {
     vi.stubGlobal("fetch", fetchSpy);
     await setReviewed("src/widget.ts", true);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().toast?.message ?? "").not.toMatch(/sync|upstream/i);
   });
 
   it("toasts once per stale EPOCH — quiet within an episode, re-armed by a new one even without an observed clear window", async () => {
     vi.useFakeTimers();
     const reviewedResult = {
       path: "src/widget.ts",
-      blob: "blob-src/widget.ts",
+      views: [],
+      transactionId: "t1",
       reviewed: true,
       headChanged: true,
       summary: {
@@ -815,6 +853,8 @@ describe("implicit viewed sync", () => {
         remaining: 0,
         size: { total: 0, reviewed: 0 },
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
     };
     stubFetch({
@@ -823,13 +863,13 @@ describe("implicit viewed sync", () => {
     });
     await setReviewed("src/widget.ts", true);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toMatch(/changed upstream/i);
+    expect(useUi.getState().toast?.message).toMatch(/changed upstream/i);
 
     // A second mark inside the SAME stale episode stays quiet.
     useUi.setState({ toast: null });
     await setReviewed("src/widget.ts", true);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().toast?.message ?? "").not.toMatch(/upstream/i);
 
     // Episode 2 begins with its first mark being the next stale-drop — no
     // check ever observes the cleared window between the reconcile and the
@@ -840,7 +880,7 @@ describe("implicit viewed sync", () => {
     });
     await setReviewed("src/widget.ts", true);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toMatch(/changed upstream/i);
+    expect(useUi.getState().toast?.message).toMatch(/changed upstream/i);
   });
 
   it("checks sync-status for every path a bulk mark's push covered", async () => {
@@ -854,8 +894,12 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
         syncPaths: ["README.md"],
+        views: [],
+        transactionId: "t2",
       },
       "/session": makeSession({
         summary: {
@@ -864,13 +908,15 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       }),
     });
     await markAllInScope();
-    expect(useUi.getState().toast).toMatch(/marked/i);
+    expect(useUi.getState().toast?.message).toMatch(/marked/i);
     await vi.advanceTimersByTimeAsync(2000);
-    expect(useUi.getState().toast).toMatch(/couldn't sync/i);
+    expect(useUi.getState().toast?.message).toMatch(/couldn't sync/i);
   });
 
   it("bulkSetReviewed posts the given paths and desired state to /reviewed/bulk", async () => {
@@ -883,8 +929,12 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
         syncPaths: [],
+        views: [],
+        transactionId: "t2",
       },
       "/session": makeSession({
         summary: {
@@ -893,6 +943,8 @@ describe("implicit viewed sync", () => {
           remaining: 0,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       }),
     });
@@ -902,9 +954,73 @@ describe("implicit viewed sync", () => {
     expect(bulkCall).toBeDefined();
     expect(jsonBulkBody(bulkCall?.[1])).toEqual({
       paths: ["src/a.ts", "src/b.ts"],
+      commit: "head",
       reviewed: true,
+      expectedHead: "head-sha",
     });
-    expect(useUi.getState().toast).toMatch(/marked 2 file\(s\) reviewed/i);
+    expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
+  });
+
+  it("a bulk check whose session re-read fails still offers its Undo", async () => {
+    // No /session route: the re-read after the write fails.
+    const spy = fakeFetchSpy({
+      "/reviewed/bulk": {
+        summary: {
+          total: 2,
+          reviewed: 2,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
+        },
+        syncPaths: [],
+        views: [],
+        transactionId: "t9",
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    await bulkSetReviewed(["src/a.ts", "src/b.ts"], true);
+    expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+  });
+
+  it("reviewed writes send the active scope string verbatim: a range and a since scope", async () => {
+    const summary = {
+      total: 2,
+      reviewed: 2,
+      remaining: 0,
+      size: { total: 0, reviewed: 0 },
+      sizeExcludingGenerated: { total: 0, reviewed: 0 },
+      changedSinceReview: [],
+      unplacedReviews: 0,
+    };
+    const spy = fakeFetchSpy({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2" },
+      "/reviewed": {
+        path: "src/widget.ts",
+        views: [],
+        transactionId: "t1",
+        reviewed: true,
+        headChanged: false,
+        summary,
+      },
+      "/session": makeSession({ summary }),
+    });
+    vi.stubGlobal("fetch", spy);
+    const range = `${"a".repeat(40)}..${"b".repeat(40)}`;
+    const since = `since:${"c".repeat(40)}`;
+
+    resetUi({ path: "src/widget.ts", scope: range });
+    await setReviewed("src/widget.ts", true);
+    const single = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    expect(jsonCommitField(single?.[1])).toBe(range);
+
+    resetUi({ path: "src/widget.ts", scope: since });
+    await bulkSetReviewed(["src/a.ts"], true);
+    const bulk = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    expect(jsonCommitField(bulk?.[1])).toBe(since);
   });
 
   it("bulkSetReviewed can unmark a set of paths, toasting the unreviewed count", async () => {
@@ -917,8 +1033,12 @@ describe("implicit viewed sync", () => {
           remaining: 2,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
         syncPaths: [],
+        views: [],
+        transactionId: "t2",
       },
       "/session": makeSession({
         summary: {
@@ -927,11 +1047,13 @@ describe("implicit viewed sync", () => {
           remaining: 2,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       }),
     });
     await bulkSetReviewed(["src/a.ts", "src/b.ts"], false);
-    expect(useUi.getState().toast).toMatch(/marked 2 file\(s\) unreviewed/i);
+    expect(useUi.getState().toast?.message).toBe("Marked 2 files unreviewed");
   });
 
   it("bulkSetReviewed makes no request for an empty path list", async () => {
@@ -939,6 +1061,1330 @@ describe("implicit viewed sync", () => {
     vi.stubGlobal("fetch", fetchSpy);
     await bulkSetReviewed([], true);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+});
+
+/** A fetch call's JSON body as a plain record. */
+const jsonRecord = (init: RequestInit | undefined): Record<string, unknown> => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  if (typeof parsed !== "object" || parsed === null) throw new Error("expected an object body");
+  return Object.fromEntries(Object.entries(parsed));
+};
+
+/** The widget file as the per-view tests below see it. */
+const widget = (overrides: Partial<ReturnType<typeof makeFile>> = {}) =>
+  makeFile("src/widget.ts", { additions: 3, deletions: 1, ...overrides });
+
+/** A loaded range view over `files`. */
+const rangeView = (files: ReturnType<typeof makeFile>[]): RangeViewPayload => ({
+  from: "aaaa11",
+  to: "cccc33",
+  left: "aaaa11",
+  files,
+  churn: emptyChurn,
+  baseline: "exact",
+  resolution: "fixture-exact",
+});
+
+const cachedSession = (): SessionWithRanges | undefined => readSession(fixtureRef);
+
+/** The entry for `path` in a view's file list. */
+const fileEntryIn = <T extends { path: string }>(
+  files: readonly T[] | undefined,
+  path = "src/widget.ts",
+): T | undefined => files?.find((file) => file.path === path);
+
+/** A fetch routed by URL; each route answers with a function of its call count. */
+const routedFetch = (
+  routes: [string, (n: number) => Promise<{ ok: boolean; json: () => Promise<unknown> }>][],
+) => {
+  const counts = new Map<string, number>();
+  return vi.fn((url: string, _init?: RequestInit) => {
+    const hit = routes.find(([part]) => url.includes(part));
+    if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    const n = (counts.get(hit[0]) ?? 0) + 1;
+    counts.set(hit[0], n);
+    return hit[1](n);
+  });
+};
+const okJson = (body: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+const failed = (error: string) =>
+  Promise.resolve({ ok: false, json: () => Promise.resolve({ error }) });
+
+/** The widget's covered new-side lines in `scope`'s cached marks. */
+const marksOf = (scope: string): number[] | undefined =>
+  queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, scope))?.coverage["src/widget.ts"]
+    ?.newLines;
+const seedMarks = (scope: string, newLines: number[]): void => {
+  queryClient.setQueryData(marksKey(fixtureRef, scope), {
+    base: "base-sha",
+    head: "head-sha",
+    coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+  });
+};
+/** A marks GET answer covering the widget's `newLines`. */
+const widgetMarks = (newLines: number[]) => ({
+  base: "base-sha",
+  head: "head-sha",
+  coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+});
+const headMarksKey = () => marksKey(fixtureRef, "head");
+const headMarksState = () => queryClient.getQueryState(headMarksKey());
+/** How many All-changes marks GETs (`…/marks`, no scope query) `spy` has seen. */
+const headMarksGets = (spy: ReturnType<typeof routedFetch>) =>
+  spy.mock.calls.filter(([url]) => url.endsWith("/marks")).length;
+
+describe("file checks apply the server's per-view updates", () => {
+  const summary = {
+    total: 2,
+    reviewed: 1,
+    remaining: 1,
+    size: { total: 4, reviewed: 3 },
+    sizeExcludingGenerated: { total: 4, reviewed: 3 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
+  };
+  const RANGE = "aaaa11..cccc33";
+  const OTHER_RANGE = "bbbb22..cccc33";
+  const sessionWithViews = (): SessionWithRanges => {
+    const base = makeSession();
+    return {
+      ...base,
+      commits: [{ ...base.commits[0]!, files: [widget(), makeFile("src/other.ts")] }],
+      headFiles: [widget(), makeFile("README.md", { reviewed: true })],
+      ranges: {
+        [RANGE]: rangeView([widget()]),
+        [OTHER_RANGE]: rangeView([widget()]),
+      },
+    };
+  };
+
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts", scope: "head" });
+    seedSession(queryClient, fixtureRef, sessionWithViews());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("applies every views entry to its head, commit and range file entry, and sets summary and counts", async () => {
+    resetUi({ path: "src/widget.ts", scope: RANGE });
+    const spy = fakeFetchSpy({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [
+          {
+            scope: "head",
+            path: "src/widget.ts",
+            reviewed: false,
+            coverage: { covered: 3, total: 4 },
+          },
+          {
+            scope: "c1oid",
+            path: "src/widget.ts",
+            reviewed: true,
+            coverage: { covered: 4, total: 4 },
+          },
+          {
+            scope: RANGE,
+            path: "src/widget.ts",
+            reviewed: true,
+            coverage: { covered: 4, total: 4 },
+          },
+        ],
+        transactionId: "t1",
+      },
+      "/range?from=aaaa11&to=cccc33": rangeView([widget({ reviewed: true })]),
+    });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    const session = cachedSession();
+    expect(fileEntryIn(session?.headFiles)).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 3, total: 4 },
+    });
+    const commit = session?.commits[0];
+    expect(fileEntryIn(commit?.files)).toMatchObject({
+      reviewed: true,
+      coverage: { covered: 4, total: 4 },
+    });
+    expect(commit?.reviewedCount).toBe(1);
+    expect(fileEntryIn(session?.ranges?.[RANGE]?.files)).toMatchObject({ reviewed: true });
+    expect(session?.summary).toEqual(summary);
+    // A range the server can't report is dropped so it refetches when shown;
+    // the written view's own stays, already patched, with no refetch.
+    expect(session?.ranges?.[OTHER_RANGE]).toBeUndefined();
+    expect(spy.mock.calls.some(([url]) => url.includes("/range?"))).toBe(false);
+  });
+
+  it("a range on screen that the write didn't target keeps its entries and is refetched in place", async () => {
+    const release = deferredFetch({
+      path: "src/widget.ts",
+      reviewed: true,
+      headChanged: false,
+      summary,
+      views: [],
+      transactionId: "t1",
+    });
+    const pending = setReviewed("src/widget.ts", true);
+    // The reviewer moves to a range view while the check is in flight.
+    useUi.setState({ scope: OTHER_RANGE });
+    const refetched = rangeView([widget({ reviewed: true })]);
+    const spy = fakeFetchSpy({ "/range?from=bbbb22&to=cccc33": refetched });
+    release();
+    vi.stubGlobal("fetch", spy);
+    await pending;
+    const during = cachedSession();
+    expect(during?.ranges?.[OTHER_RANGE]).toBeDefined();
+    expect(during?.ranges?.[RANGE]).toBeUndefined();
+    await vi.waitFor(() => expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(refetched));
+  });
+
+  it("patches only the current view optimistically; other views wait for the server", async () => {
+    let release!: () => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () =>
+              resolve({
+                ok: true,
+                json: () =>
+                  Promise.resolve({
+                    path: "src/widget.ts",
+                    reviewed: true,
+                    headChanged: false,
+                    summary,
+                    views: [],
+                    transactionId: "t1",
+                  }),
+              });
+          }),
+      ),
+    );
+    const pending = setReviewed("src/widget.ts", true);
+    const during = cachedSession();
+    expect(fileEntryIn(during?.headFiles)).toMatchObject({
+      reviewed: true,
+      coverage: { covered: 4, total: 4 },
+    });
+    expect(fileEntryIn(during?.commits[0]?.files)?.reviewed).toBe(false);
+    expect(fileEntryIn(during?.ranges?.[RANGE]?.files)?.reviewed).toBe(false);
+    release();
+    await pending;
+  });
+
+  it("sends the scope's head as expectedHead: the session head for All changes, the commit for a commit view", async () => {
+    const spy = fakeFetchSpy({
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2" },
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "t1",
+      },
+      "/session": makeSession({ summary }),
+    });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    await bulkSetReviewed(["src/widget.ts"], true);
+    resetUi({ path: "src/widget.ts", scope: "c1oid" });
+    await setReviewed("src/widget.ts", true);
+    const bodies = spy.mock.calls
+      .filter(([url]) => url.includes("/reviewed"))
+      .map(([, init]) => jsonRecord(init));
+    expect(bodies.map((body) => body.expectedHead)).toEqual(["head-sha", "head-sha", "c1oid"]);
+  });
+
+  it("an uncheck toasts an Undo that posts the returned transaction to /review/undo", async () => {
+    const spy = fakeFetchSpy({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: false,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "txn-42",
+      },
+      "/review/undo": { undone: true, summary },
+      "/session": sessionWithViews(),
+    });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", false);
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe("Marked unreviewed");
+    expect(shown?.action?.label).toBe("Undo");
+    shown?.action?.run();
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true),
+    );
+    const undo = spy.mock.calls.find(([url]) => url.includes("/review/undo"));
+    expect(undo?.[1]?.method).toBe("POST");
+    expect(jsonRecord(undo?.[1])).toEqual({ transactionId: "txn-42" });
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.some(([url]) => url.endsWith("/session"))).toBe(true),
+    );
+  });
+
+  it("a check toasts an Undo too", async () => {
+    stubFetch({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "t1",
+      },
+    });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+  });
+
+  it("a write that recorded nothing toasts without an Undo", async () => {
+    stubFetch({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "",
+      },
+    });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+    expect(useUi.getState().toast?.action).toBeUndefined();
+  });
+
+  it("an empty stack says there is nothing to undo", async () => {
+    stubFetch({
+      "/review/undo": { undone: false, reason: "empty", summary, remaining: 0 },
+      "/session": sessionWithViews(),
+    });
+    await undoLastReview();
+    expect(useUi.getState().toast?.message).toBe("Nothing to undo");
+  });
+
+  it("an undo says what it undid and goes back to that line, switching scope", async () => {
+    resetUi({ path: "README.md", scope: "head" });
+    const spy = fakeFetchSpy({
+      "/review/undo": {
+        undone: true,
+        summary,
+        label: "Marked 3 lines reviewed",
+        location: { scope: "c1oid", path: "src/widget.ts", side: "RIGHT", line: 2 },
+        remaining: 4,
+      } satisfies UndoResult,
+      "/session": sessionWithViews(),
+    });
+    vi.stubGlobal("fetch", spy);
+    await undoLastReview();
+    const undo = spy.mock.calls.find(([url]) => url.includes("/review/undo"));
+    expect(jsonRecord(undo?.[1])).toEqual({});
+    const ui = useUi.getState();
+    expect(ui.toast?.message).toBe("Undone: Marked 3 lines reviewed");
+    expect(ui.scope).toBe("c1oid");
+    expect(ui.path).toBe("src/widget.ts");
+    expect(ui.focusLine).toBe("RIGHT:2");
+    expect(ui.flashLine).toBe("RIGHT:2");
+  });
+
+  it("an undo of a file check selects the file without focusing a line", async () => {
+    resetUi({ path: "README.md", scope: "head" });
+    stubFetch({
+      "/review/undo": {
+        undone: true,
+        summary,
+        label: "Marked src/widget.ts reviewed",
+        location: { scope: "head", path: "src/widget.ts" },
+        remaining: 0,
+      } satisfies UndoResult,
+      "/session": sessionWithViews(),
+    });
+    await undoLastReview();
+    const ui = useUi.getState();
+    expect(ui.toast?.message).toBe("Undone: Marked src/widget.ts reviewed");
+    expect(ui.scope).toBe("head");
+    expect(ui.path).toBe("src/widget.ts");
+    expect(ui.flashLine).toBeNull();
+  });
+
+  it("an undo the server refuses says so", async () => {
+    stubFetch({
+      "/review/undo": { undone: false, summary },
+      "/session": sessionWithViews(),
+    });
+    await undoLastReview("stale");
+    expect(useUi.getState().toast?.message).toMatch(/can't undo/i);
+  });
+
+  describe("fix round 3: marks answers never land over a newer write", () => {
+    type Answer = { ok: boolean; json: () => Promise<unknown> };
+    const heldAnswer = (): {
+      promise: Promise<Answer>;
+      release: (body: unknown, ok?: boolean) => void;
+    } => {
+      let release!: (body: unknown, ok?: boolean) => void;
+      const promise = new Promise<Answer>((resolve) => {
+        release = (body, ok = true) => resolve({ ok, json: () => Promise.resolve(body) });
+      });
+      return { promise, release };
+    };
+    const c1Answer = (newLines: number[]) => ({
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+      files: [],
+      summary,
+      views: [],
+      transactionId: "t-marks",
+    });
+
+    beforeEach(() => resetActionLatches());
+
+    it("a GET that was out across an unmark is not adopted; the view is asked again", async () => {
+      resetUi({ path: "src/widget.ts", scope: "c1oid" });
+      seedMarks("c1oid", [3]);
+      const firstGet = heldAnswer();
+      const spy = routedFetch([
+        ["/marks/batch", () => okJson(c1Answer([]))],
+        [
+          "/marks?scope=c1oid",
+          (n) => (n === 1 ? firstGet.promise : okJson({ ...c1Answer([]), files: undefined })),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        // A GET starts (some earlier invalidation)...
+        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
+        await vi.waitFor(() => expect(gets()).toBe(1));
+        // ...the reviewer unmarks line 3, and the unmark is answered first.
+        await batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+        ]);
+        expect(marksOf("c1oid")).toEqual([]);
+        // The GET's pre-unmark answer arrives last.
+        firstGet.release({ ...c1Answer([3]), files: undefined });
+        await vi.waitFor(() => expect(gets()).toBe(2));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        expect(marksOf("c1oid")).toEqual([]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("a GET started while an unmark was queued is not adopted once the unmark settles", async () => {
+      resetUi({ path: "src/widget.ts", scope: "c1oid" });
+      seedMarks("c1oid", [3]);
+      const post = heldAnswer();
+      const firstGet = heldAnswer();
+      const spy = routedFetch([
+        ["/marks/batch", () => post.promise],
+        [
+          "/marks?scope=c1oid",
+          (n) => (n === 1 ? firstGet.promise : okJson({ ...c1Answer([]), files: undefined })),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        const unmark = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+        ]);
+        // A GET goes out while the unmark is queued (the server hasn't applied it yet)...
+        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
+        await vi.waitFor(() => expect(gets()).toBe(1));
+        // ...the unmark is answered and settles, then the GET's older answer arrives.
+        post.release(c1Answer([]));
+        await unmark;
+        firstGet.release({ ...c1Answer([3]), files: undefined });
+        await vi.waitFor(() => expect(gets()).toBe(2));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        expect(marksOf("c1oid")).toEqual([]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("a GET answered while an unmark is still queued leaves the unmark's optimism", async () => {
+      resetUi({ path: "src/widget.ts", scope: "c1oid" });
+      seedMarks("c1oid", [3]);
+      const post = heldAnswer();
+      const spy = routedFetch([
+        ["/marks/batch", () => post.promise],
+        [
+          "/marks?scope=c1oid",
+          (n) => okJson({ ...c1Answer(n === 1 ? [3] : []), files: undefined }),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        const unmark = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+        ]);
+        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
+        await vi.waitFor(() => expect(gets()).toBe(1));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        expect(marksOf("c1oid")).toEqual([]);
+        post.release(c1Answer([]));
+        await unmark;
+        // Asked again once the queue drained.
+        await vi.waitFor(() => expect(gets()).toBe(2));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        expect(marksOf("c1oid")).toEqual([]);
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("a failed batch in a view left before it settled keeps that view's deferred refetch", async () => {
+      resetUi({ path: "src/widget.ts", scope: "c1oid" });
+      seedMarks("c1oid", [3]);
+      const batch = heldAnswer();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => batch.promise],
+          [
+            "/reviewed",
+            () =>
+              okJson({
+                path: "README.md",
+                reviewed: true,
+                headChanged: false,
+                summary,
+                views: [],
+                transactionId: "t1",
+              }),
+          ],
+        ]),
+      );
+      const unmark = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+      ]);
+      // The reviewer leaves the commit view; a check elsewhere asks every view to refetch,
+      // which the commit view defers while its unmark is queued.
+      useUi.setState({ path: "README.md", scope: "head" });
+      const check = setReviewed("README.md", true);
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(false);
+      batch.release({ error: "write failed" }, false);
+      await expect(unmark).rejects.toThrow(/write failed/);
+      await check;
+      expect(marksOf("c1oid")).toEqual([3]);
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
+    });
+  });
+
+  describe("fix round 4: a write's invalidation reaches another view's GET already out", () => {
+    type Answer = { ok: boolean; json: () => Promise<unknown> };
+    const heldAnswer = (): {
+      promise: Promise<Answer>;
+      release: (body: unknown, ok?: boolean) => void;
+    } => {
+      let release!: (body: unknown, ok?: boolean) => void;
+      const promise = new Promise<Answer>((resolve) => {
+        release = (body, ok = true) => resolve({ ok, json: () => Promise.resolve(body) });
+      });
+      return { promise, release };
+    };
+    const batchAnswer = (newLines: number[]) => ({
+      ...widgetMarks(newLines),
+      files: [],
+      summary,
+      views: [],
+      transactionId: "t-marks",
+    });
+    const checkAnswer = {
+      path: "src/widget.ts",
+      reviewed: true,
+      headChanged: false,
+      summary,
+      views: [],
+      transactionId: "t-check",
+    };
+
+    beforeEach(() => resetActionLatches());
+
+    /**
+     * Starts an All-changes GET (held), then the reviewer leaves All changes,
+     * so the request is out with no observer.
+     */
+    const leaveAllChangesWithGetOut = async (spy: ReturnType<typeof routedFetch>) => {
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const unsubscribe = observer.subscribe(() => {});
+      void queryClient.invalidateQueries({ queryKey: headMarksKey() });
+      await vi.waitFor(() => expect(headMarksGets(spy)).toBe(1));
+      unsubscribe();
+      useUi.setState({ scope: "c1oid" });
+    };
+
+    /** Revisits All changes and waits for its marks to settle. */
+    const revisitAllChanges = async (spy: ReturnType<typeof routedFetch>) => {
+      useUi.setState({ scope: "head" });
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(2));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+      } finally {
+        unsubscribe();
+      }
+    };
+
+    it("an All-changes GET out across a commit-view unmark is not adopted; All changes refetches when revisited", async () => {
+      resetUi({ path: "src/widget.ts", scope: "head" });
+      seedMarks("head", [3]);
+      seedMarks("c1oid", [3]);
+      const headGet = heldAnswer();
+      const spy = routedFetch([
+        ["/marks/batch", () => okJson(batchAnswer([]))],
+        ["/marks", (n) => (n === 1 ? headGet.promise : okJson(widgetMarks([])))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await leaveAllChangesWithGetOut(spy);
+      // The reviewer unmarks line 3 in the commit view; it is also a line of All changes.
+      await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false }]);
+      expect(marksOf("c1oid")).toEqual([]);
+      // The All-changes GET's pre-unmark answer arrives last.
+      headGet.release(widgetMarks([3]));
+      await vi.waitFor(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
+      await revisitAllChanges(spy);
+      expect(marksOf("head")).toEqual([]);
+    });
+
+    it("an All-changes GET out across a commit-view file check is not adopted; All changes refetches when revisited", async () => {
+      resetUi({ path: "src/widget.ts", scope: "head" });
+      seedMarks("head", []);
+      const headGet = heldAnswer();
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkAnswer)],
+        ["/marks", (n) => (n === 1 ? headGet.promise : okJson(widgetMarks([3])))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await leaveAllChangesWithGetOut(spy);
+      // The reviewer checks the file in the commit view, covering its lines everywhere.
+      await setReviewed("src/widget.ts", true);
+      expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
+      // The All-changes GET's pre-check answer arrives last.
+      headGet.release(widgetMarks([]));
+      await vi.waitFor(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
+      await revisitAllChanges(spy);
+      expect(marksOf("head")).toEqual([3]);
+    });
+
+    it("a GET the invalidation itself replaced stays quiet: no third request", async () => {
+      resetUi({ path: "src/widget.ts", scope: "head" });
+      seedMarks("head", []);
+      const firstGet = heldAnswer();
+      const secondGet = heldAnswer();
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkAnswer)],
+        [
+          "/marks",
+          (n) =>
+            n === 1 ? firstGet.promise : n === 2 ? secondGet.promise : okJson(widgetMarks([3])),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        void queryClient.invalidateQueries({ queryKey: headMarksKey() });
+        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(1));
+        // A check in All changes itself replaces the running GET with a new one...
+        await setReviewed("src/widget.ts", true);
+        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(2));
+        // ...whose predecessor answers first, then the replacement.
+        firstGet.release(widgetMarks([]));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        secondGet.release(widgetMarks([3]));
+        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(headMarksGets(spy)).toBe(2);
+        expect(marksOf("head")).toEqual([3]);
+        expect(headMarksState()?.isInvalidated).toBe(false);
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
+
+  describe("fix round 2: overlapping Undo, queued marks writes", () => {
+    type Answer = { ok: boolean; json: () => Promise<unknown> };
+    /** A response held until the test releases it. */
+    const held = (): {
+      promise: Promise<Answer>;
+      release: (body: unknown, ok?: boolean) => void;
+    } => {
+      let release!: (body: unknown, ok?: boolean) => void;
+      const promise = new Promise<Answer>((resolve) => {
+        release = (body, ok = true) => resolve({ ok, json: () => Promise.resolve(body) });
+      });
+      return { promise, release };
+    };
+    const uncheckResult = (path: string, transactionId: string) => ({
+      path,
+      reviewed: false,
+      headChanged: false,
+      summary,
+      views: [],
+      transactionId,
+    });
+    const batchAnswer = (newLines: number[]) => ({
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+      files: [],
+      summary,
+      views: [],
+      transactionId: "t-marks",
+    });
+    beforeEach(() => resetActionLatches());
+
+    /** Uncheck (T1), start its Undo and hold it, then uncheck another file (T2). */
+    const overlappingUndo = async (): Promise<{
+      spy: ReturnType<typeof routedFetch>;
+      releaseUndo: (body: unknown, ok?: boolean) => void;
+    }> => {
+      const undo = held();
+      const spy = routedFetch([
+        ["/review/undo", (n) => (n === 1 ? undo.promise : okJson({ undone: true, summary }))],
+        [
+          "/reviewed",
+          (n) => okJson(uncheckResult(n === 1 ? "src/widget.ts" : "README.md", `T${n}`)),
+        ],
+        ["/session", () => okJson(sessionWithViews())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", false);
+      useUi.getState().toast?.action?.run();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true),
+      );
+      await setReviewed("README.md", false);
+      expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      return { spy, releaseUndo: undo.release };
+    };
+
+    /** The Undo on screen is T2's: choosing it posts T2. */
+    const expectT2Undo = async (spy: ReturnType<typeof routedFetch>): Promise<void> => {
+      expect(useUi.getState().toast?.message).toBe("Marked unreviewed");
+      useUi.getState().toast?.action?.run();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2),
+      );
+      const last = spy.mock.calls.filter(([url]) => url.includes("/review/undo")).at(-1);
+      expect(jsonRecord(last?.[1])).toEqual({ transactionId: "T2" });
+    };
+
+    it("an older Undo answering after a newer write leaves the newer Undo in place", async () => {
+      const { spy, releaseUndo } = await overlappingUndo();
+      releaseUndo({ undone: false, summary });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      await expectT2Undo(spy);
+    });
+
+    it("an older Undo failing after a newer write does not re-offer the obsolete Undo", async () => {
+      const { spy, releaseUndo } = await overlappingUndo();
+      releaseUndo({ error: "server hiccup" }, false);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(useUi.getState().toast?.message).not.toMatch(/Undo failed/);
+      await expectT2Undo(spy);
+    });
+
+    it("a write in another view never refetches a view whose unmark is still queued", async () => {
+      seedMarks("head", [2]);
+      seedMarks("c1oid", [3]);
+      // The server's view of c1oid: line 3 covered until c1oid's own unmark lands.
+      let serverC1 = [3];
+      const events: string[] = [];
+      const getC1 = vi.fn(() => {
+        events.push(`GET c1oid [${serverC1.join(",")}]`);
+        return Promise.resolve({
+          base: "base-sha",
+          head: "head-sha",
+          coverage: { "src/widget.ts": { newLines: serverC1, oldLines: [] } },
+        });
+      });
+      const headWrite = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/marks/batch",
+            (n) => {
+              if (n === 1) return headWrite.promise;
+              serverC1 = [];
+              events.push("POST c1oid");
+              return okJson(batchAnswer([]));
+            },
+          ],
+        ]),
+      );
+      const firstWrite = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+      ]);
+      // The reviewer moves to the commit view (now on screen) and unmarks a covered line.
+      useUi.setState({ scope: "c1oid" });
+      const observer = new QueryObserver(queryClient, {
+        queryKey: marksKey(fixtureRef, "c1oid"),
+        queryFn: getC1,
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        const unmark = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+        ]);
+        expect(marksOf("c1oid")).toEqual([]);
+        headWrite.release(batchAnswer([1, 2]));
+        await firstWrite;
+        await unmark;
+        await vi.waitFor(() => expect(getC1).toHaveBeenCalled());
+        // Only after c1oid's own answer: no GET slipped in before it.
+        expect(events[0]).toBe("POST c1oid");
+        await vi.waitFor(() => expect(marksOf("c1oid")).toEqual([]));
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("an answer adopted with a later queued batch keeps that batch's optimism", async () => {
+      seedMarks("head", []);
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/marks/batch", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const mark = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 5, end: 5, on: true },
+      ]);
+      const unmark = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 5, end: 5, on: false },
+      ]);
+      expect(marksOf("head")).toEqual([]);
+      first.release(batchAnswer([5]));
+      await mark;
+      // The first answer covers line 5, but the queued unmark still stands.
+      expect(marksOf("head")).toEqual([]);
+      second.release(batchAnswer([]));
+      await unmark;
+      expect(marksOf("head")).toEqual([]);
+    });
+
+    it("the server's answer wins over a cached payload for a line the batch turned off", async () => {
+      seedMarks("head", [3]);
+      const answer = held();
+      vi.stubGlobal("fetch", routedFetch([["/marks/batch", () => answer.promise]]));
+      const unmark = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
+      ]);
+      // Something re-seeds the cache with the pre-unmark coverage meanwhile.
+      seedMarks("head", [3]);
+      answer.release(batchAnswer([]));
+      await unmark;
+      expect(marksOf("head")).toEqual([]);
+    });
+
+    it("a file check and a folder check interleave in click order on the one queue", async () => {
+      const order: string[] = [];
+      const bulkAnswer = held();
+      const checkAnswer = held();
+      const spy = routedFetch([
+        [
+          "/reviewed/bulk",
+          () => {
+            order.push("bulk");
+            return bulkAnswer.promise;
+          },
+        ],
+        [
+          "/reviewed",
+          () => {
+            order.push("file");
+            return checkAnswer.promise;
+          },
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+
+      const bulk = bulkSetReviewed(["src/widget.ts"], true);
+      const check = setReviewed("README.md", true);
+
+      // The bulk check starts first; the file check is queued behind it
+      await vi.waitFor(() => expect(order).toEqual(["bulk"]));
+      expect(spy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
+      expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed"))).toBe(false);
+
+      bulkAnswer.release({ summary, syncPaths: [], views: [], transactionId: "tb" });
+      await bulk;
+
+      // Now the queued file check runs
+      await vi.waitFor(() => expect(order).toEqual(["bulk", "file"]));
+      checkAnswer.release({
+        path: "README.md",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "tf",
+      });
+      await check;
+
+      expect(order).toEqual(["bulk", "file"]);
+    });
+
+    it("re-clicking the same file checkbox while its write is in flight sends a second (reverse) write", async () => {
+      const calls: boolean[] = [];
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed",
+            (n) => {
+              if (n === 1) {
+                calls.push(true);
+                return first.promise;
+              }
+              calls.push(false);
+              return second.promise;
+            },
+          ],
+        ]),
+      );
+
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", false);
+
+      await vi.waitFor(() => expect(calls).toEqual([true]));
+
+      first.release({ ...uncheckResult("src/widget.ts", "t1"), reviewed: true });
+      await check1;
+
+      await vi.waitFor(() => expect(calls).toEqual([true, false]));
+
+      second.release(uncheckResult("src/widget.ts", "t2"));
+      await check2;
+
+      expect(calls).toEqual([true, false]);
+    });
+
+    it("a bulk check flips the listed files optimistically; a failed bulk write restores them and toasts", async () => {
+      const heldAnswer = held();
+      vi.stubGlobal("fetch", routedFetch([["/reviewed/bulk", () => heldAnswer.promise]]));
+
+      const cached = cachedSession();
+      expect(cached?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed).toBe(false);
+
+      const bulk = bulkSetReviewed(["src/widget.ts"], true);
+
+      // Flips optimistically before request resolves
+      expect(cachedSession()?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed).toBe(
+        true,
+      );
+
+      heldAnswer.release({ error: "network fail" }, false);
+      await expect(bulk).rejects.toThrow();
+
+      // Restored on failure
+      expect(cachedSession()?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed).toBe(
+        false,
+      );
+      expect(useUi.getState().toast?.message).toMatch(/Mark failed/);
+    });
+
+    it("a refresh answer a review write overtook is not adopted, and the session is read again", async () => {
+      const rebuiltBeforeWrite = { ...sessionWithViews(), summary: { ...summary, reviewed: 0 } };
+      const afterWrite = { ...sessionWithViews(), summary: { ...summary, reviewed: 2 } };
+      const rebuild = held();
+      const spy = routedFetch([
+        ["/refresh", () => rebuild.promise],
+        [
+          "/reviewed",
+          () =>
+            okJson({
+              path: "src/widget.ts",
+              reviewed: true,
+              headChanged: false,
+              summary,
+              views: [],
+              transactionId: "t1",
+            }),
+        ],
+        ["/session", () => okJson(afterWrite)],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const refreshing = refresh();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.some(([url]) => url.endsWith("/refresh"))).toBe(true),
+      );
+      await setReviewed("src/widget.ts", true);
+      rebuild.release(rebuiltBeforeWrite);
+      await refreshing;
+      expect(cachedSession()?.summary.reviewed).not.toBe(0);
+      await vi.waitFor(() => expect(cachedSession()?.summary.reviewed).toBe(2));
+    });
+
+    it("an Undo's re-read that a check overtook is not adopted, and the session is read again", async () => {
+      const beforeCheck = { ...sessionWithViews(), summary: { ...summary, reviewed: 0 } };
+      const afterCheck = { ...sessionWithViews(), summary: { ...summary, reviewed: 2 } };
+      const undoRead = held();
+      const spy = routedFetch([
+        ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+        [
+          "/reviewed",
+          (n) =>
+            okJson(
+              n === 1
+                ? uncheckResult("src/widget.ts", "T1")
+                : {
+                    path: "README.md",
+                    reviewed: true,
+                    headChanged: false,
+                    summary: { ...summary, reviewed: 2 },
+                    views: [],
+                    transactionId: "T2",
+                  },
+            ),
+        ],
+        ["/session", (n) => (n === 1 ? undoRead.promise : okJson(afterCheck))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const sessionReads = () => spy.mock.calls.filter(([url]) => url.endsWith("/session")).length;
+      await setReviewed("src/widget.ts", false);
+      const undoing = undoLastReview("T1");
+      await vi.waitFor(() => expect(sessionReads()).toBe(1));
+      await setReviewed("README.md", true);
+      undoRead.release(beforeCheck);
+      await undoing;
+      expect(cachedSession()?.summary.reviewed).toBe(2);
+      await vi.waitFor(() => expect(sessionReads()).toBe(2));
+    });
+
+    it("u waits for an in-flight check and undoes it", async () => {
+      const check = held();
+      const spy = routedFetch([
+        [
+          "/review/undo",
+          () =>
+            okJson({
+              undone: true,
+              summary,
+              label: "Marked src/widget.ts reviewed",
+              location: { scope: "head", path: "src/widget.ts" },
+              remaining: 0,
+            }),
+        ],
+        ["/reviewed", () => check.promise],
+        ["/session", () => okJson(sessionWithViews())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const checking = setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(false);
+      check.release({ ...uncheckResult("src/widget.ts", "T1"), reviewed: true });
+      await checking;
+      await undoing;
+      const urls = spy.mock.calls.map(([url]) => url);
+      const undoAt = urls.findIndex((url) => url.includes("/review/undo"));
+      expect(undoAt).toBeGreaterThan(urls.findIndex((url) => url.includes("/reviewed")));
+      expect(jsonRecord(spy.mock.calls[undoAt]?.[1])).toEqual({});
+      expect(useUi.getState().toast?.message).toBe("Undone: Marked src/widget.ts reviewed");
+    });
+
+    it("pressing u twice undoes twice, in order", async () => {
+      let n = 0;
+      const spy = routedFetch([
+        [
+          "/review/undo",
+          () => {
+            n += 1;
+            return okJson({
+              undone: true,
+              summary,
+              label: `step ${n}`,
+              location: { scope: "head", path: "src/widget.ts" },
+              remaining: 2 - n,
+            });
+          },
+        ],
+        ["/session", () => okJson(sessionWithViews())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await Promise.all([undoLastReview(), undoLastReview()]);
+      expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2);
+      expect(useUi.getState().toast?.message).toBe("Undone: step 2");
+    });
+  });
+
+  describe("fix round: later writes, stale answers, failures", () => {
+    const reviewedResult = (path: string, reviewed: boolean, transactionId: string) => ({
+      path,
+      reviewed,
+      headChanged: false,
+      summary,
+      views: [],
+      transactionId,
+    });
+    const marksResponse = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+      files: [],
+      summary,
+      views: [],
+      transactionId: "t-marks",
+    };
+    const twoFileRange = (otherReviewed: boolean) =>
+      rangeView([widget(), makeFile("src/other.ts", { reviewed: otherReviewed })]);
+    beforeEach(() => resetActionLatches());
+
+    it("a later check replaces the Undo with its own; a marks write withdraws it", async () => {
+      const spy = routedFetch([
+        ["/marks/batch", () => okJson(marksResponse)],
+        ["/reviewed", (n) => okJson(reviewedResult("src/widget.ts", n !== 2, `t${n}`))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: {},
+      });
+
+      await setReviewed("src/widget.ts", false);
+      expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      await setReviewed("README.md", true);
+      expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+      expect(useUi.getState().toast?.action?.label).toBe("Undo");
+
+      await setReviewed("src/widget.ts", false);
+      expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
+      expect(useUi.getState().toast).toBeNull();
+    });
+
+    it("a range answer requested before a later write is not adopted over it", async () => {
+      resetUi({ path: "src/widget.ts", scope: OTHER_RANGE });
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        ranges: { [OTHER_RANGE]: twoFileRange(false) },
+      });
+      let releaseOld!: () => void;
+      const spy = routedFetch([
+        [
+          "/reviewed/bulk",
+          () => okJson({ summary, syncPaths: [], views: [], transactionId: "tb" }),
+        ],
+        ["/reviewed", () => okJson(reviewedResult("src/other.ts", true, "t1"))],
+        ["/session", () => okJson(sessionWithViews())],
+        [
+          "/range?from=bbbb22&to=cccc33",
+          (n) =>
+            n === 1
+              ? new Promise((resolve) => {
+                  releaseOld = () =>
+                    resolve({ ok: true, json: () => Promise.resolve(twoFileRange(false)) });
+                })
+              : okJson(twoFileRange(true)),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+
+      // A range fetch is in flight...
+      void queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, OTHER_RANGE), staleTime: 0 });
+      await vi.waitFor(() => expect(releaseOld).toBeDefined());
+      // ...and while that answer is outstanding, the reviewer checks another file.
+      await setReviewed("src/other.ts", true);
+      const other = () =>
+        fileEntryIn(cachedSession()?.ranges?.[OTHER_RANGE]?.files, "src/other.ts");
+      expect(other()?.reviewed).toBe(true);
+
+      releaseOld();
+      await vi.waitFor(() =>
+        expect(
+          spy.mock.calls.filter(([url]) => url.includes("/range?")).length,
+        ).toBeGreaterThanOrEqual(2),
+      );
+      await vi.waitFor(() =>
+        expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(twoFileRange(true)),
+      );
+      expect(other()?.reviewed).toBe(true);
+    });
+
+    it("an Undo whose request fails says so and stays available", async () => {
+      const spy = routedFetch([
+        [
+          "/review/undo",
+          (n) => (n === 1 ? failed("server hiccup") : okJson({ undone: true, summary })),
+        ],
+        ["/reviewed", () => okJson(reviewedResult("src/widget.ts", false, "txn-7"))],
+        ["/session", () => okJson(sessionWithViews())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", false);
+      useUi.getState().toast?.action?.run();
+      await vi.waitFor(() =>
+        expect(useUi.getState().toast?.message).toMatch(/Undo failed.*server hiccup/),
+      );
+      const retry = useUi.getState().toast?.action;
+      expect(retry?.label).toBe("Undo");
+      retry?.run();
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2),
+      );
+      const bodies = spy.mock.calls
+        .filter(([url]) => url.includes("/review/undo"))
+        .map(([, init]) => jsonRecord(init));
+      expect(bodies).toEqual([{ transactionId: "txn-7" }, { transactionId: "txn-7" }]);
+    });
+
+    it("an Undo that lands but can't refresh the session still refreshes marks and says so", async () => {
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: {},
+      });
+      const spy = routedFetch([
+        ["/review/undo", () => okJson({ undone: true, summary })],
+        ["/reviewed", () => okJson(reviewedResult("src/widget.ts", false, "txn-8"))],
+        ["/session", () => failed("session unavailable")],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", false);
+      await queryClient.cancelQueries();
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: {},
+      });
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(false);
+      await undoLastReview("txn-8");
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+      expect(useUi.getState().toast?.message).toMatch(/couldn't be refreshed.*session unavailable/);
+    });
+
+    it("a marks write marks every other view's marks stale, but not the view it wrote", async () => {
+      const empty = { base: "base-sha", head: "head-sha", coverage: {} };
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), empty);
+      queryClient.setQueryData(marksKey(fixtureRef, "c1oid"), empty);
+      // The written view is on screen: an invalidation would refetch it at once,
+      // racing the response merged over any queued optimism.
+      const refetchWritten = vi.fn(() => Promise.resolve(empty));
+      const observer = new QueryObserver(queryClient, {
+        queryKey: marksKey(fixtureRef, "head"),
+        queryFn: refetchWritten,
+      });
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        vi.stubGlobal("fetch", routedFetch([["/marks/batch", () => okJson(marksResponse)]]));
+        await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
+        expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
+        expect(refetchWritten).not.toHaveBeenCalled();
+        expect(
+          queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage[
+            "src/widget.ts"
+          ]?.newLines,
+        ).toEqual([1]);
+      } finally {
+        unsubscribe();
+      }
+    });
+  });
+
+  it("a check with no session loaded sends nothing: it has no head to pin", async () => {
+    queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) });
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    await bulkSetReviewed(["src/widget.ts"], true);
+    expect(spy).not.toHaveBeenCalled();
+    expect(useUi.getState().toast?.message).toBe("Review marks are not ready yet");
+  });
+
+  it("resetFileReview unchecks the file in the current view", async () => {
+    const spy = fakeFetchSpy({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: false,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "t1",
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    await resetFileReview("src/widget.ts");
+    const call = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    expect(jsonRecord(call?.[1])).toMatchObject({
+      path: "src/widget.ts",
+      reviewed: false,
+      commit: "head",
+    });
+  });
+
+  it("a marks write applies its views to every other view the file appears in", async () => {
+    const spy = fakeFetchSpy({
+      "/marks/batch": {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+        files: [
+          {
+            path: "src/widget.ts",
+            reviewed: false,
+            headReviewed: false,
+            coverage: { covered: 1, total: 4 },
+            headChanged: false,
+          },
+        ],
+        summary,
+        views: [
+          {
+            scope: "head",
+            path: "src/widget.ts",
+            reviewed: false,
+            coverage: { covered: 1, total: 4 },
+          },
+          {
+            scope: "c1oid",
+            path: "src/widget.ts",
+            reviewed: false,
+            coverage: { covered: 1, total: 1 },
+          },
+        ],
+        transactionId: "t1",
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
+    const session = cachedSession();
+    expect(fileEntryIn(session?.headFiles)?.coverage).toEqual({ covered: 1, total: 4 });
+    expect(fileEntryIn(session?.commits[0]?.files)?.coverage).toEqual({ covered: 1, total: 1 });
+    expect(session?.ranges?.[RANGE]).toBeUndefined();
   });
 });
 
@@ -976,7 +2422,8 @@ describe("mid-flight tab switch", () => {
     seedSession(queryClient, otherRef, otherSession);
     const release = deferredFetch({
       path: "src/widget.ts",
-      blob: "blob-src/widget.ts",
+      views: [],
+      transactionId: "t1",
       reviewed: true,
       headChanged: false,
       summary: {
@@ -985,6 +2432,8 @@ describe("mid-flight tab switch", () => {
         remaining: 0,
         size: { total: 0, reviewed: 0 },
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
     });
 
@@ -1042,7 +2491,7 @@ describe("mutation failure surfacing", () => {
       }),
     );
     await addComment({ side: "RIGHT", line: 3, body: "hello" });
-    expect(useUi.getState().toast).toMatch(/Comment failed: .*path is invalid/);
+    expect(useUi.getState().toast?.message).toMatch(/Comment failed: .*path is invalid/);
     // The composer (and the user's text with it) survives the failure.
     expect(useUi.getState().composer).toEqual({
       path: "src/widget.ts",
@@ -1168,7 +2617,7 @@ describe("commit-range scope", () => {
     stubFetch({});
     ensureRangeView(fixtureRef, RANGE);
     await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
-    expect(useUi.getState().toast).toMatch(/Could not load commit range/);
+    expect(useUi.getState().toast?.message).toMatch(/Could not load commit range/);
   });
 });
 
@@ -1284,13 +2733,16 @@ describe("since-my-review scope", () => {
     expect(useUi.getState().scope).toBe("head");
   });
 
-  it("marks reviewed at HEAD, so the file stays reviewed in All changes too", async () => {
+  it("a check in the since view reaches All changes through the server's views", async () => {
     seedSession(queryClient, fixtureRef, sinceSession({ ranges: { [SINCE]: sinceView() } }));
     useUi.setState({ scope: SINCE, path: "src/b.ts" });
     const spy = fakeFetchSpy({
       "/reviewed": {
         path: "src/b.ts",
-        blob: "blob-src/b.ts",
+        views: [
+          { scope: "head", path: "src/b.ts", reviewed: true, coverage: { covered: 0, total: 0 } },
+        ],
+        transactionId: "t1",
         reviewed: true,
         headChanged: true,
         summary: {
@@ -1299,16 +2751,16 @@ describe("since-my-review scope", () => {
           remaining: 2,
           size: { total: 0, reviewed: 0 },
           sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
         },
       },
     });
     vi.stubGlobal("fetch", spy);
     await setReviewed("src/b.ts", true);
-    // No `commit` in the body: the since scope resolves blobs at head, like
-    // the head scope, which is what keeps the two views' verdicts in sync.
-    const body = spy.mock.calls[0]?.[1]?.body;
-    expect(typeof body).toBe("string");
-    expect(JSON.stringify(body)).not.toContain("commit");
+    // The since scope goes verbatim: the check covers the lines that view
+    // shows, and the server's `views` (or a refetch) keeps All changes in sync.
+    expect(jsonCommitField(spy.mock.calls[0]?.[1])).toBe(SINCE);
     const session = readSession(fixtureRef);
     expect(session?.headFiles.find((file) => file.path === "src/b.ts")?.reviewed).toBe(true);
     expect(session?.ranges?.[SINCE]?.files.find((file) => file.path === "src/b.ts")?.reviewed).toBe(
@@ -1491,8 +2943,6 @@ describe("a since scope's left side waits for its baseline", () => {
   });
 });
 
-const cachedSession = (): SessionWithRanges => readSession(fixtureRef)!;
-
 // Spec §7: `sinceRevs` is the server's resolved set; a since view that
 // resolves a NEW R (another reviewer's force-pushed commit) must extend the
 // client's copy, or placement rejects that commit as gone.
@@ -1522,7 +2972,7 @@ describe("a since view extends the session's known since revisions", () => {
       originalLine: 4,
       originalCommit: OTHER,
     });
-    expect(anchorSource(thread, cachedSession())).toBeNull();
+    expect(anchorSource(thread, cachedSession()!)).toBeNull();
     vi.stubGlobal(
       "fetch",
       fakeFetchSpy({
@@ -1538,9 +2988,9 @@ describe("a since view extends the session's known since revisions", () => {
       }),
     );
     ensureRangeView(fixtureRef, SINCE);
-    await vi.waitFor(() => expect(cachedSession().ranges?.[SINCE]).toBeDefined());
-    expect(cachedSession().sinceRevs).toEqual([OTHER, "tree00"]);
-    expect(anchorSource(thread, cachedSession())?.rev).toBe(OTHER);
+    await vi.waitFor(() => expect(cachedSession()?.ranges?.[SINCE]).toBeDefined());
+    expect(cachedSession()?.sinceRevs).toEqual([OTHER, "tree00"]);
+    expect(anchorSource(thread, cachedSession()!)?.rev).toBe(OTHER);
   });
 });
 
@@ -1611,7 +3061,7 @@ describe("jumpToSearchResult", () => {
     jumpToSearchResult(
       makeSearchResult({ path: "docs/README.md", line: 1, side: undefined, kind: "repo" }),
     );
-    expect(useUi.getState().toast).toMatch(/not part of the pr diff/i);
+    expect(useUi.getState().toast?.message).toMatch(/not part of the pr diff/i);
     expect(useUi.getState().path).toBeNull();
     expect(useUi.getState().context).toBe(3);
   });
@@ -1672,7 +3122,7 @@ describe("review inbox actions", () => {
     );
     await resolveThreadFromInbox(threadB);
     expect(useUi.getState().inboxCursor).toBe("T_b");
-    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+    expect(useUi.getState().toast?.message).toBe(OFFLINE_TOAST);
   });
 
   it("reply & resolve replies, then resolves, then advances", async () => {
@@ -1699,7 +3149,7 @@ describe("review inbox actions", () => {
     expect(ok).toBe(true);
     const urls = spy.mock.calls.map(([url]) => url);
     expect(urls.some((url) => url.includes("/review/resolve"))).toBe(false);
-    expect(useUi.getState().toast).toMatch(/resolve skipped/i);
+    expect(useUi.getState().toast?.message).toMatch(/resolve skipped/i);
     expect(useUi.getState().inboxCursor).toBe("T_b");
   });
 
@@ -1787,16 +3237,16 @@ describe("review inbox actions", () => {
         }).subscribe(() => {});
       const head = keyOf(fixtureRef, "head");
       const commit = keyOf(fixtureRef, "abc1234");
-      const failed = keyOf(fixtureRef, "def5678");
+      const failedKey = keyOf(fixtureRef, "def5678");
       const otherTab = keyOf(otherRef, "head");
       for (const key of [head, commit, otherTab]) queryClient.setQueryData(key, {});
       const unsubscribe = [
         show(head, "head"),
         show(commit, "commit"),
-        show(failed, "failed", true),
+        show(failedKey, "failed", true),
         show(otherTab, "other tab"),
       ];
-      await vi.waitFor(() => expect(queryClient.getQueryState(failed)?.status).toBe("error"));
+      await vi.waitFor(() => expect(queryClient.getQueryState(failedKey)?.status).toBe("error"));
       asked.length = 0;
       stubFetch({ "/refresh": makeSession(), "/review": emptyReview });
       await refresh();
@@ -2096,7 +3546,7 @@ describe("review inbox actions", () => {
   it("jumpToThread on an anchor-less thread toasts and touches nothing", () => {
     const thread = makeThread({ id: "T_n", line: null, originalLine: null });
     jumpToThread(thread);
-    expect(useUi.getState().toast).toMatch(/no line anchor/i);
+    expect(useUi.getState().toast?.message).toMatch(/no line anchor/i);
     expect(useUi.getState().path).toBeNull();
     expect(useUi.getState().context).toBe(3);
   });
@@ -2125,13 +3575,13 @@ describe("offline behavior", () => {
   it("a non-outboxed mutation shows the one consistent offline toast", async () => {
     stubOffline503();
     await setThreadResolved("PRRT_1", true);
-    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+    expect(useUi.getState().toast?.message).toBe(OFFLINE_TOAST);
   });
 
   it("a refresh while offline toasts the offline text and keeps the session", async () => {
     stubOffline503();
     await refresh();
-    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+    expect(useUi.getState().toast?.message).toBe(OFFLINE_TOAST);
     expect(queryClient.getQueryData(sessionKey(fixtureRef))).toBeTruthy();
   });
 
@@ -2145,7 +3595,7 @@ describe("offline behavior", () => {
       }),
     );
     await setThreadResolved("PRRT_1", true);
-    expect(useUi.getState().toast).toBe("Resolve failed: thread was deleted");
+    expect(useUi.getState().toast?.message).toBe("Resolve failed: thread was deleted");
   });
 
   it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
@@ -2162,7 +3612,7 @@ describe("offline behavior", () => {
     expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(offlineReview);
     // The composer closed — the comment was accepted (into the outbox).
     expect(useUi.getState().composer).toBeNull();
-    expect(useUi.getState().toast).toBe(SAVED_OFFLINE_TOAST);
+    expect(useUi.getState().toast?.message).toBe(SAVED_OFFLINE_TOAST);
   });
 });
 
@@ -2197,20 +3647,14 @@ describe("actions are single-flighted per target", () => {
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
-  it("keys reviewed by file, so a second file's checkbox still works", () => {
+  it("queues review writes on the one per-PR queue in click order", () => {
     const spy = neverSettles();
     void setReviewed("src/widget.ts", true);
     void setReviewed("src/widget.ts", false);
-    expect(spy).toHaveBeenCalledTimes(1);
     void setReviewed("README.md", true);
-    expect(spy).toHaveBeenCalledTimes(2);
-  });
-
-  it("shares one key across every bulk reviewed write in a PR", () => {
-    const spy = neverSettles();
     void bulkSetReviewed(["a.ts"], true);
-    void bulkSetReviewed(["b.ts"], true);
     expect(spy).toHaveBeenCalledTimes(1);
+    expect(queuedCount(marksWriteKey(fixtureRef))).toBe(4);
   });
 
   it("still throws synchronously with no PR open, as callers have always relied on", () => {
@@ -3164,7 +4608,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     // The timeline's merged row, directly above the box (§3.8 step 2).
     const review = queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef))!;
     expect(review.timeline).toHaveLength(1);
-    expect(useUi.getState().toast).toBe("Merged #7 into main (fffffff)");
+    expect(useUi.getState().toast?.message).toBe("Merged #7 into main (fffffff)");
   });
 
   it("still reports the merge as landed when the timeline re-fetch fails", async () => {
@@ -3181,7 +4625,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
       "MERGED",
     );
-    expect(useUi.getState().toast).toMatch(/^Merged #7 into main/);
+    expect(useUi.getState().toast?.message).toMatch(/^Merged #7 into main/);
   });
 
   it("reports a failed branch deletion separately, never as a failed merge", async () => {
@@ -3198,7 +4642,7 @@ describe("mergePullRequest — the one irreversible action", () => {
       ),
     );
     await mergePullRequest(mergeBody({ deleteBranch: true }));
-    expect(useUi.getState().toast).toMatch(
+    expect(useUi.getState().toast?.message).toMatch(
       /Merged, but the branch wasn't deleted: Branch is protected/,
     );
   });
@@ -3252,7 +4696,7 @@ describe("mergePullRequest — the one irreversible action", () => {
       ),
     );
     await expect(mergePullRequest(mergeBody())).rejects.toThrow(/new commits landed/);
-    expect(useUi.getState().toast).toMatch(/Merge failed: new commits landed/);
+    expect(useUi.getState().toast?.message).toMatch(/Merge failed: new commits landed/);
     expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe("OPEN");
   });
 
@@ -3268,7 +4712,7 @@ describe("mergePullRequest — the one irreversible action", () => {
       ),
     );
     await expect(mergePullRequest(mergeBody())).rejects.toThrow();
-    expect(useUi.getState().toast).toBe(OFFLINE_TOAST);
+    expect(useUi.getState().toast?.message).toBe(OFFLINE_TOAST);
   });
 
   describe("a stacked PR's async result (§5.4)", () => {
@@ -3294,7 +4738,7 @@ describe("mergePullRequest — the one irreversible action", () => {
         ),
       );
       await mergePullRequest(mergeBody());
-      expect(useUi.getState().toast).toBe("Merging in the background…");
+      expect(useUi.getState().toast?.message).toBe("Merging in the background…");
       expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
         "OPEN",
       );
@@ -3329,7 +4773,9 @@ describe("mergePullRequest — the one irreversible action", () => {
         ),
       );
       await mergePullRequest(mergeBody());
-      expect(useUi.getState().toast).toBe("This repository merges master through a merge queue");
+      expect(useUi.getState().toast?.message).toBe(
+        "This repository merges master through a merge queue",
+      );
     });
 
     it("shows today's merged flow for async.status: 'merged'", async () => {
@@ -3348,7 +4794,7 @@ describe("mergePullRequest — the one irreversible action", () => {
         ),
       );
       await mergePullRequest(mergeBody());
-      expect(useUi.getState().toast).toBe("Merged #7 into main (fffffff)");
+      expect(useUi.getState().toast?.message).toBe("Merged #7 into main (fffffff)");
       expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
         "MERGED",
       );
@@ -3389,7 +4835,7 @@ describe("deleteHeadBranch", () => {
     release();
     await pending;
     expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/delete-branch");
-    expect(useUi.getState().toast).toBe("Branch deleted");
+    expect(useUi.getState().toast?.message).toBe("Branch deleted");
   });
 
   it("reports a refusal without throwing — there is nothing for the caller to undo", async () => {
@@ -3408,7 +4854,9 @@ describe("deleteHeadBranch", () => {
       ),
     );
     await deleteHeadBranch();
-    expect(useUi.getState().toast).toMatch(/Couldn't delete the branch: Branch is protected/);
+    expect(useUi.getState().toast?.message).toMatch(
+      /Couldn't delete the branch: Branch is protected/,
+    );
   });
 });
 
@@ -3446,7 +4894,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     await Promise.all([first, second]);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/enable-auto");
-    expect(useUi.getState().toast).toContain("Auto-merge enabled for #7 (squash)");
+    expect(useUi.getState().toast?.message).toContain("Auto-merge enabled for #7 (squash)");
   });
 
   it("disableAutoMerge posts to /merge/disable-auto and toasts", async () => {
@@ -3459,7 +4907,7 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     vi.stubGlobal("fetch", spy);
     await disableAutoMerge();
     expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/disable-auto");
-    expect(useUi.getState().toast).toContain("Auto-merge disabled for #7");
+    expect(useUi.getState().toast?.message).toContain("Auto-merge disabled for #7");
   });
 });
 
@@ -3542,7 +4990,7 @@ describe("submitReview", () => {
       expect(calls.some((u) => u.includes("/review"))).toBe(true);
 
       expect(useUi.getState().drawerOpen).toBe(false);
-      expect(useUi.getState().toast).toBe("Review submitted (approved)");
+      expect(useUi.getState().toast?.message).toBe("Review submitted (approved)");
       expect(isInflight(refreshKey(fixtureRef))).toBe(false);
 
       expect(queryClient.getQueryData(sessionKey(fixtureRef))).toEqual(refreshedSession);
@@ -3602,8 +5050,11 @@ const markBatchResponse = (newLines: number[]) => ({
         remaining: 1,
         size: { total: 5, reviewed: newLines.length },
         sizeExcludingGenerated: { total: 5, reviewed: newLines.length },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
-      staleCount: 0,
+      views: [],
+      transactionId: "tx",
     }),
 });
 
@@ -3630,7 +5081,6 @@ describe("marks actions", () => {
       coverage: {
         "src/widget.ts": { newLines: [1, 2], oldLines: [] },
       },
-      staleCount: 0,
     });
     resetActionLatches();
   });
@@ -3661,8 +5111,11 @@ describe("marks actions", () => {
         remaining: 1,
         size: { total: 5, reviewed: 3 },
         sizeExcludingGenerated: { total: 5, reviewed: 3 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
-      staleCount: 0,
+      views: [],
+      transactionId: "t1",
     };
 
     let requestCaptured: any = null;
@@ -3778,8 +5231,11 @@ describe("marks actions", () => {
                       remaining: 1,
                       size: { total: 0, reviewed: 0 },
                       sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                      changedSinceReview: [],
+                      unplacedReviews: 0,
                     },
-                    staleCount: 0,
+                    views: [],
+                    transactionId: "t1",
                   }),
               });
           }),
@@ -3818,8 +5274,11 @@ describe("marks actions", () => {
                   remaining: 1,
                   size: { total: 4, reviewed: 1 },
                   sizeExcludingGenerated: { total: 4, reviewed: 1 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -3866,8 +5325,11 @@ describe("marks actions", () => {
                 remaining: 1,
                 size: { total: 0, reviewed: 0 },
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                changedSinceReview: [],
+                unplacedReviews: 0,
               },
-              staleCount: 0,
+              views: [],
+              transactionId: "t1",
             }),
         });
       }),
@@ -3906,8 +5368,11 @@ describe("marks actions", () => {
                 remaining: 1,
                 size: { total: 0, reviewed: 0 },
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                changedSinceReview: [],
+                unplacedReviews: 0,
               },
-              staleCount: 0,
+              views: [],
+              transactionId: "t1",
             }),
         });
       }),
@@ -3933,7 +5398,15 @@ describe("marks actions", () => {
         urls.push(url);
         return Promise.resolve({
           ok: true,
-          json: () => Promise.resolve(emptyReview),
+          json: () =>
+            Promise.resolve({
+              path: "src/widget.ts",
+              reviewed: true,
+              headChanged: false,
+              summary: makeSession().summary,
+              views: [],
+              transactionId: "t1",
+            }),
         });
       }),
     );
@@ -3969,8 +5442,11 @@ describe("marks actions", () => {
                 remaining: 1,
                 size: { total: 0, reviewed: 0 },
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                changedSinceReview: [],
+                unplacedReviews: 0,
               },
-              staleCount: 0,
+              views: [],
+              transactionId: "t1",
             }),
         });
       }),
@@ -4020,8 +5496,11 @@ describe("marks actions", () => {
                 remaining: 1,
                 size: { total: 0, reviewed: 0 },
                 sizeExcludingGenerated: { total: 0, reviewed: 0 },
+                changedSinceReview: [],
+                unplacedReviews: 0,
               },
-              staleCount: 0,
+              views: [],
+              transactionId: "t1",
             }),
         });
       }),
@@ -4080,7 +5559,6 @@ describe("marks actions", () => {
       base: "server-resolved-parent-sha",
       head: "c1oid",
       coverage: {},
-      staleCount: 0,
     });
 
     let sentBody: any = null;
@@ -4112,8 +5590,11 @@ describe("marks actions", () => {
                   remaining: 1,
                   size: { total: 15, reviewed: 2 },
                   sizeExcludingGenerated: { total: 15, reviewed: 2 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -4157,7 +5638,7 @@ describe("marks actions", () => {
     expect(fetchSpy).not.toHaveBeenCalled();
 
     // 2. User visible toast distinguishes not-ready from a failure/rejection
-    expect(useUi.getState().toast).toBe("Review marks are not ready yet");
+    expect(useUi.getState().toast?.message).toBe("Review marks are not ready yet");
   });
 
   it("batchSetMarks updates the fetched range view a since scope renders from", async () => {
@@ -4190,7 +5671,6 @@ describe("marks actions", () => {
       base: "aaaa11",
       head: "head-sha",
       coverage: {},
-      staleCount: 0,
     });
 
     vi.stubGlobal(
@@ -4220,8 +5700,11 @@ describe("marks actions", () => {
                   remaining: 1,
                   size: { total: 15, reviewed: 2 },
                   sizeExcludingGenerated: { total: 15, reviewed: 2 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -4275,7 +5758,8 @@ describe("marks actions", () => {
                   },
                 ],
                 summary: makeSession().summary,
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -4328,7 +5812,8 @@ describe("marks actions", () => {
             json: () =>
               Promise.resolve({
                 path: "src/widget.ts",
-                blob: "blob-src/widget.ts",
+                views: [],
+                transactionId: "t1",
                 reviewed: true,
                 headChanged: true,
                 summary: {
@@ -4337,6 +5822,8 @@ describe("marks actions", () => {
                   remaining: 0,
                   size: { total: 2, reviewed: 2 },
                   sizeExcludingGenerated: { total: 2, reviewed: 2 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
               }),
           });
@@ -4351,6 +5838,435 @@ describe("marks actions", () => {
       expect.objectContaining({
         queryKey: expect.arrayContaining(["marks"]),
       }),
+    );
+  });
+
+  describe("changed-since-review actions", () => {
+    const SINCE = "since:aaaa11";
+    const snippetHunk: DiffHunk = {
+      header: "@@ -1,3 +1,4 @@",
+      oldStart: 1,
+      newStart: 1,
+      lines: [
+        { type: "del", oldNumber: 1, newNumber: null, text: "old" },
+        { type: "add", oldNumber: null, newNumber: 1, text: "new one" },
+        { type: "add", oldNumber: null, newNumber: 2, text: "new two" },
+        { type: "context", oldNumber: 2, newNumber: 3, text: "same" },
+        { type: "context", oldNumber: 3, newNumber: 4, text: "same too" },
+      ],
+    };
+    const entry: ChangedSinceReviewEntry = {
+      path: "src/widget.ts",
+      headPath: "src/widget.ts",
+      status: "changed",
+      lines: 1,
+      groups: [
+        {
+          since: SINCE,
+          path: "src/widget.ts",
+          viewPath: "src/widget.ts",
+          rows: [{ side: "LEFT", start: 1, end: 1 }],
+          viewRows: [{ side: "LEFT", start: 1, end: 1 }],
+        },
+      ],
+    };
+    const signalSession = (): SessionPayload => {
+      const session = makeSession();
+      return { ...session, summary: { ...session.summary, changedSinceReview: [entry] } };
+    };
+
+    beforeEach(() => {
+      resetUi({ path: "src/widget.ts", scope: "head", booted: true });
+      seedSession(queryClient, fixtureRef, signalSession());
+    });
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+      queryClient.clear();
+    });
+
+    it("Mark reviewed writes the snippet's changed lines in the group's since scope, from All changes", async () => {
+      const session = signalSession();
+      const response: MarkBatchResponse = {
+        base: "aaaa11",
+        head: "head-sha",
+        coverage: {},
+        files: [],
+        summary: { ...session.summary, changedSinceReview: [] },
+        views: [],
+        transactionId: "t1",
+      };
+      const spy = fakeFetchSpy({ "/marks/batch": response });
+      vi.stubGlobal("fetch", spy);
+
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+
+      const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
+      const body = call?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toEqual({
+        scope: SINCE,
+        expectedBase: "aaaa11",
+        expectedHead: "head-sha",
+        changes: [
+          { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true },
+          { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
+        ],
+      });
+      // The panel writes from All changes and stays there.
+      expect(useUi.getState().scope).toBe("head");
+      // The write's summary is the truth: the entry it cleared is gone.
+      expect(
+        queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.summary
+          .changedSinceReview,
+      ).toEqual([]);
+    });
+
+    it("P2: Mark reviewed pins expectedBase and expectedHead from the rendered diff, not parsed.oid", async () => {
+      const session = signalSession();
+      const response: MarkBatchResponse = {
+        base: "replayed-base-T",
+        head: "head-sha",
+        coverage: {},
+        files: [],
+        summary: { ...session.summary, changedSinceReview: [] },
+        views: [],
+        transactionId: "t2",
+      };
+      const spy = fakeFetchSpy({ "/marks/batch": response });
+      vi.stubGlobal("fetch", spy);
+
+      queryClient.setQueryData(
+        diffKey(fixtureRef, SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
+        {
+          files: [],
+          whitespaceOnly: false,
+          revs: { left: "replayed-base-T", right: "head-sha" },
+        },
+      );
+
+      await markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk);
+
+      const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
+      const body = call?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toEqual({
+        scope: SINCE,
+        expectedBase: "replayed-base-T",
+        expectedHead: "head-sha",
+        changes: [
+          { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true },
+          { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
+        ],
+      });
+    });
+
+    it("a failed Mark reviewed toasts and leaves no marks standing for a scope nothing had loaded", async () => {
+      vi.stubGlobal("fetch", fakeFetchSpy({}));
+
+      await expect(
+        markChangedSinceReviewed(SINCE, "src/widget.ts", snippetHunk),
+      ).resolves.toBeUndefined();
+
+      expect(useUi.getState().toast?.message).toBe("Mark failed: request failed");
+      expect(queryClient.getQueryData(marksKey(fixtureRef, SINCE))).toBeUndefined();
+      expect(
+        queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.summary
+          .changedSinceReview,
+      ).toEqual([entry]);
+    });
+
+    it("Open closes the panel and goes to the group's since view, at its first listed row", () => {
+      resetUi({
+        path: "README.md",
+        scope: "head",
+        booted: true,
+        sinceNotice: { prKey: prTabKey(fixtureRef), focus: null },
+      });
+
+      openChangedSince(entry.groups[0]!);
+
+      const state = useUi.getState();
+      expect(state.sinceNotice).toBeNull();
+      expect(state.scope).toBe(SINCE);
+      expect(state.path).toBe("src/widget.ts");
+      expect(state.focusLine).toBe("LEFT:1");
+      expect(state.flashLine).toBe("LEFT:1");
+    });
+
+    it("markRenameReviewed sends POST marks/batch with names and head path", async () => {
+      const response: MarkBatchResponse = {
+        base: "aaaa11",
+        head: "head-sha",
+        coverage: {},
+        files: [],
+        summary: {
+          total: 1,
+          reviewed: 1,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
+        },
+        views: [],
+        transactionId: "t1",
+      };
+      const spy = fakeFetchSpy({ "/marks/batch": response });
+      vi.stubGlobal("fetch", spy);
+
+      await markRenameReviewed("src/widget.ts");
+
+      const call = spy.mock.calls.find(([url]) => url.includes("/marks/batch"));
+      const body = call?.[1]?.body;
+      expect(JSON.parse(typeof body === "string" ? body : "{}")).toEqual({
+        scope: "head",
+        expectedBase: "base-sha",
+        expectedHead: "head-sha",
+        changes: [],
+        names: [{ path: "src/widget.ts" }],
+      });
+      expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+    });
+
+    it("openChangedSinceHead closes the panel and navigates to the head file", () => {
+      resetUi({
+        path: "README.md",
+        scope: "c1oid",
+        booted: true,
+        sinceNotice: { prKey: prTabKey(fixtureRef), focus: null },
+      });
+
+      openChangedSinceHead("src/widget.ts");
+
+      const state = useUi.getState();
+      expect(state.sinceNotice).toBeNull();
+      expect(state.scope).toBe("head");
+      expect(state.path).toBe("src/widget.ts");
+    });
+
+    it("hunkChanges spans a hunk's added and deleted lines, and a context-only hunk has none", () => {
+      expect(hunkChanges("src/widget.ts", snippetHunk, false)).toEqual([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: false },
+        { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: false },
+      ]);
+      const contextOnly: DiffHunk = {
+        header: "@@ -5,1 +5,1 @@",
+        oldStart: 5,
+        newStart: 5,
+        lines: [{ type: "context", oldNumber: 5, newNumber: 5, text: "same" }],
+      };
+      expect(hunkChanges("src/widget.ts", contextOnly, true)).toEqual([]);
+    });
+  });
+});
+
+describe("checking a file changed since review (spec §3.3)", () => {
+  const summary = {
+    total: 2,
+    reviewed: 1,
+    remaining: 1,
+    size: { total: 5, reviewed: 1 },
+    sizeExcludingGenerated: { total: 5, reviewed: 1 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
+  };
+
+  /** A session whose widget has an entry of `outstanding` lines, with `covered` of its 4 changed lines covered. */
+  const sinceSession = (covered: number, outstanding: number) =>
+    makeSession({
+      headFiles: [
+        widget({
+          coverage: {
+            covered,
+            total: 4,
+            outstanding,
+            // What the server sends when a check has nothing to write.
+            ...(covered === 4 && outstanding > 0 ? { checkWritesNothing: true as const } : {}),
+          },
+        }),
+        makeFile("README.md", { reviewed: true }),
+      ],
+    });
+
+  /** The /reviewed answer for a check that covers all 4 lines and leaves `outstanding` standing. */
+  const reviewedResponse = (
+    outstanding: number,
+    changedSinceReview: ChangedSinceReviewEntry[] = [],
+  ) => ({
+    path: "src/widget.ts",
+    reviewed: outstanding === 0,
+    headChanged: false,
+    summary: { ...summary, changedSinceReview },
+    views: [
+      {
+        scope: "head",
+        path: "src/widget.ts",
+        reviewed: outstanding === 0,
+        coverage:
+          outstanding > 0 ? { covered: 4, total: 4, outstanding } : { covered: 4, total: 4 },
+      },
+    ],
+    transactionId: "t1",
+  });
+
+  beforeEach(() => resetUi({ path: "src/widget.ts", scope: "head" }));
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("a file whose every changed line is covered writes nothing and opens its entry", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(4, 2));
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    expect(spy).not.toHaveBeenCalled();
+    expect(useUi.getState().sinceNotice).toEqual({
+      prKey: prTabKey(fixtureRef),
+      focus: "src/widget.ts",
+    });
+    expect(fileEntryIn(cachedSession()?.headFiles)).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 4, total: 4, outstanding: 2 },
+    });
+  });
+
+  it("the r key does the same", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(4, 2));
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    toggleReviewed();
+    await vi.waitFor(() => expect(useUi.getState().sinceNotice?.focus).toBe("src/widget.ts"));
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it("the check is the server's to refuse: without its flag, a covered file's check is sent", async () => {
+    queryClient.setQueryData(
+      sessionKey(fixtureRef),
+      makeSession({
+        headFiles: [
+          widget({ coverage: { covered: 4, total: 4, outstanding: 2 } }),
+          makeFile("README.md", { reviewed: true }),
+        ],
+      }),
+    );
+    const spy = fakeFetchSpy({ "/reviewed": reviewedResponse(2) });
+    vi.stubGlobal("fetch", spy);
+    await setReviewed("src/widget.ts", true);
+    expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
+    expect(useUi.getState().sinceNotice).toBeFalsy();
+  });
+
+  it("a file with uncovered lines is checked but stays unchecked, and the toast says what is left", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 2));
+    const release = deferredFetch(reviewedResponse(2));
+    const pending = setReviewed("src/widget.ts", true);
+    // In flight: every line covered, but the entry still stands.
+    expect(fileEntryIn(cachedSession()?.headFiles)).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 4, total: 4, outstanding: 2 },
+    });
+    release();
+    await pending;
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe("Marked reviewed; 2 lines changed since your review");
+    expect(shown?.action?.label).toBe("Show");
+    shown?.action?.run();
+    expect(useUi.getState().sinceNotice).toEqual({
+      prKey: prTabKey(fixtureRef),
+      focus: "src/widget.ts",
+    });
+  });
+
+  it("Show from a commit view goes back to All changes before opening the entry", async () => {
+    // Not booted: switchScope then only sets the scope; its own file resolve
+    // has its own tests.
+    resetUi({ path: "src/widget.ts", scope: "c1oid", booted: false });
+    seedSession(queryClient, fixtureRef, sinceSession(1, 2));
+    stubFetch({ "/reviewed": reviewedResponse(2) });
+    await setReviewed("src/widget.ts", true);
+    const shown = useUi.getState().toast;
+    expect(shown?.action?.label).toBe("Show");
+    shown?.action?.run();
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().sinceNotice?.focus).toBe("src/widget.ts");
+  });
+
+  it("a check that clears the entry offers Undo as usual", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 2));
+    stubFetch({ "/reviewed": reviewedResponse(0) });
+    await setReviewed("src/widget.ts", true);
+    expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+    expect(useUi.getState().toast?.action?.label).toBe("Undo");
+  });
+
+  it("post-check toast says 'renamed since your review' for a rename-only file", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 1));
+    const entry: ChangedSinceReviewEntry = {
+      path: "src/widget.ts",
+      headPath: "src/widget.ts",
+      status: "changed",
+      lines: 0,
+      groups: [],
+      renamedFrom: "src/old-widget.ts",
+    };
+    stubFetch({ "/reviewed": reviewedResponse(1, [entry]) });
+    await setReviewed("src/widget.ts", true);
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe("Marked reviewed; renamed since your review");
+  });
+
+  it("post-check toast says '2 lines and a rename changed since your review' for mixed items", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 3));
+    const entry: ChangedSinceReviewEntry = {
+      path: "src/widget.ts",
+      headPath: "src/widget.ts",
+      status: "changed",
+      lines: 2,
+      groups: [],
+      renamedFrom: "src/old-widget.ts",
+    };
+    stubFetch({ "/reviewed": reviewedResponse(3, [entry]) });
+    await setReviewed("src/widget.ts", true);
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe("Marked reviewed; 2 lines and a rename changed since your review");
+  });
+
+  it("post-check toast says 'mode changed since your review' for mode-only items", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 1));
+    const entry: ChangedSinceReviewEntry = {
+      path: "src/widget.ts",
+      headPath: "src/widget.ts",
+      status: "changed",
+      lines: 0,
+      groups: [],
+      renamedFrom: null,
+      modeFrom: "100644",
+      headMode: "100755",
+    };
+    stubFetch({ "/reviewed": reviewedResponse(1, [entry]) });
+    await setReviewed("src/widget.ts", true);
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe("Marked reviewed; mode changed since your review");
+  });
+
+  it("post-check toast says '2 lines and a mode change changed since your review' for mixed items", async () => {
+    seedSession(queryClient, fixtureRef, sinceSession(1, 3));
+    const entry: ChangedSinceReviewEntry = {
+      path: "src/widget.ts",
+      headPath: "src/widget.ts",
+      status: "changed",
+      lines: 2,
+      groups: [],
+      renamedFrom: null,
+      modeFrom: "100644",
+      headMode: "100755",
+    };
+    stubFetch({ "/reviewed": reviewedResponse(3, [entry]) });
+    await setReviewed("src/widget.ts", true);
+    const shown = useUi.getState().toast;
+    expect(shown?.message).toBe(
+      "Marked reviewed; 2 lines and a mode change changed since your review",
     );
   });
 });
@@ -4393,12 +6309,13 @@ describe("views under local writes and failures", () => {
     size: { total: 0, reviewed: 0 },
     sizeExcludingGenerated: { total: 0, reviewed: 0 },
   };
-  const confirmed = (blob: string) => ({
+  const confirmed = (_blob: string) => ({
     path: "src/widget.ts",
-    blob,
     reviewed: true,
     headChanged: false,
     summary,
+    views: [],
+    transactionId: "t1",
   });
   const viewFile = () =>
     readSession(fixtureRef)?.ranges?.[VIEW]?.files.find((file) => file.path === "src/widget.ts");
@@ -4418,14 +6335,15 @@ describe("views under local writes and failures", () => {
     vi.unstubAllGlobals();
   });
 
-  it("an optimistic reviewed toggle never asks for a view again", async () => {
+  it("a toggle never asks for a view it doesn't show: one listing the file waits until shown", async () => {
     const spy = fakeFetchSpy({ "/reviewed": confirmed("blob-src/widget.ts") });
     vi.stubGlobal("fetch", spy);
     await setReviewed("src/widget.ts", true);
     await setReviewed("src/widget.ts", false);
     await setReviewed("src/widget.ts", true);
     expect(rangeRequests(spy)).toHaveLength(0);
-    expect(viewFile()?.reviewed).toBe(true);
+    // The server reports no range verdicts: the view is dropped, fetched as of the write when shown.
+    expect(viewFile()).toBeUndefined();
   });
 
   it("a failed toggle rolls the view back with the session", async () => {
@@ -4437,23 +6355,8 @@ describe("views under local writes and failures", () => {
     ).toBe(false);
   });
 
-  it("the confirmation keeps only the files whose blob the server named", async () => {
-    // The view shows another version of the file: same path, another blob.
-    seedRangeView(
-      queryClient,
-      fixtureRef,
-      VIEW,
-      makeRangeView({ files: [makeFile("src/widget.ts", { blob: "older-blob" })] }),
-    );
-    stubFetch({ "/reviewed": confirmed("blob-src/widget.ts") });
-    await setReviewed("src/widget.ts", true);
-    expect(viewFile()?.reviewed).toBe(false);
-    expect(
-      readSession(fixtureRef)?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed,
-    ).toBe(true);
-  });
-
   it("a view fetch in flight before a toggle can't land stale review state over it", async () => {
+    resetUi({ scope: VIEW, path: "src/widget.ts" });
     let posted = false;
     const gates: (() => void)[] = [];
     vi.stubGlobal(
@@ -4563,6 +6466,7 @@ describe("views under local writes and failures", () => {
   });
 
   it("overlapping toggles hold the view until the last one settles", async () => {
+    resetUi({ scope: VIEW, path: "src/a.ts" });
     const view = twoFileView;
     seedRangeView(queryClient, fixtureRef, VIEW, view(new Set()));
     const posted = new Set<string>();
@@ -4598,9 +6502,10 @@ describe("views under local writes and failures", () => {
     await Promise.resolve();
     const a = setReviewed("src/a.ts", true);
     const b = setReviewed("src/b.ts", true);
-    await vi.waitFor(() => expect(posts.size).toBe(2));
+    await vi.waitFor(() => expect(posts.size).toBe(1));
     posts.get("src/a.ts")?.();
     await a;
+    await vi.waitFor(() => expect(posts.size).toBe(2));
     posts.get("src/b.ts")?.();
     await b;
     for (const open of views.splice(0)) open();
@@ -4624,10 +6529,10 @@ describe("views under local writes and failures", () => {
       ...makeSession({ head: "old-head" }),
       ranges: { [since]: makeRangeView({ resolution: "r1" }) },
     });
-    const diffKey = ["diff", prTabKey(fixtureRef), since, "src/widget.ts", 3, false];
+    const targetDiffKey = ["diff", prTabKey(fixtureRef), since, "src/widget.ts", 3, false];
     let diffCalls = 0;
     const observer = new QueryObserver(queryClient, {
-      queryKey: diffKey,
+      queryKey: targetDiffKey,
       queryFn: () => {
         diffCalls += 1;
         return Promise.resolve({
@@ -4638,7 +6543,7 @@ describe("views under local writes and failures", () => {
       },
       staleTime: Infinity,
     });
-    queryClient.setQueryData(diffKey, {
+    queryClient.setQueryData(targetDiffKey, {
       revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [],
@@ -4691,7 +6596,7 @@ describe("views under local writes and failures", () => {
     await refresh();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(useUi.getState().scope).toBe(VIEW);
-    expect(useUi.getState().toast ?? "").not.toMatch(/Could not load/);
+    expect(useUi.getState().toast?.message ?? "").not.toMatch(/Could not load/);
     expect(viewFile()).toBeDefined();
   });
 });

@@ -1,7 +1,7 @@
 import { createContext, useContext, type MouseEventHandler, type ReactNode } from "react";
-import type { CodeMove, DiffLine } from "@purr/api-types";
+import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check } from "lucide-react";
-import { jumpToMoveLocation } from "../actions.ts";
+import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
 import { getMoveGroup, type FileMoves } from "../lib/movedCode.ts";
 import { PlaceRow } from "../lib/placeKeeper.ts";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
@@ -18,27 +18,43 @@ export interface MoveContextValue {
   head: string;
   coverageFor?: (move: CodeMove) => MoveCoverageInfo;
   allMoves?: readonly CodeMove[];
+  sinceReview?: ReadonlyMap<number, MovedSinceReview[]>;
+  onCompareSinceReview?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
+  onOpenSinceSource?: (witness: MovedSinceReview) => void;
 }
 
 export const MoveContext = createContext<MoveContextValue | null>(null);
 export const useMoveContext = (): MoveContextValue | null => useContext(MoveContext);
 
-export const formatLocation = (loc: { path: string; startLine: number; endLine: number }): string =>
-  `${loc.path}:${loc.startLine}–${loc.endLine}`;
+export const formatLocation = (
+  loc: { path: string; startLine: number; endLine: number },
+  inPath?: string,
+): string => {
+  if (inPath !== undefined && loc.path === inPath) {
+    return loc.startLine === loc.endLine
+      ? `line ${loc.startLine}`
+      : `lines ${loc.startLine}–${loc.endLine}`;
+  }
+  return `${loc.path}:${loc.startLine}–${loc.endLine}`;
+};
 
 export const formatDestinations = (
   targets: Array<{ path: string; startLine: number; endLine: number }>,
   maxVisible = 2,
+  inPath?: string,
 ): string => {
   if (targets.length === 0) return "";
-  if (targets.length === 1) return formatLocation(targets[0]!);
+  if (targets.length === 1) return formatLocation(targets[0]!, inPath);
   if (targets.length === 2) {
-    return `${formatLocation(targets[0]!)}, ${formatLocation(targets[1]!)}`;
+    return `${formatLocation(targets[0]!, inPath)}, ${formatLocation(targets[1]!, inPath)}`;
   }
   if (targets.length <= maxVisible) {
-    return targets.map(formatLocation).join(", ");
+    return targets.map((t) => formatLocation(t, inPath)).join(", ");
   }
-  const shown = targets.slice(0, maxVisible).map(formatLocation).join(", ");
+  const shown = targets
+    .slice(0, maxVisible)
+    .map((t) => formatLocation(t, inPath))
+    .join(", ");
   const remaining = targets.length - maxVisible;
   return `${shown}, and ${remaining} more`;
 };
@@ -46,29 +62,42 @@ export const formatDestinations = (
 export const formatSources = (
   sources: Array<{ path: string; startLine: number; endLine: number }>,
   maxVisible?: number,
+  inPath?: string,
 ): string => {
   if (sources.length === 0) return "";
-  if (sources.length === 1) return formatLocation(sources[0]!);
+  if (sources.length === 1) return formatLocation(sources[0]!, inPath);
   if (maxVisible !== undefined && sources.length > maxVisible) {
-    const shown = sources.slice(0, maxVisible).map(formatLocation).join(", ");
+    const shown = sources
+      .slice(0, maxVisible)
+      .map((s) => formatLocation(s, inPath))
+      .join(", ");
     const remaining = sources.length - maxVisible;
     return `${shown}, and ${remaining} more`;
   }
-  return sources.map(formatLocation).join(", ");
+  return sources.map((s) => formatLocation(s, inPath)).join(", ");
 };
 
 export const formatTogetherWith = (
-  siblingSources: Array<{ path: string }>,
+  siblingSources: Array<{ path: string; startLine?: number; endLine?: number }>,
   maxVisible = 1,
+  inPath?: string,
 ): string => {
   if (siblingSources.length === 0) return "";
+  const formatSibling = (s: { path: string; startLine?: number; endLine?: number }): string => {
+    if (
+      inPath !== undefined &&
+      s.path === inPath &&
+      s.startLine !== undefined &&
+      s.endLine !== undefined
+    ) {
+      return formatLocation({ path: s.path, startLine: s.startLine, endLine: s.endLine }, inPath);
+    }
+    return s.path;
+  };
   if (siblingSources.length === 1) {
-    return `together with ${siblingSources[0]!.path}`;
+    return `together with ${formatSibling(siblingSources[0]!)}`;
   }
-  const shown = siblingSources
-    .slice(0, maxVisible)
-    .map((s) => s.path)
-    .join(", ");
+  const shown = siblingSources.slice(0, maxVisible).map(formatSibling).join(", ");
   const remaining = siblingSources.length - maxVisible;
   return `together with ${shown}, and ${remaining} other${remaining === 1 ? "" : "s"}`;
 };
@@ -184,6 +213,33 @@ interface MoveMarkerCellProps {
   groupMoves?: CodeMove[];
 }
 
+interface MarkerCellFrameProps {
+  colSpan: number;
+  dataAttributes?: Record<string, string | undefined>;
+  infoText: string;
+  chips?: ReactNode;
+  actions: ReactNode;
+}
+
+const MarkerCellFrame = ({
+  colSpan,
+  dataAttributes,
+  infoText,
+  chips,
+  actions,
+}: MarkerCellFrameProps): ReactNode => (
+  <td colSpan={colSpan} className="move-marker-cell" {...dataAttributes}>
+    <div className="move-marker-content">
+      <span className="move-marker-icon" aria-hidden="true">
+        ↷
+      </span>
+      <span className="move-marker-text">{infoText}</span>
+      {chips}
+      {actions}
+    </div>
+  </td>
+);
+
 const MoveMarkerCell = ({
   move,
   role,
@@ -192,6 +248,7 @@ const MoveMarkerCell = ({
   groupMoves,
 }: MoveMarkerCellProps): ReactNode => {
   const isSource = role === "source";
+  const inPath = isSource ? move.source.path : move.target.path;
   const group = getMoveGroup(move);
   const isCopyGroup = group !== null;
   const isFanIn = group !== null && group.groupRole === "target";
@@ -212,25 +269,27 @@ const MoveMarkerCell = ({
 
   if (!isCopyGroup) {
     infoText = isSource
-      ? `Moved to ${otherEndpoint.path}:${otherEndpoint.startLine}–${otherEndpoint.endLine}`
-      : `Moved from ${otherEndpoint.path}:${otherEndpoint.startLine}–${otherEndpoint.endLine}`;
+      ? `Moved to ${formatLocation(otherEndpoint, inPath)}`
+      : `Moved from ${formatLocation(otherEndpoint, inPath)}`;
     badgeText = move.kind === "exact" ? "Moved unchanged" : "Moved with changes";
   } else if (!isFanIn) {
     // Fan-out copy group (groupRole === "source")
     if (isSource) {
       const targets = allGroupMoves.map((m) => m.target);
-      infoText = `Copied to ${formatDestinations(targets)}`;
+      infoText = `Copied to ${formatDestinations(targets, 2, inPath)}`;
       badgeText = move.kind === "exact" ? "Copied unchanged" : "Copied with changes";
     } else {
       // Destination block: notes that the block also exists elsewhere
       const otherTargets = allGroupMoves.filter((m) => m.id !== move.id).map((m) => m.target);
       const alsoNote =
         otherTargets.length === 1
-          ? `also in ${otherTargets[0]!.path}`
+          ? otherTargets[0]!.path === inPath
+            ? `also at ${formatLocation(otherTargets[0]!, inPath)}`
+            : `also in ${otherTargets[0]!.path}`
           : otherTargets.length > 1
             ? `also in ${otherTargets.length} other places`
             : "";
-      const fromStr = `${move.source.path}:${move.source.startLine}–${move.source.endLine}`;
+      const fromStr = formatLocation(move.source, inPath);
       infoText = `Copied from ${fromStr}${alsoNote ? ` (${alsoNote})` : ""}`;
       badgeText = move.kind === "exact" ? "Copied unchanged" : "Copied with changes";
     }
@@ -239,15 +298,15 @@ const MoveMarkerCell = ({
     if (role === "target") {
       // Pivot at target: verdict naming all sources
       const sources = allGroupMoves.map((m) => m.source);
-      infoText = `Consolidated from ${formatSources(sources)}`;
+      infoText = `Consolidated from ${formatSources(sources, undefined, inPath)}`;
       const allExact = allGroupMoves.every((m) => m.kind === "exact");
       badgeKind = allExact ? "exact" : "edited";
       badgeText = allExact ? "Consolidated unchanged" : "Consolidated with changes";
     } else {
       // Leaf at source: naming target and sibling source(s)
       const otherSources = allGroupMoves.filter((m) => m.id !== move.id).map((m) => m.source);
-      const togetherWith = formatTogetherWith(otherSources);
-      infoText = `Consolidated into ${formatLocation(move.target)}${togetherWith ? `, ${togetherWith}` : ""}`;
+      const togetherWith = formatTogetherWith(otherSources, 1, inPath);
+      infoText = `Consolidated into ${formatLocation(move.target, inPath)}${togetherWith ? `, ${togetherWith}` : ""}`;
       badgeText = move.kind === "exact" ? "Consolidated unchanged" : "Consolidated with changes";
     }
   }
@@ -565,19 +624,137 @@ const MoveMarkerCell = ({
   }
 
   return (
-    <td colSpan={colSpan} className="move-marker-cell" data-move-id={move.id} data-move-role={role}>
-      <div className="move-marker-content">
-        <span className="move-marker-icon" aria-hidden="true">
-          ↷
-        </span>
-        <span className="move-marker-text">{infoText}</span>
-        <span className={`move-badge move-badge-${badgeKind}`}>{badgeText}</span>
-        {chip}
-        {actionsNode}
-      </div>
-    </td>
+    <MarkerCellFrame
+      colSpan={colSpan}
+      dataAttributes={{
+        "data-move-id": move.id,
+        "data-move-role": role,
+      }}
+      infoText={infoText}
+      chips={
+        <>
+          <span className={`move-badge move-badge-${badgeKind}`}>{badgeText}</span>
+          {chip}
+        </>
+      }
+      actions={actionsNode}
+    />
   );
 };
+
+export interface SinceReviewMarkerCellProps {
+  witness: MovedSinceReview;
+  colSpan: number;
+  onCompare?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
+  onOpenSource?: (witness: MovedSinceReview) => void;
+}
+
+export const SinceReviewMarkerCell = ({
+  witness,
+  colSpan,
+  onCompare,
+  onOpenSource,
+}: SinceReviewMarkerCellProps): ReactNode => {
+  const session = useSession().data;
+  const shortR =
+    session?.commits.find((c) => c.oid === witness.reviewedAt)?.short ??
+    witness.reviewedAt.slice(0, 7);
+
+  const totalLines = witness.source.endLine - witness.source.startLine + 1;
+  const reviewedCount = witness.reviewed.reduce((sum, [start, end]) => sum + (end - start + 1), 0);
+  const isFullyReviewed = reviewedCount >= totalLines;
+  const infoText = `Moved from ${formatLocation(witness.source, witness.target.path)}`;
+
+  const kindChip = <span className="move-badge move-badge-exact">Moved unchanged</span>;
+  const reviewChip = isFullyReviewed ? (
+    <span className="move-badge move-badge-exact">Reviewed at {shortR}</span>
+  ) : (
+    <span className="move-badge move-badge-edited">
+      Partly reviewed · {reviewedCount} of {totalLines}
+    </span>
+  );
+
+  const actionsNode = (
+    <div className="move-marker-actions">
+      <button
+        type="button"
+        className="btn btn-sm move-action-btn"
+        onClick={(e) => {
+          stopGesture(e);
+          onCompare?.(witness, e.currentTarget);
+        }}
+        onMouseDown={stopGesture}
+        onMouseEnter={stopGesture}
+      >
+        Compare
+      </button>
+      <button
+        type="button"
+        className="btn btn-sm move-action-btn"
+        onClick={(e) => {
+          stopGesture(e);
+          if (onOpenSource) {
+            onOpenSource(witness);
+          } else {
+            void openSinceSource(witness);
+          }
+        }}
+        onMouseDown={stopGesture}
+        onMouseEnter={stopGesture}
+      >
+        Go to source
+      </button>
+    </div>
+  );
+
+  return (
+    <MarkerCellFrame
+      colSpan={colSpan}
+      dataAttributes={{
+        "data-witness-id": witness.id,
+        "data-move-role": "target",
+      }}
+      infoText={infoText}
+      chips={
+        <>
+          {kindChip}
+          {reviewChip}
+        </>
+      }
+      actions={actionsNode}
+    />
+  );
+};
+
+export interface SinceReviewMarkerRowProps {
+  witness: MovedSinceReview;
+  columns: number;
+  onCompare?: (witness: MovedSinceReview, opener: HTMLElement | null) => void;
+  onOpenSource?: (witness: MovedSinceReview) => void;
+}
+
+export const SinceReviewMarkerRow = ({
+  witness,
+  columns,
+  onCompare,
+  onOpenSource,
+}: SinceReviewMarkerRowProps): ReactNode => (
+  <PlaceRow
+    className="move-marker-row move-target"
+    data-witness-id={witness.id}
+    data-move-role="target"
+    onClick={stopGesture}
+    onMouseDown={stopGesture}
+    onMouseEnter={stopGesture}
+  >
+    <SinceReviewMarkerCell
+      witness={witness}
+      colSpan={columns}
+      onCompare={onCompare}
+      onOpenSource={onOpenSource}
+    />
+  </PlaceRow>
+);
 
 export interface MoveIndexStatusBannerProps {
   isLoading?: boolean;
@@ -607,7 +784,11 @@ export const UnifiedMoveMarkers = ({
     line.type === "add" && line.newNumber !== null
       ? (moveContext.fileMoves.targets.get(line.newNumber) ?? [])
       : [];
-  if (sourceMoves.length === 0 && targetMoves.length === 0) return null;
+  const sinceWitnesses =
+    line.newNumber !== null ? (moveContext.sinceReview?.get(line.newNumber) ?? []) : [];
+  if (sourceMoves.length === 0 && targetMoves.length === 0 && sinceWitnesses.length === 0) {
+    return null;
+  }
   const groupedSources = groupSourceMoves(sourceMoves);
   const groupedTargets = groupTargetMoves(targetMoves);
 
@@ -631,6 +812,15 @@ export const UnifiedMoveMarkers = ({
           role="target"
           columns={columns}
           onCompare={moveContext.onCompare}
+        />
+      ))}
+      {sinceWitnesses.map((witness) => (
+        <SinceReviewMarkerRow
+          key={`since-witness-${witness.id}`}
+          witness={witness}
+          columns={columns}
+          onCompare={moveContext.onCompareSinceReview}
+          onOpenSource={moveContext.onOpenSinceSource}
         />
       ))}
     </>
@@ -670,55 +860,92 @@ export const SplitMoveMarkers = ({
     right?.type === "add" && right.newNumber !== null
       ? (moveContext.fileMoves.targets.get(right.newNumber) ?? [])
       : [];
-  if (leftSourceMoves.length === 0 && rightTargetMoves.length === 0) return null;
+  const rightSinceWitnesses =
+    right && right.newNumber !== null ? (moveContext.sinceReview?.get(right.newNumber) ?? []) : [];
+
+  if (
+    leftSourceMoves.length === 0 &&
+    rightTargetMoves.length === 0 &&
+    rightSinceWitnesses.length === 0
+  ) {
+    return null;
+  }
   const groupedSources = groupSourceMoves(leftSourceMoves);
   const groupedTargets = groupTargetMoves(rightTargetMoves);
   const rowCount = Math.max(groupedSources.length, groupedTargets.length);
 
-  return Array.from({ length: rowCount }, (_, i) => {
-    const source = groupedSources[i];
-    const target = groupedTargets[i];
-    const sourceKey = source ? (getMoveGroup(source.primary)?.groupId ?? source.primary.id) : "";
-    const targetKey = target ? (getMoveGroup(target.primary)?.groupId ?? target.primary.id) : "";
-    return (
-      <PlaceRow
-        key={`src-${sourceKey}|tgt-${targetKey}`}
-        className="move-marker-row move-marker-row-split"
-        onClick={stopGesture}
-        onMouseDown={stopGesture}
-        onMouseEnter={stopGesture}
-      >
-        {source ? (
-          <MoveMarkerCell
-            move={source.primary}
-            groupMoves={source.groupMoves}
-            role="source"
-            colSpan={leftColumns}
-            onCompare={moveContext.onCompare}
-          />
-        ) : (
+  return (
+    <>
+      {Array.from({ length: rowCount }, (_, i) => {
+        const source = groupedSources[i];
+        const target = groupedTargets[i];
+        const sourceKey = source
+          ? (getMoveGroup(source.primary)?.groupId ?? source.primary.id)
+          : "";
+        const targetKey = target
+          ? (getMoveGroup(target.primary)?.groupId ?? target.primary.id)
+          : "";
+        return (
+          <PlaceRow
+            key={`src-${sourceKey}|tgt-${targetKey}`}
+            className="move-marker-row move-marker-row-split"
+            onClick={stopGesture}
+            onMouseDown={stopGesture}
+            onMouseEnter={stopGesture}
+          >
+            {source ? (
+              <MoveMarkerCell
+                move={source.primary}
+                groupMoves={source.groupMoves}
+                role="source"
+                colSpan={leftColumns}
+                onCompare={moveContext.onCompare}
+              />
+            ) : (
+              <td
+                colSpan={leftColumns}
+                className={left ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+              />
+            )}
+            {target ? (
+              <MoveMarkerCell
+                move={target.primary}
+                groupMoves={target.groupMoves}
+                role="target"
+                colSpan={rightColumns}
+                onCompare={moveContext.onCompare}
+              />
+            ) : (
+              <td
+                colSpan={rightColumns}
+                className={right ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
+              />
+            )}
+          </PlaceRow>
+        );
+      })}
+      {rightSinceWitnesses.map((witness) => (
+        <PlaceRow
+          key={`since-split-${witness.id}`}
+          className="move-marker-row move-marker-row-split"
+          onClick={stopGesture}
+          onMouseDown={stopGesture}
+          onMouseEnter={stopGesture}
+        >
           <td
             colSpan={leftColumns}
             className={left ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
           />
-        )}
-        {target ? (
-          <MoveMarkerCell
-            move={target.primary}
-            groupMoves={target.groupMoves}
-            role="target"
+          <SinceReviewMarkerCell
+            witness={witness}
             colSpan={rightColumns}
-            onCompare={moveContext.onCompare}
+            onCompare={moveContext.onCompareSinceReview}
+            onOpenSource={moveContext.onOpenSinceSource}
           />
-        ) : (
-          <td
-            colSpan={rightColumns}
-            className={right ? "move-marker-empty" : "move-marker-empty move-marker-empty-bare"}
-          />
-        )}
-      </PlaceRow>
-    );
-  });
+        </PlaceRow>
+      ))}
+    </>
+  );
 };
 
 export const useMoveRowClass = (line: DiffLine | null | undefined): string => {

@@ -1,0 +1,162 @@
+// The review transactions per PR, newest last, as exact record deltas (spec
+// §7.2): the records a write removed, verbatim, and the ids it added. Undo
+// pops the newest: it deletes the added records and reinserts the removed
+// ones. Held in memory outside the Session because a push rebuilds the
+// Session and must not withdraw Undo (records are immutable anchors and
+// projection is read-time); a server restart forgets it.
+
+import { randomUUID } from "node:crypto";
+import type { FileAck, Mark, NameObservation, UndoLocation } from "@purr/api-types";
+
+export interface RecordSet {
+  marks: Mark[];
+  acks: FileAck[];
+  names?: NameObservation[];
+}
+
+/** What the reviewer is told, and taken to, when a transaction is undone. */
+export interface TransactionMeta {
+  label: string;
+  location: UndoLocation;
+  /** The blob `location.line` numbers, so undo can re-map the line onto the file as it is then. */
+  lineBlob?: string;
+}
+
+interface Entry extends TransactionMeta {
+  id: string;
+  removed: { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
+  added: { marks: Set<string>; acks: Set<string>; names: Set<string> };
+}
+
+/** The deepest a PR's stack grows; the oldest entry falls off past it. */
+export const UNDO_LIMIT = 200;
+
+const stacks = new Map<string, Entry[]>();
+
+const diff = <T extends { id: string }>(
+  before: T[],
+  after: T[],
+): { removed: T[]; added: Set<string> } => {
+  const afterIds = new Set(after.map((r) => r.id));
+  const beforeIds = new Set(before.map((r) => r.id));
+  return {
+    removed: before.filter((r) => !afterIds.has(r.id)),
+    added: new Set(after.filter((r) => !beforeIds.has(r.id)).map((r) => r.id)),
+  };
+};
+
+/**
+ * Pushes `before → after` onto the PR's stack and returns its id. A write
+ * that changed no record pushes nothing and returns "": there is nothing to
+ * revert, and an entry for it would make the next undo a silent no-op.
+ */
+export const pushTransaction = (
+  prKey: string,
+  before: RecordSet,
+  after: RecordSet,
+  meta: TransactionMeta,
+): string => {
+  const m = diff(before.marks, after.marks);
+  const a = diff(before.acks, after.acks);
+  const n = diff(before.names ?? [], after.names ?? []);
+  if (
+    m.removed.length +
+      m.added.size +
+      a.removed.length +
+      a.added.size +
+      n.removed.length +
+      n.added.size ===
+    0
+  )
+    return "";
+  const entry: Entry = {
+    ...meta,
+    id: randomUUID(),
+    removed: { marks: m.removed, acks: a.removed, names: n.removed },
+    added: { marks: m.added, acks: a.added, names: n.added },
+  };
+  let stack = stacks.get(prKey);
+  if (!stack) {
+    stack = [];
+    stacks.set(prKey, stack);
+  }
+  stack.push(entry);
+  if (stack.length > UNDO_LIMIT) stack.splice(0, stack.length - UNDO_LIMIT);
+  return entry.id;
+};
+
+/** The id of the PR's newest transaction, or null when its stack is empty. */
+export const topTransactionId = (prKey: string): string | null =>
+  stacks.get(prKey)?.at(-1)?.id ?? null;
+
+/** How many transactions the PR's stack holds. */
+export const stackDepth = (prKey: string): number => stacks.get(prKey)?.length ?? 0;
+
+export type PreparedUndo =
+  | { kind: "empty" }
+  | { kind: "notTop" }
+  | { kind: "unsafe" }
+  | { kind: "ok"; id: string; restored: RecordSet; meta: TransactionMeta };
+
+/**
+ * What reverting the newest transaction would leave in `state`. `id`, when
+ * given (an Undo toast's), must name the newest: a toast is stale once a
+ * newer action happened. The revert is unsafe when a record the transaction
+ * added is gone or one it removed is back — a background write (the Viewed
+ * import) touched them since. Pure: nothing is mutated and the entry stays
+ * on the stack, so a caller persists the result first and `popTransaction`s
+ * only once that succeeded.
+ */
+export const prepareUndo = (
+  prKey: string,
+  id: string | undefined,
+  state: RecordSet,
+): PreparedUndo => {
+  const top = stacks.get(prKey)?.at(-1);
+  if (!top) return { kind: "empty" };
+  if (id !== undefined && id !== top.id) return { kind: "notTop" };
+  const present = new Set([
+    ...state.marks.map((r) => r.id),
+    ...state.acks.map((r) => r.id),
+    ...(state.names ?? []).map((r) => r.id),
+  ]);
+  for (const added of [...top.added.marks, ...top.added.acks, ...top.added.names]) {
+    if (!present.has(added)) return { kind: "unsafe" };
+  }
+  for (const removed of [...top.removed.marks, ...top.removed.acks, ...top.removed.names]) {
+    if (present.has(removed.id)) return { kind: "unsafe" };
+  }
+  return {
+    kind: "ok",
+    id: top.id,
+    restored: {
+      marks: [...state.marks.filter((r) => !top.added.marks.has(r.id)), ...top.removed.marks],
+      acks: [...state.acks.filter((r) => !top.added.acks.has(r.id)), ...top.removed.acks],
+      names: [
+        ...(state.names ?? []).filter((r) => !top.added.names.has(r.id)),
+        ...top.removed.names,
+      ],
+    },
+    meta: {
+      label: top.label,
+      location: top.location,
+      ...(top.lineBlob !== undefined ? { lineBlob: top.lineBlob } : {}),
+    },
+  };
+};
+
+/** Pops the newest transaction once its revert is durable; a no-op unless `id` is the newest. */
+export const popTransaction = (prKey: string, id: string): void => {
+  const stack = stacks.get(prKey);
+  if (stack?.at(-1)?.id === id) stack.pop();
+};
+
+/**
+ * Drops the PR's whole stack. After an unsafe revert no older entry can be
+ * trusted either: each was recorded against the state the newer ones built on.
+ */
+export const clearTransactions = (prKey: string): void => {
+  stacks.delete(prKey);
+};
+
+export const resetForTests = (): void => stacks.clear();

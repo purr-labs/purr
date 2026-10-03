@@ -183,7 +183,7 @@ const openFixture = async (
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const boot = installFakeGh(t);

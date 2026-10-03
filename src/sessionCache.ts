@@ -77,7 +77,7 @@ const defaultDeps: SessionCacheDeps = {
   mkdirSync,
   remoteRepoOf: git.remoteRepoOf,
   hasCommit: git.hasCommit,
-  loadReviewState: (repo, pr) => store.load(repo, pr),
+  loadReviewState: (repo, pr) => store.stateFor(repo, pr),
 };
 
 const sameRepo = (a: string | null, b: string): boolean =>

@@ -109,6 +109,8 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         remaining: 8,
         size: { total: 0, reviewed: 0 },
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
       viewerLogin: "octocat",
     });
@@ -152,6 +154,8 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         remaining: 8,
         size: { total: 0, reviewed: 0 },
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
     });
     expect(model.verdict?.text).toContain("bob");
@@ -410,6 +414,8 @@ describe("buildTabCard — progress omitted when total is 0", () => {
         remaining: 0,
         size: { total: 0, reviewed: 0 },
         sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
     });
     const model = buildTabCard(baseInputs({ session, sessionAt: NOW - 1000 }));

@@ -358,18 +358,6 @@
   flex: none;
 }
 
-.tb-stale-marks {
-  font-size: var(--fs-small);
-  color: var(--yellow);
-  background: color-mix(in srgb, var(--yellow) 15%, transparent);
-  padding: 1px 5px;
-  border-radius: 999px;
-  margin-left: 6px;
-  cursor: default;
-  display: inline-flex;
-  align-items: center;
-}
-
 .tb-progress-btn {
   background: transparent;
   border: none;

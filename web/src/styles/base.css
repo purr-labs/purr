@@ -1786,3 +1786,17 @@ body {
 .pr-browser-row.pr-browser-row-open:hover {
   background: color-mix(in srgb, var(--accent) 8%, var(--control-hover));
 }
+
+/* A toast's action (Undo): a text button in the toast's own colours, so it
+   reads as part of the message rather than a separate control. */
+.toast-action {
+  margin-left: 12px;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+}

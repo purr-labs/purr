@@ -1,0 +1,821 @@
+// The one code path that mutates review records (marks and acks) for a review
+// gesture: line marks, file checks, bulk checks, and the GitHub Viewed import
+// (spec §3). Routes are thin over it. A write pins the view's revisions,
+// applies every change as a unit — a failure restores the exact prior arrays
+// and records no transaction — persists once, pushes the Undo entry, and
+// reports each affected file's All-changes transition for the Viewed push.
+
+import { randomUUID } from "node:crypto";
+import type {
+  FileAck,
+  FileRollupResult,
+  FileStatus,
+  FileViewUpdate,
+  Mark,
+  MarkBatchResponse,
+  MarkChange,
+  Side,
+  UndoLocation,
+} from "@purr/api-types";
+import { formatScope, HEAD_SCOPE, parseScope, type Scope } from "@purr/scope";
+import { ackRelates, coverageCounts, fileReviewedAt, scopeCoverage } from "./coverage.ts";
+import * as git from "./git.ts";
+import {
+  claimedPaths,
+  fileIncarnation,
+  identityRevOf,
+  relationTarget,
+  sessionIncarnations,
+  type Incarnations,
+  type RelationTarget,
+} from "./incarnations.ts";
+import { ensureSignalScopes } from "./changedSinceReview.ts";
+import * as marks from "./marks.ts";
+import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
+import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
+import * as review from "./review.ts";
+import type { Session } from "./review.ts";
+import {
+  clearTransactions,
+  popTransaction,
+  prepareUndo,
+  pushTransaction,
+  stackDepth,
+  topTransactionId,
+  type TransactionMeta,
+} from "./reviewUndo.ts";
+import { BadRequest } from "./scope.ts";
+import * as store from "./state.ts";
+import { viewContextOf } from "./viewContext.ts";
+import type { ViewedChange } from "./viewedSync.ts";
+
+export interface ReviewWrite {
+  /** The canonical scope string ("head" for All changes). */
+  scope: string;
+  /** A marks batch pins both revisions; a file check pins the head alone. */
+  expectedBase?: string;
+  /**
+   * The view's resolved head the client last saw; a mismatch rejects the
+   * write before anything changes. Every HTTP route requires it; only
+   * in-process writers that read the head in the same tick may omit it.
+   */
+  expectedHead?: string;
+  /** Line gestures. */
+  changes: MarkChange[];
+  /** File checks and unchecks. */
+  files?: { path: string; reviewed: boolean }[];
+  /** Reviewed renames (head scope only). */
+  names?: { path: string }[];
+  /**
+   * Default true. A background write (the Viewed import) passes false: it
+   * pushes no Undo entry, so it never takes the reviewer's Undo away (though
+   * touching records an entry added makes that entry unsafe, which
+   * `prepareUndo` detects), and it does not count as an interaction.
+   */
+  undoable?: boolean;
+}
+
+export interface ReviewWriteResult {
+  response: MarkBatchResponse;
+  /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
+  headChanges: ViewedChange[];
+}
+
+/** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
+export const reviewKey = (session: Session): string =>
+  `${session.repo}#${session.pr.number}`.toLowerCase();
+
+type Shape = { status: FileStatus; path: string; oldPath?: string | null };
+
+const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
+  (file.path ?? file.oldPath)!;
+
+const findFile = (files: DiffFileInput[], path: string): DiffFileInput | undefined =>
+  files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path);
+
+/** A file's changed lines per side in the scope's whitespace-sensitive diff. */
+const changedLines = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
+  const add = new Set<number>();
+  const del = new Set<number>();
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if (line.type === "add" && line.newNumber !== null) add.add(line.newNumber);
+      if (line.type === "del" && line.oldNumber !== null) del.add(line.oldNumber);
+    }
+  }
+  return { add, del };
+};
+
+/** A range covering every line; `clipToChangedLines` reduces it to the changed ones. */
+const EVERY_LINE = { start: 1, end: Number.MAX_SAFE_INTEGER };
+
+/** One (path, blob pair) a write touches, with its clipped side changes. */
+interface Endpoint {
+  path: string;
+  oldBlob: string;
+  newBlob: string;
+  target: RelationTarget;
+  identityAt: string;
+  lines: { add: Set<number>; del: Set<number> };
+  sideChanges: SideChange[];
+}
+
+/**
+ * One affected file: its diff entry in the written scope and every head
+ * path its incarnation has. One incarnation can hold several head entries:
+ * a file rewritten and then renamed shows in the cumulative diff as a
+ * removal plus an addition, both of it. `headPaths` is the written path
+ * alone when the file is not at head. Head verdicts before the write live
+ * in a shared map keyed by head path (`headBefore`).
+ */
+interface Affected {
+  file: DiffFileInput;
+  target: RelationTarget;
+  identityAt: string;
+  headPaths: string[];
+}
+
+/** A view's diff files with their incarnations, loaded once per write. */
+interface HeadFiles {
+  revs: { base: string; head: string };
+  files: { file: DiffFileInput; incarnation: string | null }[];
+  claimed?: ReadonlySet<string>;
+}
+
+/**
+ * A scope's diff with every blob resolved. A diff or blob lookup that failed
+ * would leave `ABSENT_BLOB` in a record's anchors, so the write is refused
+ * before anything changes.
+ */
+const checkedDiff = (
+  session: Session,
+  revs: { base: string; head: string },
+  what: string,
+): DiffFileInput[] => {
+  const { files, cached } = marks.scopeDiffLoad(session, revs);
+  if (!cached) throw new Error(`could not read the ${what} diff or its blobs; nothing written`);
+  return files;
+};
+
+/**
+ * The incarnation a commit shape's file is, read straight off the chain:
+ * a removal's pre-image at the commit's first parent, otherwise the file at
+ * the commit (what `fileIncarnation` resolves for the commit's own scope).
+ */
+const shapeIncarnation = (inc: Incarnations, oid: string, file: Shape): string | null =>
+  file.status === "removed"
+    ? inc.atParent(oid, file.oldPath || file.path)
+    : inc.at(oid, file.path || file.oldPath || "");
+
+/** One file entry of a head or commit view a write may report. */
+interface ViewCandidate {
+  scope: string;
+  scopeArg: ScopeArg;
+  key: string;
+  incarnation: string | null;
+  file: { additions: number; deletions: number };
+}
+
+/**
+ * Every head and commit view each affected file appears in, with its verdict
+ * and coverage there after the write. Files match across views by
+ * incarnation (by path when none resolves). The candidates are looked up by
+ * incarnation (or path) before any view's coverage is read, so only the
+ * views that actually hold an affected file are projected.
+ */
+const viewsOf = (
+  session: Session,
+  inc: Incarnations,
+  head: HeadFiles,
+  affected: ReadonlyMap<string, Affected>,
+  changedPaths: ReadonlySet<string>,
+): FileViewUpdate[] => {
+  const byIncarnation = new Map<string, ViewCandidate[]>();
+  const byKey = new Map<string, ViewCandidate[]>();
+  const add = (c: ViewCandidate): void => {
+    const push = (map: Map<string, ViewCandidate[]>, k: string): void => {
+      const list = map.get(k);
+      if (list) list.push(c);
+      else map.set(k, [c]);
+    };
+    if (c.incarnation !== null) push(byIncarnation, c.incarnation);
+    push(byKey, c.key);
+  };
+  for (const { file, incarnation } of head.files) {
+    add({ scope: "head", scopeArg: undefined, key: pathOf(file), incarnation, file });
+  }
+  for (const shape of review.commitShapes(session)) {
+    for (const f of shape.files) {
+      add({
+        scope: shape.oid,
+        scopeArg: { kind: "commit", oid: shape.oid },
+        key: f.path,
+        incarnation: shapeIncarnation(inc, shape.oid, f),
+        file: f,
+      });
+    }
+  }
+  const views: FileViewUpdate[] = [];
+  const seen = new Set<string>();
+  for (const [path, { target }] of affected) {
+    const candidateList: ViewCandidate[] = [
+      ...((target.incarnation !== null ? byIncarnation.get(target.incarnation) : byKey.get(path)) ??
+        []),
+      ...(byKey.get(path) ?? []),
+      ...(target.oldPath !== null ? (byKey.get(target.oldPath) ?? []) : []),
+    ];
+    for (const p of changedPaths) {
+      const matches = byKey.get(p);
+      if (matches) candidateList.push(...matches);
+    }
+    for (const c of candidateList) {
+      const viewKey = `${c.scope}\x1f${c.key}`;
+      if (seen.has(viewKey)) continue;
+      seen.add(viewKey);
+      const cov = scopeCoverage(session, c.scopeArg).get(c.key);
+      views.push({
+        scope: c.scope,
+        path: c.key,
+        reviewed: cov?.reviewed ?? false,
+        coverage: coverageCounts(cov, c.file),
+      });
+    }
+  }
+  return views;
+};
+
+/**
+ * What the Undo stack says about a write, and where it takes the reviewer
+ * back to (spec §7.2): a file check names its file, a bulk check its count,
+ * a line gesture how many changed lines it covered or uncovered. The
+ * location is the first file in request order and, for a line gesture, its
+ * first changed line, with the blob that line numbers.
+ */
+const transactionMeta = (
+  write: ReviewWrite,
+  scope: Scope,
+  diffFiles: DiffFileInput[],
+  endpoints: Iterable<Endpoint>,
+): TransactionMeta => {
+  const where = formatScope(scope);
+  const files = write.files ?? [];
+  if (files.length > 0) {
+    const verb = files[0]!.reviewed ? "reviewed" : "unreviewed";
+    const found = findFile(diffFiles, files[0]!.path);
+    const first = found ? pathOf(found) : files[0]!.path;
+    const label =
+      files.length === 1 ? `Marked ${first} ${verb}` : `Marked ${files.length} files ${verb}`;
+    return { label, location: { scope: where, path: first } };
+  }
+  let lines = 0;
+  let first: { ep: Endpoint; side: Side; line: number } | null = null;
+  for (const ep of endpoints) {
+    for (const ch of ep.sideChanges) {
+      lines += ch.end - ch.start + 1;
+      first ??= { ep, side: ch.side, line: ch.start };
+    }
+  }
+  if (lines > 0) {
+    const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
+    const label = `Marked ${lines} ${lines === 1 ? "line" : "lines"} ${verb}`;
+    if (!first) return { label, location: { scope: where, path: write.changes[0]?.path ?? "" } };
+    return {
+      label,
+      location: { scope: where, path: first.ep.path, side: first.side, line: first.line },
+      lineBlob: first.side === "RIGHT" ? first.ep.newBlob : first.ep.oldBlob,
+    };
+  }
+  const names = write.names ?? [];
+  if (names.length > 0) {
+    const firstPath = names[0]!.path;
+    const label = `Reviewed rename of ${firstPath}`;
+    return { label, location: { scope: where, path: firstPath } };
+  }
+  const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
+  const label = `Marked ${lines} ${lines === 1 ? "line" : "lines"} ${verb}`;
+  return { label, location: { scope: where, path: write.changes[0]?.path ?? "" } };
+};
+
+/**
+ * Where an undone action happened, as the PR stands now: its scope, or All
+ * changes once that scope no longer resolves (a force-push dropped its
+ * commit) or no longer holds the file; its line re-mapped onto that side's
+ * current blob, and left out once the line is gone.
+ */
+const locationNow = (session: Session, meta: TransactionMeta): UndoLocation => {
+  const { scope, path, side, line } = meta.location;
+  const fileIn = (where: string): DiffFileInput | undefined => {
+    try {
+      const parsed = parseScope(where);
+      if (!parsed) return undefined;
+      return findFile(marks.scopeDiffLoad(session, marks.scopeRevs(session, parsed)).files, path);
+    } catch {
+      return undefined;
+    }
+  };
+  let where = scope;
+  let file = fileIn(scope);
+  if (!file && scope !== HEAD_SCOPE) {
+    where = HEAD_SCOPE;
+    file = fileIn(HEAD_SCOPE);
+  }
+  if (!file) return { scope: where, path };
+  const at: UndoLocation = { scope: where, path: pathOf(file) };
+  if (side === undefined || line === undefined || meta.lineBlob === undefined) return at;
+  const blob = (side === "RIGHT" ? file.blob : file.oldBlob) ?? store.ABSENT_BLOB;
+  const lm = marks.getBlobLineMap(session, meta.lineBlob, blob, at.path);
+  const now =
+    lm.status === "same" ? line : lm.status === "mapped" ? marks.mapLine(lm.hunks, line) : null;
+  return now === null ? at : { ...at, side, line: now };
+};
+
+const staleRevisions = (write: ReviewWrite, revs: { base: string; head: string }): BadRequest =>
+  new BadRequest(
+    `stale revisions: expected base ${write.expectedBase ?? "(any)"}, head ${write.expectedHead ?? "(any)"}, got base ${revs.base}, head ${revs.head}`,
+  );
+
+/**
+ * Caches the diffs a write reads, its scope's and the head's, off the event
+ * loop, so `applyReviewWrite` finds them cached. A failure is left for
+ * `applyReviewWrite` to report, as it does without the prefetch.
+ */
+export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): Promise<void> => {
+  try {
+    const scope = parseScope(write.scope);
+    if (!scope) return;
+    const revs = marks.scopeRevs(session, scope);
+    await marks.prefetchScopeDiff(session, revs);
+    const { files: scopeFiles } = marks.scopeDiffLoad(session, revs);
+
+    const writtenPaths = new Set<string>();
+    for (const f of write.files ?? []) writtenPaths.add(f.path);
+    for (const c of write.changes ?? []) writtenPaths.add(c.path);
+    for (const n of write.names ?? []) writtenPaths.add(n.path);
+
+    const context = viewContextOf(session, scope);
+    const planned: Mark[] = [];
+    const seenFiles = new Set<DiffFileInput>();
+    const allWrittenPaths = new Set(writtenPaths);
+
+    for (const p of writtenPaths) {
+      const file = findFile(scopeFiles, p);
+      if (file && !seenFiles.has(file)) {
+        seenFiles.add(file);
+        if (file.path) allWrittenPaths.add(file.path);
+        if (file.oldPath) allWrittenPaths.add(file.oldPath);
+        const path = pathOf(file);
+        planned.push({
+          id: "planned",
+          path,
+          oldBlob: file.oldBlob ?? store.ABSENT_BLOB,
+          newBlob: file.blob ?? file.newBlob ?? store.ABSENT_BLOB,
+          newRange: [1, Number.MAX_SAFE_INTEGER],
+          oldRange: [1, Number.MAX_SAFE_INTEGER],
+          markedAt: revs.head,
+          identityAt: identityRevOf(file, revs),
+          context,
+        });
+      }
+    }
+
+    const scopesToWarm: ScopeArg[] = [scope, undefined];
+    const shapes = review.commitShapes(session);
+    for (const shape of shapes) {
+      const hasWrittenPath = shape.files.some(
+        (f) =>
+          allWrittenPaths.has(f.path) ||
+          (f.oldPath !== null && f.oldPath !== undefined && allWrittenPaths.has(f.oldPath)),
+      );
+      if (hasWrittenPath) {
+        scopesToWarm.push({ kind: "commit", oid: shape.oid });
+      }
+    }
+
+    await marks.prefetchLineMaps(session, scopesToWarm, planned);
+
+    await ensureSignalScopes(session);
+  } catch {
+    // applyReviewWrite reports it.
+  }
+};
+
+/**
+ * Applies one review write. Throws `BadRequest` (nothing written) for a
+ * malformed scope, stale revisions, or a path outside the scope's diff.
+ */
+export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWriteResult => {
+  const scope: Scope | null = parseScope(write.scope);
+  if (!scope) throw new BadRequest(`invalid scope: ${write.scope}`);
+  const revs = marks.scopeRevs(session, scope);
+  const context = viewContextOf(session, scope);
+
+  if (write.expectedBase !== undefined) {
+    const baseMatches =
+      revs.base === write.expectedBase ||
+      (revs.base === git.EMPTY_TREE_SHA && write.expectedBase === `${revs.head}^`);
+    if (!baseMatches) throw staleRevisions(write, revs);
+  }
+  if (write.expectedHead !== undefined && write.expectedHead !== revs.head) {
+    throw staleRevisions(write, revs);
+  }
+
+  const diffFiles = checkedDiff(session, revs, "scope");
+  const claimed = claimedPaths(diffFiles);
+  const inc = sessionIncarnations(session);
+  const headRevs = marks.scopeRevs(session, undefined);
+  const headFiles = checkedDiff(session, headRevs, "head");
+  const headClaimed = claimedPaths(headFiles);
+  const head: HeadFiles = {
+    revs: headRevs,
+    files: headFiles.map((file) => ({
+      file,
+      incarnation: fileIncarnation(inc, file, headRevs),
+    })),
+    claimed: headClaimed,
+  };
+  /** Every head path an incarnation has, or `fallback` alone when it is not at head. */
+  const headPathsOf = (incarnation: string | null, fallback: string): string[] => {
+    if (incarnation === null) return [fallback];
+    const paths = new Set(
+      head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file)),
+    );
+    return paths.size > 0 ? [...paths] : [fallback];
+  };
+  const state = session.state;
+  // The exact prior records: `updateMarksForBlobPair` and every write below
+  // assign new arrays rather than mutating these, so a failure hands them back
+  // untouched (and the coverage caches keyed on them stay valid).
+  const priorMarks = state.marks;
+  const priorAcks = state.acks;
+  const priorNames = state.names ?? [];
+
+  try {
+    const affected = new Map<string, Affected>();
+    // The All-changes verdict is the file's, not the pathname's: a file
+    // renamed by a later commit is judged (and pushed) under its head paths,
+    // each captured once before the write.
+    const headBefore = new Map<string, boolean>();
+    const touch = (file: DiffFileInput): Affected => {
+      const path = pathOf(file);
+      let entry = affected.get(path);
+      if (!entry) {
+        const target = relationTarget(inc, file, revs, claimed);
+        const identityAt = identityRevOf(file, revs);
+        const headHas = (p: string): boolean => head.files.some((h) => pathOf(h.file) === p);
+        const headPathsSet = new Set(headPathsOf(target.incarnation, path));
+        if (headHas(path)) headPathsSet.add(path);
+        if (target.oldPath !== null && headHas(target.oldPath)) headPathsSet.add(target.oldPath);
+        const headPaths = [...headPathsSet];
+        for (const headPath of headPaths) {
+          if (!headBefore.has(headPath)) {
+            headBefore.set(headPath, fileReviewedAt(session, undefined, headPath));
+          }
+        }
+        entry = { file, target, identityAt, headPaths };
+        affected.set(path, entry);
+      }
+      return entry;
+    };
+
+    const newNames: store.NameObservation[] = [];
+    const fileObs = new Map<string, store.NameObservation>();
+    const getFileObs = (file: DiffFileInput): store.NameObservation => {
+      const p = pathOf(file);
+      const mode = (file.status === "removed" ? file.oldMode : file.newMode) ?? undefined;
+      let obs =
+        fileObs.get(p) ??
+        newNames.find(
+          (o) =>
+            o.seen === p &&
+            o.path === p &&
+            o.identityAt === revs.head &&
+            o.markedAt === revs.head &&
+            o.seenMode === mode,
+        );
+      if (!obs) {
+        obs = {
+          id: randomUUID(),
+          seen: p,
+          path: p,
+          identityAt: identityRevOf(file, revs),
+          markedAt: revs.head,
+          ...(mode !== undefined ? { seenMode: mode } : {}),
+        };
+        fileObs.set(p, obs);
+      }
+      return obs;
+    };
+
+    if (write.names && write.names.length > 0) {
+      if (scope.kind !== "head") {
+        throw new BadRequest("names only accepted in head scope");
+      }
+      for (const item of write.names) {
+        const file = diffFiles.find((f) => f.path === item.path);
+        if (!file || file.status === "removed") {
+          throw new BadRequest(`cannot review rename of missing or removed file: ${item.path}`);
+        }
+        touch(file);
+        const p = file.path!;
+        const headMode = file.newMode ?? undefined;
+        const exists =
+          (state.names ?? []).some(
+            (o) =>
+              o.seen === p &&
+              o.path === p &&
+              o.identityAt === revs.head &&
+              o.markedAt === revs.head &&
+              o.seenMode === headMode,
+          ) ||
+          newNames.some(
+            (o) =>
+              o.seen === p &&
+              o.path === p &&
+              o.identityAt === revs.head &&
+              o.markedAt === revs.head &&
+              o.seenMode === headMode,
+          );
+        if (!exists) {
+          newNames.push({
+            id: randomUUID(),
+            seen: p,
+            path: p,
+            identityAt: revs.head,
+            markedAt: revs.head,
+            ...(headMode !== undefined ? { seenMode: headMode } : {}),
+          });
+        }
+      }
+    }
+
+    // File checks: an ack for a line-less change, otherwise every changed
+    // line on both sides (clipping turns the whole-file range into exactly
+    // those lines). Acks match as coverage reads them (`ackRelates`): the
+    // same change on the same incarnation. A check adds nothing when this
+    // context already acked it; an uncheck removes every such ack, whatever
+    // its context (stage 1). Another incarnation's ack — the same bytes
+    // recreated after a delete — is neither a duplicate nor a target.
+    const lineChanges: MarkChange[] = [...write.changes];
+    let acks = state.acks;
+    for (const entry of write.files ?? []) {
+      const file = findFile(diffFiles, entry.path);
+      if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
+      const { target, identityAt } = touch(file);
+      const path = pathOf(file);
+      const newBlob = file.blob ?? store.ABSENT_BLOB;
+      const obs = entry.reviewed ? getFileObs(file) : null;
+      if (isLineless(file)) {
+        const change = changeIdentityOf(file, file.oldBlob ?? store.ABSENT_BLOB, newBlob);
+        const equal = (a: FileAck): boolean =>
+          sameChange(a.change, change) && ackRelates(inc, a, target);
+        if (entry.reviewed) {
+          if (!acks.some((a) => a.context === context && equal(a))) {
+            const ack: FileAck = {
+              id: randomUUID(),
+              change,
+              context,
+              ...(identityAt ? { identityAt } : {}),
+              markedAt: revs.head,
+              ...(obs ? { nameId: obs.id } : {}),
+            };
+            acks = [...acks, ack];
+          }
+        } else if (acks.some(equal)) {
+          acks = acks.filter((a) => !equal(a));
+        }
+      } else {
+        lineChanges.push(
+          { path, side: "RIGHT", ...EVERY_LINE, on: entry.reviewed },
+          { path, side: "LEFT", ...EVERY_LINE, on: entry.reviewed },
+        );
+      }
+    }
+
+    const endpoints = new Map<string, Endpoint>();
+    for (const ch of lineChanges) {
+      const file = findFile(diffFiles, ch.path);
+      if (!file) throw new BadRequest(`unknown ${ch.side} path in scope: ${ch.path}`);
+      const { target, identityAt } = touch(file);
+      const path = pathOf(file);
+      const oldBlob = file.oldBlob ?? store.ABSENT_BLOB;
+      const newBlob = file.blob ?? store.ABSENT_BLOB;
+      const key = `${path}\x1f${oldBlob}\x1f${newBlob}`;
+      let ep = endpoints.get(key);
+      if (!ep) {
+        ep = {
+          path,
+          oldBlob,
+          newBlob,
+          target,
+          identityAt,
+          lines: changedLines(file),
+          sideChanges: [],
+        };
+        endpoints.set(key, ep);
+      }
+      ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
+    }
+
+    for (const ep of endpoints.values()) {
+      // A gesture that clips to nothing (context lines only) changes no record.
+      if (ep.sideChanges.length === 0) continue;
+      const file = findFile(diffFiles, ep.path)!;
+      let nameId: string | null = null;
+      if (ep.sideChanges.some((c) => c.on)) {
+        nameId = getFileObs(file).id;
+      }
+      marks.updateMarksForBlobPair(
+        state,
+        {
+          oldBlob: ep.oldBlob,
+          newBlob: ep.newBlob,
+          changes: ep.sideChanges,
+          markedAt: revs.head,
+          path: ep.path,
+          context,
+          target: ep.target,
+          identityAt: ep.identityAt,
+          nameId,
+        },
+        session,
+      );
+    }
+    if (acks !== state.acks) state.acks = acks;
+    for (const obs of fileObs.values()) {
+      if (!newNames.includes(obs)) newNames.push(obs);
+    }
+    if (newNames.length > 0) state.names = [...(state.names ?? []), ...newNames];
+
+    const projected = marks.projectMarks(session, scope);
+    const scopeCov = scopeCoverage(session, scope);
+    // Head coverage for every affected file that exists at head, from the
+    // head view itself — a file with no covering record reads as
+    // `{ covered: 0, total: <head churn> }` there, never as missing.
+    const headCoverageByPath = new Map(
+      review.headView(session).map((f) => [f.path, f.coverage] as const),
+    );
+    // One transition per head path whose verdict flipped, whichever and
+    // however many affected files share it.
+    const headAfter = new Map(
+      [...headBefore.keys()].map(
+        (headPath) => [headPath, fileReviewedAt(session, undefined, headPath)] as const,
+      ),
+    );
+    const headChanges: ViewedChange[] = [];
+    for (const [headPath, was] of headBefore) {
+      const now = headAfter.get(headPath) ?? false;
+      if (now !== was) headChanges.push({ path: headPath, reviewed: now });
+    }
+    const files: FileRollupResult[] = [];
+    for (const [path, { file, headPaths }] of affected) {
+      // The rollup's head fields follow the written path when it is one of
+      // the file's head paths, else its first head entry.
+      const headPath = headPaths.includes(path) ? path : headPaths[0]!;
+      const nowHeadReviewed = headAfter.get(headPath) ?? false;
+      const cov = scopeCov.get(path);
+      const headCoverage = headCoverageByPath.get(headPath);
+      files.push({
+        path,
+        reviewed: cov?.reviewed ?? false,
+        headReviewed: nowHeadReviewed,
+        coverage: coverageCounts(cov, file),
+        ...(headCoverage ? { headCoverage } : {}),
+        headChanged: headPaths.some((p) => headAfter.get(p) !== headBefore.get(p)),
+      });
+    }
+    const changedPaths = new Set<string>();
+    const priorMarkIds = new Set(priorMarks.map((m) => m.id));
+    const currentMarkIds = new Set(state.marks.map((m) => m.id));
+    for (const m of priorMarks) {
+      if (!currentMarkIds.has(m.id) && m.path) changedPaths.add(m.path);
+    }
+    for (const m of state.marks) {
+      if (!priorMarkIds.has(m.id) && m.path) changedPaths.add(m.path);
+    }
+    const priorAckIds = new Set(priorAcks.map((a) => a.id));
+    const currentAckIds = new Set(state.acks.map((a) => a.id));
+    for (const a of priorAcks) {
+      if (!currentAckIds.has(a.id)) {
+        if (a.change.oldPath) changedPaths.add(a.change.oldPath);
+        if (a.change.newPath) changedPaths.add(a.change.newPath);
+      }
+    }
+    for (const a of state.acks) {
+      if (!priorAckIds.has(a.id)) {
+        if (a.change.oldPath) changedPaths.add(a.change.oldPath);
+        if (a.change.newPath) changedPaths.add(a.change.newPath);
+      }
+    }
+    const priorNameIds = new Set(priorNames.map((n) => n.id));
+    const currentNameIds = new Set((state.names ?? []).map((n) => n.id));
+    for (const n of priorNames) {
+      if (!currentNameIds.has(n.id) && n.path) changedPaths.add(n.path);
+    }
+    for (const n of state.names ?? []) {
+      if (!priorNameIds.has(n.id) && n.path) changedPaths.add(n.path);
+    }
+    const views = viewsOf(session, inc, head, affected, changedPaths);
+
+    review.persist(session, { interaction: write.undoable !== false });
+    const key = reviewKey(session);
+    const pushedId =
+      write.undoable === false
+        ? ""
+        : pushTransaction(
+            key,
+            { marks: priorMarks, acks: priorAcks, names: priorNames },
+            { marks: state.marks, acks: state.acks, names: state.names ?? [] },
+            transactionMeta(write, scope, diffFiles, endpoints.values()),
+          );
+    const isNamesNoOp =
+      (write.names?.length ?? 0) > 0 &&
+      (write.files?.length ?? 0) === 0 &&
+      (write.changes?.length ?? 0) === 0 &&
+      pushedId === "";
+    const transactionId =
+      write.undoable === false
+        ? (topTransactionId(key) ?? "")
+        : pushedId !== ""
+          ? pushedId
+          : isNamesNoOp
+            ? (topTransactionId(key) ?? "")
+            : "";
+
+    return {
+      response: {
+        base: revs.base,
+        head: revs.head,
+        coverage: marks.serializeCoverage(projected),
+        files,
+        summary: review.summary(session),
+        views,
+        transactionId,
+      },
+      headChanges,
+    };
+  } catch (err) {
+    state.marks = priorMarks;
+    state.acks = priorAcks;
+    state.names = priorNames;
+    throw err;
+  }
+};
+
+export interface UndoOutcome {
+  undone: boolean;
+  reason?: "empty" | "notTop" | "unsafe";
+  label?: string;
+  location?: UndoLocation;
+  /** The stack's depth after the call. */
+  remaining: number;
+  /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
+  headChanges: ViewedChange[];
+}
+
+/**
+ * Reverts the newest transaction on the PR's Undo stack (see `prepareUndo`);
+ * `transactionId`, when given, must name it. Reports every file whose
+ * All-changes verdict flipped, and where the undone action happened as the
+ * PR stands now. The revert is persisted before the entry is popped: a
+ * persist that fails hands back the prior arrays and leaves the entry for a
+ * retry. An unsafe revert changes nothing and clears the stack.
+ */
+export const undoReviewWrite = (session: Session, transactionId?: string): UndoOutcome => {
+  const key = reviewKey(session);
+  const state = session.state;
+  const prepared = prepareUndo(key, transactionId, state);
+  if (prepared.kind === "unsafe") clearTransactions(key);
+  if (prepared.kind !== "ok") {
+    return { undone: false, reason: prepared.kind, remaining: stackDepth(key), headChanges: [] };
+  }
+  const before = scopeCoverage(session);
+  const priorMarks = state.marks;
+  const priorAcks = state.acks;
+  const priorNames = state.names;
+  state.marks = prepared.restored.marks;
+  state.acks = prepared.restored.acks;
+  state.names = prepared.restored.names;
+  try {
+    review.persist(session);
+  } catch (err) {
+    state.marks = priorMarks;
+    state.acks = priorAcks;
+    state.names = priorNames;
+    throw err;
+  }
+  popTransaction(key, prepared.id);
+  const after = scopeCoverage(session);
+  const headChanges: ViewedChange[] = [];
+  for (const path of new Set([...before.keys(), ...after.keys()])) {
+    const was = before.get(path)?.reviewed ?? false;
+    const now = after.get(path)?.reviewed ?? false;
+    if (was !== now) headChanges.push({ path, reviewed: now });
+  }
+  return {
+    undone: true,
+    label: prepared.meta.label,
+    location: locationNow(session, prepared.meta),
+    remaining: stackDepth(key),
+    headChanges,
+  };
+};

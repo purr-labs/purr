@@ -256,7 +256,7 @@ export const pushViewedChanges = async (
 /* -------------------------------------------- debounce + stale-head guard
  *
  * purr's LOCAL reviewed state is blob-keyed and inherently stale-safe: the
- * user approves the exact content they saw. The GitHub Viewed push is not —
+ * user marks the exact content they saw. The GitHub Viewed push is not —
  * its verdicts were computed against the SESSION's head, and if the PR
  * gained commits upstream since that session was built, pushing would mark
  * a path Viewed whose current content the user never saw. So batches are

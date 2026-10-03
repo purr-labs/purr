@@ -5,6 +5,7 @@ import {
   File,
   FileText,
   Folder,
+  FoldVertical,
   GitCommit,
   GitPullRequest,
   History,
@@ -18,6 +19,7 @@ import {
   Settings,
   Sliders,
   Tag,
+  UnfoldVertical,
 } from "lucide-react";
 
 /**
@@ -89,4 +91,12 @@ export const CommitIcon = (): ReactNode => (
 
 export const FolderIcon = (): ReactNode => (
   <Folder size={16} className="btn-icon" aria-hidden="true" />
+);
+
+export const UnfoldIcon = (): ReactNode => (
+  <UnfoldVertical size={14} className="btn-icon" aria-hidden="true" />
+);
+
+export const FoldIcon = (): ReactNode => (
+  <FoldVertical size={14} className="btn-icon" aria-hidden="true" />
 );

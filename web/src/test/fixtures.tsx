@@ -258,6 +258,8 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     remaining: 1,
     size: { total: 20, reviewed: 10 },
     sizeExcludingGenerated: { total: 20, reviewed: 10 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
   },
   churn: {
     handwritten: { additions: 12, deletions: 4 },
@@ -497,7 +499,6 @@ export const emptyMarks: MarksPayload = {
   base: "base",
   head: "head",
   coverage: {},
-  staleCount: 0,
 };
 
 export const makeMarks = (
@@ -647,6 +648,7 @@ const initialUi = (): Partial<UiState> => ({
   notesPanelOpen: false,
   searchPanelOpen: false,
   sessionsMenuOpen: false,
+  sinceNotice: null,
   searchMode: "diff",
   searchCtx: 3,
   toast: null,

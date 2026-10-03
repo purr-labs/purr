@@ -416,7 +416,7 @@ describe("InboxPanel file-level threads", () => {
 
       fireEvent.click(actionCopy);
       expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r999");
-      await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+      await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
 
       // 'y' shortcut in panel
       writeText.mockClear();
@@ -710,7 +710,7 @@ describe("InboxPanel in-flight guard", () => {
     );
     openInbox({ inboxCursor: "T_a" });
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
-    await waitFor(() => expect(useUi.getState().toast).toContain("Resolve failed"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toContain("Resolve failed"));
     const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef));
     expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(false);
     // A failed resolve never advances the cursor.

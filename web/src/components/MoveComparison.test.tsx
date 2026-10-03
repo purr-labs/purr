@@ -181,6 +181,75 @@ describe("MoveComparison", () => {
     expect(screen.getByText("50")).toBeTruthy();
   });
 
+  it("same file: title row shows the path once, subhead and table heads show only ranges", () => {
+    const sameMove: CodeMove = {
+      id: "m-same",
+      kind: "exact",
+      source: { path: "src/config/parse.ts", startLine: 4, endLine: 9 },
+      target: { path: "src/config/parse.ts", startLine: 35, endLine: 40 },
+    };
+    const comparison: MoveComparisonResponse = {
+      base: "base1",
+      head: "head1",
+      move: sameMove,
+      sourceLines: ["line 4", "line 5", "line 6", "line 7", "line 8", "line 9"],
+      targetLines: ["line 35", "line 36", "line 37", "line 38", "line 39", "line 40"],
+    };
+
+    renderComparison(sameMove, comparison);
+
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeTruthy();
+
+    // The title row shows the path once
+    const titleGroup = document.querySelector(".move-comparison-title-group");
+    expect(titleGroup).toBeTruthy();
+    expect(titleGroup!.textContent).toContain("src/config/parse.ts");
+
+    // Assert the path text occurs exactly once in the dialog
+    const occurrences = (dialog.textContent ?? "").split("src/config/parse.ts").length - 1;
+    expect(occurrences).toBe(1);
+
+    // Subhead and table heads show only ranges
+    expect(screen.getByText("L4–L9")).toBeTruthy();
+    expect(screen.getByText("L35–L40")).toBeTruthy();
+    expect(screen.getByText("Source (L4–L9)")).toBeTruthy();
+    expect(screen.getByText("Destination (L35–L40)")).toBeTruthy();
+    expect(dialog.querySelector(".endpoint-path")).toBeNull();
+  });
+
+  it("cross-file: both paths in subhead and table heads, none in the title row", () => {
+    const crossMove: CodeMove = {
+      id: "m-cross",
+      kind: "exact",
+      source: { path: "src/old-file.ts", startLine: 4, endLine: 9 },
+      target: { path: "src/new-file.ts", startLine: 35, endLine: 40 },
+    };
+    const comparison: MoveComparisonResponse = {
+      base: "base1",
+      head: "head1",
+      move: crossMove,
+      sourceLines: ["line 4", "line 5", "line 6", "line 7", "line 8", "line 9"],
+      targetLines: ["line 35", "line 36", "line 37", "line 38", "line 39", "line 40"],
+    };
+
+    renderComparison(crossMove, comparison);
+
+    // None in the title row
+    const titleGroup = document.querySelector(".move-comparison-title-group");
+    expect(titleGroup).toBeTruthy();
+    expect(titleGroup!.textContent).not.toContain("src/old-file.ts");
+    expect(titleGroup!.textContent).not.toContain("src/new-file.ts");
+
+    // Both paths in subhead
+    expect(screen.getByText("src/old-file.ts")).toBeTruthy();
+    expect(screen.getByText("src/new-file.ts")).toBeTruthy();
+
+    // Both paths in table heads
+    expect(screen.getByText("src/old-file.ts (L4–L9)")).toBeTruthy();
+    expect(screen.getByText("src/new-file.ts (L35–L40)")).toBeTruthy();
+  });
+
   it("renders intra-line marks for edited moves", () => {
     const comparison: MoveComparisonResponse = {
       base: "base1",
@@ -346,7 +415,6 @@ describe("MoveComparison", () => {
       coverage: {
         "src/utils.ts": { oldLines: [10], newLines: [] },
       },
-      staleCount: 0,
     };
 
     renderComparison(exactMove, comparison, false, vi.fn(), marks);
@@ -373,7 +441,6 @@ describe("MoveComparison", () => {
         "src/utils.ts": { oldLines: [10, 11, 12], newLines: [] },
         "src/helpers.ts": { oldLines: [], newLines: [50, 51, 52] },
       },
-      staleCount: 0,
     };
 
     renderComparison(exactMove, comparison, false, vi.fn(), marks);
@@ -426,7 +493,6 @@ describe("MoveComparison", () => {
         "src/utils.ts": { oldLines: [10, 11, 12], newLines: [] },
         "src/helpers.ts": { oldLines: [], newLines: [50, 51, 52] },
       },
-      staleCount: 0,
     };
 
     const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
@@ -639,7 +705,6 @@ describe("MoveComparison", () => {
         "src/foo.ts": { oldLines: [1], newLines: [] },
         "src/bar.ts": { oldLines: [], newLines: [] },
       },
-      staleCount: 0,
     };
 
     renderComparison(editedMove, comparison, false, vi.fn(), marks);
@@ -1958,7 +2023,6 @@ describe("MoveComparison", () => {
         coverage: {
           "src/utils.ts": { oldLines: [11, 12, 13], newLines: [] },
         },
-        staleCount: 0,
       };
 
       renderComparison(dragMove, dragComparison, false, vi.fn(), marksPayload);

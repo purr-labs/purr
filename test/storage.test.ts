@@ -155,7 +155,13 @@ void test("scanCache's lastUsedAt is the LATER of FETCH_HEAD's mtime and a point
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "o", "r", daysAgo(40)); // FETCH_HEAD says stale
 
-  const state: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [], repoPath: dir };
+  const state: ReviewState = {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: dir,
+  };
   save("o/r", 1, state); // lastInteractionAt defaults to "now" for a brand-new file
 
   const [entry] = scanCache().repos;
@@ -527,7 +533,7 @@ void test("applyPlan with a hand-built plan containing a state-dir path deletes 
   const { state } = useTempDirs(t);
   mkdirSync(state, { recursive: true });
   const path = join(state, "owner__repo__1.json");
-  writeFileSync(path, '{"approved":{}}');
+  writeFileSync(path, '{"collapsed":[]}');
 
   const plan: Plan = {
     evict: [{ dir: path, repo: "owner/repo", bytes: 10, reason: "idle" }],
@@ -542,7 +548,7 @@ void test("applyPlan with a hand-built plan containing a state-dir path deletes 
     existsSync(path),
     "the guard's own throw happens before any rename — nothing was touched",
   );
-  assert.equal(readFileSync(path, "utf8"), '{"approved":{}}');
+  assert.equal(readFileSync(path, "utf8"), '{"collapsed":[]}');
 });
 
 void test("applyPlan dry-run reports the plan and touches nothing on disk", (t) => {
@@ -594,10 +600,7 @@ void test("applyPlan never touches a precious file — only the idle clone under
 
   // Precious: everything under the state dir.
   const reviewStatePath = join(state, "owner__repo__1.json");
-  writeFileSync(
-    reviewStatePath,
-    JSON.stringify({ approved: { "a.ts": ["blob1"] }, collapsed: [], notes: [] }),
-  );
+  writeFileSync(reviewStatePath, JSON.stringify({ collapsed: ["a.ts"], notes: [] }));
   const outboxPath = join(state, "owner__repo__1.outbox.json");
   writeFileSync(outboxPath, JSON.stringify([{ id: "x" }]));
   mkdirSync(join(state, "ui"), { recursive: true });
@@ -900,7 +903,7 @@ const fakeSession = (dir: string): Session => ({
   pr: { number: 1 } as Session["pr"],
   head: "head",
   base: "base",
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir,
 });
 

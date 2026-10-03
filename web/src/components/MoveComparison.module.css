@@ -215,3 +215,69 @@
   color: var(--text) !important;
   opacity: 1 !important;
 }
+
+.headerActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.endpointColumn {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.oldPlaceStatusRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-muted);
+  font-size: var(--fs-caption);
+}
+
+.collapsedRow {
+  background: var(--bg-sunken);
+}
+
+.collapsedCell {
+  text-align: center;
+  padding: var(--space-2) var(--space-4);
+  background: var(--bg-sunken);
+  border-top: 1px solid var(--border-muted);
+  border-bottom: 1px solid var(--border-muted);
+}
+
+.collapsedBtn {
+  cursor: pointer;
+  width: 100%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  font-family: var(--font);
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+
+.collapsedBtn:hover {
+  color: var(--text);
+}
+
+.numCol {
+  width: 48px;
+}
+
+.notReviewedChip {
+  margin-left: var(--space-2);
+}
+
+.titlePath {
+  font-family: var(--mono);
+  font-weight: var(--w-semibold, 600);
+  color: var(--text-muted);
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}

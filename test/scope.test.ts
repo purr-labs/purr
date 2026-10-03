@@ -333,7 +333,7 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   const { cloneDir, headOid, baseOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

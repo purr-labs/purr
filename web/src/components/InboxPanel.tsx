@@ -33,6 +33,7 @@ import {
   type InboxFilter,
 } from "../lib/inbox.ts";
 import { replyKey, resolveKey, useInflight } from "../lib/inflight.ts";
+import { isTypingTarget } from "../lib/keyTarget.ts";
 import {
   commentSnippet,
   isLocalThread,
@@ -545,13 +546,12 @@ export const InboxPanel = ({
   const cursorThread = items.find((thread) => thread.id === cursor) ?? null;
 
   const onKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    // Typing in the reply box (or any input) never triggers queue keys —
+    // Typing in the reply box (or any text field) never triggers queue keys —
     // the same guard the global map uses. A focused BUTTON is exempt too:
     // Enter activates buttons on keydown, and that activation must never be
     // hijacked into jump-to-diff (keyboard users couldn't Reply otherwise).
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target && (["INPUT", "TEXTAREA"].includes(target.tagName) || target.closest("button")))
-      return;
+    if (target && (isTypingTarget(target) || target.closest("button"))) return;
     // ⌘/ctrl on the jump keys means split; other modified keys stay with
     // the browser (matching the global map's modifier rules).
     const split = event.metaKey || event.ctrlKey;

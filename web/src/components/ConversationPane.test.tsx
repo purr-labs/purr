@@ -110,7 +110,7 @@ describe("ConversationPane comment affordances", () => {
     renderPane(review);
     fireEvent.click(screen.getByText("Copy link"));
     expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#issuecomment-10");
-    await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
   });
 });
 
@@ -172,7 +172,7 @@ describe("ConversationPane comment editing", () => {
     fireEvent.change(textarea, { target: { value: "a longer, reconsidered reply" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Edit failed/i));
     expect(screen.getByText("Save")).toBeTruthy();
     expect(textarea.value).toBe("a longer, reconsidered reply");
   });
@@ -227,7 +227,7 @@ describe("ConversationPane reply composer", () => {
     fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Comment failed/i));
     expect(textarea.value).toBe("an hour of careful prose");
   });
 
@@ -253,7 +253,7 @@ describe("ConversationPane reply composer", () => {
     const textarea = conversationTextarea();
     fireEvent.change(textarea, { target: { value: "an hour of careful prose" } });
     fireEvent.click(screen.getByRole("button", { name: "Comment" }));
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Comment failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Comment failed/i));
     // The cache DID grow — the old length comparison would have cleared here.
     expect(
       queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef))?.conversation,

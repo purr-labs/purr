@@ -11,16 +11,21 @@ import type {
   PrIdentitiesPayload,
   PrIdentity,
   PrRefPayload,
+  SessionPayload,
 } from "@purr/api-types";
+import { queryClient } from "./queryClient.ts";
 
 import { makeSession, resetUi } from "./test/fixtures.tsx";
 import {
   activityKey,
+  bumpReviewWriteGen,
   identityQueryKey,
   identityRequestParam,
   refreshIdentities,
+  resetReviewWriteGens,
   resetTabIdentityAttempts,
   sessionKey,
+  sessionQueryOptions,
   useStackIdentityRefresh,
   useTabIdentities,
 } from "./queries.ts";
@@ -231,5 +236,49 @@ describe("useStackIdentityRefresh", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(1);
+  });
+});
+
+describe("the session query", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+    resetReviewWriteGens();
+  });
+
+  it("keeps the cache over an answer a review write overtook, and reads again", async () => {
+    const cached = makeSession({ head: "after-write" });
+    const stale = makeSession({ head: "before-write" });
+    queryClient.setQueryData(sessionKey(prA), cached);
+    let release: (() => void) | undefined;
+    const fetchMock = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          release = () => resolve({ ok: true, json: () => Promise.resolve(stale) });
+        }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    const read = queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+    await waitFor(() => expect(release).toBeDefined());
+    bumpReviewWriteGen(prA);
+    release?.();
+    expect((await read).head).toBe("after-write");
+    expect(queryClient.getQueryData<SessionPayload>(sessionKey(prA))?.head).toBe("after-write");
+    await waitFor(() =>
+      expect(queryClient.getQueryState(sessionKey(prA))?.isInvalidated).toBe(true),
+    );
+  });
+
+  it("adopts an answer no review write overtook", async () => {
+    queryClient.setQueryData(sessionKey(prA), makeSession({ head: "old" }));
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession({ head: "new" })) }),
+      ),
+    );
+    const read = await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+    expect(read.head).toBe("new");
+    expect(queryClient.getQueryState(sessionKey(prA))?.isInvalidated).toBe(false);
   });
 });

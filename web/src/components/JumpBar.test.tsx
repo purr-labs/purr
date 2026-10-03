@@ -426,6 +426,39 @@ describe("JumpBar Base UI menus", () => {
       expect(checkbox.checked).toBe(false);
     }
   });
+
+  it("marks the active file when it has a changed-since-review entry", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts", {
+          additions: 3,
+          deletions: 1,
+          coverage: { covered: 4, total: 4, outstanding: 2 },
+        }),
+      ],
+    });
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    renderWithData(<JumpBar />, { session });
+    const marker = screen.getByRole("button", {
+      name: "2 reviewed lines changed since your review",
+    });
+    expect(marker.textContent).toBe("↺ 2");
+  });
+
+  it("leaves the marker to the section headers in folder view", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts", {
+          additions: 3,
+          deletions: 1,
+          coverage: { covered: 4, total: 4, outstanding: 2 },
+        }),
+      ],
+    });
+    resetUi({ scope: "head", dir: "src", path: "src/widget.ts" });
+    renderWithData(<JumpBar />, { session });
+    expect(screen.queryByRole("button", { name: /changed since your review/ })).toBeNull();
+  });
 });
 
 describe("JumpBar's since-scope label", () => {
@@ -492,7 +525,7 @@ describe("JumpBar file path copy", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
     renderWithData(<JumpBar />);
     fireEvent.click(screen.getByRole("button", { name: "Copy file path" }));
-    await vi.waitFor(() => expect(useUi.getState().toast).toBe("Path copied"));
+    await vi.waitFor(() => expect(useUi.getState().toast?.message).toBe("Path copied"));
     expect(writeText).toHaveBeenCalledWith("src/widget.ts");
   });
 

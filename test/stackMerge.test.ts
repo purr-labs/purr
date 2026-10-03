@@ -17,7 +17,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { lastReviewPayloadFor, openSessionFor } from "../src/review.ts";
-import * as state from "../src/state.ts";
+import { fileReviewedAt } from "../src/coverage.ts";
+import { applyReviewWrite } from "../src/reviewWrites.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -36,7 +37,7 @@ const withEnv = (t: TestContext, values: Record<string, string | undefined>): vo
   });
 };
 
-/** Isolates every test's `persist()`/`state.save()` call from the real state dir. */
+/** Isolates every test's `persist()` call from the real state dir. */
 const isolateState = (t: TestContext): void => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-stackmerge-state-") });
 };
@@ -132,10 +133,14 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   assert.equal(first.base, layer1B, "the merge base is layer-1's tip, not main's");
   assert.equal(first.head, layer2C);
 
-  // Approve top.txt at its head blob — the mark the cascade must survive.
+  // Check top.txt in All changes — the marks the cascade must survive.
   const topBlob = shell(cloneDir, `git rev-parse ${layer2C}:top.txt`).trim();
-  state.approve(first.state, "top.txt", topBlob);
-  state.save(first.repo, first.pr.number, first.state);
+  applyReviewWrite(first, {
+    scope: "head",
+    expectedHead: first.head,
+    changes: [],
+    files: [{ path: "top.txt", reviewed: true }],
+  });
 
   // GitHub's cascade, entirely server-side from purr's point of view:
   // layer-1 squash-merges into main (a NEW commit, same tree as layer1B —
@@ -177,13 +182,12 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     "1",
   );
 
-  // (a) the reviewed mark for the unchanged blob survives, keyed by path+blob.
+  // (a) the marks on the unchanged blob pair survive, keyed by blob.
   const topBlobAfter = shell(cloneDir, `git rev-parse ${layer2C2}:top.txt`).trim();
   assert.equal(topBlobAfter, topBlob, "top.txt's content — and so its blob sha — never changed");
-  const reloaded = state.load(rebuilt.repo, rebuilt.pr.number);
   assert.ok(
-    state.isApproved(reloaded, "top.txt", topBlobAfter),
-    "the pre-cascade approval must still cover the post-cascade blob",
+    fileReviewedAt(rebuilt, undefined, "top.txt"),
+    "the pre-cascade check must still cover the post-cascade blob",
   );
 
   console.log("REBUILT REVIEWCOMMITS IN TEST:", rebuilt.reviewCommits);

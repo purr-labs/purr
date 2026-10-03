@@ -5,6 +5,8 @@
 import { emitKeypressEvents } from "node:readline";
 
 import * as review from "./review.ts";
+import { applyReviewWrite } from "./reviewWrites.ts";
+import { HEAD_SCOPE } from "@purr/scope";
 import * as git from "./git.ts";
 import { ensureScope, resolvedScope } from "./scopeResolver.ts";
 import type { CommitView, FileStatus, FileView } from "@purr/api-types";
@@ -210,38 +212,48 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     message = `viewed ${file.path} in ${viewer}`;
   };
 
+  /**
+   * Checks or unchecks `paths` in the current scope through the one review
+   * write path, then patches every commit view the write reports.
+   */
+  const writeReviewed = (paths: string[], reviewed: boolean): void => {
+    const oid = scope().oid;
+    const { response } = applyReviewWrite(session, {
+      scope: oid ?? HEAD_SCOPE,
+      expectedHead: oid ?? session.head,
+      changes: [],
+      files: paths.map((path) => ({ path, reviewed })),
+    });
+    for (const view of response.views) {
+      const entry = commits.find((c) => c.oid === view.scope);
+      const candidate = entry?.files.find((f) => f.path === view.path);
+      if (candidate) {
+        candidate.reviewed = view.reviewed;
+        candidate.coverage = view.coverage;
+      }
+    }
+    for (const entry of commits) {
+      entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
+    }
+    refreshFiles();
+  };
+
   const toggleReviewed = (): void => {
     const file = fileCache[fileIndex];
     if (!file) return;
-    const result = review.setFileReviewed(session, {
-      path: file.path,
-      commit: scope().oid ?? undefined,
-      reviewed: !file.reviewed,
-    });
-    file.reviewed = result.reviewed;
-    for (const entry of commits) {
-      for (const candidate of entry.files) {
-        if (candidate.path === file.path && candidate.blob === result.blob) {
-          candidate.reviewed = result.reviewed;
-        }
-      }
-      entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
-    }
-    if (!scope().oid) refreshFiles();
-    if (result.reviewed && fileIndex < fileCache.length - 1) fileIndex += 1;
+    const reviewed = !file.reviewed;
+    writeReviewed([file.path], reviewed);
+    if (reviewed && fileIndex < fileCache.length - 1) fileIndex += 1;
   };
 
   const markAll = (): void => {
-    for (const file of fileCache) {
-      review.setFileReviewed(session, {
-        path: file.path,
-        commit: scope().oid ?? undefined,
-        reviewed: true,
-      });
-      file.reviewed = true;
-    }
-    for (const entry of commits) entry.reviewedCount = entry.files.filter((f) => f.reviewed).length;
-    message = `marked ${fileCache.length} file(s) reviewed`;
+    const count = fileCache.length;
+    if (count === 0) return;
+    writeReviewed(
+      fileCache.map((file) => file.path),
+      true,
+    );
+    message = `marked ${count} file(s) reviewed`;
   };
 
   const cycleViewer = (): void => {

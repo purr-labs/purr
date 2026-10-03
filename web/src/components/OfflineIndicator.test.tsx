@@ -61,7 +61,7 @@ describe("OfflineIndicator", () => {
     const { setConnectivity } = renderIndicator(makeConnectivity());
     expect(useUi.getState().toast).toBeNull();
     await setConnectivity(makeConnectivity({ online: false }));
-    expect(useUi.getState().toast).toContain("You're offline");
+    expect(useUi.getState().toast?.message).toContain("You're offline");
   });
 
   it("does not toast when the page loads already offline — that's a state, not a transition", () => {
@@ -74,13 +74,13 @@ describe("OfflineIndicator", () => {
       makeConnectivity({ online: false, outboxCount: 2 }),
     );
     await setConnectivity(makeConnectivity({ online: true, outboxCount: 2 }));
-    expect(useUi.getState().toast).toBe("Back online — syncing…");
+    expect(useUi.getState().toast?.message).toBe("Back online — syncing…");
   });
 
   it("toasts a plain 'Back online' when nothing is queued", async () => {
     const { setConnectivity } = renderIndicator(makeConnectivity({ online: false }));
     await setConnectivity(makeConnectivity({ online: true }));
-    expect(useUi.getState().toast).toBe("Back online");
+    expect(useUi.getState().toast?.message).toBe("Back online");
   });
 
   it("toasts the replay outcome when a NEW lastSync lands", async () => {
@@ -90,7 +90,7 @@ describe("OfflineIndicator", () => {
         lastSync: { synced: 2, failed: 0, at: "2026-09-01T00:01:00Z" },
       }),
     );
-    expect(useUi.getState().toast).toBe("Synced 2 pending comments");
+    expect(useUi.getState().toast?.message).toBe("Synced 2 pending comments");
   });
 
   it("singularizes a one-comment sync", async () => {
@@ -98,7 +98,7 @@ describe("OfflineIndicator", () => {
     await setConnectivity(
       makeConnectivity({ lastSync: { synced: 1, failed: 0, at: "2026-09-01T00:01:00Z" } }),
     );
-    expect(useUi.getState().toast).toBe("Synced 1 pending comment");
+    expect(useUi.getState().toast?.message).toBe("Synced 1 pending comment");
   });
 
   it("reports kept-locally failures from a partial replay", async () => {
@@ -109,7 +109,9 @@ describe("OfflineIndicator", () => {
         lastSync: { synced: 1, failed: 2, at: "2026-09-01T00:01:00Z" },
       }),
     );
-    expect(useUi.getState().toast).toBe("Couldn't sync 2 comments — kept locally (1 synced)");
+    expect(useUi.getState().toast?.message).toBe(
+      "Couldn't sync 2 comments — kept locally (1 synced)",
+    );
   });
 
   it("never toasts a lastSync that predates this page load", () => {

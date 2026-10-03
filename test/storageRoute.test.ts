@@ -176,10 +176,7 @@ void test("GET /api/storage reports inventory and evictable idle clones, before 
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { cloneDir } = makeSessionClone(cacheDir, "octo", "smoke");
   const statePath = join(stateDir, "octo__smoke__1.json");
-  writeFileSync(
-    statePath,
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeFileSync(statePath, JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }));
   // Backdated like the clone itself: this state file's mtime is the
   // `lastInteractionAt` fallback `scanCache` reads (design §2.2) — left at
   // "just written" it would make the clone look freshly used regardless of

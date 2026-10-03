@@ -196,8 +196,8 @@ describe("failure", () => {
       // The placeholder must not survive — it would post as a broken image.
       expect(composer().value).toBe("keep ");
     });
-    expect(useUi.getState().toast).toMatch(/Couldn't attach shot\.png/);
-    expect(useUi.getState().toast).toMatch(/boom/);
+    expect(useUi.getState().toast?.message).toMatch(/Couldn't attach shot\.png/);
+    expect(useUi.getState().toast?.message).toMatch(/boom/);
   });
 
   it("reports an offline upload with the standard offline toast", async () => {
@@ -206,7 +206,7 @@ describe("failure", () => {
     renderWithData(<Harness />);
     fireEvent.paste(composer(), { clipboardData: transfer(png()) });
     await waitFor(() => {
-      expect(useUi.getState().toast).toBe(actions.OFFLINE_TOAST);
+      expect(useUi.getState().toast?.message).toBe(actions.OFFLINE_TOAST);
     });
     expect(composer().value).toBe("");
   });
@@ -218,7 +218,7 @@ describe("failure", () => {
     fireEvent.paste(composer(), { clipboardData: transfer(bad) });
     expect(upload).not.toHaveBeenCalled();
     expect(composer().value).toBe("");
-    expect(useUi.getState().toast).toMatch(/unsupported file type/);
+    expect(useUi.getState().toast?.message).toMatch(/unsupported file type/);
   });
 });
 

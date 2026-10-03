@@ -1,21 +1,23 @@
-// Persisted review state, keyed by git blob sha rather than by path.
-//
-// A file counts as reviewed when the blob it has at PR head is one you already
-// approved. That single rule produces the whole spec: approving at commit 3 and
-// having commit 5 rewrite the file yields a new head blob, so it reverts to
-// unreviewed, while a file no later commit touches keeps the blob you approved.
+// Persisted review state. Reviewed state is line marks plus acknowledgements
+// of line-less changes, each keyed by the blob pair it was made on and the
+// revision its identity was read at; coverage projects them onto any view at
+// read time (see `src/coverage.ts`).
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { Mark, PrIdentity, Side } from "@purr/api-types";
-export type { Mark } from "@purr/api-types";
+import type {
+  ChangeIdentity,
+  FileAck,
+  Mark,
+  NameObservation,
+  PrIdentity,
+  Side,
+} from "@purr/api-types";
+export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
 export const ABSENT_BLOB = "absent";
-
-/** Which blobs of a given path have been approved, keyed by path. */
-export type ApprovedMap = Record<string, string[]>;
 
 /**
  * A purr-local named note on one diff line, blob+line-keyed exactly like
@@ -37,12 +39,22 @@ export interface Note {
  * purr stores itself — comments and reviews live natively on GitHub.
  */
 export interface ReviewState {
-  approved: ApprovedMap;
   collapsed: string[];
   /** Purr-local named notes on diff lines (feature 7 of the v2 design). */
   notes: Note[];
   /** A purr-local "I have seen these lines" mark. Immutable once written. */
   marks: Mark[];
+  /**
+   * A purr-local acknowledgement of a line-less change (mode-only, binary,
+   * or rename-only — see `src/records.ts#isLineless`), the counterpart to
+   * `marks` for a file with no lines to mark.
+   */
+  acks: FileAck[];
+  /**
+   * Observations of file names when reviewed (design 2026-10-01 §2).
+   * Keyed by where the file is now for relation; `seen` records the name seen.
+   */
+  names?: NameObservation[];
   /** The local clone this PR was last reviewed from, so reopening can reuse it. */
   repoPath?: string;
   /**
@@ -118,7 +130,7 @@ export const normalizeRepo = (target: RepoTarget): string => {
 const fileFor = (repo: RepoTarget, pr: number): string =>
   join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}.json`);
 
-const EMPTY: ReviewState = { approved: {}, collapsed: [], notes: [], marks: [] };
+const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -152,7 +164,39 @@ export const isMarkLike = (value: unknown): value is Mark =>
   (value.oldRange === null || isRange(value.oldRange)) &&
   (value.newRange !== null || value.oldRange !== null) &&
   typeof value.markedAt === "string" &&
-  (value.path === undefined || typeof value.path === "string");
+  (value.path === undefined || typeof value.path === "string") &&
+  (value.identityAt === undefined || typeof value.identityAt === "string") &&
+  (value.nameId === undefined || typeof value.nameId === "string");
+
+/** Structurally validates one `ChangeIdentity`, the nested shape `isFileAckLike` checks `change` against. */
+const isChangeIdentityLike = (value: unknown): value is ChangeIdentity =>
+  isRecord(value) &&
+  (value.oldPath === null || typeof value.oldPath === "string") &&
+  (value.newPath === null || typeof value.newPath === "string") &&
+  typeof value.oldBlob === "string" &&
+  typeof value.newBlob === "string" &&
+  (value.oldMode === null || typeof value.oldMode === "string") &&
+  (value.newMode === null || typeof value.newMode === "string");
+
+/** Structurally validates one ack entry, exactly like `isMarkLike` does for marks. */
+export const isFileAckLike = (value: unknown): value is FileAck =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  isChangeIdentityLike(value.change) &&
+  typeof value.context === "string" &&
+  (value.identityAt === undefined || typeof value.identityAt === "string") &&
+  (value.markedAt === undefined || typeof value.markedAt === "string") &&
+  (value.nameId === undefined || typeof value.nameId === "string");
+
+/** Structurally validates one name observation entry. */
+export const isNameObservationLike = (value: unknown): value is NameObservation =>
+  isRecord(value) &&
+  typeof value.id === "string" &&
+  typeof value.seen === "string" &&
+  typeof value.path === "string" &&
+  typeof value.identityAt === "string" &&
+  typeof value.markedAt === "string" &&
+  (value.seenMode === undefined || typeof value.seenMode === "string");
 
 /**
  * Narrows a freshly `JSON.parse`'d value enough to read its legacy `labels`
@@ -183,7 +227,8 @@ export const currentInteractionStamp = (repo: RepoTarget, pr: number): string =>
 
 export const load = (repo: RepoTarget, pr: number): ReviewState => {
   const path = fileFor(repo, pr);
-  if (!existsSync(path)) return { ...EMPTY, approved: {}, collapsed: [], notes: [], marks: [] };
+  if (!existsSync(path))
+    return { ...EMPTY, collapsed: [], notes: [], marks: [], acks: [], names: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
   // loaded object so `legacyLocalDrafts` can migrate them. Files written by a
   // pre-notes purr have no `notes` key, so EMPTY's `[]` fills in for them.
@@ -202,10 +247,51 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
     state.marks = [];
   } else {
     state.marks = state.marks.filter(isMarkLike);
+    for (const m of state.marks) {
+      Reflect.deleteProperty(m, "incarnation");
+    }
+  }
+  if (!Array.isArray(state.acks)) {
+    state.acks = [];
+  } else {
+    state.acks = state.acks.filter(isFileAckLike);
+    for (const a of state.acks) {
+      Reflect.deleteProperty(a, "incarnation");
+    }
+  }
+  if (!Array.isArray(state.names)) {
+    state.names = [];
+  } else {
+    state.names = state.names.filter(isNameObservationLike);
   }
   delete state.labels;
+  // Whole-file blob approvals are retired (spec §3.5): a legacy `approved`
+  // key is ignored, and stripped so `save()` never writes it back.
+  delete state.approved;
   return state;
 };
+
+/** Every PR's review state as loaded, by its state file: one object per PR. */
+const loaded = new Map<string, ReviewState>();
+
+/**
+ * The review state every session of `pr` reads and writes: loaded from disk
+ * the first time, then the same object. A session a Refresh builds aside
+ * shares it with the session still serving the PR, so a gesture either
+ * makes is in both, and whichever saves writes all of it.
+ */
+export const stateFor = (repo: RepoTarget, pr: number): ReviewState => {
+  const path = fileFor(repo, pr);
+  let state = loaded.get(path);
+  if (!state) {
+    state = load(repo, pr);
+    loaded.set(path, state);
+  }
+  return state;
+};
+
+/** Forgets every loaded state (tests that rewrite state files on disk). */
+export const forgetLoadedStates = (): void => loaded.clear();
 
 export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => {
   mkdirSync(stateDir(), { recursive: true });
@@ -314,32 +400,11 @@ export const savedIdentity = (repo: RepoTarget, pr: number): PrIdentity | null =
   }
 };
 
-export const isApproved = (state: ReviewState, path: string, blob: string): boolean =>
-  (state.approved[path] ?? []).includes(blob);
-
-export const approve = (state: ReviewState, path: string, blob: string): void => {
-  const blobs = (state.approved[path] ??= []);
-  if (!blobs.includes(blob)) blobs.push(blob);
-};
-
-export const unapprove = (state: ReviewState, path: string, blob: string): void => {
-  const blobs = state.approved[path];
-  if (blobs) state.approved[path] = blobs.filter((b) => b !== blob);
-};
-
-export const toggle = (state: ReviewState, path: string, blob: string): boolean => {
-  const approved = isApproved(state, path, blob);
-  if (approved) unapprove(state, path, blob);
-  else approve(state, path, blob);
-  return !approved;
-};
-
 /* ------------------------------------------------------------------- notes
  *
  * Notes are stored pre-validated: the server's route parsers (see
  * `asNoteCreateBody` / `asNotePatchBody` in src/server.ts) reject malformed
- * input before it ever reaches this model, matching how `approve`/`unapprove`
- * above take a caller-validated blob rather than re-checking it.
+ * input before it ever reaches this model.
  */
 
 export interface AddNoteInput {
@@ -418,6 +483,8 @@ interface StoredState extends ReviewState {
   reviewBody?: unknown;
   /** Pre-rename name for `notes`; migrated onto it and stripped by `load()`. */
   labels?: unknown;
+  /** Retired whole-file blob approvals; ignored and stripped by `load()`. */
+  approved?: unknown;
 }
 
 const isLegacyDraft = (value: unknown): value is LegacyDraft =>

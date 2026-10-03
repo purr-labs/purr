@@ -470,7 +470,7 @@ describe("composer on content a later commit deletes, head never has", () => {
     });
     act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    await waitFor(() => expect(useUi.getState().toast).toBe(NOT_AT_HEAD_TOAST));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(NOT_AT_HEAD_TOAST));
     expect(posted).toEqual([]);
   });
 });
@@ -611,7 +611,7 @@ describe("file-level composer posts the HEAD path from a commit scope", () => {
       target: { value: "on a file head no longer has" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    await waitFor(() => expect(useUi.getState().toast).toBe(NOT_AT_HEAD_FILE_TOAST));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(NOT_AT_HEAD_FILE_TOAST));
     expect(posted).toEqual([]);
     expect(useUi.getState().fileComposerPath).toBe("src/gone.ts");
   });

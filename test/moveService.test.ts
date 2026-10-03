@@ -496,7 +496,7 @@ void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare
   const { cloneDir, baseOid, c1Oid, c2Oid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__movesmoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

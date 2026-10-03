@@ -13,7 +13,8 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
 import { parseRangeScope, resolveRange } from "../src/range.ts";
-import { diffFor, rangeView, setFileReviewed } from "../src/review.ts";
+import { diffFor, rangeView } from "../src/review.ts";
+import { applyReviewWrite } from "../src/reviewWrites.ts";
 import type { Session } from "../src/review.ts";
 import { requireRange } from "../src/server.ts";
 import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
@@ -87,7 +88,7 @@ const fakeSession = (
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir: root,
 });
 
@@ -147,16 +148,21 @@ void test("rangeView resolves blobs at the range's END commit, like a single-com
   assert.notEqual(b?.blob, blobAt(c3, "b.ts", root));
 });
 
-void test("rangeView reads the file's reviewed state at the range's END blob", async (t) => {
+void test("reviewed state in a range view is the projected coverage of its combined diff", async (t) => {
   isolateState(t);
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
-  // Approving at commit c2 marks the same blob the c1..c2 range shows.
-  setFileReviewed(session, { path: "b.ts", commit: c2, reviewed: true });
+  // Checking b.ts at commit c2 covers exactly the lines the c1..c2 range shows.
+  applyReviewWrite(session, {
+    scope: c2,
+    expectedHead: c2,
+    changes: [],
+    files: [{ path: "b.ts", reviewed: true }],
+  });
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
   const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
-  // The c2..c3 range ends at c3, whose b.ts blob is different — unreviewed.
+  // The c2..c3 range ends at c3, which rewrote b.ts's line again — unreviewed.
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
   const tail = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
   assert.equal(tail.files.find((file) => file.path === "b.ts")?.reviewed, false);

@@ -787,7 +787,7 @@ describe("headMoved toast", () => {
       </QueryClientProvider>,
     );
 
-    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
     act(() => useUi.setState({ toast: null }));
 
     act(() => useUi.setState({ pr: otherRef }));
@@ -813,7 +813,7 @@ describe("headMoved toast", () => {
         <Toolbar />
       </QueryClientProvider>,
     );
-    expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+    expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
     act(() => useUi.setState({ toast: null }));
 
     act(() => {
@@ -837,7 +837,7 @@ describe("headMoved toast", () => {
       );
     });
     await waitFor(() => {
-      expect(useUi.getState().toast).toBe("New commits on this PR — refresh");
+      expect(useUi.getState().toast?.message).toBe("New commits on this PR — refresh");
     });
   });
 
@@ -858,7 +858,7 @@ describe("headMoved toast", () => {
       </QueryClientProvider>,
     );
 
-    expect(useUi.getState().toast).toBe("PR retargeted — refresh");
+    expect(useUi.getState().toast?.message).toBe("PR retargeted — refresh");
   });
 });
 
@@ -1053,7 +1053,9 @@ describe("Toolbar — activity capsule summary and stable PR details", () => {
       });
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
-    expect(useUi.getState().toast).toBe("Couldn't sync 3 comments — kept locally (1 synced)");
+    expect(useUi.getState().toast?.message).toBe(
+      "Couldn't sync 3 comments — kept locally (1 synced)",
+    );
   });
 
   it("open details → open picker → details still open; Escape closes picker first", async () => {

@@ -10,7 +10,14 @@ import type {
   MovesResponse,
   SessionPayload,
 } from "@purr/api-types";
-import { marksKey, movesKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  marksKey,
+  movedSinceReviewKey,
+  movesKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as actions from "../actions.ts";
 import { beginLineSelection, useUi } from "../store.ts";
@@ -127,6 +134,11 @@ describe("DiffPane moved code markers & comparison integration", () => {
         }
       : moves;
     client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), movesPayload);
+    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      moves: [],
+      pending: false,
+      incomplete: false,
+    });
     client.setQueryData(
       ["diff", prKey, "head", "src/widget.ts", 3, false],
       diffAt(client, "head", {
@@ -435,7 +447,6 @@ describe("DiffPane moved code markers & comparison integration", () => {
           oldLines: [2],
         },
       },
-      staleCount: 0,
     });
     client.setQueryData(
       ["diff", prKey, "head", "src/widget.ts", 3, false],
@@ -478,6 +489,11 @@ describe("DiffPane moved code markers & comparison integration", () => {
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      moves: [],
+      pending: false,
+      incomplete: false,
+    });
     client.setQueryData(
       ["diff", prKey, "head", "src/widget.ts", 3, false],
       diffAt(client, "head", {
@@ -556,7 +572,6 @@ describe("DiffPane moved code markers & comparison integration", () => {
       base: session.base,
       head: session.head,
       coverage: {},
-      staleCount: 0,
     };
 
     const client = renderDiffPaneWithMoves([exactMove], "unified", session, emptyMarks);
@@ -581,7 +596,6 @@ describe("DiffPane moved code markers & comparison integration", () => {
         "src/widget.ts": { oldLines: [2, 3], newLines: [] },
         "src/other.ts": { oldLines: [], newLines: [10, 11] },
       },
-      staleCount: 0,
     };
 
     act(() => {

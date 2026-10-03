@@ -9,8 +9,17 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
-import type { CodeMove, Side } from "@purr/api-types";
+import type {
+  CodeMove,
+  DiffHunk,
+  DiffLine,
+  DiffResponse,
+  MarkChange,
+  MovedSinceReview,
+  Side,
+} from "@purr/api-types";
 import { ArrowRightLeft, Check } from "lucide-react";
+import { FoldIcon, UnfoldIcon } from "./icons.tsx";
 import { jumpToMoveLocation } from "../actions.ts";
 import * as actions from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
@@ -36,8 +45,20 @@ import { inSelection } from "../lib/lineSelection.ts";
 import { alignMoveLines, getMoveGroup, isGroupMove } from "../lib/movedCode.ts";
 import { splitLineForMove } from "../lib/movePartial.ts";
 import { deriveMoveCoverage, markBothSidesReviewed } from "../lib/moveReview.ts";
+import { parseScope } from "../lib/scope.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
-import { useBlobLines, useMarks, useMoveComparison, useMoves, useSession } from "../queries.ts";
+import {
+  diffKey,
+  invalidateMovedSinceReview,
+  SNIPPET_CONTEXT,
+  useBlobLines,
+  useMarks,
+  useMoveComparison,
+  useMovedSinceReview,
+  useMovedSinceReviewComparison,
+  useMoves,
+  useSession,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
@@ -134,10 +155,16 @@ const MoveComparisonGutterCell = ({
   );
 };
 
+export type ComparisonSource =
+  | { kind: "move"; move: CodeMove; expectedBase: string; expectedHead: string }
+  | { kind: "sinceReview"; witness: MovedSinceReview };
+
 export interface MoveComparisonProps {
-  move: CodeMove;
-  expectedBase: string;
-  expectedHead: string;
+  source?: ComparisonSource;
+  move?: CodeMove;
+  expectedBase?: string;
+  expectedHead?: string;
+  witness?: MovedSinceReview;
   onClose: () => void;
   opener?: HTMLElement | null;
 }
@@ -148,13 +175,12 @@ export interface MoveComparisonProps {
  * surrounding context expansion, and independent or atomic review marks.
  * Portaled to document.body to ensure valid DOM outside diff tables and virtualized rows.
  */
-export const MoveComparison = ({
-  move,
-  expectedBase,
-  expectedHead,
-  onClose,
-  opener,
-}: MoveComparisonProps): ReactNode => {
+export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
+  const { onClose, opener } = props;
+  const isSinceReview = Boolean(props.witness || props.source?.kind === "sinceReview");
+  const witnessData =
+    props.witness ?? (props.source?.kind === "sinceReview" ? props.source.witness : undefined);
+
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
@@ -169,18 +195,118 @@ export const MoveComparison = ({
     offsetTop: number;
   } | null>(null);
 
-  const [contextLines, setContextLines] = useState<number>(0);
+  const [contextLines, setContextLines] = useState<number>(isSinceReview ? 3 : 0);
   const [mutationError, setMutationError] = useState<string | null>(null);
 
   const scope = useUi((s) => s.scope ?? "head");
+  const pr = useUi((s) => s.pr);
   const { data: session } = useSession();
   const { data: marks } = useMarks(scope);
+
+  const standardQuery = useMoveComparison(
+    !isSinceReview
+      ? (props.move?.id ?? (props.source?.kind === "move" ? props.source.move.id : null))
+      : null,
+    !isSinceReview
+      ? (props.expectedBase ??
+          (props.source?.kind === "move" ? props.source.expectedBase : undefined))
+      : undefined,
+    !isSinceReview
+      ? (props.expectedHead ??
+          (props.source?.kind === "move" ? props.source.expectedHead : undefined))
+      : undefined,
+  );
+  const sinceReviewQuery = useMovedSinceReviewComparison(
+    isSinceReview ? (witnessData?.id ?? null) : null,
+  );
+  const query = isSinceReview ? sinceReviewQuery : standardQuery;
+
+  // A 404 from the compare endpoint closes the dialog and refetches
+  useEffect(() => {
+    if (isSinceReview && query.isError) {
+      const err = query.error;
+      const is404 =
+        typeof err === "object" && err !== null && "status" in err && err.status === 404;
+      if (is404) {
+        if (pr) invalidateMovedSinceReview(pr);
+        onClose();
+      }
+    }
+  }, [isSinceReview, query.isError, query.error, pr, onClose]);
+
+  const fallbackMove: CodeMove = useMemo(
+    () => ({
+      id: "",
+      kind: "exact",
+      source: { path: "", startLine: 0, endLine: 0 },
+      target: { path: "", startLine: 0, endLine: 0 },
+    }),
+    [],
+  );
+
+  const effectiveMove: CodeMove = useMemo(() => {
+    if (isSinceReview && witnessData) {
+      return (
+        sinceReviewQuery.data?.move ?? {
+          id: witnessData.id,
+          kind: "exact" as const,
+          source: witnessData.source,
+          target: witnessData.target,
+        }
+      );
+    }
+    return props.move ?? (props.source?.kind === "move" ? props.source.move : fallbackMove);
+  }, [
+    isSinceReview,
+    witnessData,
+    sinceReviewQuery.data?.move,
+    props.move,
+    props.source,
+    fallbackMove,
+  ]);
+
+  const effectiveBase: string =
+    isSinceReview && witnessData
+      ? witnessData.reviewedAt
+      : (props.expectedBase ?? (props.source?.kind === "move" ? props.source.expectedBase : ""));
+
+  const effectiveHead: string =
+    isSinceReview && witnessData
+      ? witnessData.comparison.head
+      : (props.expectedHead ?? (props.source?.kind === "move" ? props.source.expectedHead : ""));
+
+  const isSameFile = effectiveMove.source.path === effectiveMove.target.path;
+
+  const totalWitnessLines = witnessData
+    ? witnessData.source.endLine - witnessData.source.startLine + 1
+    : 0;
+  const reviewedWitnessCount = witnessData
+    ? witnessData.reviewed.reduce((sum, [start, end]) => sum + (end - start + 1), 0)
+    : 0;
+  const isFullyReviewed = witnessData ? reviewedWitnessCount >= totalWitnessLines : false;
+  const shortR = witnessData
+    ? (session?.commits.find((c) => c.oid === witnessData.reviewedAt)?.short ??
+      witnessData.reviewedAt.slice(0, 7))
+    : "";
+  const [isBodyExpanded, setIsBodyExpanded] = useState<boolean>(false);
+
+  useEffect(() => {
+    setIsBodyExpanded(false);
+  }, [witnessData?.id]);
+
+  const isLinePreviouslyReviewed = useCallback(
+    (line: number | null): boolean => {
+      if (!isSinceReview || !witnessData || line === null) return true;
+      return witnessData.reviewed.some(([start, end]) => line >= start && line <= end);
+    },
+    [isSinceReview, witnessData],
+  );
 
   // Reset context expansion and pending anchor whenever the move, scope, or revisions change
   useEffect(() => {
     pendingScrollAnchorRef.current = null;
-    setContextLines(0);
-  }, [move.id, expectedBase, expectedHead, scope]);
+    setContextLines(isSinceReview ? 3 : 0);
+  }, [effectiveMove.id, effectiveBase, effectiveHead, scope, isSinceReview]);
 
   // Direct user scroll gestures immediately cancel in-flight correction per AGENTS.md Invariant 2
   useEffect(() => {
@@ -201,12 +327,18 @@ export const MoveComparison = ({
 
   const movesQuery = useMoves();
   const allMoves = movesQuery.data?.moves;
-  const isGroup = isGroupMove(move);
+  const isGroup = isGroupMove(effectiveMove);
 
   const coverage = useMemo(
-    () => deriveMoveCoverage(move, session, marks, scope, allMoves),
-    [move, session, marks, scope, allMoves],
+    () => deriveMoveCoverage(effectiveMove, session, marks, scope, allMoves),
+    [effectiveMove, session, marks, scope, allMoves],
   );
+
+  const targetCoveredLines = useMemo(() => {
+    if (!isSinceReview || !witnessData) return coverage.target.coveredLines;
+    const fileCov = marks?.coverage?.[witnessData.target.path];
+    return fileCov ? new Set(fileCov.newLines) : new Set<number>();
+  }, [isSinceReview, witnessData, marks, coverage.target.coveredLines]);
 
   useLayoutEffect(() => {
     if (markBothCheckboxRef.current) {
@@ -246,16 +378,14 @@ export const MoveComparison = ({
   // Focus trap inside the dialog
   useFocusTrap(dialogRef, true);
 
-  const query = useMoveComparison(move.id, expectedBase, expectedHead);
-
   const language = useMemo(
-    () => languageFor(move.target.path || move.source.path),
-    [move.target.path, move.source.path],
+    () => languageFor(effectiveMove.target.path || effectiveMove.source.path),
+    [effectiveMove.target.path, effectiveMove.source.path],
   );
 
   const lineRequests = useMemo(
-    () => buildContextLineRequests(move, expectedBase, expectedHead, contextLines),
-    [move, expectedBase, expectedHead, contextLines],
+    () => buildContextLineRequests(effectiveMove, effectiveBase, effectiveHead, contextLines),
+    [effectiveMove, effectiveBase, effectiveHead, contextLines],
   );
 
   const linesFor = useBlobLines(lineRequests);
@@ -266,8 +396,8 @@ export const MoveComparison = ({
   );
 
   const endpoints = useMemo(
-    () => splitContextRequests(move, expectedBase, expectedHead, lineRequests),
-    [move, expectedBase, expectedHead, lineRequests],
+    () => splitContextRequests(effectiveMove, effectiveBase, effectiveHead, lineRequests),
+    [effectiveMove, effectiveBase, effectiveHead, lineRequests],
   );
 
   const leadingRows = useMemo(() => {
@@ -297,14 +427,14 @@ export const MoveComparison = ({
     const pairs = alignMoveLines(
       query.data.sourceLines,
       query.data.targetLines,
-      move.source.startLine,
-      move.target.startLine,
+      effectiveMove.source.startLine,
+      effectiveMove.target.startLine,
     );
     return pairs.map((pair) => ({
       ...pair,
       isContext: false as const,
     }));
-  }, [query.data, move.source.startLine, move.target.startLine]);
+  }, [query.data, effectiveMove.source.startLine, effectiveMove.target.startLine]);
 
   const allRows = useMemo(() => {
     return [...leadingRows, ...movedRows, ...trailingRows];
@@ -353,16 +483,16 @@ export const MoveComparison = ({
   }, [allRows, isLeadingSettled]);
 
   const handleToggleBoth = async (): Promise<void> => {
-    if (coverage.totalLines === 0 || !expectedBase || !expectedHead) return;
+    if (coverage.totalLines === 0 || !effectiveBase || !effectiveHead) return;
     setMutationError(null);
     try {
       await markBothSidesReviewed({
-        move,
+        move: effectiveMove,
         session,
         marks,
         scope,
-        expectedBase,
-        expectedHead,
+        expectedBase: effectiveBase,
+        expectedHead: effectiveHead,
         allMoves,
       });
     } catch (err) {
@@ -377,13 +507,14 @@ export const MoveComparison = ({
     shiftKey: boolean,
     isCovered: boolean,
   ): Promise<void> => {
-    const loc = side === "LEFT" ? move.source : move.target;
+    const loc = side === "LEFT" ? effectiveMove.source : effectiveMove.target;
     const isStartPartial = loc.startColumn !== undefined && line === loc.startLine;
     const isEndPartial = loc.endColumn !== undefined && line === loc.endLine;
     if (isStartPartial || isEndPartial) return;
 
-    const minLine = side === "LEFT" ? move.source.startLine : move.target.startLine;
-    const maxLine = side === "LEFT" ? move.source.endLine : move.target.endLine;
+    const minLine =
+      side === "LEFT" ? effectiveMove.source.startLine : effectiveMove.target.startLine;
+    const maxLine = side === "LEFT" ? effectiveMove.source.endLine : effectiveMove.target.endLine;
     if (line < minLine || line > maxLine) return;
 
     setMutationError(null);
@@ -394,11 +525,16 @@ export const MoveComparison = ({
         if (side === "LEFT") leftAnchorRef.current = line;
         else rightAnchorRef.current = line;
       }
-      const { start, end } = clampLineMarkRange(side, move, line, shiftKey ? anchor : null);
+      const { start, end } = clampLineMarkRange(
+        side,
+        effectiveMove,
+        line,
+        shiftKey ? anchor : null,
+      );
       const on = !isCovered;
       await actions.batchSetMarks([{ path, side, start, end, on }], {
-        expectedBase,
-        expectedHead,
+        expectedBase: effectiveBase,
+        expectedHead: effectiveHead,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -406,11 +542,15 @@ export const MoveComparison = ({
     }
   };
 
-  const minSourceLine = move.source.startLine + (move.source.startColumn !== undefined ? 1 : 0);
-  const maxSourceLine = move.source.endLine - (move.source.endColumn !== undefined ? 1 : 0);
+  const minSourceLine =
+    effectiveMove.source.startLine + (effectiveMove.source.startColumn !== undefined ? 1 : 0);
+  const maxSourceLine =
+    effectiveMove.source.endLine - (effectiveMove.source.endColumn !== undefined ? 1 : 0);
 
-  const minTargetLine = move.target.startLine + (move.target.startColumn !== undefined ? 1 : 0);
-  const maxTargetLine = move.target.endLine - (move.target.endColumn !== undefined ? 1 : 0);
+  const minTargetLine =
+    effectiveMove.target.startLine + (effectiveMove.target.startColumn !== undefined ? 1 : 0);
+  const maxTargetLine =
+    effectiveMove.target.endLine - (effectiveMove.target.endColumn !== undefined ? 1 : 0);
 
   const canDragSourceLine = useCallback(
     (l: number): boolean => l >= minSourceLine && l <= maxSourceLine,
@@ -430,21 +570,191 @@ export const MoveComparison = ({
       const maxLine = side === "LEFT" ? maxSourceLine : maxTargetLine;
       if (maxLine < minLine) return;
 
-      const { start, end } = clampLineMarkRange(side, move, rawStart, rawEnd);
+      const { start, end } = clampLineMarkRange(side, effectiveMove, rawStart, rawEnd);
       if (end < start) return;
 
       try {
         await actions.batchSetMarks([{ path, side, start, end, on: intent }], {
-          expectedBase,
-          expectedHead,
+          expectedBase: effectiveBase,
+          expectedHead: effectiveHead,
         });
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         setMutationError(`Mark failed: ${msg}`);
       }
     },
-    [move, minSourceLine, maxSourceLine, minTargetLine, maxTargetLine, expectedBase, expectedHead],
+    [
+      effectiveMove,
+      minSourceLine,
+      maxSourceLine,
+      minTargetLine,
+      maxTargetLine,
+      effectiveBase,
+      effectiveHead,
+    ],
   );
+
+  const changedSinceEntries = session?.summary.changedSinceReview ?? [];
+  const matchingGroup = useMemo(() => {
+    if (!witnessData) return undefined;
+    for (const entry of changedSinceEntries) {
+      for (const grp of entry.groups) {
+        const parsed = parseScope(grp.since);
+        const groupR = parsed?.kind === "since" ? parsed.oid : grp.since;
+        if (groupR === witnessData.reviewedAt && grp.path === witnessData.source.path) {
+          const intersects = grp.rows.some(
+            (r) =>
+              r.side === "LEFT" &&
+              !(r.end < witnessData.source.startLine || r.start > witnessData.source.endLine),
+          );
+          if (intersects) return grp;
+        }
+      }
+    }
+    return undefined;
+  }, [witnessData, changedSinceEntries]);
+
+  const movedSinceQuery = useMovedSinceReview(pr, { enabled: isSinceReview });
+  const analysisComplete = !movedSinceQuery.data?.incomplete && !movedSinceQuery.data?.pending;
+
+  const handleMarkOldPlaceReviewed = async () => {
+    if (!matchingGroup || !pr) return;
+    try {
+      const diffData = queryClient.getQueryData<DiffResponse>(
+        diffKey(
+          pr,
+          matchingGroup.since,
+          matchingGroup.viewPath ?? matchingGroup.path,
+          SNIPPET_CONTEXT,
+          false,
+        ),
+      );
+      const file = diffData?.files.find(
+        (f) => f.path === matchingGroup.viewPath || f.oldPath === matchingGroup.viewPath,
+      );
+      const hunk = file?.hunks.find((h) =>
+        h.lines.some((l) =>
+          matchingGroup.viewRows.some(
+            (r) =>
+              (r.side === "LEFT" &&
+                l.type === "del" &&
+                l.oldNumber !== null &&
+                l.oldNumber >= r.start &&
+                l.oldNumber <= r.end) ||
+              (r.side === "RIGHT" &&
+                l.type === "add" &&
+                l.newNumber !== null &&
+                l.newNumber >= r.start &&
+                l.newNumber <= r.end),
+          ),
+        ),
+      );
+      const path = file?.path ?? file?.oldPath ?? matchingGroup.viewPath ?? matchingGroup.path;
+      if (hunk) {
+        await actions.markChangedSinceReviewed(matchingGroup.since, path, hunk, diffData);
+      } else {
+        const lines: DiffLine[] = matchingGroup.viewRows.flatMap((r) =>
+          Array.from({ length: r.end - r.start + 1 }, (_, i) => ({
+            type: r.side === "LEFT" ? "del" : "add",
+            oldNumber: r.side === "LEFT" ? r.start + i : null,
+            newNumber: r.side === "RIGHT" ? r.start + i : null,
+            text: "",
+          })),
+        );
+        const minOld = Math.min(
+          ...matchingGroup.viewRows.filter((r) => r.side === "LEFT").map((r) => r.start),
+          1,
+        );
+        const minNew = Math.min(
+          ...matchingGroup.viewRows.filter((r) => r.side === "RIGHT").map((r) => r.start),
+          1,
+        );
+        const fallbackHunk: DiffHunk = {
+          header: "@@",
+          oldStart: minOld,
+          newStart: minNew,
+          lines,
+        };
+        await actions.markChangedSinceReviewed(matchingGroup.since, path, fallbackHunk, diffData);
+      }
+    } catch (err) {
+      setMutationError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const oldPlaceStatusNode = useMemo(() => {
+    if (!matchingGroup && analysisComplete) {
+      return <span>Removal reviewed</span>;
+    }
+    if (matchingGroup && matchingGroup.viewPath === null) {
+      return (
+        <>
+          <span>Review the removal in Since my review</span>
+          <button
+            type="button"
+            className="btn btn-sm move-jump-btn"
+            onClick={() => {
+              handleClose();
+              actions.openChangedSince(matchingGroup, matchingGroup.path);
+            }}
+          >
+            Open
+          </button>
+        </>
+      );
+    }
+    if (matchingGroup) {
+      return (
+        <>
+          <span>Removal not yet reviewed</span>
+          <button
+            type="button"
+            className="btn btn-sm move-jump-btn"
+            onClick={() => void handleMarkOldPlaceReviewed()}
+          >
+            Mark reviewed
+          </button>
+        </>
+      );
+    }
+    return null;
+  }, [matchingGroup, analysisComplete, handleClose]);
+
+  const isChangedEmpty = !witnessData || witnessData.changed.length === 0;
+  const isTargetFullyCovered = useMemo(() => {
+    if (!witnessData || isChangedEmpty) return false;
+    return witnessData.changed.every(([start, end]) => {
+      for (let l = start; l <= end; l++) {
+        if (!targetCoveredLines.has(l)) return false;
+      }
+      return true;
+    });
+  }, [witnessData, isChangedEmpty, targetCoveredLines]);
+
+  const isMarkNewPlaceDisabled = isChangedEmpty || isTargetFullyCovered;
+  const handleMarkNewPlaceReviewed = async () => {
+    if (!witnessData || isChangedEmpty || !pr) return;
+    setMutationError(null);
+    const changes: MarkChange[] = witnessData.changed.map(([start, end]) => ({
+      path: witnessData.target.path,
+      side: "RIGHT",
+      start,
+      end,
+      on: true,
+    }));
+    try {
+      const res = await actions.batchSetMarks(changes, {
+        scope: "head",
+        expectedBase: witnessData.allChanges.base,
+        expectedHead: witnessData.allChanges.head,
+      });
+      if (res?.transactionId) {
+        actions.offerUndo(pr, "Marked reviewed", res.transactionId);
+      }
+    } catch (err) {
+      setMutationError(err instanceof Error ? err.message : String(err));
+    }
+  };
 
   const dialogContent = (
     <div
@@ -471,11 +781,25 @@ export const MoveComparison = ({
               <h3 id={titleId} className="move-comparison-title">
                 Code Move Comparison
               </h3>
-              <span className={`move-badge move-badge-${move.kind}`}>
-                {move.kind === "exact" ? "Moved unchanged" : "Moved with changes"}
+              {isSameFile && (
+                <span className={styles.titlePath} title={effectiveMove.source.path}>
+                  {effectiveMove.source.path}
+                </span>
+              )}
+              <span className={`move-badge move-badge-${effectiveMove.kind}`}>
+                {effectiveMove.kind === "exact" ? "Moved unchanged" : "Moved with changes"}
               </span>
+              {isSinceReview && (
+                <span
+                  className={`move-badge ${isFullyReviewed ? "move-badge-exact" : "move-badge-edited"}`}
+                >
+                  {isFullyReviewed
+                    ? `Reviewed at ${shortR}`
+                    : `Partly reviewed · ${reviewedWitnessCount} of ${totalWitnessLines}`}
+                </span>
+              )}
             </div>
-            <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <div className={styles.headerActions}>
               <div className={styles.contextControls}>
                 <span className={styles.contextSeg} role="group" aria-label="Surrounding context">
                   <button
@@ -550,43 +874,68 @@ export const MoveComparison = ({
                   </span>
                 )}
               </div>
-              {(() => {
-                const isRevisionsUnavailable = !expectedBase || !expectedHead;
-                const isMarkBothDisabled = coverage.totalLines === 0 || isRevisionsUnavailable;
-                const markBothReason = isRevisionsUnavailable
-                  ? "Review marks are not ready yet"
-                  : coverage.totalLines === 0
-                    ? "Only partial lines moved — review them in the file diff"
-                    : undefined;
-                const group = getMoveGroup(move);
-                const groupLabel =
-                  group?.groupRole === "target"
-                    ? "Mark consolidation reviewed"
-                    : "Mark all copies reviewed";
-                return (
-                  <label
-                    className={`${styles.markBoth} ${isMarkBothDisabled ? styles.markBothDisabled : ""}`}
-                    title={markBothReason}
-                    onMouseDown={(e) => e.stopPropagation()}
-                  >
-                    <input
-                      ref={markBothCheckboxRef}
-                      type="checkbox"
-                      disabled={isMarkBothDisabled}
-                      checked={coverage.state === "checked"}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        if (isMarkBothDisabled) return;
-                        void handleToggleBoth();
-                      }}
-                      aria-label={
-                        markBothReason ?? (isGroup ? groupLabel : "Mark both sides reviewed")
-                      }
-                    />
-                    <span>{isGroup ? groupLabel : "Mark both sides reviewed"}</span>
-                  </label>
-                );
-              })()}
+              {!isSinceReview ? (
+                (() => {
+                  const isRevisionsUnavailable = !effectiveBase || !effectiveHead;
+                  const isMarkBothDisabled = coverage.totalLines === 0 || isRevisionsUnavailable;
+                  const markBothReason = isRevisionsUnavailable
+                    ? "Review marks are not ready yet"
+                    : coverage.totalLines === 0
+                      ? "Only partial lines moved — review them in the file diff"
+                      : undefined;
+                  const group = getMoveGroup(effectiveMove);
+                  const groupLabel =
+                    group?.groupRole === "target"
+                      ? "Mark consolidation reviewed"
+                      : "Mark all copies reviewed";
+                  return (
+                    <label
+                      className={`${styles.markBoth} ${isMarkBothDisabled ? styles.markBothDisabled : ""}`}
+                      title={markBothReason}
+                      onMouseDown={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        ref={markBothCheckboxRef}
+                        type="checkbox"
+                        disabled={isMarkBothDisabled}
+                        checked={coverage.state === "checked"}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if (isMarkBothDisabled) return;
+                          void handleToggleBoth();
+                        }}
+                        aria-label={
+                          markBothReason ?? (isGroup ? groupLabel : "Mark both sides reviewed")
+                        }
+                      />
+                      <span>{isGroup ? groupLabel : "Mark both sides reviewed"}</span>
+                    </label>
+                  );
+                })()
+              ) : (
+                <label
+                  className={`${styles.markBoth} ${isMarkNewPlaceDisabled ? styles.markBothDisabled : ""}`}
+                  title={isChangedEmpty ? "Nothing to review here in All changes" : undefined}
+                  onMouseDown={(e) => e.stopPropagation()}
+                >
+                  <input
+                    type="checkbox"
+                    disabled={isMarkNewPlaceDisabled}
+                    checked={isTargetFullyCovered}
+                    onChange={(e) => {
+                      e.stopPropagation();
+                      if (isMarkNewPlaceDisabled) return;
+                      void handleMarkNewPlaceReviewed();
+                    }}
+                    aria-label={
+                      isChangedEmpty
+                        ? "Nothing to review here in All changes"
+                        : "Mark new place reviewed"
+                    }
+                  />
+                  <span>Mark new place reviewed</span>
+                </label>
+              )}
               <button
                 type="button"
                 className="move-comparison-close-btn"
@@ -630,42 +979,55 @@ export const MoveComparison = ({
             </div>
           )}
           <div className="move-comparison-subhead">
-            <div className="move-comparison-endpoint">
-              <span className="endpoint-label">Source:</span>
-              <span className="endpoint-path" title={move.source.path}>
-                {move.source.path}
-              </span>
-              <span className="endpoint-range">
-                L{move.source.startLine}–L{move.source.endLine}
-              </span>
-              <button
-                type="button"
-                className="btn btn-sm move-jump-btn"
-                onClick={() => {
-                  openerRef.current = null;
-                  jumpToMoveLocation(move.source, "LEFT");
-                  onClose();
-                }}
-                onMouseDown={(e) => e.stopPropagation()}
-                onMouseEnter={(e) => e.stopPropagation()}
-              >
-                Go to source
-              </button>
+            <div className={styles.endpointColumn}>
+              <div className="move-comparison-endpoint">
+                <span className="endpoint-label">Source:</span>
+                {!isSameFile && (
+                  <span className="endpoint-path" title={effectiveMove.source.path}>
+                    {effectiveMove.source.path}
+                  </span>
+                )}
+                <span className="endpoint-range">
+                  L{effectiveMove.source.startLine}–L{effectiveMove.source.endLine}
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm move-jump-btn"
+                  onClick={() => {
+                    openerRef.current = null;
+                    if (isSinceReview && witnessData) {
+                      void actions.openSinceSource(witnessData);
+                    } else {
+                      jumpToMoveLocation(effectiveMove.source, "LEFT");
+                    }
+                    onClose();
+                  }}
+                  onMouseDown={(e) => e.stopPropagation()}
+                  onMouseEnter={(e) => e.stopPropagation()}
+                >
+                  Go to source
+                </button>
+              </div>
+              {isSinceReview && oldPlaceStatusNode && (
+                <div className={styles.oldPlaceStatusRow}>{oldPlaceStatusNode}</div>
+              )}
             </div>
             <div className="move-comparison-endpoint">
               <span className="endpoint-label">Destination:</span>
-              <span className="endpoint-path" title={move.target.path}>
-                {move.target.path}
-              </span>
+              {!isSameFile && (
+                <span className="endpoint-path" title={effectiveMove.target.path}>
+                  {effectiveMove.target.path}
+                </span>
+              )}
               <span className="endpoint-range">
-                L{move.target.startLine}–L{move.target.endLine}
+                L{effectiveMove.target.startLine}–L{effectiveMove.target.endLine}
               </span>
               <button
                 type="button"
                 className="btn btn-sm move-jump-btn"
                 onClick={() => {
                   openerRef.current = null;
-                  jumpToMoveLocation(move.target, "RIGHT");
+                  jumpToMoveLocation(effectiveMove.target, "RIGHT");
                   onClose();
                 }}
                 onMouseDown={(e) => e.stopPropagation()}
@@ -692,18 +1054,20 @@ export const MoveComparison = ({
             <div className="move-comparison-table-wrap">
               <table className="diff-table split move-comparison-table">
                 <colgroup>
-                  <col style={{ width: 48 }} />
+                  <col className={styles.numCol} />
                   <col />
-                  <col style={{ width: 48 }} />
+                  <col className={styles.numCol} />
                   <col />
                 </colgroup>
                 <thead>
                   <tr>
                     <th colSpan={2} className="move-table-head source">
-                      {move.source.path} (L{move.source.startLine}–L{move.source.endLine})
+                      {isSameFile ? "Source" : effectiveMove.source.path} (L
+                      {effectiveMove.source.startLine}–L{effectiveMove.source.endLine})
                     </th>
                     <th colSpan={2} className="move-table-head target">
-                      {move.target.path} (L{move.target.startLine}–L{move.target.endLine})
+                      {isSameFile ? "Destination" : effectiveMove.target.path} (L
+                      {effectiveMove.target.startLine}–L{effectiveMove.target.endLine})
                     </th>
                   </tr>
                 </thead>
@@ -785,256 +1149,347 @@ export const MoveComparison = ({
                           <ArrowRightLeft size={12} strokeWidth={2.2} aria-hidden="true" />
                           <span className={styles.boundaryLabel}>Moved block</span>
                           <span className={styles.boundaryDetail}>
-                            ({move.kind === "exact" ? "unchanged" : "with changes"})
+                            ({effectiveMove.kind === "exact" ? "unchanged" : "with changes"})
                           </span>
                         </div>
                       </td>
                     </tr>
                   )}
-                  {movedRows.map((pair) => {
-                    const srcSplit =
-                      pair.sourceText !== null && pair.sourceLineNumber !== null
-                        ? splitLineForMove(pair.sourceText, pair.sourceLineNumber, move.source)
-                        : null;
-                    const tgtSplit =
-                      pair.targetText !== null && pair.targetLineNumber !== null
-                        ? splitLineForMove(pair.targetText, pair.targetLineNumber, move.target)
-                        : null;
+                  {(() => {
+                    const renderRow = (pair: (typeof movedRows)[number]) => {
+                      const srcSplit =
+                        pair.sourceText !== null && pair.sourceLineNumber !== null
+                          ? splitLineForMove(
+                              pair.sourceText,
+                              pair.sourceLineNumber,
+                              effectiveMove.source,
+                            )
+                          : null;
+                      const tgtSplit =
+                        pair.targetText !== null && pair.targetLineNumber !== null
+                          ? splitLineForMove(
+                              pair.targetText,
+                              pair.targetLineNumber,
+                              effectiveMove.target,
+                            )
+                          : null;
 
-                    const movedSrc = srcSplit ? srcSplit.moved : pair.sourceText;
-                    const movedTgt = tgtSplit ? tgtSplit.moved : pair.targetText;
+                      const movedSrc = srcSplit ? srcSplit.moved : pair.sourceText;
+                      const movedTgt = tgtSplit ? tgtSplit.moved : pair.targetText;
 
-                    let movedLeftHtml: string | null = null;
-                    let movedRightHtml: string | null = null;
+                      let movedLeftHtml: string | null = null;
+                      let movedRightHtml: string | null = null;
 
-                    if (pair.status === "unchanged") {
-                      movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
-                      movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
-                    } else if (pair.status === "edited") {
-                      if (movedSrc !== null && movedTgt !== null) {
-                        const rendered = renderPairHtml(
-                          movedSrc,
-                          movedTgt,
-                          highlight(movedSrc, language),
-                          highlight(movedTgt, language),
-                        );
-                        movedLeftHtml = rendered.oldHtml;
-                        movedRightHtml = rendered.newHtml;
-                      } else {
+                      if (pair.status === "unchanged") {
                         movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
                         movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                      } else if (pair.status === "edited") {
+                        if (movedSrc !== null && movedTgt !== null) {
+                          const rendered = renderPairHtml(
+                            movedSrc,
+                            movedTgt,
+                            highlight(movedSrc, language),
+                            highlight(movedTgt, language),
+                          );
+                          movedLeftHtml = rendered.oldHtml;
+                          movedRightHtml = rendered.newHtml;
+                        } else {
+                          movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
+                          movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                        }
+                      } else if (pair.status === "added") {
+                        movedLeftHtml = null;
+                        movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
+                      } else if (pair.status === "deleted") {
+                        movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
+                        movedRightHtml = null;
                       }
-                    } else if (pair.status === "added") {
-                      movedLeftHtml = null;
-                      movedRightHtml = movedTgt !== null ? highlight(movedTgt, language) : null;
-                    } else if (pair.status === "deleted") {
-                      movedLeftHtml = movedSrc !== null ? highlight(movedSrc, language) : null;
-                      movedRightHtml = null;
+
+                      const srcPrefixHtml =
+                        srcSplit?.isPartial && srcSplit.prefix.length > 0
+                          ? highlight(srcSplit.prefix, language)
+                          : null;
+                      const srcSuffixHtml =
+                        srcSplit?.isPartial && srcSplit.suffix.length > 0
+                          ? highlight(srcSplit.suffix, language)
+                          : null;
+
+                      const tgtPrefixHtml =
+                        tgtSplit?.isPartial && tgtSplit.prefix.length > 0
+                          ? highlight(tgtSplit.prefix, language)
+                          : null;
+                      const tgtSuffixHtml =
+                        tgtSplit?.isPartial && tgtSplit.suffix.length > 0
+                          ? highlight(tgtSplit.suffix, language)
+                          : null;
+
+                      const leftTone =
+                        pair.status === "deleted" ? "del" : pair.status === "edited" ? "del" : "";
+                      const rightTone =
+                        pair.status === "added" ? "add" : pair.status === "edited" ? "add" : "";
+
+                      const isSourceCovered =
+                        pair.sourceLineNumber !== null &&
+                        coverage.source.coveredLines.has(pair.sourceLineNumber);
+                      const isTargetCovered =
+                        pair.targetLineNumber !== null &&
+                        (isSinceReview
+                          ? targetCoveredLines.has(pair.targetLineNumber)
+                          : coverage.target.coveredLines.has(pair.targetLineNumber));
+
+                      const isSourcePartial = srcSplit?.isPartial ?? false;
+                      const isTargetPartial = tgtSplit?.isPartial ?? false;
+
+                      const hasMovedNumLeft = !srcSplit?.isStartPartial;
+                      const hasMovedCodeRight = !tgtSplit?.isEndPartial;
+
+                      const isLineReviewed = isLinePreviouslyReviewed(pair.sourceLineNumber);
+
+                      const isSourceDraggable =
+                        pair.sourceLineNumber !== null && canDragSourceLine(pair.sourceLineNumber);
+                      const sourceGutterProps = isSourceDraggable
+                        ? gutterGestureProps(
+                            coverage.source.canonicalPath,
+                            "LEFT",
+                            pair.sourceLineNumber!,
+                            {
+                              source: "mark",
+                              intent: !isSourceCovered,
+                              onCommit: handleGutterDragCommit,
+                              canDragLine: canDragSourceLine,
+                              isolateSide: true,
+                            },
+                          )
+                        : undefined;
+
+                      const isTargetDraggable =
+                        pair.targetLineNumber !== null && canDragTargetLine(pair.targetLineNumber);
+                      const targetGutterProps = isTargetDraggable
+                        ? gutterGestureProps(
+                            coverage.target.canonicalPath,
+                            "RIGHT",
+                            pair.targetLineNumber!,
+                            {
+                              source: "mark",
+                              intent: !isTargetCovered,
+                              onCommit: handleGutterDragCommit,
+                              canDragLine: canDragTargetLine,
+                              isolateSide: true,
+                            },
+                          )
+                        : undefined;
+
+                      return (
+                        <tr
+                          key={`move-${pair.sourceLineNumber ?? "s"}-${pair.targetLineNumber ?? "t"}`}
+                          className={`move-compare-row ${pair.status}${isSinceReview && !isFullyReviewed && !isLineReviewed ? " not-previously-reviewed" : ""}`}
+                          data-not-previously-reviewed={
+                            isSinceReview && !isFullyReviewed && !isLineReviewed
+                              ? "true"
+                              : undefined
+                          }
+                          data-left-key={
+                            pair.sourceLineNumber !== null
+                              ? `LEFT:${pair.sourceLineNumber}`
+                              : undefined
+                          }
+                          data-right-key={
+                            pair.targetLineNumber !== null
+                              ? `RIGHT:${pair.targetLineNumber}`
+                              : undefined
+                          }
+                        >
+                          <MoveComparisonGutterCell
+                            path={coverage.source.canonicalPath}
+                            side="LEFT"
+                            line={pair.sourceLineNumber}
+                            tone={leftTone}
+                            hasMovedNumLeft={hasMovedNumLeft}
+                            isCovered={isSourceCovered}
+                            isPartial={isSourcePartial}
+                            isDraggable={isSourceDraggable}
+                            onToggleLine={(shiftKey) => {
+                              if (pair.sourceLineNumber !== null) {
+                                void handleToggleLine(
+                                  "LEFT",
+                                  pair.sourceLineNumber,
+                                  shiftKey,
+                                  isSourceCovered,
+                                );
+                              }
+                            }}
+                            gutterProps={sourceGutterProps}
+                          />
+                          <td
+                            className={`code ${leftTone} ${pair.sourceText === null ? "empty" : ""}`}
+                            data-side="LEFT"
+                            data-reviewed={isSourceCovered ? "true" : undefined}
+                          >
+                            {!srcSplit?.isPartial ? (
+                              movedLeftHtml !== null && (
+                                <div className="code-body">
+                                  <span dangerouslySetInnerHTML={{ __html: movedLeftHtml }} />
+                                  {isSinceReview && !isFullyReviewed && !isLineReviewed && (
+                                    <span
+                                      className={`move-review-chip move-review-chip-partial ${styles.notReviewedChip}`}
+                                      title="Not previously reviewed"
+                                    >
+                                      Not previously reviewed
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            ) : (
+                              <div className="code-body">
+                                {srcPrefixHtml && (
+                                  <span
+                                    className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
+                                    data-surviving-text="prefix"
+                                    dangerouslySetInnerHTML={{ __html: srcPrefixHtml }}
+                                  />
+                                )}
+                                {movedLeftHtml !== null && (
+                                  <span
+                                    className={`${styles.movedSlice} move-slice${srcSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${srcSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
+                                    data-moved-slice=""
+                                    dangerouslySetInnerHTML={{ __html: movedLeftHtml }}
+                                  />
+                                )}
+                                {srcSuffixHtml && (
+                                  <span
+                                    className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
+                                    data-surviving-text="suffix"
+                                    dangerouslySetInnerHTML={{ __html: srcSuffixHtml }}
+                                  />
+                                )}
+                                {isSinceReview && !isFullyReviewed && !isLineReviewed && (
+                                  <span
+                                    className={`move-review-chip move-review-chip-partial ${styles.notReviewedChip}`}
+                                    title="Not previously reviewed"
+                                  >
+                                    Not previously reviewed
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <MoveComparisonGutterCell
+                            path={coverage.target.canonicalPath}
+                            side="RIGHT"
+                            line={pair.targetLineNumber}
+                            tone={rightTone}
+                            isCovered={isTargetCovered}
+                            isPartial={isTargetPartial}
+                            isDraggable={isTargetDraggable}
+                            onToggleLine={(shiftKey) => {
+                              if (pair.targetLineNumber !== null) {
+                                void handleToggleLine(
+                                  "RIGHT",
+                                  pair.targetLineNumber,
+                                  shiftKey,
+                                  isTargetCovered,
+                                );
+                              }
+                            }}
+                            gutterProps={targetGutterProps}
+                          />
+                          <td
+                            className={`code ${rightTone} ${pair.targetText === null ? "empty" : ""} ${hasMovedCodeRight ? styles.movedCodeRight : ""}`}
+                            data-side="RIGHT"
+                            data-reviewed={isTargetCovered ? "true" : undefined}
+                          >
+                            {!tgtSplit?.isPartial ? (
+                              movedRightHtml !== null && (
+                                <div className="code-body">
+                                  <span dangerouslySetInnerHTML={{ __html: movedRightHtml }} />
+                                </div>
+                              )
+                            ) : (
+                              <div className="code-body">
+                                {tgtPrefixHtml && (
+                                  <span
+                                    className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
+                                    data-surviving-text="prefix"
+                                    dangerouslySetInnerHTML={{ __html: tgtPrefixHtml }}
+                                  />
+                                )}
+                                {movedRightHtml !== null && (
+                                  <span
+                                    className={`${styles.movedSlice} move-slice${tgtSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${tgtSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
+                                    data-moved-slice=""
+                                    dangerouslySetInnerHTML={{ __html: movedRightHtml }}
+                                  />
+                                )}
+                                {tgtSuffixHtml && (
+                                  <span
+                                    className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
+                                    data-surviving-text="suffix"
+                                    dangerouslySetInnerHTML={{ __html: tgtSuffixHtml }}
+                                  />
+                                )}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    };
+
+                    if (isSinceReview && isFullyReviewed && movedRows.length > 2) {
+                      const hiddenCount = movedRows.length - 2;
+                      const label =
+                        hiddenCount === 1
+                          ? "Show 1 line you reviewed"
+                          : `Show ${hiddenCount} lines you reviewed`;
+                      if (!isBodyExpanded) {
+                        return (
+                          <>
+                            {renderRow(movedRows[0]!)}
+                            <tr
+                              key="move-collapsed-unchanged"
+                              className={`move-compare-row collapse-row ${styles.collapsedRow}`}
+                            >
+                              <td colSpan={4} className={styles.collapsedCell}>
+                                <button
+                                  type="button"
+                                  className={`btn btn-sm btn-ghost ${styles.collapsedBtn}`}
+                                  onClick={() => setIsBodyExpanded(true)}
+                                  aria-expanded={false}
+                                >
+                                  <UnfoldIcon />
+                                  {label}
+                                </button>
+                              </td>
+                            </tr>
+                            {renderRow(movedRows[movedRows.length - 1]!)}
+                          </>
+                        );
+                      }
+                      return (
+                        <>
+                          {renderRow(movedRows[0]!)}
+                          <tr
+                            key="move-collapsed-unchanged"
+                            className={`move-compare-row collapse-row ${styles.collapsedRow}`}
+                          >
+                            <td colSpan={4} className={styles.collapsedCell}>
+                              <button
+                                type="button"
+                                className={`btn btn-sm btn-ghost ${styles.collapsedBtn}`}
+                                onClick={() => setIsBodyExpanded(false)}
+                                aria-expanded={true}
+                              >
+                                <FoldIcon />
+                                Hide lines you reviewed
+                              </button>
+                            </td>
+                          </tr>
+                          {movedRows.slice(1).map(renderRow)}
+                        </>
+                      );
                     }
 
-                    const srcPrefixHtml =
-                      srcSplit?.isPartial && srcSplit.prefix.length > 0
-                        ? highlight(srcSplit.prefix, language)
-                        : null;
-                    const srcSuffixHtml =
-                      srcSplit?.isPartial && srcSplit.suffix.length > 0
-                        ? highlight(srcSplit.suffix, language)
-                        : null;
-
-                    const tgtPrefixHtml =
-                      tgtSplit?.isPartial && tgtSplit.prefix.length > 0
-                        ? highlight(tgtSplit.prefix, language)
-                        : null;
-                    const tgtSuffixHtml =
-                      tgtSplit?.isPartial && tgtSplit.suffix.length > 0
-                        ? highlight(tgtSplit.suffix, language)
-                        : null;
-
-                    const leftTone =
-                      pair.status === "deleted" ? "del" : pair.status === "edited" ? "del" : "";
-                    const rightTone =
-                      pair.status === "added" ? "add" : pair.status === "edited" ? "add" : "";
-
-                    const isSourceCovered =
-                      pair.sourceLineNumber !== null &&
-                      coverage.source.coveredLines.has(pair.sourceLineNumber);
-                    const isTargetCovered =
-                      pair.targetLineNumber !== null &&
-                      coverage.target.coveredLines.has(pair.targetLineNumber);
-
-                    const isSourcePartial = srcSplit?.isPartial ?? false;
-                    const isTargetPartial = tgtSplit?.isPartial ?? false;
-
-                    const hasMovedNumLeft = !srcSplit?.isStartPartial;
-                    const hasMovedCodeRight = !tgtSplit?.isEndPartial;
-
-                    const isSourceDraggable =
-                      pair.sourceLineNumber !== null && canDragSourceLine(pair.sourceLineNumber);
-                    const sourceGutterProps = isSourceDraggable
-                      ? gutterGestureProps(
-                          coverage.source.canonicalPath,
-                          "LEFT",
-                          pair.sourceLineNumber!,
-                          {
-                            source: "mark",
-                            intent: !isSourceCovered,
-                            onCommit: handleGutterDragCommit,
-                            canDragLine: canDragSourceLine,
-                            isolateSide: true,
-                          },
-                        )
-                      : undefined;
-
-                    const isTargetDraggable =
-                      pair.targetLineNumber !== null && canDragTargetLine(pair.targetLineNumber);
-                    const targetGutterProps = isTargetDraggable
-                      ? gutterGestureProps(
-                          coverage.target.canonicalPath,
-                          "RIGHT",
-                          pair.targetLineNumber!,
-                          {
-                            source: "mark",
-                            intent: !isTargetCovered,
-                            onCommit: handleGutterDragCommit,
-                            canDragLine: canDragTargetLine,
-                            isolateSide: true,
-                          },
-                        )
-                      : undefined;
-
-                    return (
-                      <tr
-                        key={`move-${pair.sourceLineNumber ?? "s"}-${pair.targetLineNumber ?? "t"}`}
-                        className={`move-compare-row ${pair.status}`}
-                        data-left-key={
-                          pair.sourceLineNumber !== null
-                            ? `LEFT:${pair.sourceLineNumber}`
-                            : undefined
-                        }
-                        data-right-key={
-                          pair.targetLineNumber !== null
-                            ? `RIGHT:${pair.targetLineNumber}`
-                            : undefined
-                        }
-                      >
-                        <MoveComparisonGutterCell
-                          path={coverage.source.canonicalPath}
-                          side="LEFT"
-                          line={pair.sourceLineNumber}
-                          tone={leftTone}
-                          hasMovedNumLeft={hasMovedNumLeft}
-                          isCovered={isSourceCovered}
-                          isPartial={isSourcePartial}
-                          isDraggable={isSourceDraggable}
-                          onToggleLine={(shiftKey) => {
-                            if (pair.sourceLineNumber !== null) {
-                              void handleToggleLine(
-                                "LEFT",
-                                pair.sourceLineNumber,
-                                shiftKey,
-                                isSourceCovered,
-                              );
-                            }
-                          }}
-                          gutterProps={sourceGutterProps}
-                        />
-                        <td
-                          className={`code ${leftTone} ${pair.sourceText === null ? "empty" : ""}`}
-                          data-side="LEFT"
-                          data-reviewed={isSourceCovered ? "true" : undefined}
-                        >
-                          {!srcSplit?.isPartial ? (
-                            movedLeftHtml !== null && (
-                              <div className="code-body">
-                                <span dangerouslySetInnerHTML={{ __html: movedLeftHtml }} />
-                              </div>
-                            )
-                          ) : (
-                            <div className="code-body">
-                              {srcPrefixHtml && (
-                                <span
-                                  className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
-                                  data-surviving-text="prefix"
-                                  dangerouslySetInnerHTML={{ __html: srcPrefixHtml }}
-                                />
-                              )}
-                              {movedLeftHtml !== null && (
-                                <span
-                                  className={`${styles.movedSlice} move-slice${srcSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${srcSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
-                                  data-moved-slice=""
-                                  dangerouslySetInnerHTML={{ __html: movedLeftHtml }}
-                                />
-                              )}
-                              {srcSuffixHtml && (
-                                <span
-                                  className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
-                                  data-surviving-text="suffix"
-                                  dangerouslySetInnerHTML={{ __html: srcSuffixHtml }}
-                                />
-                              )}
-                            </div>
-                          )}
-                        </td>
-                        <MoveComparisonGutterCell
-                          path={coverage.target.canonicalPath}
-                          side="RIGHT"
-                          line={pair.targetLineNumber}
-                          tone={rightTone}
-                          isCovered={isTargetCovered}
-                          isPartial={isTargetPartial}
-                          isDraggable={isTargetDraggable}
-                          onToggleLine={(shiftKey) => {
-                            if (pair.targetLineNumber !== null) {
-                              void handleToggleLine(
-                                "RIGHT",
-                                pair.targetLineNumber,
-                                shiftKey,
-                                isTargetCovered,
-                              );
-                            }
-                          }}
-                          gutterProps={targetGutterProps}
-                        />
-                        <td
-                          className={`code ${rightTone} ${pair.targetText === null ? "empty" : ""} ${hasMovedCodeRight ? styles.movedCodeRight : ""}`}
-                          data-side="RIGHT"
-                          data-reviewed={isTargetCovered ? "true" : undefined}
-                        >
-                          {!tgtSplit?.isPartial ? (
-                            movedRightHtml !== null && (
-                              <div className="code-body">
-                                <span dangerouslySetInnerHTML={{ __html: movedRightHtml }} />
-                              </div>
-                            )
-                          ) : (
-                            <div className="code-body">
-                              {tgtPrefixHtml && (
-                                <span
-                                  className={`${styles.survivingCode} move-surviving-code move-surviving-prefix`}
-                                  data-surviving-text="prefix"
-                                  dangerouslySetInnerHTML={{ __html: tgtPrefixHtml }}
-                                />
-                              )}
-                              {movedRightHtml !== null && (
-                                <span
-                                  className={`${styles.movedSlice} move-slice${tgtSplit.isStartPartial ? ` ${styles.sliceStart}` : ""}${tgtSplit.isEndPartial ? ` ${styles.sliceEnd}` : ""}`}
-                                  data-moved-slice=""
-                                  dangerouslySetInnerHTML={{ __html: movedRightHtml }}
-                                />
-                              )}
-                              {tgtSuffixHtml && (
-                                <span
-                                  className={`${styles.survivingCode} move-surviving-code move-surviving-suffix`}
-                                  data-surviving-text="suffix"
-                                  dangerouslySetInnerHTML={{ __html: tgtSuffixHtml }}
-                                />
-                              )}
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    );
-                  })}
+                    return movedRows.map(renderRow);
+                  })()}
                   {movedRows.length > 0 && (
                     <tr
                       key="move-boundary-end"

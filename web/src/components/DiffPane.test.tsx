@@ -24,6 +24,7 @@ import { highlight } from "../highlight.ts";
 import {
   highlightKey,
   marksKey,
+  movedSinceReviewKey,
   movesKey,
   notesKey,
   reviewKey,
@@ -136,6 +137,11 @@ const renderDiffPane = (
     skippedFiles: 0,
     skippedPaths: [],
   });
+  client.setQueryData(movedSinceReviewKey(fixtureRef), {
+    moves: [],
+    pending: false,
+    incomplete: false,
+  });
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
@@ -180,6 +186,155 @@ describe("DiffPane whitespace-only empty state", () => {
       whitespaceOnly: false,
     });
     expect(screen.getByText("No textual diff for this file")).toBeTruthy();
+  });
+});
+
+describe("DiffPane mode changes", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "bin/script.sh", hideWhitespace: true, booted: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders ModeChangedNote with 'now executable' suffix for a mode-only file", () => {
+    renderDiffPane(
+      {
+        files: [
+          {
+            path: "bin/script.sh",
+            displayPath: "bin/script.sh",
+            oldPath: null,
+            oldBlob: "blob1",
+            newBlob: "blob1",
+            oldMode: "100644",
+            newMode: "100755",
+            status: "modified",
+            binary: false,
+            hunks: [],
+            additions: 0,
+            deletions: 0,
+          },
+        ],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "bin/script.sh",
+    );
+
+    const note = screen.getByRole("note");
+    expect(note).toBeTruthy();
+    expect(note.className).toContain("scope-context-banner");
+    expect(note.textContent).toBe("File mode changed from 100644 to 100755 · now executable");
+  });
+
+  it("renders ModeChangedNote with 'no longer executable' suffix for a file with changed lines", () => {
+    renderDiffPane(
+      {
+        files: [
+          {
+            path: "bin/script.sh",
+            displayPath: "bin/script.sh",
+            oldPath: null,
+            oldBlob: "blob1",
+            newBlob: "blob2",
+            oldMode: "100755",
+            newMode: "100644",
+            status: "modified",
+            binary: false,
+            hunks: [
+              {
+                header: "@@ -1,1 +1,1 @@",
+                oldStart: 1,
+                newStart: 1,
+                lines: [
+                  { type: "del", oldNumber: 1, newNumber: null, text: "#!/bin/bash" },
+                  { type: "add", oldNumber: null, newNumber: 1, text: "#!/usr/bin/env bash" },
+                ],
+              },
+            ],
+            additions: 1,
+            deletions: 1,
+          },
+        ],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "bin/script.sh",
+    );
+
+    const note = screen.getByRole("note");
+    expect(note).toBeTruthy();
+    expect(note.textContent).toBe("File mode changed from 100755 to 100644 · no longer executable");
+  });
+
+  it("does not render when modes are equal", () => {
+    renderDiffPane(
+      {
+        files: [
+          {
+            path: "bin/script.sh",
+            displayPath: "bin/script.sh",
+            oldPath: null,
+            oldBlob: "blob1",
+            newBlob: "blob1",
+            oldMode: "100644",
+            newMode: "100644",
+            status: "modified",
+            binary: false,
+            hunks: [],
+            additions: 0,
+            deletions: 0,
+          },
+        ],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "bin/script.sh",
+    );
+
+    expect(screen.queryByRole("note")).toBeNull();
+  });
+
+  it("does not render when a side mode is absent (null or undefined)", () => {
+    renderDiffPane(
+      {
+        files: [
+          {
+            path: "bin/script.sh",
+            displayPath: "bin/script.sh",
+            oldPath: null,
+            oldBlob: null,
+            newBlob: "blob1",
+            oldMode: null,
+            newMode: "100755",
+            status: "added",
+            binary: false,
+            hunks: [],
+            additions: 0,
+            deletions: 0,
+          },
+        ],
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+      },
+      emptyReview,
+      emptyNotes,
+      makeSession(),
+      "bin/script.sh",
+    );
+
+    expect(screen.queryByRole("note")).toBeNull();
   });
 });
 
@@ -758,7 +913,7 @@ describe("DiffPane notes", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     // No row anywhere carries this key — out of range for this diff/context.
     act(() => useUi.setState({ flashLine: "RIGHT:99999" }));
-    expect(useUi.getState().toast).toMatch(/not visible/i);
+    expect(useUi.getState().toast?.message).toMatch(/not visible/i);
   });
 });
 
@@ -828,7 +983,7 @@ describe("DiffPane note chip popover dismissal", () => {
     fireEvent.change(noteInput, { target: { value: "fixed in the last commit" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Rename failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Rename failed/i));
     // Still open, with the typed edits intact — not discarded.
     expect(document.querySelector(".note-popover")).toBeTruthy();
     expect(nameInput.value).toBe("actually done");
@@ -964,7 +1119,7 @@ describe("DiffPane comment editing", () => {
     fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
     fireEvent.click(screen.getByText("Save"));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Edit failed/i));
     // Still editing — the Save/Cancel buttons are still there — and the
     // typed revision is still in the (still-mounted) textarea.
     expect(screen.getByText("Save")).toBeTruthy();
@@ -1137,7 +1292,7 @@ describe("DiffPane comment affordances", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     fireEvent.click(screen.getByText("Copy link"));
     expect(writeText).toHaveBeenCalledWith("https://github.com/octo/purr/pull/7#discussion_r1");
-    await waitFor(() => expect(useUi.getState().toast).toBe("Link copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Link copied"));
   });
 
   it("offers no Copy link or permalink for a pending (unsubmitted) review comment", () => {
@@ -1179,7 +1334,7 @@ describe("DiffPane comment affordances", () => {
     });
     renderDiffPane(DIFF_WITH_CONTEXT, review);
     expect(() => fireEvent.click(screen.getByText("Copy link"))).not.toThrow();
-    await waitFor(() => expect(useUi.getState().toast).toBe("Could not copy link"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Could not copy link"));
   });
 
   it("renders the comment timestamp as a permalink with the exact time as its tooltip", () => {
@@ -4336,8 +4491,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
               remaining: 0,
               size: { total: 2, reviewed: 1 },
               sizeExcludingGenerated: { total: 2, reviewed: 1 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
-            staleCount: 0,
+            views: [],
+            transactionId: "t1",
           }),
       });
     });
@@ -4396,8 +4554,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
               remaining: 0,
               size: { total: 2, reviewed: 1 },
               sizeExcludingGenerated: { total: 2, reviewed: 1 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
-            staleCount: 0,
+            views: [],
+            transactionId: "t1",
           }),
       });
     });
@@ -4436,8 +4597,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
               remaining: 0,
               size: { total: 2, reviewed: 1 },
               sizeExcludingGenerated: { total: 2, reviewed: 1 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
-            staleCount: 0,
+            views: [],
+            transactionId: "t1",
           }),
       });
     });

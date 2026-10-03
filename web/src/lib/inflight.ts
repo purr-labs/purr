@@ -185,6 +185,20 @@ export const resetInflight = (): void => {
   publish();
 };
 
+/**
+ * Resolves once every mutation whose key `match`es, in flight when called,
+ * has settled (either way) — for an action that must act after them. Undo
+ * reverts the newest review write, so it waits for the ones still landing.
+ * A queue is waited for to its tail: the calls waiting their turn are in
+ * flight too.
+ */
+export const whenSettled = async (match: (key: string) => boolean): Promise<void> => {
+  const pending = [...running, ...queues]
+    .filter(([key]) => match(key))
+    .map(([, promise]) => promise.catch(() => undefined));
+  await Promise.all(pending);
+};
+
 /* ------------------------------------------------------------------- keys */
 
 /**
@@ -243,15 +257,20 @@ export const submitKey = (ref: PrRefPayload): string => `submit:${prTabKey(ref)}
 
 export const discardKey = (ref: PrRefPayload): string => `discard:${prTabKey(ref)}`;
 
-/** One file's reviewed toggle; both directions share the key, like `resolveKey`. */
-export const reviewedKey = (ref: PrRefPayload, path: string): string =>
-  `reviewed:${prTabKey(ref)}:${path}`;
-
-/** Any bulk reviewed write in one PR — "mark all in scope" and every folder checkbox. */
-export const bulkReviewedKey = (ref: PrRefPayload): string => `bulkReviewed:${prTabKey(ref)}`;
-
-/** Any marks write in one PR — single line, hunk, or batch write. */
+/** Any review write in one PR — file check, bulk check, single line, hunk, or batch write. */
 export const marksWriteKey = (ref: PrRefPayload): string => `marksWrite:${prTabKey(ref)}`;
+export const reviewWriteKey = marksWriteKey;
+
+/**
+ * Whether a key is one of `ref`'s review writes — the writes an Undo must wait for (spec §7.2).
+ */
+export const isReviewWriteOf = (ref: PrRefPayload): ((key: string) => boolean) => {
+  const marks = marksWriteKey(ref);
+  return (key) => key === marks;
+};
+
+/** One PR's Undo presses, queued: each goes one step further back. */
+export const undoKey = (ref: PrRefPayload): string => `undo:${prTabKey(ref)}`;
 
 /** Renaming or deleting one purr-local note (ids are purr-local and unique). */
 export const noteKey = (id: string): string => `note:${id}`;

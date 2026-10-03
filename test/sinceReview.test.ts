@@ -29,8 +29,8 @@ import {
   lastReviewAnchor,
   lastReviewPayloadFor,
   rangeView,
-  setFileReviewed,
 } from "../src/review.ts";
+import { applyReviewWrite } from "../src/reviewWrites.ts";
 import type { Session } from "../src/review.ts";
 import { requireCommit, requireSince } from "../src/scope.ts";
 import {
@@ -113,7 +113,7 @@ const fakeSession = (
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
   head,
   base,
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir: root,
 });
 
@@ -974,9 +974,14 @@ void test("since-scope blobs resolve at head, so files reviewed there stay revie
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "since", oid: c1 });
-  // Marking b.ts reviewed in the HEAD scope (no commit) must show up in the
-  // since scope, because both key on the head blob.
-  setFileReviewed(session, { path: "b.ts", reviewed: true });
+  // Checking b.ts in All changes must show up in the since scope: the lines
+  // it changed since c1 are among the lines it changed since base.
+  applyReviewWrite(session, {
+    scope: "head",
+    expectedHead: c3,
+    changes: [],
+    files: [{ path: "b.ts", reviewed: true }],
+  });
   const view = rangeView(session, resolvedScope(session, `since:${c1}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   assert.equal(view.files.find((file) => file.path === "c.ts")?.reviewed, false);

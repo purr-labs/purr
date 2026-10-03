@@ -1,0 +1,175 @@
+// Reusable harness for tests that drive a PR-scoped route against a REAL
+// server (`startServer`): a local `origin` + clone standing in for GitHub, a
+// fake `gh` answering the PR's REST/GraphQL shape, and a seeded state file
+// pointing at the clone. Extracted from `marks.test.ts`'s batch-route test,
+// which several other `*Route.test.ts` files duplicate the shape of.
+
+import type { TestContext } from "node:test";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, dirname } from "node:path";
+import { tmpDir } from "./tmp.ts";
+import { installFakeGh } from "./fakeGh.ts";
+import { startServer } from "../../src/server.ts";
+import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
+import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
+import type { Session } from "../../src/review.ts";
+import type { ReviewState } from "../../src/state.ts";
+
+const git = (root: string, ...args: string[]): string =>
+  execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+
+/**
+ * A fresh clone of an empty bare "origin" at a path shaped like
+ * `github.com/octo/smoke.git`, so `git.remoteRepoOf` (which parses the
+ * `origin` remote's URL rather than resolving it over the network)
+ * recognizes the clone as `octo/smoke` without any real GitHub access.
+ * `startPrServer` pushes this clone's commits back into that origin, because
+ * the session build's `fetchPullRequestFull` runs a real
+ * `git fetch origin <ref>` (see `src/git.ts`), not a stub.
+ */
+export const initRepo = (t: TestContext, prefix: string): string => {
+  const root = tmpDir(t, prefix);
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  git(cloneDir, "config", "user.name", "tester");
+  git(cloneDir, "config", "user.email", "tester@example.com");
+  return cloneDir;
+};
+
+export const commitFile = (
+  root: string,
+  path: string,
+  content: string | null,
+  message: string,
+): { oid: string; blob: string } => {
+  const file = join(root, path);
+  if (content === null) {
+    git(root, "rm", "-q", path);
+  } else {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, content);
+    git(root, "add", path);
+  }
+  git(root, "commit", "-qm", message);
+  const oid = git(root, "rev-parse", "HEAD");
+  const blob = content === null ? "absent" : git(root, "rev-parse", `${oid}:${path}`);
+  return { oid, blob };
+};
+
+export const blobAt = (root: string, oid: string, path: string): string =>
+  git(root, "rev-parse", `${oid}:${path}`);
+
+/** A Session over a scratch repo; `oids` is [base, c1, c2, …]. */
+export const sessionFor = (root: string, oids: string[], state: ReviewState): Session => ({
+  repo: "octo/smoke",
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+  pr: {
+    id: "pr_1",
+    number: 1,
+    commits: oids.slice(1).map((oid) => ({ oid, messageHeadline: oid.slice(0, 7) })),
+  } as unknown as Session["pr"],
+  base: oids[0]!,
+  head: oids.at(-1)!,
+  state,
+  dir: root,
+});
+
+export const startPrServer = async (
+  t: TestContext,
+  opts: {
+    repoDir: string;
+    baseOid: string;
+    headOid: string;
+    commits: { oid: string; headline: string }[];
+    state?: Record<string, unknown>;
+    /** Reuse an earlier server's state directory (a "push" restarts on a new head). */
+    stateDirectory?: string;
+    /** PR-level churn totals for the fake `gh` response; default 0/0/0/[]. */
+    additions?: number;
+    deletions?: number;
+    changedFiles?: number;
+    files?: { path: string; additions: number; deletions: number }[];
+  },
+): Promise<{ pr: string; stateDirectory: string }> => {
+  // Push the base branch and the PR head ref for real: the session build's
+  // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
+  git(opts.repoDir, "push", "-qf", "origin", `${opts.baseOid}:refs/heads/main`);
+  git(opts.repoDir, "push", "-qf", "origin", `${opts.headOid}:refs/pull/1/head`);
+
+  const stateDirectory = opts.stateDirectory ?? join(tmpDir(t, "purr-prserver-"), "state");
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDirectory;
+  resetConnectivity();
+  resetViewedSync();
+  if (!opts.stateDirectory) {
+    mkdirSync(stateDirectory);
+    writeFileSync(
+      join(stateDirectory, "octo__smoke__1.json"),
+      JSON.stringify({
+        collapsed: [],
+        notes: [],
+        marks: [],
+        ...opts.state,
+        repoPath: opts.repoDir,
+      }),
+    );
+  }
+  const gh = installFakeGh(t);
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(async () => {
+    resetViewedSync();
+    resetConnectivity();
+    process.env.PURR_STATE_DIR = prev;
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  });
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("no server address");
+  gh.respondWhen(
+    "viewer",
+    JSON.stringify({
+      data: {
+        viewer: { login: "author" },
+        repository: { pullRequest: { reviews: { nodes: [] } } },
+      },
+    }),
+  );
+  gh.respond(
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      title: "PR 1",
+      body: "",
+      url: "https://github.com/octo/smoke/pull/1",
+      author: { login: "author" },
+      baseRefName: "main",
+      headRefName: "feature",
+      headRefOid: opts.headOid,
+      isDraft: false,
+      state: "OPEN",
+      additions: opts.additions ?? 0,
+      deletions: opts.deletions ?? 0,
+      changedFiles: opts.changedFiles ?? 0,
+      commits: opts.commits.map((c, i) => ({
+        oid: c.oid,
+        messageHeadline: c.headline,
+        authoredDate: `2026-09-01T00:0${i}:00Z`,
+        committedDate: `2026-09-01T00:0${i}:00Z`,
+        authors: [{ login: "author" }],
+      })),
+      files: opts.files ?? [],
+      reviewDecision: null,
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      assignees: [],
+      updatedAt: "2026-09-01T00:09:00Z",
+    }),
+  );
+  return { pr: `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`, stateDirectory };
+};

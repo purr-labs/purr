@@ -1,14 +1,17 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   commentKey,
   isInflight,
+  isReviewWriteOf,
+  marksWriteKey,
   replyKey,
   resetInflight,
   resolveKey,
-  reviewedKey,
   runExclusive,
+  runQueued,
   subscribeInflight,
+  whenSettled,
 } from "./inflight.ts";
 import { fixtureRef } from "../test/fixtures.tsx";
 
@@ -122,7 +125,7 @@ describe("key builders", () => {
     expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
       commentKey(other, "a.ts", "RIGHT", 3),
     );
-    expect(reviewedKey(fixtureRef, "a.ts")).not.toBe(reviewedKey(other, "a.ts"));
+    expect(marksWriteKey(fixtureRef)).not.toBe(marksWriteKey(other));
   });
 
   it("keys the same anchor's comment by side and line", () => {
@@ -132,5 +135,59 @@ describe("key builders", () => {
     expect(commentKey(fixtureRef, "a.ts", "RIGHT", 3)).not.toBe(
       commentKey(fixtureRef, "a.ts", "RIGHT", 4),
     );
+  });
+});
+
+describe("whenSettled", () => {
+  beforeEach(() => resetInflight());
+
+  it("waits for the matching mutations in flight when called, either outcome, and ignores others", async () => {
+    let releaseA!: () => void;
+    let failB!: (error: Error) => void;
+    const a = runExclusive("reviewed:o/r#1:a.ts", () => new Promise<void>((r) => (releaseA = r)));
+    const b = runQueued("marksWrite:o/r#1", () => new Promise<void>((_r, j) => (failB = j)));
+    void b.catch(() => undefined);
+    void runExclusive("comment:o/r#1:a.ts:RIGHT:1", () => new Promise<void>(() => {}));
+    let settled = false;
+    const waiting = whenSettled((key) => !key.startsWith("comment:")).then(() => {
+      settled = true;
+    });
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    releaseA();
+    await a;
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    failB(new Error("boom"));
+    await waiting;
+    expect(settled).toBe(true);
+  });
+
+  it("waits for the tail of a queue, not just its first run", async () => {
+    const releases: (() => void)[] = [];
+    const first = runQueued("marksWrite:o/r#1", () => new Promise<void>((r) => releases.push(r)));
+    const second = runQueued("marksWrite:o/r#1", () => new Promise<void>((r) => releases.push(r)));
+    let settled = false;
+    const waiting = whenSettled((key) => key === "marksWrite:o/r#1").then(() => {
+      settled = true;
+    });
+    releases[0]!();
+    await first;
+    await Promise.resolve();
+    expect(settled).toBe(false);
+    await vi.waitFor(() => expect(releases.length).toBe(2));
+    releases[1]!();
+    await second;
+    await waiting;
+    expect(settled).toBe(true);
+  });
+
+  it("isReviewWriteOf matches one PR's review writes only", () => {
+    const ref = { owner: "o", repo: "r", number: 1 };
+    const other = { owner: "o", repo: "r", number: 12 };
+    const match = isReviewWriteOf(ref);
+    expect(match(marksWriteKey(ref))).toBe(true);
+    expect(match(marksWriteKey(other))).toBe(false);
+    expect(match(`comment:o/r#1:a.ts:RIGHT:1`)).toBe(false);
   });
 });

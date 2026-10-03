@@ -283,7 +283,7 @@ describe("ReviewBar", () => {
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Approve" }).hasAttribute("disabled")).toBe(false),
     );
-    expect(useUi.getState().toast).toMatch(/Submit failed: review already submitted/);
+    expect(useUi.getState().toast?.message).toMatch(/Submit failed: review already submitted/);
   });
 
   it("marks offline-outbox comments in the pending list with the pending-sync chip", () => {
@@ -423,7 +423,7 @@ describe("ReviewBar", () => {
     fireEvent.change(textarea, { target: { value: "a paragraph of careful feedback" } });
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    await waitFor(() => expect(useUi.getState().toast).toMatch(/Edit failed/i));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Edit failed/i));
     // Still editing, and the revised text is still there — not discarded.
     expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
     expect(textarea.value).toBe("a paragraph of careful feedback");

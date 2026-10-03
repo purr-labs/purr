@@ -861,7 +861,7 @@ describe("CommitRail copy commit hash", () => {
 
     fireEvent.click(copyButtons[0]!);
     expect(writeText).toHaveBeenCalledWith(fullOid);
-    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Copied"));
   });
 
   it("falls back to document.execCommand when navigator.clipboard is unavailable", async () => {
@@ -880,7 +880,7 @@ describe("CommitRail copy commit hash", () => {
     fireEvent.click(copyButtons[0]!);
     expect(execStub).toHaveBeenCalledWith("copy");
     expect(copiedValue).toBe(fullOid);
-    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Copied"));
   });
 
   it("falls back to document.execCommand when navigator.clipboard.writeText rejects", async () => {
@@ -902,7 +902,7 @@ describe("CommitRail copy commit hash", () => {
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(fullOid));
     await waitFor(() => expect(execStub).toHaveBeenCalledWith("copy"));
     expect(copiedValue).toBe(fullOid);
-    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Copied"));
   });
 
   it("surfaces failure toast when both navigator.clipboard and fallback fail", async () => {
@@ -913,7 +913,7 @@ describe("CommitRail copy commit hash", () => {
     const copyButtons = screen.getAllByRole("button", { name: "Copy commit hash" });
 
     fireEvent.click(copyButtons[0]!);
-    await waitFor(() => expect(useUi.getState().toast).toBe("Could not copy commit hash"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Could not copy commit hash"));
   });
 
   it("clicking the copy button does not select the commit or alter the current scope", async () => {
@@ -984,7 +984,7 @@ describe("CommitRail copy commit hash", () => {
     fireEvent.keyDown(copyButton, { key: "Enter" });
     expect(writeText).toHaveBeenCalledWith(fullOid);
     expect(useUi.getState().scope).toBe("head");
-    await waitFor(() => expect(useUi.getState().toast).toBe("Copied"));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe("Copied"));
 
     fireEvent.keyDown(copyButton, { key: " " });
     expect(writeText).toHaveBeenCalledTimes(2);

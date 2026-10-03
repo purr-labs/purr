@@ -30,7 +30,6 @@ import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
-import { reviewedKey, useInflight } from "../lib/inflight.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
 import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import {
@@ -58,6 +57,7 @@ import {
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
+import { SinceMarker } from "./SinceMarker.tsx";
 
 /** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
  * yet loaded this session) — such a section is only its gate bar tall. */
@@ -94,10 +94,6 @@ const SectionHeader = memo(function SectionHeader({
   onToggle: (path: string) => void;
   panelId?: string;
 }): ReactNode {
-  const activeRef = useUi((state) => state.pr);
-  // Same key as the file pane's row and the content head's checkbox for this
-  // file: whichever one the user clicked, all three go inert until it lands.
-  const marking = useInflight(activeRef ? reviewedKey(activeRef, file.path) : null);
   return (
     <header className="file-section-head">
       <button
@@ -171,11 +167,11 @@ const SectionHeader = memo(function SectionHeader({
           💬
         </button>
       </Tooltip>
+      <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
       <label className="toggle-hide">
         <input
           type="checkbox"
           checked={file.reviewed}
-          disabled={marking}
           onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
         />
         Reviewed

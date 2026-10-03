@@ -1,0 +1,64 @@
+import type { ReactNode } from "react";
+
+import { useSession } from "../queries.ts";
+import { openSinceNotice } from "../store.ts";
+import { Tooltip } from "./Tooltip.tsx";
+import styles from "./SinceMarker.module.css";
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
+
+/**
+ * "↺ N" on a file whose head coverage has `outstanding` lines: reviewed
+ * lines a later push took away, or reviewed deletions it undid (spec §7.4).
+ * It sits in the file-list row and in the diff header. A click opens the
+ * changed-since-review notice at the file's entry, and neither the click nor
+ * Enter reaches the row under it, so the row is not selected.
+ */
+export const SinceMarker = ({
+  path,
+  outstanding,
+}: {
+  path: string;
+  outstanding: number;
+}): ReactNode => {
+  if (outstanding <= 0) return null;
+  const session = useSession().data;
+  const entry = session?.summary.changedSinceReview.find(
+    (e) => e.headPath === path || e.path === path,
+  );
+  const isRename = Boolean(entry?.renamedFrom);
+  const isMode = !isRename && Boolean(entry?.modeFrom);
+  const seenCount = isRename || isMode ? 1 : 0;
+  const lines = entry ? entry.lines : outstanding - seenCount;
+
+  let label: string;
+  if (lines > 0 && isRename) {
+    label = `${plural(lines, "line", "lines")} and a rename changed since your review`;
+  } else if (lines > 0 && isMode) {
+    label = `${plural(lines, "line", "lines")} and a mode change changed since your review`;
+  } else if (isRename) {
+    label = "Renamed since your review";
+  } else if (isMode) {
+    label = "Mode changed since your review";
+  } else {
+    label = `${plural(lines, "reviewed line", "reviewed lines")} changed since your review`;
+  }
+  return (
+    <Tooltip content={label}>
+      <button
+        type="button"
+        className={styles["since-marker"]}
+        aria-label={label}
+        onClick={(event) => {
+          event.stopPropagation();
+          openSinceNotice(path);
+        }}
+        onKeyDown={(event) => {
+          if (event.key === "Enter") event.stopPropagation();
+        }}
+      >
+        ↺ {outstanding}
+      </button>
+    </Tooltip>
+  );
+};

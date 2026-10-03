@@ -145,3 +145,39 @@ export const prCommitOf = (commits: readonly PrCommitRef[], rev: string): string
   const parent = commits.find((commit) => commit.oid === rev.slice(0, -1))?.parents?.[0];
   return parent !== undefined && commits.some((commit) => commit.oid === parent) ? parent : null;
 };
+
+/**
+ * The persistent checklist a review record belongs to. Unlike a Scope, a
+ * context never moves with head for fixed comparisons: a commit or range is
+ * keyed by its resolved before/after pair, All changes is one stable key, and
+ * since-my-review is keyed by its baseline with a symbolic head.
+ */
+export type ViewContext = string;
+export const ALL_CONTEXT: ViewContext = "all";
+
+export type ParsedContext =
+  | { kind: "all" }
+  | { kind: "pair"; before: string; after: string }
+  | { kind: "since"; oid: string };
+
+export const formatContext = (c: ParsedContext): ViewContext => {
+  switch (c.kind) {
+    case "all":
+      return ALL_CONTEXT;
+    case "pair":
+      return `pair:${c.before}..${c.after}`;
+    case "since":
+      return `since:${c.oid}`;
+    default:
+      return ALL_CONTEXT;
+  }
+};
+
+export const parseContext = (key: string): ParsedContext | null => {
+  if (key === ALL_CONTEXT) return { kind: "all" };
+  const pair = /^pair:([0-9a-f]{40})\.\.([0-9a-f]{40})$/.exec(key);
+  if (pair) return { kind: "pair", before: pair[1]!, after: pair[2]! };
+  const since = /^since:([0-9a-f]{40})$/.exec(key);
+  if (since) return { kind: "since", oid: since[1]! };
+  return null;
+};

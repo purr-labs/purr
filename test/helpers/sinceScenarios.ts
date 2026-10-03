@@ -173,7 +173,7 @@ export const sessionFor = (
   pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
   head: s.head,
   base: s.base,
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir: root,
   reviewCommits,
 });

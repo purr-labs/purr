@@ -29,7 +29,7 @@ const withStateDir = (t: TestContext): string => {
 /** A state file exactly as an older purr would have written it. */
 const LEGACY_STATE = {
   approved: { "src/a.ts": ["blob1"] },
-  collapsed: [],
+  collapsed: ["src/b.ts"],
   drafts: [
     { id: "d1", path: "src/a.ts", line: 3, side: "RIGHT", body: "first draft" },
     { id: "d2", path: "src/b.ts", line: 8, side: "LEFT", body: "second draft" },
@@ -111,8 +111,10 @@ void test("migration posts body + all drafts in ONE atomic mutation when no pend
   const persisted = JSON.parse(readFileSync(join(dir, "octo__widgets__7.json"), "utf8"));
   assert.equal("drafts" in persisted, false);
   assert.equal("reviewBody" in persisted, false);
-  // …while blob-reviewed state is untouched.
-  assert.deepEqual(persisted.approved, { "src/a.ts": ["blob1"] });
+  // Retired blob approvals are dropped on the same save (spec §3.5)…
+  assert.equal("approved" in persisted, false);
+  // …while the rest of the state is untouched.
+  assert.deepEqual(persisted.collapsed, ["src/b.ts"]);
 });
 
 void test("migration joins an existing pending review instead of creating a second", async (t) => {

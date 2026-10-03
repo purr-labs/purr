@@ -9,6 +9,7 @@ import type { ScopeBaseline, ScopeBaselineReason, SinceStatus } from "@purr/api-
 import { formatScope, parseScope, type Scope } from "@purr/scope";
 
 import * as connectivity from "./connectivity.ts";
+import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 
 import * as git from "./git.ts";
@@ -147,7 +148,9 @@ export const recoverReviewed = async (
 ): Promise<{ fetched: boolean; offline: boolean }> => {
   if (git.depthLimited(session.dir)) return { fetched: false, offline: false };
   if (!deps.isOnline()) return { fetched: false, offline: true };
-  return { fetched: await deps.fetchOid(reviewed, session.dir), offline: false };
+  const fetched = await deps.fetchOid(reviewed, session.dir);
+  if (fetched) advanceHistoryGeneration(session);
+  return { fetched, offline: false };
 };
 
 /** A cached scope was read before it was ensured — a server bug, never user input. */
@@ -364,7 +367,10 @@ const sinceRecord = async (
   const reviewed = scope.oid;
   const shallow = git.depthLimited(session.dir);
   let present = git.hasCommit(reviewed, session.dir);
-  if (!present && !shallow && deps.isOnline()) present = await deps.fetchOid(reviewed, session.dir);
+  if (!present && !shallow && deps.isOnline()) {
+    present = await deps.fetchOid(reviewed, session.dir);
+    if (present) advanceHistoryGeneration(session);
+  }
   if (!present) {
     const reason: ScopeBaselineReason = shallow ? "shallow" : deps.isOnline() ? "fetch" : "offline";
     const u = unavailableSince(session, reviewed, reason);

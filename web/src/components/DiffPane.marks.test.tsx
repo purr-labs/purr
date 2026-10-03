@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -19,7 +19,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { resetActionLatches } from "../actions.ts";
+import { batchSetMarks, resetActionLatches } from "../actions.ts";
 import { isInflight, marksWriteKey } from "../lib/inflight.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 
@@ -34,7 +34,6 @@ const emptyMarks: MarksPayload = {
   base: "base-sha",
   head: "head-sha",
   coverage: {},
-  staleCount: 0,
 };
 
 const SAMPLE_DIFF: DiffResponse = {
@@ -84,8 +83,11 @@ const markBatchResponse = (newLines: number[]) => ({
         remaining: 1,
         size: { total: 2, reviewed: newLines.length },
         sizeExcludingGenerated: { total: 2, reviewed: newLines.length },
+        changedSinceReview: [],
+        unplacedReviews: 0,
       },
-      staleCount: 0,
+      views: [],
+      transactionId: "tx",
     }),
 });
 
@@ -118,6 +120,18 @@ const renderWithMarks = (
   return render(<DiffPane />, { wrapper });
 };
 
+/** The diff row carrying attribute selector `key` (e.g. `data-right-key="RIGHT:2"`). */
+const rowBy = (key: string): Element | null => document.querySelector(`tr[${key}]`);
+
+/** The hover title on the code cell of the row carrying attribute selector `key`. */
+const codeTitle = (key: string): string | null =>
+  rowBy(key)?.querySelector("td.code")?.getAttribute("title") ?? null;
+
+/** Renders against the app's one client, which the actions write to. */
+const withSharedClient = ({ children }: { children: ReactNode }): ReactElement => (
+  <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+);
+
 describe("DiffPane marks shading & interactions", () => {
   beforeEach(() => {
     resetUi({
@@ -147,7 +161,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [],
         },
       },
-      staleCount: 0,
     };
 
     renderWithMarks(SAMPLE_DIFF, marks, "unified");
@@ -180,7 +193,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [2],
         },
       },
-      staleCount: 0,
     };
 
     renderWithMarks(SAMPLE_DIFF, marks, "split");
@@ -194,6 +206,154 @@ describe("DiffPane marks shading & interactions", () => {
     expect(rightCell?.getAttribute("data-reviewed")).toBe("true");
   });
 
+  it("a reviewed row's hover names every view that reviewed it; an unreviewed row has none", () => {
+    const c0 = "0".repeat(40);
+    const c1 = "1".repeat(40);
+    const base = makeSession();
+    const session = makeSession({
+      base: c0,
+      commits: [{ ...base.commits[0]!, oid: c1 }],
+    });
+    const marks: MarksPayload = {
+      base: c0,
+      head: c1,
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2, 3],
+          oldLines: [2],
+          newOwners: [["all", `pair:${c0}..${c1}`], ["all"]],
+          oldOwners: [[`pair:${c0}..${c1}`]],
+        },
+      },
+    };
+
+    const diff = { ...SAMPLE_DIFF, revs: { left: c0, right: c1 } };
+    renderWithMarks(diff, marks, "unified", session);
+
+    expect(codeTitle('data-right-key="RIGHT:2"')).toBe(
+      "Reviewed in All changes and in commit 1111111",
+    );
+    expect(codeTitle('data-right-key="RIGHT:3"')).toBe("Reviewed in All changes");
+    expect(codeTitle('data-left-key="LEFT:2"')).toBe("Reviewed in commit 1111111");
+    expect(codeTitle('data-right-key="RIGHT:4"')).toBeNull();
+    // The hover sits on the code cell, as in split view, so it never competes
+    // with the gutter mark button's own tooltip.
+    for (const key of ['data-right-key="RIGHT:2"', 'data-left-key="LEFT:2"']) {
+      expect(rowBy(key)?.hasAttribute("title")).toBe(false);
+    }
+  });
+
+  it("provenance in All changes picks up an owner added in a commit view", async () => {
+    const c0 = "0".repeat(40);
+    const c1 = "1".repeat(40);
+    const base = makeSession();
+    const session = makeSession({ base: c0, commits: [{ ...base.commits[0]!, oid: c1 }] });
+    const allOnly: MarksPayload = {
+      base: c0,
+      head: c1,
+      coverage: {
+        "src/widget.ts": { newLines: [2], oldLines: [], newOwners: [["all"]], oldOwners: [] },
+      },
+    };
+    const withCommit: MarksPayload = {
+      ...allOnly,
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2],
+          oldLines: [],
+          newOwners: [["all", `pair:${c0}..${c1}`]],
+          oldOwners: [],
+        },
+      },
+    };
+    // One client for the component and the actions, as in the app.
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    // All changes was loaded earlier, before the commit view's write.
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), allOnly);
+    queryClient.setQueryData(marksKey(fixtureRef, c1), { ...allOnly, base: c0, head: c1 });
+    const diff = { ...SAMPLE_DIFF, revs: { left: c0, right: c1 } };
+    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    queryClient.setQueryData(["diff", prKey, c1, "src/widget.ts", 3, true], diff);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        const body = url.includes("/marks/batch")
+          ? {
+              ...withCommit,
+              files: [],
+              summary: session.summary,
+              views: [],
+              transactionId: "t1",
+            }
+          : url.endsWith("/marks")
+            ? withCommit
+            : {};
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+      }),
+    );
+    resetUi({
+      scope: c1,
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    render(<DiffPane />, { wrapper: withSharedClient });
+
+    await act(async () => {
+      await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true }]);
+    });
+    act(() => {
+      useUi.setState({ scope: "head" });
+    });
+
+    await waitFor(() =>
+      expect(codeTitle('data-right-key="RIGHT:2"')).toBe(
+        "Reviewed in All changes and in commit 1111111",
+      ),
+    );
+  });
+
+  it("split cells carry the same provenance hover as unified rows", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+    });
+    const c0 = "0".repeat(40);
+    const c1 = "1".repeat(40);
+    const base = makeSession();
+    const session = makeSession({ base: c0, commits: [{ ...base.commits[0]!, oid: c1 }] });
+    const marks: MarksPayload = {
+      base: c0,
+      head: c1,
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2],
+          oldLines: [2],
+          newOwners: [["all"]],
+          oldOwners: [["all", `pair:${c0}..${c1}`]],
+        },
+      },
+    };
+
+    const diff = { ...SAMPLE_DIFF, revs: { left: c0, right: c1 } };
+    renderWithMarks(diff, marks, "split", session);
+
+    const row = document.querySelector('tr[data-left-key="LEFT:2"]');
+    expect(row?.hasAttribute("title")).toBe(false);
+    expect(row?.querySelector('td.code[data-side="LEFT"]')?.getAttribute("title")).toBe(
+      "Reviewed in All changes and in commit 1111111",
+    );
+    expect(row?.querySelector('td.code[data-side="RIGHT"]')?.getAttribute("title")).toBe(
+      "Reviewed in All changes",
+    );
+  });
+
   it("renders hunk header control with indeterminate state when partially covered", () => {
     const marks: MarksPayload = {
       base: "base-sha",
@@ -204,7 +364,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [],
         },
       },
-      staleCount: 0,
     };
 
     renderWithMarks(SAMPLE_DIFF, marks, "unified");
@@ -225,7 +384,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [2],
         },
       },
-      staleCount: 0,
     };
 
     renderWithMarks(SAMPLE_DIFF, marks, "unified");
@@ -246,7 +404,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [],
         },
       },
-      staleCount: 0,
     };
 
     let postedBody: any = null;
@@ -269,8 +426,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 0,
                   size: { total: 4, reviewed: 4 },
                   sizeExcludingGenerated: { total: 4, reviewed: 4 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -366,12 +526,20 @@ describe("DiffPane marks shading & interactions", () => {
     ]);
   });
 
-  it("an approved file renders all lines covered, hunk checked, and mark button sends on: false", async () => {
+  it("a checked file renders all lines covered, hunk checked, and mark button sends on: false", async () => {
+    // GET marks' real shape for a checked file: the check wrote marks on every
+    // changed line, so each one is in `coverage` with its owning view.
     const marks: MarksPayload = {
       base: "base-sha",
       head: "head-sha",
-      coverage: {}, // Server returned no explicit marks because file was approved
-      staleCount: 0,
+      coverage: {
+        "src/widget.ts": {
+          newLines: [2, 3, 4],
+          oldLines: [2],
+          newOwners: [["all"], ["all"], ["all"]],
+          oldOwners: [["all"]],
+        },
+      },
     };
 
     let postedBody: any = null;
@@ -402,8 +570,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 1,
                   size: { total: 4, reviewed: 3 },
                   sizeExcludingGenerated: { total: 4, reviewed: 3 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -448,7 +619,6 @@ describe("DiffPane marks shading & interactions", () => {
           oldLines: [],
         },
       },
-      staleCount: 0,
     };
 
     const requests: any[] = [];
@@ -471,8 +641,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 1,
                   size: { total: 4, reviewed: 1 },
                   sizeExcludingGenerated: { total: 4, reviewed: 1 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -516,7 +689,6 @@ describe("DiffPane marks shading & interactions", () => {
       base: "base-sha",
       head: "head-sha",
       coverage: {},
-      staleCount: 0,
     };
 
     const requests: any[] = [];
@@ -539,8 +711,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 1,
                   size: { total: 4, reviewed: 2 },
                   sizeExcludingGenerated: { total: 4, reviewed: 2 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -591,7 +766,6 @@ describe("DiffPane marks shading & interactions", () => {
       base: "base-sha",
       head: "head-sha",
       coverage: {},
-      staleCount: 0,
     };
 
     const requests: any[] = [];
@@ -614,8 +788,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 1,
                   size: { total: 4, reviewed: 3 },
                   sizeExcludingGenerated: { total: 4, reviewed: 3 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -666,7 +843,6 @@ describe("DiffPane marks shading & interactions", () => {
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
-      staleCount: 0,
     };
     const requests: any[] = [];
     vi.stubGlobal(
@@ -750,8 +926,11 @@ describe("DiffPane marks shading & interactions", () => {
                   remaining: 0,
                   size: { total: 2, reviewed: 2 },
                   sizeExcludingGenerated: { total: 2, reviewed: 2 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
                 },
-                staleCount: 0,
+                views: [],
+                transactionId: "t1",
               }),
           });
         }
@@ -827,7 +1006,6 @@ describe("DiffPane marks shading & interactions", () => {
       coverage: {
         "src/new-widget.ts": { newLines: [], oldLines: [1] },
       },
-      staleCount: 0,
     });
     queryClient.setQueryData(marksKey(fixtureRef, "head"), {
       base: session.base,
@@ -835,7 +1013,6 @@ describe("DiffPane marks shading & interactions", () => {
       coverage: {
         "src/new-widget.ts": { newLines: [], oldLines: [1] },
       },
-      staleCount: 0,
     });
 
     fireEvent.pointerOver(delHost);
@@ -927,7 +1104,7 @@ describe("FilePane checkbox indeterminate state", () => {
   });
 });
 
-describe("Toolbar stale marks indicator", () => {
+describe("Toolbar changed-since-review chip", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
   });
@@ -937,17 +1114,14 @@ describe("Toolbar stale marks indicator", () => {
     queryClient.clear();
   });
 
-  it("shows stale marks indicator when staleCount > 0 and hides when 0", () => {
+  it("shows the summary's unplaced reviews on the notice chip and hides at 0", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
     const session = makeSession();
-    client.setQueryData(sessionKey(fixtureRef), session);
-    client.setQueryData(marksKey(fixtureRef, "head"), {
-      base: session.base,
-      head: session.head,
-      coverage: {},
-      staleCount: 3,
+    client.setQueryData(sessionKey(fixtureRef), {
+      ...session,
+      summary: { ...session.summary, unplacedReviews: 3 },
     });
 
     const { rerender } = render(
@@ -956,16 +1130,11 @@ describe("Toolbar stale marks indicator", () => {
       </QueryClientProvider>,
     );
 
-    const indicator = document.querySelector<HTMLElement>(".tb-stale-marks");
-    expect(indicator).toBeTruthy();
-    expect(indicator?.textContent).toContain("3 stale");
+    expect(screen.getByRole("button", { name: "3 unplaced reviews" })).toBeTruthy();
 
-    // Re-render with 0 stale marks
-    client.setQueryData(marksKey(fixtureRef, "head"), {
-      base: session.base,
-      head: session.head,
-      coverage: {},
-      staleCount: 0,
+    client.setQueryData(sessionKey(fixtureRef), {
+      ...session,
+      summary: { ...session.summary, unplacedReviews: 0 },
     });
 
     rerender(
@@ -974,6 +1143,327 @@ describe("Toolbar stale marks indicator", () => {
       </QueryClientProvider>,
     );
 
-    expect(document.querySelector(".tb-stale-marks")).toBeNull();
+    expect(screen.queryByRole("button", { name: /unplaced review/ })).toBeNull();
+  });
+});
+
+describe("review state on rows follows rows revisions (refresh window & writes)", () => {
+  const revsA = { base: "base-A", head: "head-A" };
+  const revsB = { left: "base-B", right: "head-B" };
+
+  const diffB: DiffResponse = {
+    ...SAMPLE_DIFF,
+    revs: revsB,
+  };
+
+  const marksA: MarksPayload = {
+    base: revsA.base,
+    head: revsA.head,
+    coverage: {
+      "src/widget.ts": {
+        newLines: [2, 3],
+        oldLines: [],
+      },
+    },
+  };
+
+  const marksB: MarksPayload = {
+    base: revsB.left,
+    head: revsB.right,
+    coverage: {
+      "src/widget.ts": {
+        newLines: [2, 3],
+        oldLines: [],
+      },
+    },
+  };
+
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    resetActionLatches();
+  });
+
+  afterEach(() => {
+    cleanup();
+    cleanupGutterDrag();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("refresh window: renders unreviewed when diff is at revs B and marks are at revs A; shows coverage once marks B land, including hover strip", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+
+    // 1. While marks are for revs A, rows must NOT be tinted
+    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]');
+    const row3 = document.querySelector('tr[data-right-key="RIGHT:3"]');
+    expect(row2?.getAttribute("data-reviewed")).toBeNull();
+    expect(row3?.getAttribute("data-reviewed")).toBeNull();
+
+    // Hunk checkbox must be unchecked
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check");
+    expect(hunkCheck?.checked).toBe(false);
+    expect(hunkCheck?.indeterminate).toBe(false);
+
+    // Hover strip must also show unreviewed state (the registry is gated)
+    const host2 = row2!.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn2 = host2.querySelector<HTMLButtonElement>("button.mark-button");
+    expect(markBtn2?.classList.contains("covered")).toBe(false);
+    expect(markBtn2?.getAttribute("aria-label")).toBe("Mark line reviewed");
+
+    // 2. Marks payload for revs B lands
+    act(() => {
+      client.setQueryData(marksKey(fixtureRef, "head"), marksB);
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), marksB);
+    });
+
+    // Coverage now shows on rows
+    await waitFor(() => {
+      expect(row2?.getAttribute("data-reviewed")).toBe("true");
+      expect(row3?.getAttribute("data-reviewed")).toBe("true");
+    });
+    expect(hunkCheck?.checked).toBe(false);
+    expect(hunkCheck?.indeterminate).toBe(true);
+
+    // Hover strip now shows covered state
+    expect(markBtn2?.classList.contains("covered")).toBe(true);
+    expect(markBtn2?.getAttribute("aria-label")).toBe("Unmark line reviewed");
+  });
+
+  it("hunk checkbox click while marks are for A sends expectedBase/expectedHead = rows revs B", async () => {
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-B",
+                head: "head-B",
+                coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 3, reviewed: 1 },
+                  sizeExcludingGenerated: { total: 3, reviewed: 1 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
+                },
+                views: [],
+                transactionId: "t1",
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+
+    // 1. Click hunk checkbox
+    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
+    fireEvent.click(hunkCheck);
+
+    await waitFor(() => expect(requests.length).toBe(1));
+    expect(requests[0].expectedBase).toBe("base-B");
+    expect(requests[0].expectedHead).toBe("head-B");
+    expect(requests[0].changes).toContainEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      start: 2,
+      end: 4,
+      on: true,
+    });
+  });
+
+  it("line-gutter click while marks are for A sends expectedBase/expectedHead = rows revs B", async () => {
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-B",
+                head: "head-B",
+                coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 3, reviewed: 1 },
+                  sizeExcludingGenerated: { total: 3, reviewed: 1 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
+                },
+                views: [],
+                transactionId: "t1",
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+
+    const row2 = document.querySelector('tr[data-right-key="RIGHT:2"]')!;
+    const host2 = row2.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn2 = host2.querySelector<HTMLButtonElement>("button.mark-button")!;
+    fireEvent.click(markBtn2);
+
+    await waitFor(() => expect(requests.length).toBe(1));
+    expect(requests[0].expectedBase).toBe("base-B");
+    expect(requests[0].expectedHead).toBe("head-B");
+    expect(requests[0].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true },
+    ]);
+  });
+
+  it("gutter drag while marks are for A sends expectedBase/expectedHead = rows revs B", async () => {
+    const requests: any[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/marks/batch")) {
+          requests.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                base: "base-B",
+                head: "head-B",
+                coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+                files: [],
+                summary: {
+                  total: 1,
+                  reviewed: 0,
+                  remaining: 1,
+                  size: { total: 3, reviewed: 3 },
+                  sizeExcludingGenerated: { total: 3, reviewed: 3 },
+                  changedSinceReview: [],
+                  unplacedReviews: 0,
+                },
+                views: [],
+                transactionId: "t1",
+              }),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const session = makeSession();
+    client.setQueryData(sessionKey(fixtureRef), session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
+    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+
+    render(
+      <QueryClientProvider client={client}>
+        <DiffPane />
+      </QueryClientProvider>,
+    );
+
+    const row2 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:2"]')!;
+    const host2 = row2.querySelector<HTMLElement>("[data-action-host]")!;
+    fireEvent.pointerOver(host2);
+    await frame();
+    const markBtn2 = host2.querySelector<HTMLButtonElement>("button.mark-button")!;
+
+    // Start drag on line 2
+    fireEvent.mouseDown(markBtn2, { button: 0, buttons: 1 });
+    const row3 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:3"]')!;
+    const row4 = document.querySelector<HTMLElement>('tr[data-right-key="RIGHT:4"]')!;
+    fireEvent.mouseEnter(row3, { buttons: 1 });
+    fireEvent.mouseEnter(row4, { buttons: 1 });
+    fireEvent.mouseUp(row4, { button: 0, buttons: 0 });
+
+    await waitFor(() => expect(requests.length).toBe(1));
+    expect(requests[0].expectedBase).toBe("base-B");
+    expect(requests[0].expectedHead).toBe("head-B");
+    expect(requests[0].changes).toEqual([
+      { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: true },
+    ]);
   });
 });

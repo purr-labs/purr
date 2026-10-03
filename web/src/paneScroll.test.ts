@@ -41,6 +41,10 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
   "components/InboxPanel.tsx": { writes: 1, scrolls: "the inbox list" },
   "components/BlobPane.tsx": { writes: 1, scrolls: "the blob view" },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
+  "components/ChangedSinceNotice.tsx": {
+    writes: 1,
+    scrolls: "the changed-since-review notice's own list",
+  },
 };
 
 const writesIn = (source: string): number =>

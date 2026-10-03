@@ -96,7 +96,7 @@ const makeFakeSession = (
   pr: fakePullRequest(repo, number),
   head: "1111111111111111111111111111111111111111",
   base: "0000000000000000000000000000000000000000",
-  state: { approved: {}, collapsed: [], notes: [], marks: [] },
+  state: { collapsed: [], notes: [], marks: [], acks: [] },
   dir,
   clone: { managed: true, history: "full" },
   viewerLogin: "viewer",
@@ -149,7 +149,7 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
     mkdirSync,
     remoteRepoOf: () => "octocat/myrepo",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
@@ -182,10 +182,10 @@ void test("saveSession and loadSession round-trip session data and review payloa
   };
 
   const savedState: ReviewState = {
-    approved: { "foo.ts": ["blob123"] },
     collapsed: ["bar.ts"],
     notes: [],
     marks: [],
+    acks: [],
   };
 
   const deps: SessionCacheDeps = {
@@ -241,7 +241,7 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
@@ -272,7 +272,7 @@ void test("loadSession returns null when clone directory does not exist", (t) =>
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
@@ -297,7 +297,7 @@ void test("loadSession returns null when local git repository is missing head or
     remoteRepoOf: () => "octo/widget",
     // Simulate commit missing locally (e.g. after branch rebase or prune)
     hasCommit: (oid) => oid !== session.head,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
@@ -318,7 +318,7 @@ void test("loadSession returns null for corrupt JSON or mismatched version", (t)
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
@@ -357,7 +357,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ approved: {}, collapsed: [], notes: [], marks: [] }),
+    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   // Initially save session with no review payload
@@ -398,10 +398,11 @@ void test("loadSession restores review state saved before or after disk cache cr
   // 1. Simulate review state saved by a build BEFORE disk caching existed:
   // Written to <stateDir>/octo__widget__7.json via store.save
   const preDiskCacheState: ReviewState = {
-    approved: { "legacy.ts": ["blob-pre-cache"] },
     collapsed: ["legacy.ts"],
     notes: [],
     marks: [],
+    acks: [],
+    names: [],
   };
   withEnv(t, { PURR_STATE_DIR: stateHome });
   store.save({ owner: "octo", repo: "widget" }, 7, preDiskCacheState);
@@ -431,5 +432,5 @@ void test("loadSession restores review state saved before or after disk cache cr
   const restored = sessionCache.loadSession(ref, deps);
   assert.ok(restored);
   assert.deepEqual(restored.session.state, preDiskCacheState);
-  assert.equal(store.isApproved(restored.session.state, "legacy.ts", "blob-pre-cache"), true);
+  assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);
 });

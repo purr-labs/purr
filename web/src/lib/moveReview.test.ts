@@ -79,7 +79,6 @@ describe("moveReview", () => {
             newLines: [50, 51, 52],
           },
         },
-        staleCount: 0,
       };
       const coverage = getSideCoverage(session, marks, "head", "src/utils.ts", "LEFT", 10, 12);
       expect(coverage.isFileReviewed).toBe(false);
@@ -104,7 +103,6 @@ describe("moveReview", () => {
             newLines: [50, 52],
           },
         },
-        staleCount: 0,
       };
       const coverage = getSideCoverage(session, marks, "head", "src/utils.ts", "RIGHT", 50, 52);
       expect(coverage.isFileReviewed).toBe(false);
@@ -128,7 +126,6 @@ describe("moveReview", () => {
             newLines: [10],
           },
         },
-        staleCount: 0,
       };
       // Queried by old name:
       const coverage = getSideCoverage(session, marks, "head", "src/old-name.ts", "LEFT", 1, 3);
@@ -151,7 +148,6 @@ describe("moveReview", () => {
             newLines: [],
           },
         },
-        staleCount: 0,
       };
       // startColumn on startLine drops 10; endColumn on endLine drops 12. Only line 11 is in range.
       const coverage = getSideCoverage(
@@ -188,7 +184,6 @@ describe("moveReview", () => {
           "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
           "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23, 24] },
         },
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
@@ -211,7 +206,6 @@ describe("moveReview", () => {
           "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
           "src/new.ts": { oldLines: [], newLines: [] }, // target uncovered
         },
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
@@ -231,7 +225,6 @@ describe("moveReview", () => {
         base: "b",
         head: "h",
         coverage: {},
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
@@ -260,7 +253,6 @@ describe("moveReview", () => {
           "src/old.ts": { oldLines: [2, 3], newLines: [] }, // line 1 not marked
           "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23] }, // line 24 not marked
         },
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(partialMove, session, marks, "head");
@@ -307,7 +299,6 @@ describe("moveReview", () => {
           },
           "src/destB.ts": { oldLines: [], newLines: [] },
         },
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(copyGroupA, session, marks, "head", [
@@ -361,7 +352,6 @@ describe("moveReview", () => {
             newLines: Array.from({ length: 11 }, (_, i) => 50 + i),
           },
         },
-        staleCount: 0,
       };
 
       const result = deriveMoveCoverage(copyGroupA, session, marks, "head", [
@@ -416,7 +406,6 @@ describe("moveReview", () => {
             newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
           },
         },
-        staleCount: 0,
       };
 
       const partialResult = deriveMoveCoverage(fanInA, session, partialMarks, "head", [
@@ -448,7 +437,6 @@ describe("moveReview", () => {
             newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
           },
         },
-        staleCount: 0,
       };
 
       const allResult = deriveMoveCoverage(fanInA, session, allMarks, "head", [fanInA, fanInB]);

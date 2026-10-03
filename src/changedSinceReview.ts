@@ -1,0 +1,781 @@
+// The changed-since-review signal (spec §5): reviewed lines a later push
+// took away — an added or changed line head no longer has, or a reviewed
+// deletion head brings back — standing out until the change that did it is
+// reviewed, in any view and in any order. Worked out from the review
+// records and the PR's history; nothing about it is stored.
+
+import type {
+  ChangedSinceReviewEntry,
+  FileAck,
+  Mark,
+  NameObservation,
+  Side,
+} from "@purr/api-types";
+import * as git from "./git.ts";
+import { historyGeneration } from "./historyGeneration.ts";
+import {
+  basePathOf,
+  claimedPaths,
+  fileIncarnation,
+  indexRecords,
+  recordIdentity,
+  recordRelates,
+  relationTarget,
+  sessionIncarnations,
+  type RelatableRecord,
+} from "./incarnations.ts";
+import {
+  getBlobLineMap,
+  mapLine,
+  mapRange,
+  mergeIntervals,
+  prefetchScopeDiff,
+  scopeDiffLoad,
+  scopeRevs,
+  unmappedIntervals,
+  walkRange,
+  type DiffFileInput,
+} from "./marks.ts";
+import type { ResolvedScopeOids } from "./scope.ts";
+import * as review from "./review.ts";
+import { ensureScope, ScopeNotResolvedError } from "./scopeResolver.ts";
+import type { Session } from "./review.ts";
+import { ABSENT_BLOB } from "./state.ts";
+
+export interface ChangedSinceReview {
+  /** One entry per file with items standing out, by head path (else last reviewed path). */
+  entries: ChangedSinceReviewEntry[];
+  /** Standing items per All changes path (a removal under its old path). */
+  outstanding: ReadonlyMap<string, number>;
+  /** Head paths with a standing rename item. */
+  renamed: ReadonlySet<string>;
+}
+
+const NONE: ChangedSinceReview = { entries: [], outstanding: new Map(), renamed: new Set() };
+
+/** What `compute` worked out, and whether every step answered: a partial answer shows, but is not kept. */
+interface Computed {
+  signal: ChangedSinceReview;
+  complete: boolean;
+}
+
+/** One reviewed line a later push took away. */
+interface Item {
+  kind: "gone" | "undone";
+  mark: Mark;
+  /** The review revision's place in the PR's commits: newer is higher. */
+  rank: number;
+  /** Gone: the line in `mark.newBlob`. Undone: the line in `mark.oldBlob`. */
+  line: number;
+  /** Undone: where the line stands at head. Empty for a gone line. */
+  now: number[];
+}
+
+/** A reviewed deletion head still lacks, on a file the base holds (§5.4 step 2). */
+interface Rewrite {
+  mark: Mark;
+  rank: number;
+  /** The deleted lines head lacks, in `mark.oldBlob`. */
+  lines: [number, number][];
+  /** The merge base of the review revision and the PR's base, or null. */
+  reviewedBase: string | null;
+  reviewedPath: string | null;
+}
+
+const resultCache = new WeakMap<
+  Session,
+  {
+    marks: readonly Mark[];
+    acks: readonly FileAck[];
+    names: readonly NameObservation[];
+    base: string;
+    head: string;
+    generation: number;
+    result: ChangedSinceReview;
+  }
+>();
+const mergeBaseCache = new WeakMap<Session, Map<string, string>>();
+const blobCache = new WeakMap<Session, Map<string, string>>();
+/** Blob lines by oid. A blob's content never changes, so only a failed read asks again. */
+const blobLinesCache = new WeakMap<Session, Map<string, string[]>>();
+
+const cacheOf = <V>(caches: WeakMap<Session, Map<string, V>>, session: Session): Map<string, V> => {
+  let cache = caches.get(session);
+  if (!cache) {
+    cache = new Map();
+    caches.set(session, cache);
+  }
+  return cache;
+};
+
+/** The merge base of `rev` and the PR's base. Only answers are kept: a failed lookup asks again. */
+const mergeBaseFor = (session: Session, rev: string): string | null => {
+  const cache = cacheOf(mergeBaseCache, session);
+  const key = `${rev}\0${session.base}`;
+  const hit = cache.get(key);
+  if (hit !== undefined) return hit;
+  const found = git.mergeBaseOf(rev, session.base, session.dir);
+  if (found !== null) cache.set(key, found);
+  return found;
+};
+
+/** Blobs at `rev` for `paths`, each read once per session; null when git cannot say. */
+const blobsFor = (
+  session: Session,
+  rev: string,
+  paths: Iterable<string>,
+): ReadonlyMap<string, string> | null => {
+  const cache = cacheOf(blobCache, session);
+  const wanted = [...new Set(paths)];
+  const unread = wanted.filter((path) => !cache.has(`${rev}\0${path}`));
+  if (unread.length > 0) {
+    const read = git.blobsAtChecked(rev, unread, session.dir);
+    if (!read) return null;
+    for (const path of unread) cache.set(`${rev}\0${path}`, read[path] ?? ABSENT_BLOB);
+  }
+  return new Map(wanted.map((path) => [path, cache.get(`${rev}\0${path}`) ?? ABSENT_BLOB]));
+};
+
+const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
+  (file.path ?? file.oldPath)!;
+
+interface SeenItem {
+  headPath: string;
+  renamedFrom: string | null;
+  modeFrom: string | null;
+  headMode: string | null;
+}
+
+const computeSeenItems = (
+  session: Session,
+  marks: readonly Mark[],
+  acks: readonly FileAck[],
+  names: readonly NameObservation[],
+): SeenItem[] => {
+  if (names.length === 0 || (marks.length === 0 && acks.length === 0)) return [];
+  const inc = sessionIncarnations(session);
+  const headRevs = scopeRevs(session, undefined);
+  const { files } = scopeDiffLoad(session, headRevs);
+  if (!files || files.length === 0) return [];
+  const claimed = claimedPaths(files);
+
+  const markRelatable: RelatableRecord[] = marks.map((m) => ({
+    path: m.path,
+    markedAt: m.markedAt,
+    identityAt: m.identityAt,
+  }));
+  const ackRelatable: RelatableRecord[] = acks.map((a) => ({
+    path: a.change.newPath ?? a.change.oldPath ?? undefined,
+    markedAt: a.markedAt ?? "",
+    identityAt: a.identityAt,
+  }));
+  const obsRelatable: RelatableRecord[] = names.map((n) => ({
+    path: n.path,
+    markedAt: n.markedAt,
+    identityAt: n.identityAt,
+  }));
+
+  const allRecords: RelatableRecord[] = [...markRelatable, ...ackRelatable, ...obsRelatable];
+  const markAckCount = markRelatable.length + ackRelatable.length;
+  const index = indexRecords(inc, allRecords);
+
+  const result: SeenItem[] = [];
+
+  for (const file of files) {
+    if (file.status === "removed") continue;
+    if (file.additions + file.deletions === 0) continue;
+    const headPath = pathOf(file);
+    const headMode = file.newMode ?? null;
+
+    const target = relationTarget(inc, file, headRevs, claimed);
+    const candidates = index.candidates(target);
+    const related = candidates.filter((c) => recordRelates(inc, allRecords[c]!, target));
+
+    const hasReviewRecord = related.some((c) => c < markAckCount);
+    if (!hasReviewRecord) continue;
+
+    const obsIndices = related.filter((c) => c >= markAckCount).map((c) => c - markAckCount);
+    if (obsIndices.length === 0) continue;
+
+    const relatedObs = obsIndices.map((i) => names[i]!);
+    const cleared = relatedObs.some(
+      (o) => o.seen === headPath && (o.seenMode === headMode || o.seenMode === undefined),
+    );
+    if (cleared) continue;
+
+    const headWitness = relatedObs.findLast((o) => o.seen === headPath);
+    const witness = headWitness ?? relatedObs.at(-1)!;
+
+    const headNameSeen = headWitness !== undefined;
+    const renamedFrom = headNameSeen ? null : witness.seen;
+    const modeFrom =
+      witness.seenMode !== undefined && witness.seenMode !== headMode ? witness.seenMode : null;
+
+    result.push({ headPath, renamedFrom, modeFrom, headMode });
+  }
+
+  return result;
+};
+
+/**
+ * Resolves, and warms the diff of, the since scope of every earlier review
+ * revision, so `compute` maps each group into its since view's coordinates
+ * synchronously (a since scope can be replayed onto the current base). A
+ * scope that cannot be resolved is left to `compute`, which then offers its
+ * groups for navigation only.
+ */
+export const ensureSignalScopes = async (session: Session): Promise<void> => {
+  const commits = new Set((session.pr.commits ?? []).map((c) => c.oid));
+  const reviewed = new Set(
+    session.state.marks
+      .map((m) => m.markedAt)
+      .filter((rev) => rev !== session.head && commits.has(rev)),
+  );
+  await Promise.all(
+    [...reviewed].map(async (oid) => {
+      try {
+        const resolved = await ensureScope(session, { kind: "since", oid });
+        await prefetchScopeDiff(session, { base: resolved.left, head: resolved.right });
+      } catch {
+        // `compute` reports the scope's groups unmapped.
+      }
+    }),
+  );
+};
+
+/**
+ * The signal for the session as it is now, memoized on the marks, acks and
+ * names arrays, base and head.
+ */
+export const changedSinceReview = (session: Session): ChangedSinceReview => {
+  const { marks, acks } = session.state;
+  const names = session.state.names ?? [];
+  const gen = historyGeneration(session);
+  const hit = resultCache.get(session);
+  if (
+    hit &&
+    hit.marks === marks &&
+    hit.acks === acks &&
+    hit.names === names &&
+    hit.base === session.base &&
+    hit.head === session.head &&
+    hit.generation === gen
+  ) {
+    return hit.result;
+  }
+
+  if (marks.length === 0 && acks.length === 0) return NONE;
+
+  let seenItems: SeenItem[] = [];
+  try {
+    seenItems = computeSeenItems(session, marks, acks, names);
+  } catch {
+    seenItems = [];
+  }
+
+  let computed: Computed | null;
+  try {
+    computed = compute(session, marks);
+  } catch {
+    // Fails quiet (§5.1): a signal git could not work out shows nothing for line items.
+    computed = null;
+  }
+
+  const entries: ChangedSinceReviewEntry[] = computed ? [...computed.signal.entries] : [];
+  const outstanding = new Map<string, number>(computed ? computed.signal.outstanding : []);
+  const renamedSet = new Set<string>();
+
+  for (const { headPath, renamedFrom, modeFrom, headMode } of seenItems) {
+    renamedSet.add(headPath);
+    outstanding.set(headPath, (outstanding.get(headPath) ?? 0) + 1);
+    const existing = entries.find((e) => e.headPath === headPath);
+    if (existing) {
+      existing.renamedFrom = renamedFrom;
+      existing.modeFrom = modeFrom;
+      existing.headMode = headMode;
+    } else {
+      entries.push({
+        path: headPath,
+        headPath,
+        status: "changed",
+        lines: 0,
+        groups: [],
+        renamedFrom,
+        modeFrom,
+        headMode,
+      });
+    }
+  }
+
+  for (const entry of entries) {
+    if (entry.headPath !== null && !renamedSet.has(entry.headPath)) {
+      entry.renamedFrom ??= null;
+      entry.modeFrom ??= null;
+      entry.headMode ??= null;
+    } else if (entry.headPath === null) {
+      entry.renamedFrom = null;
+      entry.modeFrom = null;
+      entry.headMode = null;
+    }
+  }
+
+  const signal: ChangedSinceReview = {
+    entries: entries.toSorted((x, y) => (x.headPath ?? x.path).localeCompare(y.headPath ?? y.path)),
+    outstanding,
+    renamed: renamedSet,
+  };
+
+  const complete = computed !== null ? computed.complete : false;
+  if (complete) {
+    resultCache.set(session, {
+      marks,
+      acks,
+      names,
+      base: session.base,
+      head: session.head,
+      generation: gen,
+      result: signal,
+    });
+  }
+  return signal;
+};
+
+const within = (range: readonly [number, number] | null, n: number | null): boolean =>
+  range !== null && n !== null && n >= range[0] && n <= range[1];
+
+/** Null when git could not answer the reads every file needs. */
+const compute = (session: Session, marks: readonly Mark[]): Computed | null => {
+  const { dir, base, head } = session;
+  if (!dir) return { signal: NONE, complete: true };
+  const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
+  const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
+  // Only a review from an earlier push of this PR can have lost lines to a later one.
+  if (!marks.some(isCandidate)) return { signal: NONE, complete: true };
+  const inc = sessionIncarnations(session);
+  let complete = true;
+
+  // Every record of each file incarnation. A record from a revision a
+  // force-push dropped resolves none and takes no part (§5.1).
+  const byId = new Map<string, Mark[]>();
+  for (const m of marks) {
+    const id = recordIdentity(inc, m);
+    if (id === null) continue;
+    const list = byId.get(id);
+    if (list) list.push(m);
+    else byId.set(id, [m]);
+  }
+  const ids = [...byId].filter(([, list]) => list.some(isCandidate)).map(([id]) => id);
+  if (ids.length === 0) return { signal: NONE, complete: true };
+
+  const pathModeRemovalMarks = marks.filter(
+    (m) => m.oldRange !== null && m.oldBlob !== ABSENT_BLOB && recordIdentity(inc, m) === null,
+  );
+
+  interface SinceInfo {
+    revs: ResolvedScopeOids;
+    files: DiffFileInput[];
+    claimed: Set<string>;
+  }
+  const sinceInfoCache = new Map<string, SinceInfo | null>();
+  const getSinceInfo = (rev: string): SinceInfo | null => {
+    let info = sinceInfoCache.get(rev);
+    if (info !== undefined) return info;
+    try {
+      const revs = scopeRevs(session, `since:${rev}`);
+      const { files } = scopeDiffLoad(session, revs);
+      const claimed = claimedPaths(files);
+      info = { revs, files, claimed };
+      sinceInfoCache.set(rev, info);
+      return info;
+    } catch (error) {
+      // An unresolved since scope (`ensureSignalScopes` has not run for it)
+      // leaves its groups unmapped this time; the answer is not kept.
+      if (error instanceof ScopeNotResolvedError) complete = false;
+      sinceInfoCache.set(rev, null);
+      return null;
+    }
+  };
+
+  const findRelatingSinceFile = (
+    rev: string,
+    record: RelatableRecord,
+  ): { file: DiffFileInput; info: SinceInfo } | null => {
+    const info = getSinceInfo(rev);
+    if (!info) return null;
+    const file = info.files.find((f) =>
+      recordRelates(inc, record, relationTarget(inc, f, info.revs, info.claimed)),
+    );
+    return file ? { file, info } : null;
+  };
+
+  // Where each incarnation stands at head: its All changes path (a removal
+  // under its old path) and its blob there.
+  const headPathOf = new Map<string, string>();
+  const headBlob = new Map<string, string>();
+  for (const file of review.headShape(session).files) {
+    const id = fileIncarnation(inc, file, session);
+    if (id === null) continue;
+    const removed = file.status === "removed";
+    // A file rewritten and renamed can show as a removal plus an add under
+    // one incarnation: the add is where it is now.
+    if (removed && headPathOf.has(id)) continue;
+    headPathOf.set(id, removed ? file.oldPath || file.path : file.path);
+    if (!removed) headBlob.set(id, file.blob);
+  }
+  const nowPath = new Map(ids.map((id) => [id, inc.pathAt(head, id)] as const));
+  const unread: string[] = [];
+  for (const id of ids) {
+    const path = nowPath.get(id);
+    if (path != null && !headBlob.has(id)) unread.push(path);
+  }
+  const readAtHead = blobsFor(session, head, unread);
+  if (!readAtHead) return null;
+  const blobAtHead = (id: string): string => {
+    const listed = headBlob.get(id);
+    if (listed !== undefined) return listed;
+    const path = nowPath.get(id);
+    return path == null ? ABSENT_BLOB : (readAtHead.get(path) ?? ABSENT_BLOB);
+  };
+  /** The path a line map reads git attributes by: at head, else where it was reviewed. */
+  const attrPath = (id: string): string | undefined =>
+    nowPath.get(id) ?? byId.get(id)?.find((m) => m.path)?.path;
+
+  const lm = (from: string, to: string, path: string | undefined) =>
+    getBlobLineMap(session, from, to, path);
+  /** `line` of `from` in `to`, or null when it does not survive there or no line map says. */
+  const mapVia = (
+    from: string,
+    to: string,
+    line: number,
+    path: string | undefined,
+  ): number | null => {
+    const map = lm(from, to, path);
+    return map.status === "absent" ? null : mapLine(map.hunks, line);
+  };
+  const lineCache = cacheOf(blobLinesCache, session);
+  const failed = new Set<string>();
+  /** A blob's lines, or null when git cannot read it. */
+  const linesOf = (blob: string): string[] | null => {
+    const hit = lineCache.get(blob);
+    if (hit) return hit;
+    if (failed.has(blob)) return null;
+    const content = git.blobContentOrNull(blob, dir);
+    if (content === null) {
+      complete = false;
+      failed.add(blob);
+      return null;
+    }
+    const lines = git.blobLineArray(content);
+    lineCache.set(blob, lines);
+    return lines;
+  };
+  /**
+   * The other lines of the run of identical lines around line `n` (§5.5): a
+   * diff may pick any of them. Null when git cannot read the blob.
+   */
+  const twinsOf = (blob: string, n: number): number[] | null => {
+    const lines = linesOf(blob);
+    if (lines === null) return null;
+    const text = lines[n - 1];
+    if (text === undefined) return [];
+    const twins: number[] = [];
+    for (let i = n - 1; i >= 1 && lines[i - 1] === text; i--) twins.push(i);
+    for (let i = n + 1; i <= lines.length && lines[i - 1] === text; i++) twins.push(i);
+    return twins;
+  };
+
+  // Pass 1 (§5.4 step 1): per incarnation, the reviewed lines head took
+  // away, and the reviewed deletions head lacks that the base may have
+  // rewritten.
+  const found = ids.map((id) => {
+    const related = byId.get(id) ?? [];
+    const H = blobAtHead(id);
+    const path = attrPath(id);
+    const items: Item[] = [];
+    const rewrites: Rewrite[] = [];
+    for (const m of related) {
+      const rank = rankOf.get(m.markedAt);
+      if (rank === undefined || m.markedAt === head) continue;
+      // Gone: a reviewed added or changed line head no longer has.
+      if (m.newRange && m.newBlob !== ABSENT_BLOB && m.newBlob !== H) {
+        let lost: [number, number][] = [];
+        if (H === ABSENT_BLOB) lost = [[m.newRange[0], m.newRange[1]]];
+        else {
+          const map = lm(m.newBlob, H, path);
+          if (map.status === "mapped") lost = unmappedIntervals(map.hunks, m.newRange);
+        }
+        for (const [start, end] of lost) {
+          for (let line = start; line <= end; line++) {
+            items.push({ kind: "gone", mark: m, rank, line, now: [] });
+          }
+        }
+      }
+      // Undone: a reviewed deletion head brings back.
+      if (m.oldRange && m.oldBlob !== ABSENT_BLOB) {
+        let unmapped: [number, number][] = [];
+        if (H === m.newBlob) {
+          // Head is the reviewed post-image, so every reviewed deletion
+          // stands; a line map from the old side might realign a run of
+          // identical lines and read one of them back.
+          unmapped = [[m.oldRange[0], m.oldRange[1]]];
+        } else {
+          const map = lm(m.oldBlob, H, path);
+          if (map.status !== "absent") {
+            walkRange(map.hunks, m.oldRange, (line, mapped) => {
+              items.push({ kind: "undone", mark: m, rank, line, now: [mapped] });
+            });
+            unmapped = unmappedIntervals(map.hunks, m.oldRange);
+          }
+        }
+        if (unmapped.length > 0 && H !== ABSENT_BLOB && basePathOf(id) !== null) {
+          rewrites.push({ mark: m, rank, lines: unmapped, reviewedBase: null, reviewedPath: null });
+        }
+      }
+    }
+    return { id, related, H, path, items, rewrites };
+  });
+
+  // Pass 2 (§5.4 step 2): which base blobs the rewrite check reads, read in
+  // one batch per revision.
+  const wanted = new Map<string, Set<string>>();
+  const want = (rev: string, path: string): void => {
+    const paths = wanted.get(rev);
+    if (paths) paths.add(path);
+    else wanted.set(rev, new Set([path]));
+  };
+  for (const f of found) {
+    const basePath = basePathOf(f.id);
+    if (basePath === null) continue;
+    for (const w of f.rewrites) {
+      const b = mergeBaseFor(session, w.mark.markedAt);
+      if (b === null) {
+        complete = false;
+        continue;
+      }
+      // A shortcut, not a rule: with the base unmoved since the review, the
+      // base's blob is the one reviewed against, which the check skips anyway.
+      if (b === base) continue;
+      w.reviewedBase = b;
+      w.reviewedPath = inc.pathAt(b, f.id) ?? basePath;
+      want(b, w.reviewedPath);
+      want(base, basePath);
+    }
+  }
+  const blobsAtRev = new Map<string, ReadonlyMap<string, string>>();
+  for (const [rev, paths] of wanted) {
+    const read = blobsFor(session, rev, paths);
+    if (!read) return null;
+    blobsAtRev.set(rev, read);
+  }
+
+  const entries: ChangedSinceReviewEntry[] = [];
+  const outstanding = new Map<string, number>();
+  for (const { id, related, H, path, items, rewrites } of found) {
+    // A reviewed deletion head lacks is still undone when the base rewrote
+    // the deleted line and head carries the base's version whole: the merge
+    // or rebase that took the base brought the code back under a new text.
+    const basePath = basePathOf(id);
+    for (const w of rewrites) {
+      if (basePath === null || w.reviewedBase === null) continue;
+      const ob = blobsAtRev.get(w.reviewedBase)?.get(w.reviewedPath ?? basePath) ?? ABSENT_BLOB;
+      const bp = blobsAtRev.get(base)?.get(basePath) ?? ABSENT_BLOB;
+      if (ob === ABSENT_BLOB || bp === ABSENT_BLOB || ob === bp) continue;
+      const toOb = lm(w.mark.oldBlob, ob, path);
+      const toBp = lm(w.mark.oldBlob, bp, path);
+      const toHead = lm(bp, H, path);
+      const rewrite = lm(ob, bp, path);
+      if (toOb.status === "absent" || toBp.status === "absent" || toHead.status === "absent") {
+        continue;
+      }
+      if (rewrite.status !== "mapped") continue;
+      for (const lost of w.lines) {
+        for (const gone of unmappedIntervals(toBp.hunks, lost)) {
+          walkRange(toOb.hunks, gone, (line, atReviewedBase) => {
+            const h = rewrite.hunks.find(
+              (x) =>
+                x.fromCount > 0 &&
+                atReviewedBase >= x.fromStart &&
+                atReviewedBase < x.fromStart + x.fromCount,
+            );
+            if (!h || h.toCount === 0) return;
+            const now = mapRange(toHead.hunks, [h.toStart, h.toStart + h.toCount - 1]);
+            if (now.length === h.toCount) {
+              items.push({ kind: "undone", mark: w.mark, rank: w.rank, line, now });
+            }
+          });
+        }
+      }
+    }
+
+    // An item clears once the change that took the line away is reviewed:
+    // a gone line when some record of the file reviews its removal, an
+    // undone deletion when some record reviews the line back — in any view,
+    // in any order, the item's own review included (§5.5). A run of
+    // identical lines counts as one, since a diff may pick any of them.
+    const removalReviewed = (blob: string, x: number): boolean =>
+      related.some(
+        (r) =>
+          r.oldRange !== null &&
+          r.oldBlob !== ABSENT_BLOB &&
+          within(r.oldRange, mapVia(blob, r.oldBlob, x, path)),
+      );
+
+    const pathRemovalReviewed = (it: Item, x: number): boolean => {
+      const relating = findRelatingSinceFile(it.mark.markedAt, it.mark);
+      if (!relating?.file.oldBlob || relating.file.oldBlob === ABSENT_BLOB) return false;
+      const target = relationTarget(inc, relating.file, relating.info.revs, relating.info.claimed);
+      const blob = it.mark.newBlob;
+      return pathModeRemovalMarks.some((m) => {
+        if (!recordRelates(inc, m, target)) return false;
+        if (m.oldRange === null || m.oldBlob === ABSENT_BLOB) return false;
+        const lineInOld = mapVia(blob, m.oldBlob, x, path);
+        if (lineInOld !== null && within(m.oldRange, lineInOld)) return true;
+        const revMap = lm(m.oldBlob, blob, path);
+        if (revMap.status === "same") {
+          if (within(m.oldRange, x)) return true;
+        } else if (revMap.status === "mapped") {
+          let covers = false;
+          walkRange(revMap.hunks, m.oldRange, (_oldLine, mappedToBlob) => {
+            if (mappedToBlob === x) covers = true;
+          });
+          if (covers) return true;
+        }
+        return false;
+      });
+    };
+
+    const isGoneReviewed = (it: Item, line: number): boolean =>
+      removalReviewed(it.mark.newBlob, line) || pathRemovalReviewed(it, line);
+
+    const coveredAt = new Map<number, boolean>();
+    const covered = (n: number): boolean => {
+      let hit = coveredAt.get(n);
+      if (hit === undefined) {
+        hit = [n, ...(twinsOf(H, n) ?? [])].some((x) =>
+          related.some(
+            (r) =>
+              r.newRange !== null &&
+              r.newBlob !== ABSENT_BLOB &&
+              within(r.newRange, mapVia(H, r.newBlob, x, path)),
+          ),
+        );
+        coveredAt.set(n, hit);
+      }
+      return hit;
+    };
+    // An item whose blob git cannot read raises nothing (§5.1).
+    const standing = items.filter((it) => {
+      if (it.kind === "undone") return linesOf(H) !== null && !it.now.every(covered);
+      const twins = twinsOf(it.mark.newBlob, it.line);
+      return (
+        twins !== null && !isGoneReviewed(it, it.line) && !twins.some((x) => isGoneReviewed(it, x))
+      );
+    });
+
+    // A line two reviews covered stands out once, under the newer review (§5.6).
+    const kept: Item[] = [];
+    const keptLines = {
+      gone: new Map<string, Set<number>>(),
+      undone: new Map<string, Set<number>>(),
+    };
+    for (const it of standing.toSorted((x, y) => y.rank - x.rank)) {
+      // Gone lines count in the reviewed post-image, undone ones in the pre-image.
+      const blob = it.kind === "gone" ? it.mark.newBlob : it.mark.oldBlob;
+      const seen = keptLines[it.kind];
+      const dup = [...seen].some(([keptBlob, lines]) => {
+        const n = mapVia(blob, keptBlob, it.line, path);
+        return n !== null && lines.has(n);
+      });
+      if (dup) continue;
+      kept.push(it);
+      const lines = seen.get(blob);
+      if (lines) lines.add(it.line);
+      else seen.set(blob, new Set([it.line]));
+    }
+    if (kept.length === 0) continue;
+
+    const byRev = new Map<string, Item[]>();
+    for (const it of kept) {
+      const list = byRev.get(it.mark.markedAt);
+      if (list) list.push(it);
+      else byRev.set(it.mark.markedAt, [it]);
+    }
+    const groups = [...byRev]
+      .toSorted(([x], [y]) => (rankOf.get(y) ?? 0) - (rankOf.get(x) ?? 0))
+      .map(([rev, revItems]) => {
+        const since = `since:${rev}`;
+        const originalPath = inc.pathAt(rev, id) ?? nowPath.get(id) ?? revItems[0]?.mark.path ?? id;
+        const rows = [
+          ...rowsOf(
+            "LEFT",
+            revItems.filter((it) => it.kind === "gone").map((it) => it.line),
+          ),
+          ...rowsOf(
+            "RIGHT",
+            revItems.filter((it) => it.kind === "undone").flatMap((it) => it.now),
+          ),
+        ];
+
+        const relating = findRelatingSinceFile(rev, revItems[0]!.mark);
+        let viewPath: string | null = null;
+        let viewRows: { side: Side; start: number; end: number }[] = [];
+
+        if (relating) {
+          const relatingFile = relating.file;
+          const mappedLeftLines: number[] = [];
+          if (relatingFile.oldBlob && relatingFile.oldBlob !== ABSENT_BLOB) {
+            for (const item of revItems.filter((i) => i.kind === "gone")) {
+              const mapped = mapVia(item.mark.newBlob, relatingFile.oldBlob, item.line, path);
+              if (mapped !== null) {
+                mappedLeftLines.push(mapped);
+              }
+            }
+          }
+          const keptRightLines = revItems.filter((i) => i.kind === "undone").flatMap((i) => i.now);
+
+          if (mappedLeftLines.length > 0 || keptRightLines.length > 0) {
+            viewPath = pathOf(relatingFile);
+            viewRows = [...rowsOf("LEFT", mappedLeftLines), ...rowsOf("RIGHT", keptRightLines)];
+          }
+        }
+
+        return {
+          since,
+          path: originalPath,
+          viewPath,
+          rows,
+          viewRows,
+        };
+      });
+    const headPath = headPathOf.get(id) ?? null;
+    entries.push({
+      path: groups[0]!.path,
+      headPath,
+      status: H === ABSENT_BLOB ? "removed" : "changed",
+      lines: kept.length,
+      groups,
+      renamedFrom: null,
+      modeFrom: null,
+      headMode: null,
+    });
+    if (headPath !== null)
+      outstanding.set(headPath, (outstanding.get(headPath) ?? 0) + kept.length);
+  }
+  return {
+    signal: {
+      entries: entries.toSorted((x, y) =>
+        (x.headPath ?? x.path).localeCompare(y.headPath ?? y.path),
+      ),
+      outstanding,
+      renamed: new Set(),
+    },
+    complete,
+  };
+};
+
+const rowsOf = (side: Side, lines: number[]): { side: Side; start: number; end: number }[] =>
+  mergeIntervals(lines.map((n): [number, number] => [n, n])).map(([start, end]) => ({
+    side,
+    start,
+    end,
+  }));

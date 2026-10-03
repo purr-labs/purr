@@ -18,13 +18,40 @@ import {
   asReactionBody,
   asReviewBodyBody,
   asReviewCommentBody,
+  asReviewedBody,
   asReviewerRequestBody,
   asSubmitBody,
   asThreadBody,
   asThreadReplyBody,
+  asUndoBody,
   eventBlockedReason,
   startServer,
 } from "../src/server.ts";
+
+void test("asReviewedBody carries the head the client saw, and rejects a malformed one", () => {
+  assert.deepEqual(
+    asReviewedBody({ path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc" }),
+    { path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc" },
+  );
+  assert.throws(() => asReviewedBody({ path: "a.ts", reviewed: false }), /expectedHead/);
+  assert.throws(
+    () => asReviewedBody({ path: "a.ts", reviewed: false, expectedHead: "" }),
+    /expectedHead/,
+  );
+  assert.throws(
+    () => asReviewedBody({ path: "a.ts", reviewed: true, expectedHead: 7 }),
+    /expectedHead/,
+  );
+  assert.throws(() => asReviewedBody({ path: "a.ts" }), /reviewed/);
+  assert.throws(() => asReviewedBody(null), /object body/);
+});
+
+void test("asUndoBody takes an optional transactionId string", () => {
+  assert.deepEqual(asUndoBody({ transactionId: "t" }), { transactionId: "t" });
+  assert.deepEqual(asUndoBody({}), {});
+  assert.throws(() => asUndoBody({ transactionId: 3 }), /transactionId/);
+  assert.throws(() => asUndoBody(null), /object body/);
+});
 
 void test("asReviewCommentBody accepts a single-line comment", () => {
   assert.deepEqual(asReviewCommentBody({ path: "src/a.ts", line: 3, side: "RIGHT", body: "hi" }), {
@@ -424,7 +451,7 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeFileSync(
     join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
 
   const gh = installFakeGh(t);

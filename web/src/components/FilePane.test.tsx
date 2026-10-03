@@ -14,7 +14,7 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { readGlobal } from "../lib/uiState.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { useUi } from "../store.ts";
+import { prTabKey, useUi } from "../store.ts";
 import { FilePane } from "./FilePane.tsx";
 
 type FakeFetch = (
@@ -54,6 +54,26 @@ const jsonBulkBody = (init: RequestInit | undefined): BulkReviewedRequest => {
   if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
   const parsed: unknown = JSON.parse(init.body);
   if (!isBulkReviewedRequest(parsed)) throw new Error("expected a bulk-reviewed request body");
+  return parsed;
+};
+
+interface SingleReviewedRequest {
+  path: string;
+  reviewed: boolean;
+}
+
+const isSingleReviewedRequest = (value: unknown): value is SingleReviewedRequest =>
+  typeof value === "object" &&
+  value !== null &&
+  "path" in value &&
+  typeof value.path === "string" &&
+  "reviewed" in value &&
+  typeof value.reviewed === "boolean";
+
+const jsonSingleBody = (init: RequestInit | undefined): SingleReviewedRequest => {
+  if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
+  const parsed: unknown = JSON.parse(init.body);
+  if (!isSingleReviewedRequest(parsed)) throw new Error("expected a reviewed request body");
   return parsed;
 };
 
@@ -340,8 +360,12 @@ describe("FilePane", () => {
               remaining: 0,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
             syncPaths: [],
+            views: [],
+            transactionId: "t2",
           },
           "/session": makeSession({
             summary: {
@@ -350,6 +374,8 @@ describe("FilePane", () => {
               remaining: 0,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
           }),
         });
@@ -385,8 +411,12 @@ describe("FilePane", () => {
               remaining: 2,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
             syncPaths: [],
+            views: [],
+            transactionId: "t2",
           },
           "/session": makeSession({
             summary: {
@@ -395,6 +425,8 @@ describe("FilePane", () => {
               remaining: 2,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
           }),
         });
@@ -421,8 +453,12 @@ describe("FilePane", () => {
               remaining: 0,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
             syncPaths: [],
+            views: [],
+            transactionId: "t2",
           },
           "/session": makeSession({
             summary: {
@@ -431,6 +467,8 @@ describe("FilePane", () => {
               remaining: 0,
               size: { total: 0, reviewed: 0 },
               sizeExcludingGenerated: { total: 0, reviewed: 0 },
+              changedSinceReview: [],
+              unplacedReviews: 0,
             },
           }),
         });
@@ -443,6 +481,170 @@ describe("FilePane", () => {
         expect(screen.getByText("a.ts")).toBeTruthy();
         expect(screen.getByText("b.ts")).toBeTruthy();
         expect(useUi.getState().dir).toBeNull();
+      });
+
+      it("clicking two folder checkboxes in quick succession sends two POST reviewed/bulk requests in click order and neither checkbox is disabled while the first is in flight", async () => {
+        const twoFolders = makeSession({
+          headFiles: [makeFile("src/a.ts"), makeFile("lib/b.ts")],
+        });
+        let releaseFirst!: (value: unknown) => void;
+        let releaseSecond!: (value: unknown) => void;
+        const firstBulk = new Promise((resolve) => (releaseFirst = resolve));
+        const secondBulk = new Promise((resolve) => (releaseSecond = resolve));
+        let callCount = 0;
+        const spy = vi.fn<FakeFetch>((url) => {
+          if (url.includes("/sync-status")) {
+            return Promise.resolve({
+              ok: true,
+              json: () =>
+                Promise.resolve({ pending: [], failed: [], staleSkipped: false, staleEpoch: 0 }),
+            });
+          }
+          if (url.includes("/reviewed/bulk")) {
+            callCount += 1;
+            const p = callCount === 1 ? firstBulk : secondBulk;
+            return p.then((payload) => ({
+              ok: true,
+              json: () => Promise.resolve(payload),
+            }));
+          }
+          return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+        });
+        vi.stubGlobal("fetch", spy);
+
+        renderWithData(<FilePane />, { session: twoFolders, client: queryClient });
+        const srcBox = checkboxFor("src");
+        const libBox = checkboxFor("lib");
+
+        // Click first folder checkbox
+        fireEvent.click(srcBox);
+
+        // Neither checkbox is disabled while the first request is in flight
+        expect(srcBox.disabled).toBe(false);
+        expect(libBox.disabled).toBe(false);
+
+        // Click second folder checkbox in quick succession
+        fireEvent.click(libBox);
+
+        const bulkResponse = {
+          summary: {
+            total: 2,
+            reviewed: 1,
+            remaining: 1,
+            size: { total: 0, reviewed: 0 },
+            sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            changedSinceReview: [],
+            unplacedReviews: 0,
+          },
+          syncPaths: [],
+          views: [],
+          transactionId: "t1",
+        };
+
+        // First bulk request is in flight; second is queued
+        expect(callCount).toBe(1);
+
+        // Release first request
+        await act(async () => {
+          releaseFirst(bulkResponse);
+        });
+
+        // Second request is sent in click order (not dropped)
+        await vi.waitFor(() => expect(callCount).toBe(2));
+
+        await act(async () => {
+          releaseSecond({ ...bulkResponse, transactionId: "t2" });
+        });
+
+        const bulkCalls = spy.mock.calls.filter(([url]) => url.includes("/reviewed/bulk"));
+        expect(bulkCalls).toHaveLength(2);
+        expect(jsonBulkBody(bulkCalls[0]?.[1]).paths).toEqual(["src/a.ts"]);
+        expect(jsonBulkBody(bulkCalls[1]?.[1]).paths).toEqual(["lib/b.ts"]);
+      });
+
+      it("re-clicking the same file checkbox while its write is in flight sends a second (reverse) write and is never disabled", async () => {
+        const fileSession = makeSession({
+          headFiles: [makeFile("src/a.ts", { reviewed: false })],
+        });
+        let releaseFirst!: (value: unknown) => void;
+        let releaseSecond!: (value: unknown) => void;
+        const firstPost = new Promise((resolve) => (releaseFirst = resolve));
+        const secondPost = new Promise((resolve) => (releaseSecond = resolve));
+        let callCount = 0;
+        const spy = vi.fn<FakeFetch>((url) => {
+          if (url.includes("/sync-status")) {
+            return Promise.resolve({
+              ok: true,
+              json: () =>
+                Promise.resolve({ pending: [], failed: [], staleSkipped: false, staleEpoch: 0 }),
+            });
+          }
+          if (url.includes("/reviewed") && !url.includes("/reviewed/bulk")) {
+            callCount += 1;
+            const p = callCount === 1 ? firstPost : secondPost;
+            return p.then((payload) => ({
+              ok: true,
+              json: () => Promise.resolve(payload),
+            }));
+          }
+          return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+        });
+        vi.stubGlobal("fetch", spy);
+
+        renderWithData(<FilePane />, { session: fileSession, client: queryClient });
+        const check = document.querySelector<HTMLInputElement>("input.file-check")!;
+        expect(check).toBeTruthy();
+
+        // Click once to mark reviewed
+        fireEvent.click(check);
+
+        // Checkbox is NOT disabled while write is in flight
+        expect(check.disabled).toBe(false);
+
+        // Optimistic update reflects in the checkbox
+        await vi.waitFor(() => expect(check.checked).toBe(true));
+
+        // Click a second time to unmark
+        fireEvent.click(check);
+
+        expect(callCount).toBe(1);
+
+        const checkResponse = {
+          path: "src/a.ts",
+          headChanged: false,
+          summary: {
+            total: 1,
+            reviewed: 1,
+            remaining: 0,
+            size: { total: 0, reviewed: 0 },
+            sizeExcludingGenerated: { total: 0, reviewed: 0 },
+            changedSinceReview: [],
+            unplacedReviews: 0,
+          },
+          views: [],
+          transactionId: "t1",
+        };
+
+        // Release first request
+        await act(async () => {
+          releaseFirst({ ...checkResponse, reviewed: true });
+        });
+
+        // Second request is sent (reverse write)
+        await vi.waitFor(() => expect(callCount).toBe(2));
+
+        await act(async () => {
+          releaseSecond({ ...checkResponse, reviewed: false, transactionId: "t2" });
+        });
+
+        const reviewedCalls = spy.mock.calls.filter(
+          ([url]) => url.includes("/reviewed") && !url.includes("/reviewed/bulk"),
+        );
+        expect(reviewedCalls).toHaveLength(2);
+        const body1 = jsonSingleBody(reviewedCalls[0]?.[1]);
+        const body2 = jsonSingleBody(reviewedCalls[1]?.[1]);
+        expect(body1.reviewed).toBe(true);
+        expect(body2.reviewed).toBe(false);
       });
     });
   });
@@ -674,5 +876,128 @@ describe("FilePane range-scope loading", () => {
     const fileRow = screen.getByText("temp.png").closest("li")!;
     expect(fileRow.className).toContain("reverted");
     expect(screen.getByText("(reverted later)")).toBeTruthy();
+  });
+});
+
+/** A session with one partly reviewed file and one untouched file. */
+const rowMenuSession = () =>
+  makeSession({
+    headFiles: [
+      makeFile("src/widget.ts", {
+        additions: 3,
+        deletions: 1,
+        coverage: { covered: 2, total: 4 },
+      }),
+      makeFile("README.md", { additions: 1, coverage: { covered: 0, total: 1 } }),
+    ],
+  });
+
+/** The file row showing `name`. */
+const fileRowOf = (name: string): HTMLElement => screen.getByText(name).closest("li")!;
+
+describe("FilePane file row menu", () => {
+  const summary = {
+    total: 2,
+    reviewed: 0,
+    remaining: 2,
+    size: { total: 4, reviewed: 0 },
+    sizeExcludingGenerated: { total: 4, reviewed: 0 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
+  };
+
+  beforeEach(() => {
+    resetUi({ path: "src/widget.ts", scope: "head" });
+    seedSession(queryClient, fixtureRef, rowMenuSession());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("offers Reset review here for an indeterminate file; choosing it unchecks the file in this view", async () => {
+    const spy = fakeFetchSpy({
+      "/reviewed": {
+        path: "src/widget.ts",
+        reviewed: false,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "t1",
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session: rowMenuSession(), client: queryClient });
+    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input.file-check");
+    expect(check?.indeterminate).toBe(true);
+
+    fireEvent.contextMenu(fileRowOf("widget.ts"), { clientX: 40, clientY: 60 });
+    const item = await screen.findByRole("menuitem", { name: "Reset review here" });
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(item);
+
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed"))).toBe(true),
+    );
+    const call = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    const sent = call?.[1]?.body;
+    const body: unknown = typeof sent === "string" ? JSON.parse(sent) : null;
+    expect(body).toMatchObject({ path: "src/widget.ts", reviewed: false, commit: "head" });
+    await vi.waitFor(() => expect(screen.queryByRole("menuitem")).toBeNull());
+  });
+
+  it("disables Reset review here for a file with no coverage in this view", async () => {
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session: rowMenuSession(), client: queryClient });
+    fireEvent.contextMenu(fileRowOf("README.md"), { clientX: 40, clientY: 80 });
+    const item = await screen.findByRole("menuitem", { name: "Reset review here" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
+  });
+
+  it("opens from the keyboard on a focused row (Shift+F10)", async () => {
+    renderWithData(<FilePane />, { session: rowMenuSession(), client: queryClient });
+    fireEvent.keyDown(fileRowOf("widget.ts"), { key: "F10", shiftKey: true });
+    expect(await screen.findByRole("menu", { name: "Actions for src/widget.ts" })).toBeTruthy();
+  });
+});
+
+describe("FilePane changed-since-review marker", () => {
+  beforeEach(() => resetUi({ scope: "head", path: "README.md" }));
+
+  it("marks a file with an entry, keeps its checkbox indeterminate, and opens the notice without selecting the row", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts", {
+          additions: 3,
+          deletions: 1,
+          coverage: { covered: 4, total: 4, outstanding: 2 },
+        }),
+        makeFile("README.md", { reviewed: true }),
+      ],
+    });
+    renderWithData(<FilePane />, { session });
+    const marker = screen.getByRole("button", {
+      name: "2 reviewed lines changed since your review",
+    });
+    expect(marker.textContent).toBe("↺ 2");
+    const check = fileRowOf("widget.ts").querySelector<HTMLInputElement>("input.file-check");
+    expect(check?.checked).toBe(false);
+    expect(check?.indeterminate).toBe(true);
+
+    fireEvent.click(marker);
+    expect(useUi.getState().sinceNotice).toEqual({
+      prKey: prTabKey(fixtureRef),
+      focus: "src/widget.ts",
+    });
+    expect(useUi.getState().path).toBe("README.md");
+  });
+
+  it("shows no marker on files without an entry", () => {
+    renderWithData(<FilePane />);
+    expect(screen.queryByRole("button", { name: /changed since your review/ })).toBeNull();
   });
 });

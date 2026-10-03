@@ -9,7 +9,7 @@ import { buildShapes, patchLines } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
 import { scopesOfRequest } from "../src/server.ts";
-import { rangeView } from "../src/review.ts";
+import { rangeView, warmMergeCommits } from "../src/review.ts";
 import { ScopeNotResolvedError, resolvedScope } from "../src/scopeResolver.ts";
 import { requireKnownRev } from "../src/server.ts";
 
@@ -158,6 +158,8 @@ void test("prRelative range", async (t) => {
 
   await t.test("marks resolution uses T as its base for replayed range", async () => {
     const scope = `${s.p2.change2}..${s.p2.change3}`;
+    // A session build resolves every merge commit's scope; a write reports each commit view.
+    await warmMergeCommits(session);
     await ensureScopesForRequest(
       session,
       new URL(`http://x/?commit=${scope}`),
@@ -165,10 +167,11 @@ void test("prRelative range", async (t) => {
       ALL_SCOPE_PARAMS,
     );
 
-    // We check materializeApprovalForFile for "upstream.txt".
-    // In p2, change1 has the old upstream v1. T includes upstream v2 from the merge.
-    // If the base defaults to T correctly, oldBlob is v2. If it defaults to from^, oldBlob is v1.
-    const { oldBlob } = marks.materializeApprovalForFile(session, "upstream.txt", scope);
+    // Review records take a file's left side from the revision the scope
+    // diffs from. In p2, change1 has the old upstream v1; T includes upstream
+    // v2 from the merge. A left side of T gives v2; from^ would give v1.
+    const left = marks.scopeRevs(session, scope).base;
+    const oldBlob = git.blobsAt(left, ["upstream.txt"], root)["upstream.txt"];
     const expectedOldBlob = git.blobsAt(s.p2.change3, ["upstream.txt"], root)["upstream.txt"];
     const plainFromOldBlob = git.blobsAt(s.p2.change1, ["upstream.txt"], root)["upstream.txt"];
 
