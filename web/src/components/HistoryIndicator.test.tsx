@@ -8,7 +8,7 @@ import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, type RenderResult } from "@testing-library/react";
 import type { ClonePayload, DeepenProgress, SessionClonePayload } from "@purr/api-types";
 
-import { blameKey, cloneKey, historyKey, sessionKey } from "../queries.ts";
+import { cloneKey, fileBlameKey, historyKey, prKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { makeSession, resetUi } from "../test/fixtures.tsx";
@@ -311,17 +311,20 @@ describe("HistoryIndicator", () => {
       { managed: true, history: "shallow" },
       clonePayload({ state: "deepening", progress: progress() }),
     );
-    // Two annotated answers computed while the clone was shallow.
-    const blame = blameKey(ref, "h.txt", "head-sha", 1, 1);
+    // Annotated answers computed while the clone was shallow.
+    const blame = fileBlameKey(ref, "octo", "purr", "h.txt", "head-sha");
     const history = historyKey(ref, "h.txt", "head-sha");
+    const lineHistory = ["lineHistory", prKey(ref), "head-sha", "h.txt", 1, "RIGHT", false];
     client.setQueryData(blame, { path: "h.txt", lines: [], history: "shallow" });
     client.setQueryData(history, { path: "h.txt", commits: [], history: "shallow" });
+    client.setQueryData(lineHistory, { entries: [] });
     expect(client.getQueryState(blame)?.isInvalidated).toBe(false);
 
     client.setQueryData(cloneKey("octo/purr"), clonePayload({ state: "full" }));
     await waitFor(() => {
       expect(client.getQueryState(blame)?.isInvalidated).toBe(true);
       expect(client.getQueryState(history)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(lineHistory)?.isInvalidated).toBe(true);
     });
   });
 
@@ -371,7 +374,7 @@ describe("HistoryIndicator", () => {
       { managed: true, history: "shallow" },
       clonePayload({ state: "full" }),
     );
-    const blame = blameKey(ref, "h.txt", "head-sha", 1, 1);
+    const blame = fileBlameKey(ref, "octo", "purr", "h.txt", "head-sha");
     client.setQueryData(blame, { path: "h.txt", lines: [], history: "full" });
     await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
     expect(client.getQueryState(blame)?.isInvalidated).toBe(false);

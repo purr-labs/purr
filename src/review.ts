@@ -1001,6 +1001,8 @@ export interface BlameOptions {
   rev: string;
   from: number;
   to: number;
+  /** Honour `.git-blame-ignore-revs` at `rev` (GitHub's default). */
+  ignoreRevs: boolean;
 }
 
 /** The GET .../blame route's payload. */
@@ -1010,6 +1012,10 @@ export interface BlameResult {
   from: number;
   to: number;
   lines: git.BlameLine[];
+  ignoredRevs: number;
+  ignoredUnavailable: number;
+  ignoredInvalid: number;
+  ignoreList: string | null;
   /** The clone's own history state — see `BlamePayload.history`. */
   history: git.CloneHistory;
 }
@@ -1061,8 +1067,11 @@ const MAX_CACHED_BLAMES = 500;
  */
 const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
 
-const blameKey = ({ path, rev, from, to }: BlameOptions, history: git.CloneHistory): string =>
-  `${history}\x1f${rev}\x1f${path}\x1f${from}-${to}`;
+const blameKey = (
+  { path, rev, from, to, ignoreRevs }: BlameOptions,
+  history: git.CloneHistory,
+): string =>
+  `${history}\x1f${rev}\x1f${path}\x1f${from}-${to}\x1f${ignoreRevs ? "ignore" : "plain"}`;
 
 export const blameFor = async (session: Session, options: BlameOptions): Promise<BlameResult> => {
   const cache = blameCache.get(session) ?? new Map<string, BlameResult>();
@@ -1074,14 +1083,18 @@ export const blameFor = async (session: Session, options: BlameOptions): Promise
   const key = blameKey(options, history);
   const cached = cache.get(key);
   if (cached) return cached;
-  const lines = await git.blameLines(
-    options.rev,
-    options.path,
-    options.from,
-    options.to,
-    session.dir,
-  );
-  const result: BlameResult = { ...options, lines, history };
+  const { ignoreRevs, ...range } = options;
+  const blame = await git.standardBlame(session.dir, options.rev, options.path, range, {
+    ignoreRevs,
+  });
+  const result: BlameResult = {
+    path: options.path,
+    rev: options.rev,
+    from: options.from,
+    to: options.to,
+    ...blame,
+    history,
+  };
   capInsert(cache, key, result, MAX_CACHED_BLAMES);
   return result;
 };

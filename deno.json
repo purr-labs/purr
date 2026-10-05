@@ -16,7 +16,12 @@
     "noUncheckedIndexedAccess": true
   },
   "compile": {
-    "include": ["web/dist", "src/moveWorker.ts", "src/highlightWorker.ts"]
+    "include": [
+      "web/dist",
+      "src/moveWorker.ts",
+      "src/highlightWorker.ts",
+      "src/lineCorrespondenceWorker.ts"
+    ]
   },
   "desktop": {
     "app": {

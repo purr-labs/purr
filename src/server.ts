@@ -28,6 +28,13 @@ import * as git from "./git.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
+import { correspondenceService } from "./correspondenceService.ts";
+import {
+  LineHistoryParamError,
+  parseLineHistoryParams,
+  serveLineHistory,
+  type LineHistoryParams,
+} from "./lineHistoryRoute.ts";
 import type { Session } from "./review.ts";
 import { ensureSignalScopes } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
@@ -566,6 +573,14 @@ const MAX_BLAME_LINES = 2000;
 const MAX_LINE_NUMBER = 10_000_000;
 
 /** The `from`/`to` query params on GET .../blame: an ordered, bounded, 1-based inclusive range. */
+/** The `ignoreRevs` query param on the blame routes: absent or `1` honours
+ * `.git-blame-ignore-revs` (GitHub's default), `0` blames plainly. */
+export const requireIgnoreRevs = (raw: string | null): boolean => {
+  if (raw === null || raw === "1") return true;
+  if (raw === "0") return false;
+  throw new BadRequest(`ignoreRevs must be 0 or 1, got: ${raw}`);
+};
+
 export const requireLineRange = (
   fromRaw: string | null,
   toRaw: string | null,
@@ -2242,6 +2257,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET moves/since-review": [],
   "GET range": ["query.since", "query.from+to"],
   "GET annotations": ["query.scope"],
+  "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],
@@ -3711,8 +3727,9 @@ export const startServer = async ({
         from = range.from;
         to = range.to;
       }
+      const ignoreRevs = requireIgnoreRevs(url.searchParams.get("ignoreRevs"));
       try {
-        return await review.blameFor(entry.session, { path, rev, from, to });
+        return await review.blameFor(entry.session, { path, rev, from, to, ignoreRevs });
       } catch (error) {
         if (error instanceof git.BlameError) throw new BadRequest(error.message);
         throw error;
@@ -5230,16 +5247,24 @@ export const startServer = async ({
             from = range.from;
             to = range.to;
           }
-          const lines = await git.blameLines(resolved, path, from, to, dir);
+          const ignoreRevs = requireIgnoreRevs(url.searchParams.get("ignoreRevs"));
+          let blame: git.StandardBlame;
+          try {
+            blame = await git.standardBlame(dir, resolved, path, { from, to }, { ignoreRevs });
+          } catch (error) {
+            if (error instanceof git.BlameError) throw new BadRequest(error.message);
+            throw error;
+          }
           const historyScope = await git.cloneHistoryOf(dir);
-          return sendJson(res, 200, {
+          const payload: BlamePayload = {
             path,
             rev: resolved,
             from,
             to,
-            lines,
+            ...blame,
             history: historyScope,
-          });
+          };
+          return sendJson(res, 200, payload);
         }
 
         const commitDiffMatch = /^commits\/([0-9a-f]{7,64})\/diff$/.exec(tail);
@@ -5332,6 +5357,37 @@ export const startServer = async ({
           return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
+          throw error;
+        }
+      }
+      if (scoped && scoped.tail === "line-history" && req.method === "GET") {
+        const entry = await openTracked(scoped.ref);
+        try {
+          await prepareScopes(scoped.ref, entry.session, url, body, "GET line-history");
+          const known = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+          // The walk id hashes the start: one commit, one spelling (`B^` and B's parent's oid).
+          const rev = await resolveRev(entry.session.dir, known);
+          if (!rev) throw new BadRequest(`unknown revision: ${known}`);
+          const path = await requireKnownPath(entry, url.searchParams.get("path"));
+          let params: LineHistoryParams;
+          try {
+            params = parseLineHistoryParams(url, rev, path);
+          } catch (error) {
+            if (error instanceof LineHistoryParamError) throw new BadRequest(error.message);
+            throw error;
+          }
+          ensureHistoryOnDemand(entry.session);
+          return await serveLineHistory(res, entry.session, params, {
+            correspond: correspondenceService(),
+          });
+        } catch (error) {
+          if (error instanceof git.RepoMissingError && !res.headersSent) {
+            return repoMissingResponse(scoped.ref);
+          }
+          // Blame can't run in this repository at all: the request's 400.
+          if (error instanceof git.BlameConfigError && !res.headersSent) {
+            throw new BadRequest(error.message);
+          }
           throw error;
         }
       }

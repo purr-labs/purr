@@ -1,4 +1,5 @@
 import {
+  experimental_streamedQuery,
   useQueries,
   useQuery,
   useQueryClient,
@@ -10,6 +11,8 @@ import {
 import type {
   BlamePayload,
   BlobLinesPayload,
+  LineHistoryRecord,
+  LineHistoryStart,
   BlobPayload,
   BootPayload,
   ClonePayload,
@@ -55,7 +58,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore
 import { notifyManager } from "@tanstack/react-query";
 
 import { MAX_DIFF_BULK_PATHS, MAX_HIGHLIGHT_BULK_SIDES } from "@purr/api-types";
-import { api, post } from "./api.ts";
+import { api, apiNdjson, post } from "./api.ts";
+import { emptyPage, reducePage, type PageState } from "./lib/lineHistory.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
 import { buildParticipantKinds, resolveMentionUrl } from "./lib/mentionLinks.ts";
@@ -2310,46 +2314,131 @@ export const cancelCloneDeepen = async (repo: string): Promise<void> => {
  */
 export const invalidateHistoryDependentQueries = async (ref: PrRefPayload): Promise<void> => {
   await Promise.all([
-    queryClient.invalidateQueries({ queryKey: ["blame", prKey(ref)] }),
+    queryClient.invalidateQueries({ queryKey: ["fileBlame", prKey(ref)] }),
     queryClient.invalidateQueries({ queryKey: ["history", prKey(ref)] }),
+    queryClient.invalidateQueries({ queryKey: ["lineHistory", prKey(ref)] }),
   ]);
 };
 
-export const blameKey = (ref: PrRefPayload, path: string, rev: string, from: number, to: number) =>
-  ["blame", prKey(ref), path, rev, from, to] as const;
+/** How a line's history is projected: which entries collapse, and how far it searches. */
+export interface LineHistoryOptions {
+  deep: boolean;
+  ws: "hide" | "show";
+  ignored: "collapse" | "show";
+}
+
+/** Everything that names one walk and its projection; pages add `from` and the walk id. */
+const lineHistoryBase = (ref: PrRefPayload, start: LineHistoryStart, options: LineHistoryOptions) =>
+  [
+    "lineHistory",
+    prKey(ref),
+    start.rev,
+    start.path,
+    start.line,
+    start.side,
+    options.deep,
+    options.ws,
+    options.ignored,
+  ] as const;
+
+interface PageParams {
+  from: number;
+  walk: string | null;
+}
+
+export interface LineHistoryResult {
+  pages: PageState[];
+  /** The last page is loading. */
+  loading: boolean;
+  /** The last page failed before its stream finished (its records, if any, are kept). */
+  error: Error | null;
+  canShowOlder: boolean;
+  showOlder: () => void;
+  /** Asks for the last page again: after a pause, an error, or missing objects. */
+  retry: () => void;
+}
 
 /**
- * The Blame panel's gutter target: one line's blame at a specific rev — a
- * single gutter click, so the range is always tiny (usually just that one
- * line; see `MAX_BLAME_LINES` server-side for the outer bound). `enabled`
- * additionally gates on the panel being open, same as `useSearch`.
+ * One line's history, a page at a time (design 2026-10-03 §2.7). Pages chain:
+ * each continues from the previous page's `nextIndex` under the walk id the
+ * first returned. A stale walk (the clone's history changed) starts over.
  */
-export const useBlame = (
-  path: string | null,
-  rev: string | null,
-  from: number | null,
-  to: number | null,
-  enabled: boolean,
-): UseQueryResult<BlamePayload> => {
+export const useLineHistory = (
+  start: LineHistoryStart | null,
+  options: LineHistoryOptions,
+): LineHistoryResult => {
   const pr = useUi((state) => state.pr);
-  const ready =
-    enabled && pr !== null && path !== null && rev !== null && from !== null && to !== null;
-  const query = useQuery({
-    queryKey: ready ? blameKey(pr, path, rev, from, to) : ["blame", "none"],
-    enabled: ready,
-    queryFn: () => {
-      const params = new URLSearchParams({
-        path: path!,
-        rev: rev!,
-        from: String(from),
-        to: String(to),
-      });
-      return api<BlamePayload>(`${prPath(pr!)}/blame?${params}`);
-    },
+  const identity = pr && start ? JSON.stringify([prKey(pr), start, options]) : null;
+  const [chain, setChain] = useState<{ identity: string | null; pages: PageParams[] }>({
+    identity,
+    pages: [{ from: 0, walk: null }],
   });
-  // A shallow answer is also news about the CLONE — see `useArmClonePoll`.
-  useArmClonePoll(query.data?.history === "shallow", query.dataUpdatedAt);
-  return query;
+  // A different line or projection starts its own chain, from the top.
+  const pages = chain.identity === identity ? chain.pages : [{ from: 0, walk: null }];
+  if (chain.identity !== identity) setChain({ identity, pages });
+
+  const results = useQueries({
+    queries: pages.map((page) => ({
+      queryKey:
+        pr && start
+          ? [...lineHistoryBase(pr, start, options), page.from, page.walk ?? "new"]
+          : ["lineHistory", "none"],
+      enabled: pr !== null && start !== null,
+      staleTime: Number.POSITIVE_INFINITY,
+      retry: false,
+      queryFn: experimental_streamedQuery<LineHistoryRecord, PageState>({
+        streamFn: ({ signal }) => {
+          const params = new URLSearchParams({
+            rev: start!.rev,
+            path: start!.path,
+            line: String(start!.line),
+            side: start!.side,
+            deep: options.deep ? "1" : "0",
+            ws: options.ws,
+            ignored: options.ignored,
+            from: String(page.from),
+            visible: page.from === 0 ? "3" : "10",
+            ...(page.walk === null ? {} : { walk: page.walk }),
+          });
+          return apiNdjson<LineHistoryRecord>(`${prPath(pr!)}/line-history?${params}`, signal);
+        },
+        reducer: reducePage,
+        initialValue: emptyPage(),
+        // A retried page keeps showing what it had until the new answer is complete.
+        refetchMode: "replace",
+      }),
+    })),
+  });
+  const data = results.map((result) => result.data ?? emptyPage());
+  const last = results.at(-1);
+  const lastPage = data.at(-1);
+  const walkId = data[0]?.walk?.id ?? null;
+  const stale = data.some((page) => page.end?.reason === "stale");
+
+  useEffect(() => {
+    if (!stale || !pr || !start) return;
+    queryClient.removeQueries({ queryKey: lineHistoryBase(pr, start, options) });
+    setChain({ identity, pages: [{ from: 0, walk: null }] });
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- the identity covers pr, start and options
+  }, [stale, identity]);
+
+  useArmClonePoll(data[0]?.walk?.history === "shallow", results[0]?.dataUpdatedAt ?? 0);
+
+  const end = lastPage?.end ?? null;
+  const canShowOlder = end?.reason === "more" && walkId !== null;
+  return {
+    pages: data,
+    loading: last?.fetchStatus === "fetching" && end === null,
+    error: last?.error ?? null,
+    canShowOlder,
+    showOlder: () => {
+      if (!canShowOlder || !end) return;
+      setChain({ identity, pages: [...pages, { from: end.nextIndex, walk: walkId }] });
+    },
+    retry: () => {
+      void last?.refetch();
+    },
+  };
 };
 
 export const fileBlameKey = (
@@ -2358,7 +2447,15 @@ export const fileBlameKey = (
   repo: string,
   path: string,
   rev: string,
-) => ["fileBlame", ref ? prKey(ref) : `${owner}/${repo}`, path, rev] as const;
+  ignoreRevs = true,
+) =>
+  [
+    "fileBlame",
+    ref ? prKey(ref) : `${owner}/${repo}`,
+    path,
+    rev,
+    ignoreRevs ? "ignore" : "plain",
+  ] as const;
 
 export const useFileBlame = (
   path: string | null,
@@ -2377,11 +2474,11 @@ export const useFileBlame = (
     queryFn: () => {
       if (pr) {
         return api<BlamePayload>(
-          `${prPath(pr)}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true`,
+          `${prPath(pr)}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true&ignoreRevs=1`,
         );
       }
       return api<BlamePayload>(
-        `/api/repos/${owner}/${repo}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true`,
+        `/api/repos/${owner}/${repo}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true&ignoreRevs=1`,
       );
     },
   });

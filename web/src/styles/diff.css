@@ -1537,3 +1537,44 @@ td.code.annotation-range-notice {
 .thread-summary .chip {
   flex: none;
 }
+
+/* What the server established about a history entry ("Moved here from …"). */
+.blame-history-label {
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+}
+
+/* A collapsed run (`⋯ 3 whitespace-only changes`): one row, expanding in place. */
+.blame-history-run {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.blame-history-end {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  color: var(--text-muted);
+}
+
+/* "Ignoring N revisions from .git-blame-ignore-revs", with its toggle. */
+.blame-ignoring {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex-wrap: wrap;
+  margin-top: var(--space-4);
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+
+/* The rows of what a commit did to the line, inside the popover: a long
+   line scrolls its own excerpt sideways, never the whole popover. */
+.blame-popover-content .inbox-excerpt {
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
+  margin-top: var(--space-3);
+}

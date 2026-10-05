@@ -13,7 +13,8 @@ import { tmpDir } from "./helpers/tmp.ts";
 
 import {
   BlameError,
-  blameLines,
+  standardBlame,
+  type BlameLine,
   fileHistory,
   HistoryError,
   MAX_HISTORY_COMMITS,
@@ -22,6 +23,16 @@ import {
 import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import type { CommitView } from "@purr/api-types";
+
+/** Standard blame's lines for `[from, to]` of `path` at `rev`. */
+const blameLines = async (
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+  dir: string,
+): Promise<BlameLine[]> =>
+  (await standardBlame(dir, rev, path, { from, to }, { ignoreRevs: true })).lines;
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
@@ -122,6 +133,35 @@ void test("parseBlamePorcelain: sets previousPath when the blamed commit's filen
   assert.equal(lines[0]!.previousPath, "old.ts");
   assert.equal(lines[0]!.pathAtCommit, "old.ts");
   assert.equal(lines[0]!.originalLine, 1);
+});
+
+void test("parseBlamePorcelain: reads previous, decodes C-quoted paths, and marks every boundary", () => {
+  const oid = "a".repeat(40);
+  const parent = "b".repeat(40);
+  const raw = [
+    `${oid} 3 5 1`,
+    "author A",
+    "author-time 1700000000",
+    "summary s",
+    `previous ${parent} "dir/na\\303\\257ve \\"x\\".ts"`,
+    'filename "dir/na\\303\\257ve \\"y\\".ts"',
+    "\tbody",
+    `${parent} 1 6 1`,
+    "author B",
+    "author-time 1600000000",
+    "summary root",
+    "boundary",
+    "filename plain.ts",
+    "\tbody",
+    "",
+  ].join("\n");
+  const [changed, root] = parseBlamePorcelain(raw, "plain.ts", new Set());
+  assert.deepEqual(changed!.previous, { oid: parent, path: 'dir/naïve "x".ts' });
+  assert.equal(changed!.pathAtCommit, 'dir/naïve "y".ts');
+  assert.equal(changed!.boundary, undefined);
+  assert.equal(root!.boundary, true);
+  assert.equal(root!.shallow, undefined, "a root that isn't a shallow root is only a boundary");
+  assert.equal(root!.previous, undefined);
 });
 
 void test("parseBlamePorcelain: throws on a malformed header rather than silently misparsing", () => {
@@ -317,10 +357,28 @@ void test("review.blameFor caches by (path, rev, range): a second call is memoiz
   const { root, head } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, head, head);
-  const first = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
-  const second = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
+  const first = await blameFor(session, {
+    path: "a.ts",
+    rev: head,
+    from: 1,
+    to: 1,
+    ignoreRevs: true,
+  });
+  const second = await blameFor(session, {
+    path: "a.ts",
+    rev: head,
+    from: 1,
+    to: 1,
+    ignoreRevs: true,
+  });
   assert.equal(first, second, "same session + same key returns the cached object, not a rebuild");
-  const differentRange = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 2 });
+  const differentRange = await blameFor(session, {
+    path: "a.ts",
+    rev: head,
+    from: 1,
+    to: 2,
+    ignoreRevs: true,
+  });
   assert.notEqual(first, differentRange, "a different range is its own cache entry");
 });
 

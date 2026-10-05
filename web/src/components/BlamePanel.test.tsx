@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
-import type { BlamePayload, ClonePayload, HistoryPayload, Side } from "@purr/api-types";
+import type {
+  BlamePayload,
+  ClonePayload,
+  HistoryPayload,
+  LineHistoryEntry,
+  LineHistoryRecord,
+  Side,
+} from "@purr/api-types";
 
 import { queryClient } from "../queryClient.ts";
 import {
@@ -16,7 +23,7 @@ import {
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { useUi } from "../store.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
-import { BlamePanel, BlameSection } from "./BlamePanel.tsx";
+import { BlamePanel, HistoryPopoverContent, LineBlame } from "./BlamePanel.tsx";
 
 const session = makeSession({
   repo: "octo/purr",
@@ -47,6 +54,10 @@ const blamePayload = (overrides: Partial<BlamePayload> = {}): BlamePayload => ({
   rev: "head-sha",
   from: 4,
   to: 4,
+  ignoredRevs: 0,
+  ignoredUnavailable: 0,
+  ignoredInvalid: 0,
+  ignoreList: null,
   lines: [
     {
       line: 4,
@@ -98,6 +109,86 @@ const historyPayload = (overrides: Partial<HistoryPayload> = {}): HistoryPayload
 /** Sentinel: this fetch mock rejects (models a network/route failure) instead of answering. */
 const FAIL = "FAIL" as const;
 
+/**
+ * The line-history stream a blame payload stands for: the walk, the top
+ * (standard blame's commit), the walk's entries (its first repeating the top),
+ * and the end.
+ */
+const linePage = (blame: BlamePayload): LineHistoryRecord[] => {
+  const line = blame.lines[0];
+  if (!line) return [{ kind: "end", reason: "error", nextIndex: 0, message: "no blame" }];
+  const entryOf = (
+    index: number,
+    commit: { oid: string; short: string; author: string; authorTime: string; summary: string },
+    inPr: boolean,
+  ): LineHistoryEntry => ({
+    index,
+    commit: { ...commit, inPr },
+    kind: index === 0 ? "change" : "first-seen",
+    parent: index === 0 ? "before-pr-oid" : null,
+    before:
+      index === 0 ? { oid: "before-pr-oid", path: blame.path, exists: true, focusLine: 4 } : null,
+    after: {
+      oid: commit.oid,
+      path: blame.path,
+      exists: true,
+      focusLine: line.originalLine ?? line.line,
+    },
+    predecessor: null,
+    whitespaceOnly: false,
+    ignoredByBlame: false,
+    rows: [
+      { type: "del", oldNumber: 4, newNumber: null, text: "const widget = old();" },
+      { type: "add", oldNumber: null, newNumber: 4, text: "const widget = core();" },
+    ],
+    trackedRow: 1,
+    truncated: false,
+  });
+  const inPr = session.commits.some((c) => c.oid === line.oid);
+  const first = entryOf(0, line, inPr);
+  const older = entryOf(
+    1,
+    {
+      oid: "before-pr-oid",
+      short: "before1",
+      author: "Old Author",
+      authorTime: "2026-01-01T00:00:00.000Z",
+      summary: "original scaffold",
+    },
+    false,
+  );
+  return [
+    {
+      kind: "walk",
+      id: "walk-1",
+      history: blame.history,
+      start: { rev: blame.rev, path: blame.path, line: line.line, side: "RIGHT" },
+      deep: false,
+    },
+    {
+      kind: "blame",
+      top: {
+        blame: line,
+        entry: { ...first, index: -1 },
+        ignoredRevs: blame.ignoredRevs,
+        ignoredUnavailable: blame.ignoredUnavailable,
+        ignoredInvalid: blame.ignoredInvalid,
+        ignoreList: blame.ignoreList,
+        sameAsFirst: true,
+      },
+    },
+    { kind: "entry", entry: first },
+    { kind: "entry", entry: older },
+    { kind: "end", reason: "first-seen", nextIndex: 2 },
+  ];
+};
+
+const ndjson = (records: LineHistoryRecord[]): Response =>
+  new Response(records.map((record) => JSON.stringify(record)).join("\n") + "\n", {
+    status: 200,
+    headers: { "content-type": "application/x-ndjson" },
+  });
+
 const routedFetch = (
   requests: string[],
   blame: BlamePayload | typeof FAIL = blamePayload(),
@@ -105,9 +196,9 @@ const routedFetch = (
 ) =>
   vi.fn((url: string) => {
     requests.push(url);
-    if (url.includes("/blame")) {
+    if (url.includes("/line-history")) {
       if (blame === FAIL) return Promise.reject(new Error("blame fetch failed"));
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(blame) });
+      return Promise.resolve(ndjson(linePage(blame)));
     }
     if (history === FAIL) return Promise.reject(new Error("history fetch failed"));
     return Promise.resolve({ ok: true, json: () => Promise.resolve(history) });
@@ -188,12 +279,11 @@ describe("BlamePanel", () => {
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
 
-      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
-      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/line-history"))!;
       expect(paramOf(blameReq, "path")).toBe("src/widget.ts");
       expect(paramOf(blameReq, "rev")).toBe("head-sha");
-      expect(paramOf(blameReq, "from")).toBe("4");
-      expect(paramOf(blameReq, "to")).toBe("4");
+      expect(paramOf(blameReq, "line")).toBe("4");
     });
 
     it("head scope + LEFT: blames at the session base, not the head", async () => {
@@ -202,10 +292,10 @@ describe("BlamePanel", () => {
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
 
-      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
-      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/line-history"))!;
       expect(paramOf(blameReq, "rev")).toBe("base-sha");
-      expect(paramOf(blameReq, "from")).toBe("2");
+      expect(paramOf(blameReq, "line")).toBe("2");
     });
 
     it("single-commit scope + RIGHT: blames at the commit itself", async () => {
@@ -214,10 +304,10 @@ describe("BlamePanel", () => {
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
 
-      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
       expect(
         paramOf(
-          requests.find((u) => u.includes("/blame"))!,
+          requests.find((u) => u.includes("/line-history"))!,
           "rev",
         ),
       ).toBe("c1oid");
@@ -229,10 +319,10 @@ describe("BlamePanel", () => {
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
 
-      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
+      await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
       expect(
         paramOf(
-          requests.find((u) => u.includes("/blame"))!,
+          requests.find((u) => u.includes("/line-history"))!,
           "rev",
         ),
       ).toBe("c1parent");
@@ -248,12 +338,10 @@ describe("BlamePanel", () => {
       vi.stubGlobal("fetch", routedFetch(requests));
       renderWithData(<BlamePanel />, { session });
 
-      await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
-      const blameReq = requests.find((u) => u.includes("/blame"))!;
+      await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
+      const blameReq = requests.find((u) => u.includes("/line-history"))!;
       expect(paramOf(blameReq, "rev")).toBe("head-sha");
       expect(paramOf(blameReq, "rev")).not.toContain("stale-oid");
-      const historyReq = requests.find((u) => u.includes("/history"))!;
-      expect(paramOf(historyReq, "rev")).toBe("head-sha");
     });
   });
 
@@ -265,18 +353,35 @@ describe("BlamePanel", () => {
       await waitFor(() => expect(screen.getByText(/Couldn't load blame/)).toBeTruthy());
     });
 
-    it("shows a load error for a failed history fetch", async () => {
-      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    it("the jump bar's file history shows a load error for a failed history fetch", async () => {
+      resetUi();
+      seedSession(queryClient, fixtureRef, session);
       vi.stubGlobal("fetch", routedFetch([], blamePayload(), FAIL));
-      renderWithData(<BlamePanel />, { session });
+      renderWithData(<HistoryPopoverContent path="src/widget.ts" />, { session });
       await waitFor(() => expect(screen.getByText(/Couldn't load file history/)).toBeTruthy());
+    });
+
+    it("a history stream that stops before its end shows a retryable error", async () => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      const page = linePage(blamePayload()).slice(0, -1);
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(() => Promise.resolve(ndjson(page))),
+      );
+      renderWithData(<BlamePanel />, { session });
+      await waitFor(() =>
+        expect(screen.getByText(/Couldn't load more history — the history stopped/)).toBeTruthy(),
+      );
+      expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+      expect(screen.getByText("add widget core"), "what arrived stays shown").toBeTruthy();
     });
   });
 
-  it("a truncated history offers a link to see the rest on GitHub", async () => {
-    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+  it("the jump bar's truncated file history offers a link to see the rest on GitHub", async () => {
+    resetUi();
+    seedSession(queryClient, fixtureRef, session);
     vi.stubGlobal("fetch", routedFetch([], blamePayload(), historyPayload({ truncated: true })));
-    renderWithData(<BlamePanel />, { session });
+    renderWithData(<HistoryPopoverContent path="src/widget.ts" />, { session });
     await waitFor(() => expect(screen.getByText(/See the full history on GitHub/)).toBeTruthy());
   });
 
@@ -293,13 +398,13 @@ describe("BlamePanel", () => {
     expect(useUi.getState().scope).toBe("c1oid");
   });
 
-  it("offers 'View file at commit' which opens a pinned blob split panel", async () => {
+  it("offers 'File after' which opens the file at the commit, pinned in a split panel", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
 
-    await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
-    const viewFileBtn = screen.getAllByRole("button", { name: "View file at commit" })[0]!;
+    await waitFor(() => expect(screen.getAllByText("add widget core")[0]).toBeTruthy());
+    const viewFileBtn = screen.getAllByRole("button", { name: "File after" })[0]!;
     expect(viewFileBtn).toBeTruthy();
     fireEvent.click(viewFileBtn);
 
@@ -312,13 +417,13 @@ describe("BlamePanel", () => {
     expect(blobPanel?.pinned).toBe(true);
   });
 
-  it("offers 'View commit changes' which opens a commit session", async () => {
+  it("offers 'Open commit' which opens a commit session", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
     vi.stubGlobal("fetch", routedFetch([]));
     renderWithData(<BlamePanel />, { session });
 
     await waitFor(() => expect(screen.getByText("add widget core")).toBeTruthy());
-    const viewCommitBtn = screen.getAllByRole("button", { name: "View commit changes" })[0]!;
+    const viewCommitBtn = screen.getAllByRole("button", { name: "Open commit" })[0]!;
     expect(viewCommitBtn).toBeTruthy();
     fireEvent.click(viewCommitBtn);
 
@@ -393,7 +498,7 @@ const sessionWithSinceView = ({
   },
 });
 
-describe("BlameSection on a since scope's left side", () => {
+describe("LineBlame on a since scope's left side", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -401,31 +506,33 @@ describe("BlameSection on a since scope's left side", () => {
   it("a LEFT line in a since scope without leftCommit explains instead of requesting blame", () => {
     const spy = vi.spyOn(globalThis, "fetch");
     resetUi({ scope: "since:cafe11" });
-    renderWithData(
-      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
-      { session: sessionWithSinceView({ from: "tree00" }) },
-    );
+    renderWithData(<LineBlame path="a.ts" side="LEFT" line={3} repo="o/r" />, {
+      session: sessionWithSinceView({ from: "tree00" }),
+    });
     expect(document.body.textContent).toContain("No commit holds this side, so it has no blame");
-    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/line-history"))).toBe(
+      false,
+    );
   });
 
   it("before the since view loads it is still loading, not 'no blame' — and requests nothing", () => {
     const spy = vi.spyOn(globalThis, "fetch");
     resetUi({ scope: "since:cafe11" });
     const { ranges: _none, ...withoutView } = sessionWithSinceView({ from: "tree00" });
-    renderWithData(
-      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
-      { session: withoutView },
-    );
+    renderWithData(<LineBlame path="a.ts" side="LEFT" line={3} repo="o/r" />, {
+      session: withoutView,
+    });
     expect(document.body.textContent).not.toContain(
       "No commit holds this side, so it has no blame",
     );
     expect(document.body.textContent).toContain("Loading…");
-    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/line-history"))).toBe(
+      false,
+    );
   });
 });
 
-describe("BlameSection on a replayed commit scope's left side", () => {
+describe("LineBlame on a replayed commit scope's left side", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -450,13 +557,12 @@ describe("BlameSection on a replayed commit scope's left side", () => {
       ],
     });
     resetUi({ scope: "m100000000000000000000000000000000000000" });
-    renderWithData(
-      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
-      { session: replayedCommitSession },
-    );
+    renderWithData(<LineBlame path="a.ts" side="LEFT" line={3} repo="o/r" />, {
+      session: replayedCommitSession,
+    });
 
-    await waitFor(() => expect(requests.some((u) => u.includes("/blame"))).toBe(true));
-    const blameReq = requests.find((u) => u.includes("/blame"))!;
+    await waitFor(() => expect(requests.some((u) => u.includes("/line-history"))).toBe(true));
+    const blameReq = requests.find((u) => u.includes("/line-history"))!;
     expect(paramOf(blameReq, "rev")).toBe("c1_oid_000000000000000000000000000000");
     expect(paramOf(blameReq, "rev")).not.toBe("tree_oid_000000000000000000000000000000");
   });
@@ -475,13 +581,14 @@ describe("BlameSection on a replayed commit scope's left side", () => {
       ],
     });
     resetUi({ scope: "m100000000000000000000000000000000000000" });
-    renderWithData(
-      <BlameSection path="a.ts" side="LEFT" line={3} repo="o/r" prCommitOids={new Set()} />,
-      { session: replayedCommitSession },
-    );
+    renderWithData(<LineBlame path="a.ts" side="LEFT" line={3} repo="o/r" />, {
+      session: replayedCommitSession,
+    });
 
     expect(document.body.textContent).toContain("No commit holds this side, so it has no blame");
-    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/blame"))).toBe(false);
+    expect(spy.mock.calls.some((call) => requestUrl(call[0]).includes("/line-history"))).toBe(
+      false,
+    );
   });
 });
 
@@ -520,9 +627,7 @@ const routedFetchWithClone = (
     if (url.includes("/api/storage/clone")) {
       return Promise.resolve({ ok: true, json: () => Promise.resolve(clone) });
     }
-    if (url.includes("/blame")) {
-      return Promise.resolve({ ok: true, json: () => Promise.resolve(blame) });
-    }
+    if (url.includes("/line-history")) return Promise.resolve(ndjson(linePage(blame)));
     return Promise.resolve({ ok: true, json: () => Promise.resolve(history) });
   });
 
@@ -668,11 +773,8 @@ describe("BlamePanel on a shallow clone", () => {
           started = true;
           return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
         }
-        if (url.includes("/blame")) {
-          return Promise.resolve({
-            ok: true,
-            json: () => Promise.resolve(blamePayload({ history: "shallow" })),
-          });
+        if (url.includes("/line-history")) {
+          return Promise.resolve(ndjson(linePage(blamePayload({ history: "shallow" }))));
         }
         return Promise.resolve({
           ok: true,
@@ -796,19 +898,21 @@ describe("BlamePanel on a shallow clone", () => {
     await waitFor(() => expect(requests).toContain("POST /api/storage/clone/octo/purr/cancel"));
   });
 
-  it("says so in the history footer when the list ends at a shallow root", async () => {
+  it("ends the line's history with `≤ sha` when it reaches a shallow root", async () => {
     open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const page = linePage(blamePayload({ history: "shallow" })).map((record) =>
+      record.kind === "end" ? { ...record, reason: "shallow" as const } : record,
+    );
     vi.stubGlobal(
       "fetch",
-      routedFetchWithClone(
-        [],
-        clonePayload(),
-        blamePayload(),
-        historyPayload({ history: "shallow" }),
+      vi.fn((url: string) =>
+        url.includes("/line-history")
+          ? Promise.resolve(ndjson(page))
+          : Promise.resolve({ ok: true, json: () => Promise.resolve(clonePayload()) }),
       ),
     );
     renderWithData(<BlamePanel />, { session: shallowSession });
-    await waitFor(() => expect(screen.getByText("Older history not downloaded yet")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("≤ before1")).toBeTruthy());
   });
 });
 
@@ -828,20 +932,14 @@ describe("blame of a row from before a push", () => {
       <RowRevsContext.Provider
         value={{ left: "base-sha", right: "rows-head", leftCommit: "base-sha" }}
       >
-        <BlameSection
-          path="src/widget.ts"
-          side="RIGHT"
-          line={4}
-          repo="octo/purr"
-          prCommitOids={new Set()}
-        />
+        <LineBlame path="src/widget.ts" side="RIGHT" line={4} repo="octo/purr" />
       </RowRevsContext.Provider>,
       { session },
     );
-    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    await waitFor(() => expect(requests.some((url) => url.includes("/line-history"))).toBe(true));
     expect(
       paramOf(
-        requests.find((url) => url.includes("/blame"))!,
+        requests.find((url) => url.includes("/line-history"))!,
         "rev",
       ),
     ).toBe("rows-head");
@@ -856,22 +954,288 @@ describe("blame of a row from before a push", () => {
       <RowRevsContext.Provider
         value={{ left: "rows-left", right: "c1oid", leftCommit: "rows-left-commit" }}
       >
-        <BlameSection
-          path="src/widget.ts"
-          side="LEFT"
-          line={4}
-          repo="octo/purr"
-          prCommitOids={new Set()}
-        />
+        <LineBlame path="src/widget.ts" side="LEFT" line={4} repo="octo/purr" />
       </RowRevsContext.Provider>,
       { session },
     );
-    await waitFor(() => expect(requests.some((url) => url.includes("/blame"))).toBe(true));
+    await waitFor(() => expect(requests.some((url) => url.includes("/line-history"))).toBe(true));
     expect(
       paramOf(
-        requests.find((url) => url.includes("/blame"))!,
+        requests.find((url) => url.includes("/line-history"))!,
         "rev",
       ),
     ).toBe("rows-left-commit");
   });
+});
+
+const top = (
+  sha: string,
+  extra: Partial<Extract<LineHistoryRecord, { kind: "blame" }>["top"]> = {},
+) => ({
+  kind: "blame" as const,
+  top: {
+    blame: {
+      line: 4,
+      oid: sha.padEnd(40, "0"),
+      short: sha,
+      author: "Top Author",
+      authorTime: "2026-08-30T00:00:00.000Z",
+      summary: `top ${sha}`,
+    },
+    entry: null,
+    ignoredRevs: 0,
+    ignoredUnavailable: 0,
+    ignoredInvalid: 0,
+    ignoreList: null,
+    sameAsFirst: false,
+    ...extra,
+  },
+});
+const walk: LineHistoryRecord = {
+  kind: "walk",
+  id: "walk-9",
+  history: "full",
+  start: { rev: "head-sha", path: "src/widget.ts", line: 4, side: "RIGHT" },
+  deep: false,
+};
+const step = (index: number, overrides: Partial<LineHistoryEntry> = {}): LineHistoryRecord => ({
+  kind: "entry",
+  entry: {
+    index,
+    commit: {
+      oid: `e${index}`.padEnd(40, "0"),
+      short: `e${index}`.padEnd(7, "0"),
+      author: "Someone",
+      authorTime: "2025-01-01T00:00:00.000Z",
+      summary: `change ${index}`,
+      inPr: false,
+    },
+    kind: "change",
+    parent: "p",
+    before: { oid: "p", path: "src/widget.ts", exists: true, focusLine: 4 },
+    after: { oid: `e${index}`, path: "src/widget.ts", exists: true, focusLine: 4 },
+    predecessor: null,
+    whitespaceOnly: false,
+    ignoredByBlame: false,
+    rows: [{ type: "add", oldNumber: null, newNumber: 4, text: `line at ${index}` }],
+    trackedRow: 0,
+    truncated: false,
+    ...overrides,
+  },
+});
+
+describe("how this line got here", () => {
+  /** Answers each line-history request with the next scripted page; records the URLs. */
+  const pages = (requests: string[], ...scripts: LineHistoryRecord[][]) =>
+    vi.fn((url: string) => {
+      requests.push(url);
+      return Promise.resolve(ndjson(scripts.shift() ?? []));
+    });
+
+  it("labels each entry with what the server established", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        [],
+        [
+          walk,
+          top("a1"),
+          step(0, { confidence: "likely", shape: "line" }),
+          step(1, { source: { oid: "s", path: "old/place.ts", line: 9, relation: "moved" } }),
+          step(2, { shape: "joined", joinedCount: 2, confidence: "likely" }),
+          { kind: "end", reason: "first-seen", nextIndex: 3 },
+        ],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText("Likely previous version")).toBeTruthy());
+    expect(screen.getByText("Moved here from old/place.ts")).toBeTruthy();
+    expect(screen.getByText("Joined from 2 lines")).toBeTruthy();
+    expect(screen.getByText("First seen in e200000")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Search more files for copies" })).toBeTruthy();
+  });
+
+  it("the top states its own label, since the entry it repeats is left out", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const moved = step(0, {
+      source: { oid: "s", path: "old/place.ts", line: 9, relation: "moved" },
+    });
+    const topEntry = moved.kind === "entry" ? { ...moved.entry, index: -1 } : null;
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        [],
+        [
+          walk,
+          top("e0", { sameAsFirst: true, entry: topEntry }),
+          moved,
+          { kind: "end", reason: "first-seen", nextIndex: 1 },
+        ],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText("Moved here from old/place.ts")).toBeTruthy());
+  });
+
+  it("doesn't repeat the top's commit as the first entry", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        [],
+        [
+          walk,
+          top("e0", { sameAsFirst: true }),
+          step(0),
+          step(1),
+          { kind: "end", reason: "first-seen", nextIndex: 2 },
+        ],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText("change 1")).toBeTruthy());
+    expect(screen.queryByText("change 0")).toBeNull();
+  });
+
+  it("collapses runs, merging them across pages, and expands one in place", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        requests,
+        [
+          walk,
+          top("a1"),
+          step(0),
+          step(1, { whitespaceOnly: true }),
+          { kind: "collapsed", from: 1, to: 2, reason: "whitespace" },
+          { kind: "end", reason: "more", nextIndex: 2 },
+        ],
+        [
+          walk,
+          step(2, { whitespaceOnly: true }),
+          step(3),
+          { kind: "collapsed", from: 2, to: 3, reason: "whitespace" },
+          { kind: "end", reason: "first-seen", nextIndex: 4 },
+        ],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    const older = await waitFor(() => screen.getByRole("button", { name: "Show older" }));
+    fireEvent.click(older);
+    await waitFor(() => expect(screen.getByText("change 3")).toBeTruthy());
+    expect(paramOf(requests[1]!, "from")).toBe("2");
+    expect(paramOf(requests[1]!, "walk")).toBe("walk-9");
+    const run = screen.getByRole("button", { name: "⋯ 2 whitespace-only changes" });
+    expect(screen.queryByText("change 1")).toBeNull();
+    fireEvent.click(run);
+    expect(screen.getByText("change 1")).toBeTruthy();
+    expect(screen.getByText("change 2")).toBeTruthy();
+  });
+
+  it("asks for hidden whitespace when the diff hides it", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 }, { hideWhitespace: true });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      pages(requests, [walk, top("a1"), { kind: "end", reason: "first-seen", nextIndex: 0 }]),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(requests.length).toBe(1));
+    expect(paramOf(requests[0]!, "ws")).toBe("hide");
+  });
+
+  it("says what the ignore list did, and shows ignored changes on request", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        requests,
+        [
+          walk,
+          top("a1", { ignoredRevs: 2, ignoredUnavailable: 1 }),
+          { kind: "end", reason: "first-seen", nextIndex: 0 },
+        ],
+        [walk, top("b2"), { kind: "end", reason: "first-seen", nextIndex: 0 }],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() =>
+      expect(
+        screen.getByText(
+          /Ignoring 2 revisions from .git-blame-ignore-revs \(1 not downloaded, so not ignored\)/,
+        ),
+      ).toBeTruthy(),
+    );
+    expect(paramOf(requests[0]!, "ignored")).toBe("collapse");
+    fireEvent.click(screen.getByRole("button", { name: "Show ignored changes" }));
+    await waitFor(() => expect(screen.getByText("top b2")).toBeTruthy());
+    expect(paramOf(requests[1]!, "ignored")).toBe("show");
+  });
+
+  it("deep search asks for a deep walk", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        requests,
+        [walk, top("a1"), step(0), { kind: "end", reason: "first-seen", nextIndex: 1 }],
+        [
+          { ...walk, deep: true },
+          top("a1"),
+          step(0),
+          { kind: "end", reason: "first-seen", nextIndex: 1 },
+        ],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    fireEvent.click(
+      await waitFor(() => screen.getByRole("button", { name: "Search more files for copies" })),
+    );
+    await waitFor(() => expect(requests.length).toBe(2));
+    expect(paramOf(requests[1]!, "deep")).toBe("1");
+  });
+
+  it("a paused page offers Retry, which asks for the same page again", async () => {
+    open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      pages(
+        requests,
+        [walk, top("a1"), step(0), { kind: "end", reason: "paused", nextIndex: 1 }],
+        [walk, top("a1"), step(0), step(1), { kind: "end", reason: "first-seen", nextIndex: 2 }],
+      ),
+    );
+    renderWithData(<BlamePanel />, { session });
+    await waitFor(() => expect(screen.getByText(/Taking longer than expected/)).toBeTruthy());
+    expect(screen.getByText("change 0"), "entries already shown stay").toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.getByText("change 1")).toBeTruthy());
+    expect(paramOf(requests[1]!, "from")).toBe("0");
+  });
+
+  it.each(["unavailable", "paused", "error"] as const)(
+    "a first page that ends %s before any top offers Retry",
+    async (reason) => {
+      open({ path: "src/widget.ts", side: "RIGHT", line: 4 });
+      const requests: string[] = [];
+      vi.stubGlobal(
+        "fetch",
+        pages(
+          requests,
+          [walk, { kind: "end", reason, nextIndex: 0 }],
+          [walk, top("a1"), step(0), { kind: "end", reason: "first-seen", nextIndex: 1 }],
+        ),
+      );
+      renderWithData(<BlamePanel />, { session });
+      fireEvent.click(await waitFor(() => screen.getByRole("button", { name: "Retry" })));
+      await waitFor(() => expect(screen.getByText("change 0")).toBeTruthy());
+      expect(requests).toHaveLength(2);
+    },
+  );
 });

@@ -1,5 +1,8 @@
 import { execFile, spawn } from "node:child_process";
-import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
 
@@ -654,6 +657,23 @@ const shallowFilePath = async (dir?: string): Promise<string | null> => {
   const absolute = isAbsolute(path) ? path : join(key, path);
   shallowFilePaths.set(key, absolute);
   return absolute;
+};
+
+/**
+ * What history the clone holds, as an identity: `full`, or a hash of its
+ * `shallow` file. Every deepen step rewrites that file, so anything computed
+ * under one state is recognisably stale under the next.
+ */
+export const historyState = async (dir?: string): Promise<string> => {
+  const path = await shallowFilePath(dir);
+  if (path === null) return "full";
+  try {
+    const content = await readFile(path);
+    return `shallow:${createHash("sha256").update(content).digest("hex").slice(0, 32)}`;
+  } catch (error) {
+    if (isRecord(error) && error.code === "ENOENT") return "full";
+    throw error;
+  }
 };
 
 /**
@@ -1995,6 +2015,12 @@ export interface BlameLine {
    * (verified), so `boundary` on its own is not a shallow signal.
    */
   shallow?: true;
+  /** Git's `boundary` marker: blame did not walk past this commit (a root,
+   * a shallow root, or the bottom of a `C^!` range). */
+  boundary?: true;
+  /** The blamed commit's parent and the line's path there (porcelain's
+   * `previous`), absent when the commit introduced the line from nothing. */
+  previous?: { oid: string; path: string };
 }
 
 /**
@@ -2054,6 +2080,7 @@ export const parseBlamePorcelain = (
     let summary = "";
     let filename = requestedPath;
     let boundary = false;
+    let previous: { oid: string; path: string } | undefined;
     for (; index < lines.length; index++) {
       const line = lines[index];
       if (line === undefined || line.startsWith("\t")) {
@@ -2064,13 +2091,21 @@ export const parseBlamePorcelain = (
       else if (line.startsWith("author-time ")) {
         authorTimeEpoch = Number(line.slice("author-time ".length));
       } else if (line.startsWith("summary ")) summary = line.slice("summary ".length);
-      else if (line.startsWith("filename ")) filename = line.slice("filename ".length);
+      else if (line.startsWith("filename ")) {
+        filename = decodeDiffPath(line.slice("filename ".length));
+      } else if (line.startsWith("previous ")) {
+        const rest = line.slice("previous ".length);
+        const space = rest.indexOf(" ");
+        if (space > 0) {
+          previous = { oid: rest.slice(0, space), path: decodeDiffPath(rest.slice(space + 1)) };
+        }
+      }
       // `boundary` is a BARE marker line (no value) — git emits it for any
       // commit whose parents blame will not walk into: a shallow root, and
       // also a complete repo's own root commit.
       else if (line === "boundary") boundary = true;
-      // author-mail, author-tz, committer* and previous are all read (to
-      // advance past them) but not surfaced — none has a consumer today.
+      // author-mail, author-tz and committer* are read (to advance past
+      // them) but not surfaced — none has a consumer.
     }
     if (authorTimeEpoch === null || Number.isNaN(authorTimeEpoch)) {
       throw new BlameError(`malformed git blame porcelain record for ${oid}: missing author-time`);
@@ -2086,33 +2121,188 @@ export const parseBlamePorcelain = (
       pathAtCommit: filename,
       ...(filename !== requestedPath ? { previousPath: filename } : {}),
       ...(boundary && roots.has(oid) ? { shallow: true as const } : {}),
+      ...(boundary ? { boundary: true as const } : {}),
+      ...(previous ? { previous } : {}),
     });
   }
   return result;
 };
 
 /**
- * Blames `path` at `rev` over the inclusive 1-based line range `[from, to]`
- * — never the whole file eagerly (the caller, `review.blameFor`, bounds the
- * range further and caches the result). Works against a bare clone: `rev` is
- * always passed explicitly, never left to default to a worktree's HEAD.
+ * The environment every blame and line-history git call runs with: the
+ * user's system and global config can't change an answer (a global
+ * `blame.ignoreRevsFile`, a diff algorithm), and a partial clone never
+ * fetches a missing object behind purr's back. Repository-local config still
+ * applies.
  */
-export const blameLines = async (
+export const walkEnv = (): NodeJS.ProcessEnv => ({
+  ...gitEnv(),
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_NO_LAZY_FETCH: "1",
+});
+
+/** `git blame` with the options every purr blame pins. */
+export const blameArgs = (extra: string[]): string[] => [
+  "blame",
+  "--line-porcelain",
+  "--no-textconv",
+  "--diff-algorithm=myers",
+  ...extra,
+];
+
+/**
+ * `git diff` with the options every line-history diff pins. `--no-color`
+ * matters: a repository's own `color.ui=always` would otherwise colour the
+ * hunk headers the parser reads.
+ */
+export const diffArgs = (extra: string[]): string[] => [
+  "diff",
+  "--no-color",
+  "--no-ext-diff",
+  "--no-textconv",
+  "--diff-algorithm=myers",
+  ...extra,
+];
+
+/** `.git-blame-ignore-revs` at a revision, checked against the clone. */
+export interface IgnoreList {
+  /** Commits present in the clone: what blame is told to ignore. */
+  revs: string[];
+  /** Listed ids the clone doesn't have, so they can't be ignored. */
+  unavailable: number;
+  /** Listed tokens that aren't commit ids: malformed, or another object type. */
+  invalid: number;
+  /** The ignore file's blob id at the revision, or null when there is none. */
+  blob: string | null;
+}
+
+const IGNORE_FILE = ".git-blame-ignore-revs";
+
+/**
+ * The ignore list GitHub would apply when blaming at `rev`: the file as it is
+ * AT that revision, never the worktree's or an older one. Every id is checked
+ * with one batched `cat-file`; only commits the clone has reach git.
+ */
+export const readIgnoreList = async (rev: string, dir?: string): Promise<IgnoreList> => {
+  // Through the walk's environment: on a partial clone, reading the file or
+  // checking its ids must never fetch an object behind purr's back.
+  const env = walkEnv();
+  const spec = `${rev}:${IGNORE_FILE}`;
+  const parsed = await gitRaw(inDir(dir, ["rev-parse", "--verify", "--quiet", spec]), { env });
+  if (REPO_MISSING_PATTERN.test(parsed.stderr)) throw new RepoMissingError(parsed.stderr.trim());
+  const blob = parsed.status === 0 ? parsed.stdout.toString("utf8").trim() : "";
+  if (!blob) return { revs: [], unavailable: 0, invalid: 0, blob: null };
+  const read = await gitRaw(inDir(dir, ["cat-file", "blob", blob]), { env });
+  // A file the clone doesn't hold (a partial clone) can't be applied.
+  if (read.status !== 0) return { revs: [], unavailable: 0, invalid: 0, blob };
+  const content = read.stdout.toString("utf8");
+  const ids: string[] = [];
+  let invalid = 0;
+  for (const raw of content.split("\n")) {
+    const token = raw.replace(/#.*$/, "").trim();
+    if (token === "") continue;
+    if (FULL_OID.test(token)) ids.push(token);
+    else invalid++;
+  }
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return { revs: [], unavailable: 0, invalid, blob };
+  const run = await gitRaw(inDir(dir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"]), {
+    input: `${unique.join("\n")}\n`,
+    env,
+  });
+  if (run.status !== 0) {
+    if (REPO_MISSING_PATTERN.test(run.stderr)) throw new RepoMissingError(run.stderr.trim());
+    throw new BlameError(run.stderr.trim() || "could not check .git-blame-ignore-revs");
+  }
+  const revs: string[] = [];
+  let unavailable = 0;
+  for (const line of run.stdout.toString("utf8").split("\n")) {
+    if (line === "") continue;
+    const [, type] = line.split(" ");
+    if (type === "commit") revs.push(line.slice(0, line.indexOf(" ")));
+    else if (type === "missing") unavailable++;
+    else invalid++;
+  }
+  return { revs, unavailable, invalid, blob };
+};
+
+/**
+ * A repository's own `blame.ignoreRevsFile` names a file git can't read, so
+ * every blame fails until the setting is fixed. Caller-visible (a 400).
+ */
+export class BlameConfigError extends BlameError {}
+
+/** `standardBlame`'s answer: the lines, and what the ignore list did. */
+export interface StandardBlame {
+  lines: BlameLine[];
+  ignoredRevs: number;
+  ignoredUnavailable: number;
+  ignoredInvalid: number;
+  ignoreList: string | null;
+}
+
+/** Above this many ignored ids, they go to git through a file, not argv. */
+const MAX_IGNORE_ARGS = 1000;
+
+/**
+ * The one way purr computes standard blame — the gutter, the popover's top,
+ * and the file-at-commit gutter. Blames `path` at `rev` over the inclusive
+ * 1-based `[from, to]`, honouring `.git-blame-ignore-revs` read at `rev` the
+ * way GitHub does (unless `ignoreRevs` is false). Any configured ignore file
+ * is cleared first (`--ignore-revs-file ''`), so the answer depends on the
+ * revision alone. Works against a bare clone.
+ */
+export const standardBlame = async (
+  dir: string | undefined,
   rev: string,
   path: string,
-  from: number,
-  to: number,
-  dir?: string,
-): Promise<BlameLine[]> => {
-  const result = await runGit(
-    inDir(dir, ["blame", "--line-porcelain", "-L", `${from},${to}`, rev, "--", path]),
-  );
-  if (result.status !== 0) {
-    if (REPO_MISSING_PATTERN.test(result.stderr)) throw new RepoMissingError(result.stderr.trim());
-    const detail = result.stderr.trim();
-    throw new BlameError(detail || `git blame failed for ${path} at ${rev} (lines ${from}-${to})`);
+  { from, to }: { from: number; to: number },
+  { ignoreRevs, signal }: { ignoreRevs: boolean; signal?: AbortSignal },
+): Promise<StandardBlame> => {
+  const list = ignoreRevs
+    ? await readIgnoreList(rev, dir)
+    : { revs: [], unavailable: 0, invalid: 0, blob: null };
+  let tempDir: string | null = null;
+  const ignoreArgs: string[] = ["--ignore-revs-file", ""];
+  if (list.revs.length > MAX_IGNORE_ARGS) {
+    tempDir = mkdtempSync(join(tmpdir(), "purr-ignore-revs-"));
+    const file = join(tempDir, "revs");
+    writeFileSync(file, `${list.revs.join("\n")}\n`);
+    ignoreArgs.push("--ignore-revs-file", file);
+  } else {
+    for (const oid of list.revs) ignoreArgs.push("--ignore-rev", oid);
   }
-  return parseBlamePorcelain(result.stdout, path, await shallowRoots(dir));
+  try {
+    const result = await gitRaw(
+      inDir(dir, blameArgs([...ignoreArgs, "-L", `${from},${to}`, rev, "--", path])),
+      { env: walkEnv(), ...(signal ? { signal } : {}) },
+    );
+    const stderr = result.stderr.trim();
+    if (result.status !== 0) {
+      if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr);
+      if (/could not open object name list/.test(stderr)) {
+        const configured = (
+          await gitOrNull(...inDir(dir, ["config", "--get", "blame.ignoreRevsFile"]))
+        )?.trim();
+        throw new BlameConfigError(
+          `this repository's blame.ignoreRevsFile names ${configured ? `"${configured}"` : "a file"}, which git can't read — fix or unset blame.ignoreRevsFile`,
+        );
+      }
+      throw new BlameError(
+        stderr || `git blame failed for ${path} at ${rev} (lines ${from}-${to})`,
+      );
+    }
+    return {
+      lines: parseBlamePorcelain(result.stdout.toString("utf8"), path, await shallowRoots(dir)),
+      ignoredRevs: list.revs.length,
+      ignoredUnavailable: list.unavailable,
+      ignoredInvalid: list.invalid,
+      ignoreList: list.blob,
+    };
+  } finally {
+    if (tempDir) rmSync(tempDir, { recursive: true, force: true });
+  }
 };
 
 /** One commit in a file's rename-aware history, from `git log --follow`. */

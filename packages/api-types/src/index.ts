@@ -891,6 +891,11 @@ export interface BlameLine {
   summary: string;
   pathAtCommit?: string;
   previousPath?: string;
+  /** Blame did not walk past this commit: a root, a shallow root, or the
+   * bottom of a bounded range. */
+  boundary?: true;
+  /** The blamed commit's parent and the line's path there. */
+  previous?: { oid: string; path: string };
   /**
    * The line is attributed to a shallow root: its true commit is this one
    * or an OLDER one that has not been downloaded yet. Never set on a
@@ -945,6 +950,14 @@ export interface BlamePayload {
   from: number;
   to: number;
   lines: BlameLine[];
+  /** Commits from `.git-blame-ignore-revs` (read at `rev`) that were ignored. */
+  ignoredRevs: number;
+  /** Listed commits the clone doesn't have, so they were not ignored. */
+  ignoredUnavailable: number;
+  /** Listed tokens that aren't commit ids. */
+  ignoredInvalid: number;
+  /** The ignore file's blob id at `rev`, or null when there is none. */
+  ignoreList: string | null;
   /**
    * How much history the clone this blame ran in has. `shallow` means some
    * lines may carry `shallow: true` — the panel says so rather than
@@ -952,6 +965,117 @@ export interface BlamePayload {
    */
   history: CloneHistoryScope;
 }
+
+/** One side of a line-history entry: a file at a commit, and the line in it. */
+export interface LineHistorySide {
+  oid: string;
+  path: string;
+  /** False when the file doesn't exist at `oid` (it was created by the change). */
+  exists: boolean;
+  /** The tracked line there, or null when no single line is the previous version. */
+  focusLine: number | null;
+}
+
+/** The commit a line-history entry is about. */
+export interface LineHistoryCommit {
+  oid: string;
+  short: string;
+  author: string;
+  authorTime: string;
+  summary: string;
+  /** One of this PR's own commits. */
+  inPr: boolean;
+}
+
+export type LineHistoryRelation = "moved" | "copied" | "moved-or-copied";
+
+/**
+ * One step of a line's history (design 2026-10-03 §2.6): what commit `commit`
+ * did to the line, with server-built rows to render as they are.
+ */
+export interface LineHistoryEntry {
+  /** The raw walk index: stable across pages and projections. */
+  index: number;
+  commit: LineHistoryCommit;
+  /** `change`: the commit changed the line; `first-seen`: no earlier version
+   * was found; `snapshot`: the line at a shallow root, older history not
+   * downloaded. */
+  kind: "change" | "first-seen" | "snapshot";
+  /** The parent this entry compares against. */
+  parent: string | null;
+  /** The parent's file; null only without a parent snapshot (shallow root, root commit). */
+  before: LineHistorySide | null;
+  after: LineHistorySide;
+  /** Where the walk continues: the previous version's file and line. */
+  predecessor: { oid: string; path: string; line: number } | null;
+  /** Set when the line came from another place in the parent. */
+  source?: { oid: string; path: string; line: number; relation: LineHistoryRelation };
+  confidence?: "exact" | "whitespace" | "context" | "likely";
+  shape?: "line" | "split" | "joined";
+  joinedCount?: number;
+  /** The change to the line was whitespace the file's policy ignores. */
+  whitespaceOnly: boolean;
+  /** The commit is in `.git-blame-ignore-revs` at the walk's start revision. */
+  ignoredByBlame: boolean;
+  rows: DiffLine[];
+  /** Index into `rows` of the tracked line. */
+  trackedRow: number;
+  /** Some text was cut to keep the entry small. */
+  truncated: boolean;
+}
+
+/** Why a line's history ended for good. */
+export type LineHistoryEnding =
+  | "first-seen"
+  | "shallow"
+  | "unclear-rewritten"
+  | "unclear-ambiguous"
+  | "unclear-too-large"
+  | "inconsistent"
+  | "budget";
+
+/** Where a line's history starts: the clicked row. */
+export interface LineHistoryStart {
+  rev: string;
+  path: string;
+  line: number;
+  side: Side;
+}
+
+/** The popover's top: standard blame's commit, and what it did to the line. */
+export interface LineHistoryTop {
+  blame: BlameLine;
+  /** Null when the commit's change couldn't be shown (a missing object). */
+  entry: LineHistoryEntry | null;
+  ignoredRevs: number;
+  ignoredUnavailable: number;
+  ignoredInvalid: number;
+  ignoreList: string | null;
+  /** The walk's first entry is this same commit, so the history starts after it. */
+  sameAsFirst: boolean;
+}
+
+export type LineHistoryEndReason =
+  | "more"
+  | LineHistoryEnding
+  | "unavailable"
+  | "paused"
+  | "stale"
+  | "error";
+
+/** One NDJSON record of a GET .../line-history page, in order (design §2.7). */
+export type LineHistoryRecord =
+  | {
+      kind: "walk";
+      id: string;
+      history: CloneHistoryScope;
+      start: LineHistoryStart;
+      deep: boolean;
+    }
+  | { kind: "blame"; top: LineHistoryTop }
+  | { kind: "entry"; entry: LineHistoryEntry }
+  | { kind: "collapsed"; from: number; to: number; reason: "whitespace" | "ignored" }
+  | { kind: "end"; reason: LineHistoryEndReason; nextIndex: number; message?: string };
 
 /** One commit in a file's rename-aware history (`git log --follow`). */
 export interface HistoryEntry {

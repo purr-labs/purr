@@ -81,18 +81,80 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
     throw new NetworkError("purr is not responding", { cause });
   }
   const payload = await response.json();
-  if (!response.ok) {
-    if (response.status === 503 && payload.offline === true) {
-      throw new OfflineError(payload.error || "You're offline");
-    }
-    throw new ApiError(
-      payload.detail || payload.error || "request failed",
-      response.status,
-      typeof payload.code === "string" ? payload.code : undefined,
-    );
-  }
+  if (!response.ok) throw failureOf(response.status, payload);
   return payload;
 };
+
+const text = (value: unknown): string | undefined =>
+  typeof value === "string" ? value : undefined;
+
+/** The error a non-ok response stands for. */
+const failureOf = (status: number, payload: Record<string, unknown>): Error => {
+  if (status === 503 && payload.offline === true) {
+    return new OfflineError(text(payload.error) ?? "You're offline");
+  }
+  return new ApiError(
+    text(payload.detail) ?? text(payload.error) ?? "request failed",
+    status,
+    text(payload.code),
+  );
+};
+
+/** A stream that ended before its closing record: the server or the connection gave out. */
+export class StreamEndedError extends Error {}
+
+/**
+ * The records of an NDJSON response, as they arrive. A non-ok response throws
+ * as `api` does (it is JSON). The stream must close with a record of kind
+ * `end`; one that stops before it throws `StreamEndedError`, since a
+ * per-record consumer never sees the body end.
+ */
+export async function* apiNdjson<T extends { kind: string }>(
+  path: string,
+  signal: AbortSignal,
+): AsyncGenerator<T> {
+  let response: Response;
+  try {
+    response = await fetch(path, { signal });
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    throw new NetworkError("purr is not responding", { cause });
+  }
+  if (!response.ok) throw failureOf(response.status, await response.json());
+  if (!response.body) throw new StreamEndedError("the response had no body");
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buffered = "";
+  let ended = false;
+  let drained = false;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) {
+        drained = true;
+        break;
+      }
+      buffered += value;
+      let newline = buffered.indexOf("\n");
+      while (newline >= 0) {
+        const line = buffered.slice(0, newline);
+        buffered = buffered.slice(newline + 1);
+        if (line.trim() !== "") {
+          // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own wire format
+          const record = JSON.parse(line) as T;
+          if (record.kind === "end") ended = true;
+          yield record;
+        }
+        newline = buffered.indexOf("\n");
+      }
+    }
+  } finally {
+    // A consumer that stopped early (a reducer threw, the query was
+    // cancelled) leaves the body unread: cancel it so the request closes.
+    if (!drained) await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  if (!ended) throw new StreamEndedError("the history stopped before it finished");
+}
 
 /** A JSON-bodied request with an explicit method (POST, PATCH, DELETE…). */
 export const send = <T = unknown>(method: string, path: string, body?: unknown): Promise<T> =>

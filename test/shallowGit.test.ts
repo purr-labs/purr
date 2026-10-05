@@ -26,7 +26,8 @@ import {
 } from "./helpers/scratchRemote.ts";
 import type { ScratchRemote } from "./helpers/scratchRemote.ts";
 import {
-  blameLines,
+  standardBlame,
+  type BlameLine,
   cloneHistoryOf,
   defaultGitRunner,
   depthLimited,
@@ -39,6 +40,16 @@ import {
   shallowRoots,
 } from "../src/git.ts";
 import type { FetchPullRequestOptions, GitRunner, PullRequestRef } from "../src/git.ts";
+
+/** Standard blame's lines for `[from, to]` of `path` at `rev`. */
+const blameLines = async (
+  rev: string,
+  path: string,
+  from: number,
+  to: number,
+  dir: string,
+): Promise<BlameLine[]> =>
+  (await standardBlame(dir, rev, path, { from, to }, { ignoreRevs: true })).lines;
 
 /** A temp root removed after the test — never a real state/cache dir. */
 const scratchRoot = (t: TestContext, label: string): string => tmpDir(t, `purr-${label}-`);

@@ -6,15 +6,26 @@
 // panel, dismissed by the global Escape handler (App.tsx), per-PR state
 // stashed with the tab.
 
-import { useContext, type ReactNode } from "react";
+import { useContext, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { HistoryEntry, Side } from "@purr/api-types";
+import type { HistoryEntry, LineHistoryEntry, LineHistoryTop, Side } from "@purr/api-types";
 
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
-import { useBlame, useHistory, useSession } from "../queries.ts";
+import { useHistory, useLineHistory, useSession, type LineHistoryResult } from "../queries.ts";
+import {
+  displayItems,
+  endingText,
+  entryLabel,
+  isRetryable,
+  offersDeepSearch,
+  retryText,
+  runLabel,
+  type DisplayItem,
+} from "../lib/lineHistory.ts";
+import { ExcerptTable } from "./ExcerptTable.tsx";
 import { formatBytes } from "../lib/storageFormat.ts";
 import { useUi } from "../store.ts";
 import { deepenLabel, useCloneHistory } from "./HistoryIndicator.tsx";
@@ -167,25 +178,261 @@ const Timestamp = ({ iso }: { iso: string }): ReactNode => (
   </Tooltip>
 );
 
-/** The blamed line's commit — who wrote it, and when. Empty until a gutter
- * line's Blame button has been clicked (the header's History button alone
- * opens the panel with no line target). Exported for direct rendering in
- * tests — `BlamePanel` itself only takes `onClose`, reading its target from
- * the store. */
-export const BlameSection = ({
+/** The commit a line was blamed or walked to: its ref, author and time. */
+const CommitLine = ({
+  commit,
+  repo,
+  shallow,
+}: {
+  commit: { oid: string; short: string; author: string; authorTime: string; inPr: boolean };
+  repo: string;
+  shallow?: boolean;
+}): ReactNode => (
+  <div className="blame-line-commit">
+    <CommitRef
+      oid={commit.oid}
+      short={commit.short}
+      repo={repo}
+      // A shallow root is never one of the PR's own commits, so the
+      // in-PR/out-of-PR split is unaffected by the annotation.
+      inPr={commit.inPr}
+      {...(shallow
+        ? {
+            label: <span className="blame-shallow-sha">≤ {commit.short}</span>,
+            tooltip: SHALLOW_LINE_TOOLTIP,
+          }
+        : {})}
+    />
+    <span className="blame-line-author">{commit.author}</span>
+    <Timestamp iso={commit.authorTime} />
+  </div>
+);
+
+/** What a commit did to the line: the server's rows, the tracked one anchored. */
+const EntryRows = ({ entry }: { entry: LineHistoryEntry }): ReactNode =>
+  entry.rows.length === 0 ? null : (
+    <ExcerptTable
+      excerpt={{ lines: entry.rows, anchorStart: entry.trackedRow, anchorEnd: entry.trackedRow }}
+    />
+  );
+
+/** `Open commit` and `File before / after` for one entry. */
+const EntryActions = ({ entry, repo }: { entry: LineHistoryEntry; repo: string }): ReactNode => {
+  const [owner, name] = repo.split("/");
+  const { before, after } = entry;
+  return (
+    <div className="blame-line-actions">
+      {owner && name && (
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => {
+            openCommitSession(owner, name, entry.commit.oid, after.path);
+            closeBlame();
+          }}
+          title="Inspect all files changed by this commit"
+        >
+          Open commit
+        </button>
+      )}
+      {before?.exists && (
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost"
+          onClick={() => {
+            viewFileAtCommit(before.path, before.oid, before.focusLine);
+            closeBlame();
+          }}
+          title="The file as it was before this change"
+        >
+          File before
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm btn-ghost"
+        onClick={() => {
+          viewFileAtCommit(after.path, after.oid, after.focusLine);
+          closeBlame();
+        }}
+        title="The file as this change left it"
+      >
+        File after
+      </button>
+    </div>
+  );
+};
+
+/** Standard blame: the commit GitHub names, and what it did to the line. */
+const BlameTop = ({
+  top,
+  repo,
+  showIgnored,
+  onToggleIgnored,
+}: {
+  top: LineHistoryTop;
+  repo: string;
+  showIgnored: boolean;
+  onToggleIgnored: () => void;
+}): ReactNode => {
+  const { blame } = top;
+  const commit = top.entry?.commit ?? {
+    oid: blame.oid,
+    short: blame.short,
+    author: blame.author,
+    authorTime: blame.authorTime,
+    inPr: false,
+  };
+  const ignoring = top.ignoredRevs > 0 || top.ignoredUnavailable > 0 || showIgnored;
+  // The walk's first entry isn't repeated when it is this commit, so its
+  // label (a move, a likely match) shows here.
+  const topLabel = top.entry ? entryLabel(top.entry) : null;
+  return (
+    <div className="blame-line-info">
+      <CommitLine commit={commit} repo={repo} shallow={blame.shallow === true} />
+      <div className="blame-line-summary">{blame.summary}</div>
+      {topLabel && <span className="blame-history-label">{topLabel}</span>}
+      {top.entry && <EntryRows entry={top.entry} />}
+      {top.entry && <EntryActions entry={top.entry} repo={repo} />}
+      {ignoring && (
+        <div className="blame-ignoring">
+          {showIgnored ? (
+            <span>Showing changes ignored by .git-blame-ignore-revs</span>
+          ) : (
+            <span>
+              Ignoring {top.ignoredRevs} revision{top.ignoredRevs === 1 ? "" : "s"} from
+              .git-blame-ignore-revs
+              {top.ignoredUnavailable > 0 &&
+                ` (${top.ignoredUnavailable} not downloaded, so not ignored)`}
+            </span>
+          )}
+          <button type="button" className="btn btn-xs btn-ghost" onClick={onToggleIgnored}>
+            {showIgnored ? "Hide ignored changes" : "Show ignored changes"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/** One step of the line's history. */
+const HistoryEntryRow = ({ entry, repo }: { entry: LineHistoryEntry; repo: string }): ReactNode => {
+  const label = entryLabel(entry);
+  return (
+    <li className="blame-history-row">
+      <div className="blame-history-header">
+        <CommitLine commit={entry.commit} repo={repo} shallow={entry.kind === "snapshot"} />
+      </div>
+      <span className="blame-history-subject">{entry.commit.summary}</span>
+      {label && <span className="blame-history-label">{label}</span>}
+      <EntryRows entry={entry} />
+      <EntryActions entry={entry} repo={repo} />
+    </li>
+  );
+};
+
+/** A collapsed run: one row, expanding in place. */
+const CollapsedRun = ({
+  item,
+  repo,
+}: {
+  item: Extract<DisplayItem, { kind: "run" }>;
+  repo: string;
+}): ReactNode => {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="blame-history-run">
+      <button
+        type="button"
+        className="btn btn-xs btn-ghost"
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+      >
+        {runLabel(item.reason, item.entries.length)}
+      </button>
+      {open && (
+        <ul className="blame-history-list">
+          {item.entries.map((entry) => (
+            <HistoryEntryRow key={entry.index} entry={entry} repo={repo} />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+};
+
+/** How the history ended, paused or failed: the last row. */
+const HistoryEnd = ({
+  history,
+  last,
+  deep,
+  onDeepSearch,
+}: {
+  history: LineHistoryResult;
+  last: LineHistoryEntry | undefined;
+  deep: boolean;
+  onDeepSearch: () => void;
+}): ReactNode => {
+  const end = history.pages.at(-1)?.end ?? null;
+  if (history.error) {
+    return (
+      <div className="blame-history-more">
+        Couldn't load more history — {history.error.message} —{" "}
+        <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (!end) return history.loading ? <LoadingLine text="Loading history…" size="sm" /> : null;
+  if (isRetryable(end.reason)) {
+    return (
+      <div className="blame-history-more">
+        {retryText(end.reason, end.message)} —{" "}
+        <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+          Retry
+        </button>
+      </div>
+    );
+  }
+  if (end.reason === "more") {
+    return (
+      <button type="button" className="btn btn-sm btn-ghost" onClick={history.showOlder}>
+        Show older
+      </button>
+    );
+  }
+  const text = endingText(end.reason, last);
+  return (
+    <div className="blame-history-more blame-history-end">
+      <span>{text}</span>
+      {offersDeepSearch(end.reason, last, deep) && (
+        <button type="button" className="btn btn-xs btn-ghost" onClick={onDeepSearch}>
+          Search more files for copies
+        </button>
+      )}
+    </div>
+  );
+};
+
+/**
+ * The blame popover's body for one line: standard blame on top, then how the
+ * line got here. Empty until a gutter line's Blame button has been clicked.
+ * Exported for direct rendering in tests.
+ */
+export const LineBlame = ({
   path,
   side,
   line,
   repo,
-  prCommitOids,
 }: {
   path: string;
   side: Side | null;
   line: number | null;
   repo: string;
-  prCommitOids: ReadonlySet<string>;
 }): ReactNode => {
   const scope = useUi((state) => state.scope);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
   const session = useSession().data;
   const revs = session ? scopeRevs(session, scope) : null;
   // The line is numbered in the rows it was clicked on: blamed at their
@@ -199,8 +446,15 @@ export const BlameSection = ({
       ? (revs?.base ?? null)
       : leftCommitOf(session, scope, path);
   const rev = side === "LEFT" ? leftRev : (rowRevs?.right ?? revs?.head ?? null);
-  const enabled = line !== null && rev !== null;
-  const query = useBlame(path, rev, line, line, enabled);
+  const [showIgnored, setShowIgnored] = useState(false);
+  const [deep, setDeep] = useState(false);
+  const start =
+    line !== null && rev !== null ? { rev, path, line, side: side ?? ("RIGHT" as const) } : null;
+  const history = useLineHistory(start, {
+    deep,
+    ws: hideWhitespace ? "hide" : "show",
+    ignored: showIgnored ? "show" : "collapse",
+  });
 
   if (line === null) {
     return (
@@ -216,72 +470,58 @@ export const BlameSection = ({
     if ((revs?.base ?? null) === null) return <LoadingLine text="Loading…" className="empty" />;
     return <div className="blame-line-empty">No commit holds this side, so it has no blame</div>;
   }
-  if (query.isPending) return <LoadingLine text="Loading…" className="empty" />;
-  if (query.isError) {
-    return (
-      <div className="empty">
-        Couldn't load blame
-        {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
-      </div>
-    );
-  }
-  const blamed = query.data?.lines[0];
-  if (!blamed) return <div className="empty">No blame data for this line.</div>;
-  return (
-    <div className="blame-line-info">
-      <div className="blame-line-commit">
-        <CommitRef
-          oid={blamed.oid}
-          short={blamed.short}
-          repo={repo}
-          // A shallow root is never one of the PR's own commits, so the
-          // in-PR/out-of-PR split is unaffected by the annotation.
-          inPr={prCommitOids.has(blamed.oid)}
-          {...(blamed.shallow
-            ? {
-                label: <span className="blame-shallow-sha">≤ {blamed.short}</span>,
-                tooltip: SHALLOW_LINE_TOOLTIP,
-              }
-            : {})}
-        />
-        <span className="blame-line-author">{blamed.author}</span>
-        <Timestamp iso={blamed.authorTime} />
-      </div>
-      <div className="blame-line-summary">{blamed.summary}</div>
-      {blamed.previousPath && (
-        <div className="blame-line-rename">
-          This line's history crosses a rename — it lived at <code>{blamed.previousPath}</code> at
-          that commit.
+  const top = history.pages[0]?.top ?? null;
+  if (!top) {
+    if (history.error) {
+      return (
+        <div className="empty">
+          Couldn't load blame — {history.error.message}.{" "}
+          <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+            Retry
+          </button>
         </div>
-      )}
-      <div className="blame-line-actions">
-        <button
-          type="button"
-          className="btn btn-sm btn-ghost"
-          onClick={() => {
-            viewFileAtCommit(blamed.pathAtCommit || path, blamed.oid, blamed.originalLine ?? line);
-            closeBlame();
-          }}
-          title="View this entire file as it was at this commit in a split panel"
-        >
-          View file at commit
-        </button>
-        <button
-          type="button"
-          className="btn btn-sm btn-ghost"
-          onClick={() => {
-            const [owner, name] = repo.split("/");
-            if (owner && name) {
-              openCommitSession(owner, name, blamed.oid, blamed.pathAtCommit || path);
-              closeBlame();
-            }
-          }}
-          title="Inspect all files changed by this commit in a dedicated session"
-        >
-          View commit changes
-        </button>
-      </div>
-    </div>
+      );
+    }
+    const end = history.pages[0]?.end;
+    if (end && end.reason !== "more") {
+      return (
+        <div className="empty">
+          Couldn't load blame — {end.message ?? end.reason}.{" "}
+          <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+            Retry
+          </button>
+        </div>
+      );
+    }
+    return <LoadingLine text="Loading…" className="empty" />;
+  }
+  const items = displayItems(history.pages);
+  const lastEntry = history.pages.flatMap((page) => page.entries).at(-1);
+  return (
+    <>
+      <BlameTop
+        top={top}
+        repo={repo}
+        showIgnored={showIgnored}
+        onToggleIgnored={() => setShowIgnored(!showIgnored)}
+      />
+      <h4 className="blame-history-title">How this line got here</h4>
+      <ul className="blame-history-list">
+        {items.map((item) =>
+          item.kind === "entry" ? (
+            <HistoryEntryRow key={item.entry.index} entry={item.entry} repo={repo} />
+          ) : (
+            <CollapsedRun key={`run-${item.entries[0]!.index}`} item={item} repo={repo} />
+          ),
+        )}
+      </ul>
+      <HistoryEnd
+        history={history}
+        last={lastEntry}
+        deep={deep}
+        onDeepSearch={() => setDeep(true)}
+      />
+    </>
   );
 };
 
@@ -438,7 +678,6 @@ export const BlamePanelContent = ({
 }): ReactNode => {
   const session = useSession().data;
   const repo = session?.repo ?? "";
-  const prCommitOids = new Set(session?.commits.map((commit) => commit.oid) ?? []);
   return (
     <div className={cx(styles["blame-panel"], "blame-popover-content")}>
       <header className="blame-header">
@@ -454,9 +693,7 @@ export const BlamePanelContent = ({
       </header>
       <div className="blame-path">{path}</div>
       <CloneBanner />
-      <BlameSection path={path} side={side} line={line} repo={repo} prCommitOids={prCommitOids} />
-      <h4 className="blame-history-title">History</h4>
-      <HistorySection path={path} repo={repo} prCommitOids={prCommitOids} />
+      <LineBlame path={path} side={side} line={line} repo={repo} />
     </div>
   );
 };
