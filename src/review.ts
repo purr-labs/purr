@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { parentEntryOf } from "./parentMap.ts";
+import { mapBounded } from "./mapBounded.ts";
+import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
   endpointsOf,
   ensureScope,
@@ -419,10 +420,21 @@ export const commitShapes = (session: Session): Promise<CommitShape[]> => {
   return pending;
 };
 
+/**
+ * Commits whose shapes are built at once. Each is half a dozen short git
+ * reads, so a PR's commits overlap well; four already takes nearly all of
+ * the gain over one at a time, and leaves room for the other git work a
+ * refresh runs beside it.
+ */
+const COMMIT_SHAPE_CONCURRENCY = 4;
+
 const buildCommitShapes = async (session: Session): Promise<CommitShape[]> => {
   const { pr, dir } = session;
-  const shapes: CommitShape[] = [];
-  for (const commit of pr.commits ?? []) {
+  const commits = pr.commits ?? [];
+  // The PR's parents in one batched read before the workers start: each
+  // worker's first step needs them.
+  if (commits.length > 0) await parentMapOf(session);
+  return mapBounded(commits, COMMIT_SHAPE_CONCURRENCY, async (commit): Promise<CommitShape> => {
     const meta = await git.commitMeta(commit.oid, dir);
 
     const { parents } = await parentEntryOf(session, commit.oid);
@@ -464,7 +476,7 @@ const buildCommitShapes = async (session: Session): Promise<CommitShape[]> => {
         ...(replayConflictOf(resolved, file) ? { replayConflict: true as const } : {}),
       };
     });
-    shapes.push({
+    return {
       ...meta,
       files,
       churn: buildChurnPayload(numstats, churnInfo),
@@ -472,9 +484,8 @@ const buildCommitShapes = async (session: Session): Promise<CommitShape[]> => {
       baseline,
       baselineReason,
       resolution: resolutionOf(resolved),
-    });
-  }
-  return shapes;
+    };
+  });
 };
 
 export const commitViews = async (session: Session): Promise<CommitView[]> => {

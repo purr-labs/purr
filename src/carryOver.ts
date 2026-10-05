@@ -18,6 +18,7 @@ import {
   sessionIncarnations,
   type RelationTarget,
 } from "./incarnations.ts";
+import { mapBounded } from "./mapBounded.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
@@ -98,21 +99,6 @@ const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
  * few enough not to flood the host with processes on a large PR.
  */
 const GIT_CONCURRENCY = 8;
-
-/** `fn` over `items`, at most `limit` at once, results in `items`' order. */
-export const mapBounded = async <T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> => {
-  const results: R[] = Array.from({ length: items.length });
-  let next = 0;
-  const worker = async (): Promise<void> => {
-    for (let i = next++; i < items.length; i = next++) results[i] = await fn(items[i]!);
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, worker));
-  return results;
-};
 
 /** `git range-diff` runs only when both leftover sides hold 1–`RANGE_DIFF_CAP` commits. */
 export const RANGE_DIFF_CAP = 200;

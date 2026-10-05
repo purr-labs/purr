@@ -54,15 +54,44 @@ const read = async (dir: string, oids: readonly string[]): Promise<Map<string, P
   return entries;
 };
 
+/**
+ * The whole-PR read running for each session, by the generation it began
+ * under. Everyone who asks during it shares it — a refresh builds several
+ * commits at once, and a history change makes the map stale for all of them
+ * together — while a read from an older generation is never joined.
+ */
+const reads = new WeakMap<
+  ParentMapSession,
+  { generation: number; entries: Promise<Map<string, ParentEntry>> }
+>();
+
+const sharedRead = (
+  session: ParentMapSession,
+  generation: number,
+): Promise<Map<string, ParentEntry>> => {
+  const running = reads.get(session);
+  if (running && running.generation === generation) return running.entries;
+  const entry = {
+    generation,
+    entries: read(
+      session.dir,
+      session.pr.commits.map((commit) => commit.oid),
+    ),
+  };
+  reads.set(session, entry);
+  const settled = (): void => {
+    if (reads.get(session) === entry) reads.delete(session);
+  };
+  entry.entries.then(settled, settled);
+  return entry.entries;
+};
+
 const mutableParentMapOf = async (session: ParentMapSession): Promise<Map<string, ParentEntry>> => {
   for (;;) {
     const cached = currentMap(session);
     if (cached) return cached;
     const generation = historyGeneration(session);
-    const entries = await read(
-      session.dir,
-      session.pr.commits.map((commit) => commit.oid),
-    );
+    const entries = await sharedRead(session, generation);
     // The history changed under the read: read again.
     if (historyGeneration(session) !== generation) continue;
     // Another read may have published while this one ran; keep the first.

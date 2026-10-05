@@ -9,7 +9,6 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import type { Mark } from "@purr/api-types";
 import {
-  mapBounded,
   matchByIdentity,
   needsCarryOver,
   placeFile,
@@ -202,20 +201,6 @@ void test("matchByIdentity pairs by patch id, then author and message, only on u
   assert.equal(rangeDiffEligible(201, 1), false);
   assert.equal(rangeDiffEligible(200, 200), true);
   assert.equal(rangeDiffEligible(0, 3), false);
-});
-
-void test("mapBounded keeps order and runs at most `limit` at once", async () => {
-  let running = 0;
-  let peak = 0;
-  const out = await mapBounded([5, 1, 4, 2, 3], 2, async (n) => {
-    running++;
-    peak = Math.max(peak, running);
-    await new Promise((resolve) => setTimeout(resolve, n));
-    running--;
-    return n * 10;
-  });
-  assert.deepEqual(out, [50, 10, 40, 20, 30]);
-  assert.equal(peak, 2);
 });
 
 void test("a clean rebase that reorders and rewords carries every mark to its rewritten commit", async (t) => {

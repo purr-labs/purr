@@ -12,6 +12,7 @@ import type {
 import { formatScope, parseScope, type Scope, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
+import { mapBounded } from "./mapBounded.ts";
 import {
   claimedPaths,
   indexRecords,
@@ -1089,10 +1090,16 @@ export const lineMapPairsFor = async (
   return pairs;
 };
 
+/** Scopes whose diffs `prefetchLineMaps` loads at once (each a few short git reads). */
+const SCOPE_PREFETCH_CONCURRENCY = 4;
+
+/** Line maps `prefetchLineMaps` reads at once (one `git diff` each). */
+const LINE_MAP_PREFETCH_CONCURRENCY = 8;
+
 /**
  * Warms every line map projecting the session's marks (plus `planned`, the
- * records a write is about to create) onto each of `scopes` will read, with
- * at most 8 git processes at a time.
+ * records a write is about to create) onto each of `scopes` will read: the
+ * scopes' diffs four at a time, then the line maps eight at a time.
  */
 export const prefetchLineMaps = async (
   session: Session,
@@ -1105,13 +1112,15 @@ export const prefetchLineMaps = async (
   const allRecords = [...currentMarks, ...planned];
   const pairMap = new Map<string, { from: string; to: string; path: string }>();
 
-  for (const scope of scopes) {
+  const scopePairs = await mapBounded(scopes, SCOPE_PREFETCH_CONCURRENCY, async (scope) => {
     try {
       await prefetchScopeDiff(session, await scopeRevs(session, scope));
     } catch {
       // Errors are swallowed
     }
-    const pairs = await lineMapPairsFor(session, scope, allRecords);
+    return lineMapPairsFor(session, scope, allRecords);
+  });
+  for (const pairs of scopePairs) {
     for (const pair of pairs) {
       const key = `${pair.from}\x1f${pair.to}\x1f${pair.path}`;
       if (!pairMap.has(key)) {
@@ -1120,19 +1129,12 @@ export const prefetchLineMaps = async (
     }
   }
 
-  const pool = new Set<Promise<unknown>>();
-  for (const pair of pairMap.values()) {
-    const promise = getBlobLineMap(session, pair.from, pair.to, pair.path)
-      .catch(() => {})
-      .finally(() => {
-        pool.delete(promise);
-      });
-    pool.add(promise);
-    if (pool.size >= 8) {
-      await Promise.race(pool);
-    }
-  }
-  await Promise.all(pool);
+  await mapBounded([...pairMap.values()], LINE_MAP_PREFETCH_CONCURRENCY, (pair) =>
+    getBlobLineMap(session, pair.from, pair.to, pair.path).then(
+      () => {},
+      () => {},
+    ),
+  );
 };
 
 /**

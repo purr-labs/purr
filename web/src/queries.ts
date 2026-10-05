@@ -2213,6 +2213,23 @@ export const invalidatePlacementFetches = async (ref: PrRefPayload): Promise<voi
   );
 };
 
+/**
+ * Waits for the excerpt and placement reads a just-adopted review started: a
+ * thread on a file nothing showed before mounts its excerpt (and placement)
+ * queries when the panes render the new review, after a refresh has already
+ * re-asked the ones on screen. The panes render on the task after the cache
+ * write (TanStack batches its notifications to the next task), so yield one,
+ * then join whatever is in flight without starting anything new.
+ */
+export const settleReviewMountedReads = async (ref: PrRefPayload): Promise<void> => {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await Promise.all(
+    [excerptPrefix(ref), ...placementPrefixes(ref)].map((queryKey) =>
+      queryClient.refetchQueries({ queryKey, fetchStatus: "fetching" }, { cancelRefetch: false }),
+    ),
+  );
+};
+
 export const cloneKey = (repo: string) => ["clone", repo] as const;
 
 /** How often a RUNNING download is re-polled. Nothing polls when none is. */

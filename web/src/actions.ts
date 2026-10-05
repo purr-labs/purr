@@ -146,6 +146,7 @@ import {
   guardedSessionRead,
   invalidateMarks,
   invalidatePlacementFetches,
+  settleReviewMountedReads,
   marksPrefix,
   lineMapKey,
   marksKey,
@@ -4146,17 +4147,10 @@ const refreshPr = async (
   // for moved code…" against the old head's moves until a reload. Not
   // awaited: the banner shows the detection while it runs.
   void queryClient.invalidateQueries({ predicate: refreshedBy(pr, ["moves"]) });
-  // A review-data failure keeps the previously loaded threads and is
-  // reported, never silently swapped for an empty payload.
-  let commentsError: Error | null = null;
-  try {
-    setReviewFor(pr, await fetchReview(pr));
-  } catch (error) {
-    commentsError = error instanceof Error ? error : new Error(String(error));
-  }
   // The selection fixup reads and writes the ACTIVE tab's state; if the user
   // switched tabs mid-refresh, the refreshed PR's own boot/selection logic
-  // will validate its path when its tab is next active.
+  // will validate its path when its tab is next active. It needs only the
+  // session and UI state, so it runs before the reads below rather than after.
   if (isActive(pr)) {
     // First, so the file fixup below runs against the scope the reader lands on.
     leaveDroppedCommitScope(refreshed);
@@ -4170,24 +4164,43 @@ const refreshPr = async (
     // ever reach again.
     pruneScopeMemory(refreshed);
   }
-  // The panes' scoped diffs, by the same rule as moves above, and this PR's
-  // review-inbox excerpts: head-only full-context diffs on their own keys,
-  // which never refetch on their own (staleTime Infinity), so a refreshed
-  // head would otherwise leave them slicing the old diff forever.
-  await queryClient.invalidateQueries({ predicate: refreshedBy(pr, ["diff"]) });
-  await queryClient.invalidateQueries({ queryKey: excerptPrefix(pr) });
-  // Marks are review state, not derived from a resolution: they change while
-  // a scope's revs stay put (another window marking, a missed event), so a
-  // refresh re-reads every scope's for this PR.
-  await queryClient.invalidateQueries({ queryKey: marksPrefix(pr) });
-  // Moved-since-review witnesses compare reviewed revisions with head.
-  await queryClient.invalidateQueries({ queryKey: movedSinceReviewKey(pr) });
-  // THIS PR's two placement lookups, which the panes cache forever (blobs are
-  // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
-  // otherwise sticks for the life of the tab, which is exactly what the
-  // unplaced block's "refresh the PR" points at. Invalidated, not reset, and
-  // never across other tabs — see `invalidatePlacementFetches`.
-  await invalidatePlacementFetches(pr);
+  // Every read below answers from the rebuilt session, and none waits on
+  // another's answer, so they run together: the refresh takes as long as the
+  // slowest, not their sum. The review read must follow the rebuild — before
+  // the swap the server answers it from the old session's cached payload.
+  const [commentsError] = await Promise.all([
+    // A review-data failure keeps the previously loaded threads and is
+    // reported, never silently swapped for an empty payload. Landing last, the
+    // review can mount excerpt and placement queries the invalidations below
+    // never saw; the refresh isn't done until those land too.
+    fetchReview(pr).then(
+      async (review): Promise<null> => {
+        setReviewFor(pr, review);
+        await settleReviewMountedReads(pr);
+        return null;
+      },
+      (error: unknown): Error => (error instanceof Error ? error : new Error(String(error))),
+    ),
+    // The panes' scoped diffs, by the same rule as moves above, and this PR's
+    // review-inbox excerpts: head-only full-context diffs on their own keys,
+    // which never refetch on their own (staleTime Infinity), so a refreshed
+    // head would otherwise leave them slicing the old diff forever.
+    queryClient.invalidateQueries({ predicate: refreshedBy(pr, ["diff"]) }),
+    queryClient.invalidateQueries({ queryKey: excerptPrefix(pr) }),
+    // Marks are review state, not derived from a resolution: they change while
+    // a scope's revs stay put (another window marking, a missed event), so a
+    // refresh re-reads every scope's for this PR.
+    queryClient.invalidateQueries({ queryKey: marksPrefix(pr) }),
+    // Moved-since-review witnesses compare reviewed revisions with head.
+    queryClient.invalidateQueries({ queryKey: movedSinceReviewKey(pr) }),
+    // THIS PR's two placement lookups, which the panes cache forever (blobs are
+    // immutable, so `staleTime: Infinity`, `retry: false`): a FAILED one
+    // otherwise sticks for the life of the tab, which is exactly what the
+    // unplaced block's "refresh the PR" points at. Invalidated, not reset, and
+    // never across other tabs — see `invalidatePlacementFetches`.
+    invalidatePlacementFetches(pr),
+    markRefreshSeen(pr),
+  ]);
   if (commentsError) {
     toast(`Refresh failed: ${commentsError.message}`);
   } else if (!options?.quiet) {
@@ -4196,14 +4209,19 @@ const refreshPr = async (
     const shown = useUi.getState().toast?.message;
     if (shown === undefined || shown === REFRESHING_TOAST) toast("Up to date");
   }
-  // An explicit Refresh is "I've seen it" — advance the tab watermark too
-  // (design §4.3). The server's own refresh route just reset the poller's
-  // baseline (and cleared its event ring, see `Poller.track`'s doc) to this
-  // exact rebuild, so a direct `GET .../activity` for just this PR is the
-  // authoritative updatedAt/headOid to mark seen — reading it spends no `gh`
-  // call (in-memory poller state) and avoids needing `updatedAt` threaded
-  // through `SessionPayload` just for this one comparison. Best-effort: a
-  // failure here just leaves the previous mark, worth at most one stale dot.
+};
+
+/**
+ * An explicit Refresh is "I've seen it" — advance the tab watermark too
+ * (design §4.3). The server's own refresh route just reset the poller's
+ * baseline (and cleared its event ring, see `Poller.track`'s doc) to this
+ * exact rebuild, so a direct `GET .../activity` for just this PR is the
+ * authoritative updatedAt/headOid to mark seen — reading it spends no `gh`
+ * call (in-memory poller state) and avoids needing `updatedAt` threaded
+ * through `SessionPayload` just for this one comparison. Best-effort: a
+ * failure here just leaves the previous mark, worth at most one stale dot.
+ */
+const markRefreshSeen = async (pr: PrRefPayload): Promise<void> => {
   try {
     const key = prTabKey(pr);
     const activity = await api<Record<string, PrActivityPayload>>(

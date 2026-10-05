@@ -1,5 +1,7 @@
+import { createElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryObserver } from "@tanstack/react-query";
+import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { renderHook } from "@testing-library/react";
 
 import type {
   ChangedSinceReviewEntry,
@@ -99,6 +101,7 @@ import {
   marksKey,
   marksQueryOptions,
   mergeBoxKey,
+  movedSinceReviewKey,
   movesKey,
   prKey,
   reviewKey,
@@ -108,6 +111,8 @@ import {
   rangeViewFailed,
   rangeViewKey,
   rangeViewQuery,
+  useExcerptDiff,
+  useReview,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -3080,6 +3085,198 @@ describe("jumpToSearchResult", () => {
     expect(useUi.getState().toast?.message).toMatch(/not part of the pr diff/i);
     expect(useUi.getState().path).toBeNull();
     expect(useUi.getState().context).toBe(3);
+  });
+});
+
+/** A promise and the function that settles it, for a read a test holds open. */
+const heldRead = <T>() => {
+  let settle!: (value: T) => void;
+  const promise = new Promise<T>((resolve) => (settle = resolve));
+  return { promise, settle };
+};
+
+/**
+ * Shows one query per cache a refresh re-asks — the head diff, its marks,
+ * moves since review, an inbox excerpt and a placement lookup — and records
+ * each fetch a refresh makes of them. `answer` decides each fetch's result.
+ */
+const showRefreshedReads = (
+  asked: string[],
+  answer: (label: string) => Promise<unknown> = () => Promise.resolve({}),
+): (() => void) => {
+  const keys: [string, readonly unknown[]][] = [
+    ["diff", ["diff", prKey(fixtureRef), "head", "src/widget.ts", 3, false]],
+    ["marks", [...marksKey(fixtureRef, "head")]],
+    ["moved", [...movedSinceReviewKey(fixtureRef)]],
+    ["excerpt", [...excerptKey(fixtureRef, "src/widget.ts")]],
+    ["placement", ["linemap", prKey(fixtureRef), "blob-a", "blob-b"]],
+  ];
+  const stops = keys.map(([label, key]) => {
+    queryClient.setQueryData(key, {});
+    return new QueryObserver(queryClient, {
+      queryKey: key,
+      queryFn: () => {
+        asked.push(label);
+        return answer(label);
+      },
+      staleTime: Infinity,
+      retry: false,
+      retryOnMount: false,
+    }).subscribe(() => {});
+  });
+  return () => {
+    for (const stop of stops) stop();
+  };
+};
+
+const refreshFetch = (
+  review: () => Promise<unknown>,
+  rebuilt: () => Promise<unknown> = () =>
+    Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession()) }),
+) =>
+  vi.fn((url: string) => {
+    if (url.includes("/refresh")) return rebuilt();
+    if (url.includes("/review")) return review();
+    return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+  });
+
+describe("the reads a refresh starts once the rebuilt session lands", () => {
+  const before = makeReview({ threads: [makeThread({ id: "T_old" })] });
+  const after = makeReview({ threads: [makeThread({ id: "T_new" })] });
+
+  /** The observers each test shows, stopped after it whatever it asserted. */
+  const shown: (() => void)[] = [];
+
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts" });
+    seedSession(queryClient, fixtureRef, makeSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), before);
+  });
+  afterEach(() => {
+    for (const stop of shown.splice(0)) stop();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks for the review only once the rebuilt session has landed", async () => {
+    const rebuilt = heldRead<unknown>();
+    const spy = refreshFetch(
+      () => Promise.resolve({ ok: true, json: () => Promise.resolve(after) }),
+      () => rebuilt.promise,
+    );
+    vi.stubGlobal("fetch", spy);
+    const done = refresh();
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.some(([url]) => url.includes("/refresh"))).toBe(true),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // Before the swap, the server would answer from the old session's cache.
+    expect(spy.mock.calls.some(([url]) => url.includes("/review"))).toBe(false);
+    rebuilt.settle({ ok: true, json: () => Promise.resolve(makeSession()) });
+    await done;
+    expect(cachedReview()).toEqual(after);
+  });
+
+  it("asks for every refreshed cache without waiting for the review read", async () => {
+    const asked: string[] = [];
+    shown.push(showRefreshedReads(asked));
+    const review = heldRead<unknown>();
+    vi.stubGlobal(
+      "fetch",
+      refreshFetch(() => review.promise),
+    );
+    const done = refresh();
+    // The review read is still out: none of these depend on it.
+    await vi.waitFor(() =>
+      expect(asked.toSorted()).toEqual(["diff", "excerpt", "marks", "moved", "placement"]),
+    );
+    expect(cachedReview()).toEqual(before);
+    review.settle({ ok: true, json: () => Promise.resolve(after) });
+    await done;
+    expect(cachedReview()).toEqual(after);
+    expect(useUi.getState().toast?.message).toBe("Up to date");
+  });
+
+  it("says Up to date only once every read it started has landed", async () => {
+    const asked: string[] = [];
+    const marks = heldRead<unknown>();
+    shown.push(
+      showRefreshedReads(asked, (label) =>
+        label === "marks" ? marks.promise : Promise.resolve({}),
+      ),
+    );
+    vi.stubGlobal(
+      "fetch",
+      refreshFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve(after) })),
+    );
+    let finished = false;
+    const done = refresh().then(() => (finished = true));
+    await vi.waitFor(() => expect(cachedReview()).toEqual(after));
+    await vi.waitFor(() => expect(asked).toContain("marks"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(finished).toBe(false);
+    expect(useUi.getState().toast?.message).toBe("Refreshing…");
+    marks.settle({});
+    await done;
+    expect(useUi.getState().toast?.message).toBe("Up to date");
+  });
+
+  it("waits for an excerpt the refreshed review mounts after the other reads have landed", async () => {
+    const excerpt = heldRead<unknown>();
+    const review = heldRead<unknown>();
+    let excerptAsked = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/refresh"))
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession()) });
+        if (url.includes("/review")) return review.promise;
+        if (url.includes("/diff") && url.includes("new.ts")) {
+          excerptAsked = true;
+          return excerpt.promise;
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+    // An inbox row: the review's first thread decides which file's excerpt it shows.
+    const inbox = renderHook(
+      () => useExcerptDiff(useReview().data?.threads[0]?.path ?? null, true),
+      {
+        wrapper: ({ children }: { children: ReactNode }): ReactElement =>
+          createElement(QueryClientProvider, { client: queryClient }, children),
+      },
+    );
+    shown.push(inbox.unmount);
+    let finished = false;
+    const done = refresh().then(() => (finished = true));
+    await vi.waitFor(() => expect(isInflight(refreshKey(fixtureRef))).toBe(true));
+    // Every other read lands first; the review then brings a thread on a new file.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    review.settle({
+      ok: true,
+      json: () => Promise.resolve(makeReview({ threads: [makeThread({ path: "new.ts" })] })),
+    });
+    await vi.waitFor(() => expect(excerptAsked).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(finished).toBe(false);
+    expect(useUi.getState().toast?.message).toBe("Refreshing…");
+    excerpt.settle({ ok: true, json: () => Promise.resolve({}) });
+    await done;
+    expect(useUi.getState().toast?.message).toBe("Up to date");
+  });
+
+  it("a failed review read keeps the loaded threads and says so, while the other reads still run", async () => {
+    const asked: string[] = [];
+    shown.push(showRefreshedReads(asked));
+    vi.stubGlobal(
+      "fetch",
+      refreshFetch(() =>
+        Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh: timeout" }) }),
+      ),
+    );
+    await refresh();
+    expect(asked.toSorted()).toEqual(["diff", "excerpt", "marks", "moved", "placement"]);
+    expect(cachedReview()).toEqual(before);
+    expect(useUi.getState().toast?.message).toMatch(/^Refresh failed: .*timeout/);
   });
 });
 
