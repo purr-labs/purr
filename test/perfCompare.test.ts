@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert";
 import { test } from "node:test";
 
 // @ts-expect-error — a plain .mjs module without types
-import { compareToBase, compareToBudgets, median } from "../perf/perf.mjs";
+import { budgetDecided, compareToBase, compareToBudgets, median } from "../perf/perf.mjs";
 
 void test("median of an odd and an even sample", () => {
   assert.equal(median([5, 1, 3]), 3);
@@ -38,4 +38,23 @@ void test("against a base, a regression beyond max(5%, the base's spread) fails"
   );
   // a: 111 vs 100, bound max(5, 0) → fails. b: 105 vs 100, bound max(5, 10) → passes.
   assert.deepEqual(byMetric, { a: false, b: true });
+});
+
+void test("a median of five is decided once three runs land on the same side of the budget", () => {
+  assert.equal(budgetDecided([10, 12], 50, 5), false);
+  assert.equal(budgetDecided([10, 12, 49], 50, 5), true);
+  assert.equal(budgetDecided([10, 60, 12], 50, 5), false);
+  assert.equal(budgetDecided([60, 70, 80], 50, 5), true);
+  assert.equal(budgetDecided([10, 60, 12, 70], 50, 5), false);
+  assert.equal(budgetDecided([10, 60, 12, 70, 12], 50, 5), true);
+});
+
+void test("an even run count is decided only when its middle pair is", () => {
+  assert.equal(budgetDecided([10, 10], 50, 4), false);
+  assert.equal(budgetDecided([10, 10, 10], 50, 4), true);
+  assert.equal(budgetDecided([60, 60, 60], 50, 4), true);
+});
+
+void test("a metric a scenario never reported is decided: the check fails it", () => {
+  assert.equal(budgetDecided(undefined, 50, 5), true);
 });

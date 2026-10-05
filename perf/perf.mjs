@@ -3,16 +3,17 @@
 // drives headless Chrome over CDP, runs each scenario N times, and compares
 // the medians to perf/budgets.json (`check`) or to another ref (`--base`).
 //   node perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
-//   node perf/perf.mjs check [--runs 5] [--base <ref>]
+//   node perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
 //   node perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
 import cp from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ChromeClient, getFreePort } from "../.smoke/cdp.mjs";
-import { bootFixture } from "./fixture.mjs";
+import { bootFixture, isolatedEnv } from "./fixture.mjs";
 import { HELPERS, POINTER_OVER_GUTTER, SCENARIOS } from "./scenarios.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -107,8 +108,28 @@ const runScenario = async (chrome, url, scenario, { heap }) => {
   return metrics;
 };
 
-/** Runs every scenario `runs` times against the purr at `root`; per-metric samples. */
-export const measure = async ({ root, runs, only }) => {
+/**
+ * Whether the median of `runs` samples is already on one side of `budget`,
+ * whatever the runs still to come measure: the samples so far with every
+ * remaining run at +∞ still pass, or with every remaining run at −∞ still
+ * fail. (An even count whose middle pair would straddle the unknown is never
+ * decided early.)
+ */
+export const budgetDecided = (samples, budget, runs) => {
+  if (samples === undefined) return true;
+  const left = Math.max(0, runs - samples.length);
+  const worst = median([...samples, ...Array(left).fill(Number.POSITIVE_INFINITY)]);
+  const best = median([...samples, ...Array(left).fill(Number.NEGATIVE_INFINITY)]);
+  return worst <= budget || best > budget;
+};
+
+/**
+ * Runs every scenario `runs` times against the purr at `root`; per-metric
+ * samples. Given `budgets`, a scenario stops as soon as its budgets' outcome
+ * (median against budget) is decided, so a check runs only as many times as
+ * its verdict needs.
+ */
+export const measure = async ({ root, runs, only, budgets }) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-"));
   const port = await getFreePort();
   const server = await bootFixture({ root, port, dir: path.join(dir, "fixture") });
@@ -119,13 +140,27 @@ export const measure = async ({ root, runs, only }) => {
   try {
     for (const scenario of SCENARIOS.filter((s) => !only || s.name === only)) {
       samples[scenario.name] = {};
-      for (let run = 0; run < runs; run++) {
+      const started = Date.now();
+      let run = 0;
+      while (run < runs) {
         const metrics = await runScenario(chrome, server.url, scenario, { heap: true });
         delete metrics.heapProfile;
         for (const [metric, value] of Object.entries(metrics)) {
           (samples[scenario.name][metric] ??= []).push(value);
         }
+        run++;
+        const scenarioBudgets = budgets?.[scenario.name];
+        if (
+          scenarioBudgets &&
+          Object.entries(scenarioBudgets).every(([metric, budget]) =>
+            budgetDecided(samples[scenario.name][metric], budget, runs),
+          )
+        )
+          break;
       }
+      console.error(
+        `perf: ${scenario.name} ${run}/${runs} runs, ${((Date.now() - started) / 1000).toFixed(1)}s`,
+      );
     }
   } finally {
     await chrome.close();
@@ -161,6 +196,103 @@ const withBaseCheckout = async (ref, fn) => {
   }
 };
 
+const LOCK = path.join(os.tmpdir(), "purr-perf.lock");
+
+/**
+ * One measurement on the machine at a time: two runs side by side load each
+ * other's frames past the budgets. Waits while another live process holds the
+ * lock; a lock whose holder is gone is taken over. Released on exit.
+ */
+const takeMachineLock = async () => {
+  let announced = false;
+  for (;;) {
+    try {
+      fs.writeFileSync(LOCK, String(process.pid), { flag: "wx" });
+      process.once("exit", () => {
+        if (fs.readFileSync(LOCK, "utf8") === String(process.pid)) fs.rmSync(LOCK, { force: true });
+      });
+      return;
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error;
+    }
+    const holder = Number(fs.readFileSync(LOCK, "utf8"));
+    let alive = false;
+    try {
+      process.kill(holder, 0);
+      alive = true;
+    } catch (error) {
+      alive = error.code === "EPERM";
+    }
+    if (!alive) {
+      fs.rmSync(LOCK, { force: true });
+      continue;
+    }
+    if (!announced) console.error(`perf: waiting for another perf run (pid ${holder})`);
+    announced = true;
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+};
+
+/** Paths whose content cannot move a measurement; edits to them keep a recorded pass. */
+const PASS_IGNORES = [
+  "docs",
+  "design",
+  "desktop",
+  "test",
+  ".agents",
+  ".claude",
+  "**/*.md",
+  "**/*.test.ts",
+  "**/*.test.tsx",
+];
+
+/**
+ * What a plain `check` measures, as one hash: the working tree's content
+ * (untracked files included, ignored ones not, PASS_IGNORES aside), Node
+ * and Chrome. Undefined when it cannot be told; the gate then just runs.
+ */
+const passKey = () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-key-"));
+  try {
+    const git = (args, extra) =>
+      cp
+        .execFileSync("git", ["-C", ROOT, ...args], {
+          encoding: "utf8",
+          // After isolatedEnv, which drops any GIT_INDEX_FILE, so the temporary index is the one used.
+          env: { ...isolatedEnv(), ...extra },
+          stdio: ["ignore", "pipe", "ignore"],
+        })
+        .trim();
+    const index = path.join(dir, "index");
+    // A copy of the real index keeps its stat cache, so `add` rehashes only what changed.
+    fs.copyFileSync(path.resolve(ROOT, git(["rev-parse", "--git-path", "index"])), index);
+    const env = { GIT_INDEX_FILE: index };
+    git(["add", "-A", "--", ".", ...PASS_IGNORES.map((p) => `:(exclude,glob)${p}`)], env);
+    const tree = git(["write-tree"], env);
+    const chrome = cp.execFileSync("google-chrome", ["--version"], { encoding: "utf8" }).trim();
+    return crypto
+      .createHash("sha256")
+      .update(`${tree}\n${process.version}\n${chrome}`)
+      .digest("hex")
+      .slice(0, 16);
+  } catch {
+    return undefined;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+};
+
+/** Where passes are recorded: one empty file per key, shared by every worktree of the clone. */
+const passFile = (key) => {
+  const common = cp
+    .execFileSync("git", ["-C", ROOT, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+      encoding: "utf8",
+      env: isolatedEnv(),
+    })
+    .trim();
+  return path.join(common, "purr-perf", "passed", key);
+};
+
 const printRows = (rows, columns) => {
   for (const row of rows) {
     console.log(
@@ -193,6 +325,7 @@ const main = async () => {
     }
   }
   if (heapScenario) {
+    await takeMachineLock();
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "purr-perf-heap-"));
     const server = await bootFixture({
       root: ROOT,
@@ -214,9 +347,30 @@ const main = async () => {
     }
     return;
   }
-  const head = await measure({ root: ROOT, runs, only });
-  const result = medians(head);
+  const baseRef = arg("--base", undefined);
   const jsonOut = arg("--json", undefined);
+  // A plain check of content that passed before is not run again (unless
+  // --fresh); a plain check that passes is recorded either way.
+  const key =
+    command === "check" && !only && !baseRef && !jsonOut && runs === 5 ? passKey() : undefined;
+  if (key && !process.argv.includes("--fresh") && fs.existsSync(passFile(key))) {
+    console.log(
+      `perf: this content passed the gate before (${key}); not run again (--fresh runs it)`,
+    );
+    return;
+  }
+  await takeMachineLock();
+  if (command === "check")
+    cp.execFileSync("pnpm", ["run", "build:web"], { cwd: ROOT, stdio: "inherit" });
+  const budgets = JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8"));
+  // A comparison against a base or a JSON export wants every run's samples.
+  const head = await measure({
+    root: ROOT,
+    runs,
+    only,
+    budgets: command === "check" && !baseRef && !jsonOut ? budgets : undefined,
+  });
+  const result = medians(head);
   if (jsonOut)
     fs.writeFileSync(jsonOut, JSON.stringify({ medians: result, samples: head }, null, 2));
   if (command === "run") {
@@ -224,12 +378,12 @@ const main = async () => {
     return;
   }
   if (command !== "check")
-    throw new Error("usage: perf.mjs run|check [--runs N (5)] [--only s] [--base ref] [--heap s]");
-  const budgets = JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8"));
+    throw new Error(
+      "usage: perf.mjs run|check [--runs N (5)] [--only s] [--base ref] [--heap s] [--fresh]",
+    );
   const rows = compareToBudgets(result, only ? { [only]: budgets[only] } : budgets);
   printRows(rows, (row) => `${Number(row.value).toFixed(1)} (budget ${row.budget})`);
   let ok = rows.every((row) => row.ok);
-  const baseRef = arg("--base", undefined);
   if (baseRef) {
     const base = await withBaseCheckout(baseRef, (dir) => measure({ root: dir, runs, only }));
     const baseRows = compareToBase(head, base);
@@ -238,6 +392,11 @@ const main = async () => {
       (row) => `${row.value.toFixed(1)} vs ${row.base.toFixed(1)} (±${row.bound.toFixed(1)})`,
     );
     ok &&= baseRows.every((row) => row.ok);
+  }
+  // Recorded only if the content did not change while it was measured.
+  if (ok && key && passKey() === key) {
+    fs.mkdirSync(path.dirname(passFile(key)), { recursive: true });
+    fs.writeFileSync(passFile(key), "");
   }
   process.exitCode = ok ? 0 : 1;
 };

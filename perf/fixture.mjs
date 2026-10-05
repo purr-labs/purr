@@ -91,7 +91,7 @@ const lockText = (lines, seed) => {
  * pushed instead of the fixture — `-C` does not override them. (The purr it
  * serves gets an environment of its own.)
  */
-const isolatedEnv = (extra = {}) => {
+export const isolatedEnv = (extra = {}) => {
   const env = { ...process.env, ...extra };
   for (const key of [
     "GIT_DIR",

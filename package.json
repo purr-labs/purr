@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.ts && pnpm run test:web",
     "test:web": "vitest run --config web/vite.config.ts",
     "perf": "pnpm run build:web && node perf/perf.mjs run",
-    "perf:check": "pnpm run build:web && node perf/perf.mjs check",
+    "perf:check": "node perf/perf.mjs check",
     "typecheck": "tsc --noEmit && tsc -p web --noEmit && deno check --node-modules-dir=none desktop/main.ts",
     "lint": "oxlint --type-aware",
     "fmt": "oxfmt",

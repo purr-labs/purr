@@ -8,7 +8,11 @@ const PR = "octo%2Fsmoke%2F42";
 const hashFor = ({ file, dir }) =>
   `#pr=${PR}&file=${encodeURIComponent(file)}&view=split${dir === undefined ? "" : `&dir=${encodeURIComponent(dir)}`}`;
 
-/** In-page helpers, prepended to every scenario body. */
+/**
+ * In-page helpers, prepended to every scenario body. The context setting
+ * persists on the server across runs and scenarios, so every scenario sets
+ * the one it measures.
+ */
 export const HELPERS = String.raw`
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const frame = () => new Promise((r) => requestAnimationFrame(r));
@@ -171,6 +175,7 @@ export const SCENARIOS = [
     hash: hashFor({ file: `${APP_DIR}/mod-50.ts`, dir: APP_DIR }),
     body: String.raw`
       await until(() => pane());
+      await setContext("Full");
       await until(() => rows() > 0);
       const sc = pane();
       await until(() => sc.querySelector('[data-section-path="${APP_DIR}/mod-50.ts"]'));
@@ -185,6 +190,7 @@ export const SCENARIOS = [
     body: String.raw`
       await until(() => pane());
       await loadAllInView();
+      await setContext("Full");
       await until(() => rows() > 0);
       const sc = pane();
       sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) * 0.85);
@@ -198,6 +204,7 @@ export const SCENARIOS = [
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
     body: String.raw`
       await until(() => pane());
+      await setContext("Full");
       await until(() => rows() > 0);
       const sc = pane();
       await heightSettled(sc);
@@ -237,6 +244,7 @@ export const SCENARIOS = [
     hash: `#pr=${PR}&file=${encodeURIComponent(`${APP_DIR}/mod-00.ts`)}&view=split&dir=%2F`,
     body: String.raw`
       await until(() => pane());
+      await setContext("Full");
       const sc = pane();
       await until(() => sc.querySelector('[data-section-path="${LOCKFILE}"]'));
       await heightSettled(sc);

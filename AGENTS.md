@@ -109,7 +109,7 @@ pnpm run perf:check
 ```
 
 - To automatically format: `pnpm run fmt`
-- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `node perf/perf.mjs check --base main` also compares against main.
+- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `node perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
 - If line numbers in `web/src/styleDiscipline.test.ts` shift due to legitimate DOM query changes, resync the allowlist using:
   ```bash
   python3 /tmp/resync_queries.py
