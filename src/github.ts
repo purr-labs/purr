@@ -1172,6 +1172,16 @@ const stdoutOf = (reason: unknown): string | null => {
 };
 
 /**
+ * Whether a failed submit is GitHub refusing a review with nothing in it — no
+ * body and no inline comments. GitHub words it "You need to leave a comment
+ * indicating the requested changes" even for a COMMENT (verified live).
+ */
+export const isEmptyReviewError = (error: unknown): boolean =>
+  // gh's output only: the error's message echoes the command line, review
+  // body included, so a body quoting this wording would match any failure.
+  /you need to leave a comment/i.test([stderrOf(error), stdoutOf(error) ?? ""].join("\n"));
+
+/**
  * Whether a failed gh call is GitHub's 422 for creating a pending review (or
  * a single comment, which is one) while the viewer already has one pending.
  * The cause is named in GitHub's JSON error body, which gh prints on stdout;

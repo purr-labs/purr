@@ -1,7 +1,7 @@
 // Request validation for the native-review routes: each body parser rejects
 // malformed input with a 400-mapped BadRequest and normalizes valid input.
 
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -436,8 +436,11 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
   return { cloneDir, headOid };
 };
 
-void test("POST review/submit rejects self-approval with 400 before creating pending review", async (t) => {
-  const root = tmpDir(t, "purr-submit-self-review-");
+/** A live server with octo/smoke#1's session open — authored by the viewer, "smoke". */
+const openOwnPrSession = async (
+  t: TestContext,
+): Promise<{ pr: string; gh: ReturnType<typeof installFakeGh> }> => {
+  const root = tmpDir(t, "purr-submit-own-pr-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
   const previousStateDir = process.env.PURR_STATE_DIR;
@@ -536,6 +539,11 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
 
   const sessionRes = await fetch(`${pr}/session`);
   assert.equal(sessionRes.status, 200);
+  return { pr, gh };
+};
+
+void test("POST review/submit rejects self-approval with 400 before creating pending review", async (t) => {
+  const { pr, gh } = await openOwnPrSession(t);
 
   // POST review/submit with APPROVE: should reject with 400
   const submitRes = await fetch(`${pr}/review/submit`, {
@@ -552,6 +560,56 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   const calls = gh.calls();
   assert.ok(!calls.some((c) => c.some((arg) => arg.includes("submitPullRequestReview"))));
   assert.ok(!calls.some((c) => c.some((arg) => arg.includes("addPullRequestReview"))));
+});
+
+void test("POST review/submit names GitHub's refusal of a review with nothing in it", async (t) => {
+  const { pr, gh } = await openOwnPrSession(t);
+  gh.respondWhen(
+    "states:[PENDING]",
+    JSON.stringify({
+      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+    }),
+  );
+  // GitHub's wording (verified live) talks about requested changes even when
+  // the event is COMMENT.
+  gh.respondWhen(
+    "submitPullRequestReview",
+    "!error:gh: Could not comment for pull request review. You need to leave a comment indicating the requested changes.",
+  );
+
+  const submitRes = await fetch(`${pr}/review/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "COMMENT", body: "" }),
+  });
+  assert.equal(submitRes.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const submitBody = (await submitRes.json()) as { error?: string; detail?: string };
+  assert.equal(submitBody.detail, undefined);
+  assert.match(submitBody.error ?? "", /write an overall comment or add an inline comment/i);
+});
+
+void test("POST review/submit does not read GitHub's empty-review wording out of the review body", async (t) => {
+  const { pr, gh } = await openOwnPrSession(t);
+  gh.respondWhen(
+    "states:[PENDING]",
+    JSON.stringify({
+      data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
+    }),
+  );
+  gh.respondWhen("submitPullRequestReview", "!error:gh: Bad credentials (HTTP 401)");
+
+  // The failed command's message carries its arguments, body included.
+  const submitRes = await fetch(`${pr}/review/submit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "COMMENT", body: "You need to leave a comment here." }),
+  });
+  assert.notEqual(submitRes.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const submitBody = (await submitRes.json()) as { error?: string; detail?: string };
+  assert.doesNotMatch(submitBody.error ?? "", /empty review/);
+  assert.match(submitBody.detail ?? "", /Bad credentials/);
 });
 
 void test("asDescriptionBody accepts an empty or non-empty string body", () => {

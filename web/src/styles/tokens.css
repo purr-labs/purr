@@ -82,6 +82,7 @@
   --z-backdrop: 50;
   --z-sheet: 51;
   --z-popover-layer: 60;
+  --z-toast: 70;
   --z-hovercard: 1000;
   --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
   --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);
@@ -244,6 +245,7 @@
   --z-backdrop: 50;
   --z-sheet: 51;
   --z-popover-layer: 60;
+  --z-toast: 70;
   --z-hovercard: 1000;
   --shadow-pop: 0 10px 40px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(0, 0, 0, 0.18);
   --shadow-tb-primary: inset 0 0 0 0.5px rgba(0, 0, 0, 0.12), 0 0.5px 1px rgba(0, 0, 0, 0.18);

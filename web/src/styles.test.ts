@@ -2069,3 +2069,24 @@ describe("reviewed lines", () => {
     );
   });
 });
+
+// A toast is how a failed action inside a sheet reports itself (the review
+// drawer's "Submit failed: …"), so it must paint above the sheet AND its
+// backdrop — under the backdrop it reads as nothing having happened. Both
+// portal to <body>, so these layers compare directly (Toast.test.tsx pins
+// the toast's placement; inside `#root`, no z-index would be enough).
+const layer = (block: string, name: string): number =>
+  Number(new RegExp(`${name}:\\s*(\\d+);`).exec(block)?.[1]);
+
+describe("toast layering", () => {
+  it.each([
+    ["light", rootBlock],
+    ["dark", darkBlock],
+  ])("paints the toast above sheets and their backdrop (%s)", (_theme, block) => {
+    const token = /z-index:\s*var\((--z-[a-z-]+)\)/.exec(ruleBody(".toast"))?.[1];
+    expect(token).toBeTruthy();
+    const toast = layer(block, token!);
+    expect(toast).toBeGreaterThan(layer(block, "--z-backdrop"));
+    expect(toast).toBeGreaterThan(layer(block, "--z-sheet"));
+  });
+});

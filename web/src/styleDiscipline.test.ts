@@ -81,7 +81,6 @@ const LEGACY_PX_ALLOWLIST = new Set([
   "web/src/styles/base.css:476",
   "web/src/styles/base.css:498",
   "web/src/styles/base.css:503",
-  "web/src/styles/base.css:531",
   "web/src/styles/base.css:587",
   "web/src/styles/base.css:600",
   "web/src/styles/base.css:698",

@@ -16,6 +16,20 @@ describe("Toast", () => {
     vi.useRealTimers();
   });
 
+  // `#root` is `isolation: isolate`, and sheets portal to <body> — a toast
+  // left inside the app's tree paints under any open sheet whatever its
+  // z-index, so a failure reported from inside one ("Submit failed: …")
+  // looked like nothing happened.
+  it("renders at the body level, outside the app's isolated root", () => {
+    const { container } = render(<Toast />);
+    act(() => {
+      toast("Submit failed");
+    });
+    const node = screen.getByText("Submit failed");
+    expect(container.contains(node)).toBe(false);
+    expect(node.parentElement).toBe(document.body);
+  });
+
   it("shows a plain message with no button and clears it after the short delay", () => {
     render(<Toast />);
     act(() => {

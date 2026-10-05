@@ -4221,7 +4221,14 @@ export const startServer = async ({
       // through a pending review — created and submitted in one request.
       const reviewId = await ensurePendingReview(session);
       const result = await withOwnMutation(ref, async () => {
-        const submitted = await github.submitPendingReview(reviewId, event, text);
+        const submitted = await github
+          .submitPendingReview(reviewId, event, text)
+          .catch((error: unknown) => {
+            if (!github.isEmptyReviewError(error)) throw error;
+            throw new BadRequest(
+              "GitHub won't submit an empty review — write an overall comment or add an inline comment first.",
+            );
+          });
         await acknowledgeOwnUpdate(ref);
         return submitted;
       });

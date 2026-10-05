@@ -528,7 +528,7 @@ body {
   color: var(--bg);
   padding: 8px 16px;
   border-radius: 999px;
-  z-index: 30;
+  z-index: var(--z-toast);
 }
 
 /* Help: a floating card under the toolbar (not a drop-sheet), own grid, own
