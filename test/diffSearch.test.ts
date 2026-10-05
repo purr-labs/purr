@@ -197,9 +197,9 @@ const buildFixture = (t: TestContext) => {
   return { root, base, head };
 };
 
-void test("runSearch mode=diff finds only the changed line, scoped to base..head", (t) => {
+void test("runSearch mode=diff finds only the changed line, scoped to base..head", async (t) => {
   const { root, base, head } = buildFixture(t);
-  const { results, truncated } = runSearch(
+  const { results, truncated } = await runSearch(
     { base, head, dir: root },
     { q: "before", mode: "diff", ctx: null },
   );
@@ -210,9 +210,9 @@ void test("runSearch mode=diff finds only the changed line, scoped to base..head
   );
 });
 
-void test("runSearch mode=context also reaches an adjacent unchanged line", (t) => {
+void test("runSearch mode=context also reaches an adjacent unchanged line", async (t) => {
   const { root, base, head } = buildFixture(t);
-  const { results } = runSearch(
+  const { results } = await runSearch(
     { base, head, dir: root },
     { q: "keepme", mode: "context", ctx: "3" },
   );
@@ -222,9 +222,9 @@ void test("runSearch mode=context also reaches an adjacent unchanged line", (t) 
   );
 });
 
-void test("runSearch mode=repo finds a match git grep sees, even in an untouched file", (t) => {
+void test("runSearch mode=repo finds a match git grep sees, even in an untouched file", async (t) => {
   const { root, base, head } = buildFixture(t);
-  const { results } = runSearch(
+  const { results } = await runSearch(
     { base, head, dir: root },
     { q: "REPO_ONLY_TOKEN", mode: "repo", ctx: null },
   );
@@ -234,9 +234,9 @@ void test("runSearch mode=repo finds a match git grep sees, even in an untouched
   );
 });
 
-void test("runSearch mode=repo supports a /regex/ query", (t) => {
+void test("runSearch mode=repo supports a /regex/ query", async (t) => {
   const { root, base, head } = buildFixture(t);
-  const { results } = runSearch(
+  const { results } = await runSearch(
     { base, head, dir: root },
     { q: "/REPO_.*_TOKEN/", mode: "repo", ctx: null },
   );
@@ -251,12 +251,12 @@ void test("runSearch mode=repo supports a /regex/ query", (t) => {
  * "REPO_ONLY_TOKEN" has no "d" in it — so before the ERE translation this
  * silently returned ZERO results rather than erroring or matching "42".
  */
-void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of silently finding nothing", (t) => {
+void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of silently finding nothing", async (t) => {
   const { root, base, head } = buildFixture(t);
   // `touched.ts` also has incidental digits ("const after = 1;", "= 2;"),
   // which is fine — the point is that `untouched.ts`'s "42" is reachable too,
   // which it wouldn't be if `\d` were passed straight through to `git grep`.
-  const { results } = runSearch(
+  const { results } = await runSearch(
     { base, head, dir: root },
     { q: "/\\d+/", mode: "repo", ctx: null },
   );
@@ -270,23 +270,32 @@ void test("runSearch mode=repo translates \\d so /\\d+/ matches, instead of sile
   );
 });
 
-void test("runSearch mode=repo on an invalid POSIX ERE throws a SearchQueryError, not a crash", (t) => {
+void test("runSearch mode=repo on an invalid POSIX ERE throws a SearchQueryError, not a crash", async (t) => {
   const { root, base, head } = buildFixture(t);
-  assert.throws(
+  await assert.rejects(
     () => runSearch({ base, head, dir: root }, { q: "/(unclosed/", mode: "repo", ctx: null }),
     SearchQueryError,
   );
 });
 
-void test("runSearch rejects bad params before touching git", (t) => {
+void test("runSearch rejects bad params before touching git", async (t) => {
   const { root, base, head } = buildFixture(t);
   const scope = { base, head, dir: root };
-  assert.throws(() => runSearch(scope, { q: null, mode: "diff", ctx: null }), SearchQueryError);
-  assert.throws(() => runSearch(scope, { q: "x", mode: "bogus", ctx: null }), SearchQueryError);
-  assert.throws(() => runSearch(scope, { q: "x", mode: "diff", ctx: "-1" }), SearchQueryError);
+  await assert.rejects(
+    () => runSearch(scope, { q: null, mode: "diff", ctx: null }),
+    SearchQueryError,
+  );
+  await assert.rejects(
+    () => runSearch(scope, { q: "x", mode: "bogus", ctx: null }),
+    SearchQueryError,
+  );
+  await assert.rejects(
+    () => runSearch(scope, { q: "x", mode: "diff", ctx: "-1" }),
+    SearchQueryError,
+  );
 });
 
-void test("runSearch caps results at MAX_RESULTS and flags truncation", (t) => {
+void test("runSearch caps results at MAX_RESULTS and flags truncation", async (t) => {
   const root = tmpDir(t, "purr-diffsearch-cap-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -300,7 +309,7 @@ void test("runSearch caps results at MAX_RESULTS and flags truncation", (t) => {
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const { results, truncated } = runSearch(
+  const { results, truncated } = await runSearch(
     { base, head, dir: root },
     { q: "capword", mode: "diff", ctx: null },
   );

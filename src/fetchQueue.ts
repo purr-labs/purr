@@ -146,9 +146,8 @@ export const createFetchQueue = (): FetchQueue => {
               pump(dir, lane);
             };
             // `Promise.resolve().then(fn)` (rather than calling `fn` here)
-            // keeps a synchronous `fn` — every one of purr's own fetches is
-            // `execFileSync` — off this tick, so admission order and
-            // resolution order are both observable and stable.
+            // keeps `fn`'s synchronous start off this tick, so admission
+            // order and resolution order are both observable and stable.
             //
             // Settle BEFORE releasing: the awaiting caller's continuation is
             // then queued ahead of the next task's `fn`, so "A finished, then

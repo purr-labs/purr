@@ -8,7 +8,7 @@ import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
-import { availableViewers } from "../src/viewers.ts";
+import { VIEWERS } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
 import {
@@ -33,7 +33,7 @@ usage:
   purr gc               reclaim idle auto-clones from the cache — see below
 
 options:
-  --viewer <name>   TUI diff viewer: ${availableViewers().join(", ")}
+  --viewer <name>   TUI diff viewer: ${Object.keys(VIEWERS).join(", ")}
   --port <n>        port for the web UI (default: random)
   --no-open         do not launch a browser
   --no-merge        refuse to merge from purr (same as PURR_NO_MERGE=1): the
@@ -100,19 +100,19 @@ const isCommand = first !== undefined && COMMANDS.has(first);
 const command = isCommand ? first : "web";
 const target = isCommand ? second : first;
 
-const printStatus = (session: Session): void => {
-  const files = review.headView(session);
+const printStatus = async (session: Session): Promise<void> => {
+  const files = await review.headView(session);
   for (const file of files) {
     const mark = file.reviewed ? "\x1b[32m✓\x1b[0m" : "\x1b[31m·\x1b[0m";
     console.log(`${mark} ${file.path}`);
   }
-  const { reviewed, total } = review.summary(session);
+  const { reviewed, total } = await review.summary(session);
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
-const refInCwdRepo = (number: number): PrRef => {
-  const repo = github.currentRepo();
+const refInCwdRepo = async (number: number): Promise<PrRef> => {
+  const repo = await github.currentRepo();
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`unexpected repo name from gh: ${repo}`);
   // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
@@ -125,22 +125,22 @@ const refInCwdRepo = (number: number): PrRef => {
  * branch names — goes through gh exactly as it always did, so a fork clone
  * resolves against the upstream/base repo, not `origin`.
  */
-const resolveTargetRef = (spec: string): PrRef => {
+const resolveTargetRef = async (spec: string): Promise<PrRef> => {
   const parsed = parsePrRef(spec);
   if (parsed) return parsed;
-  if (!insideRepo()) {
+  if (!(await insideRepo())) {
     throw new Error(
       `cannot resolve "${spec}" — pass a PR URL or owner/repo#N, or run inside a clone`,
     );
   }
-  return refInCwdRepo(github.pullRequest(spec).number);
+  return refInCwdRepo((await github.pullRequest(spec)).number);
 };
 
 /** The fast path: on a PR branch inside a clone, pre-open that PR. */
-const inferRef = (): PrRef | null => {
-  if (!insideRepo()) return null;
+const inferRef = async (): Promise<PrRef | null> => {
+  if (!(await insideRepo())) return null;
   try {
-    return refInCwdRepo(github.pullRequest().number);
+    return await refInCwdRepo((await github.pullRequest()).number);
   } catch {
     return null; // no PR for this branch — launch sessionless
   }
@@ -150,7 +150,7 @@ const main = async () => {
   if (options.help) return console.log(USAGE);
 
   if (command === "list") {
-    for (const pr of github.listPullRequests()) {
+    for (const pr of await github.listPullRequests()) {
       console.log(
         `#${pr.number}\t${pr.changedFiles} files\t${pr.author?.login ?? ""}\t${pr.title}`,
       );
@@ -191,7 +191,7 @@ const main = async () => {
   }
 
   // The web UI can launch from anywhere; the terminal commands still need a clone.
-  if (command !== "web" && !insideRepo()) {
+  if (command !== "web" && !(await insideRepo())) {
     throw new Error("run purr from inside a git clone of the repo");
   }
 
@@ -201,7 +201,7 @@ const main = async () => {
     case "status":
       return printStatus(await review.openSession(target));
     case "sync": {
-      const result = review.syncViewed(await review.openSession(target));
+      const result = await review.syncViewed(await review.openSession(target));
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
     default: {
@@ -224,7 +224,7 @@ const main = async () => {
         process.env.PURR_HISTORY = options.history;
       }
       const { server, stopBackground } = await launchWeb({
-        initial: target !== undefined ? resolveTargetRef(target) : inferRef(),
+        initial: target !== undefined ? await resolveTargetRef(target) : await inferRef(),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
       });
@@ -282,7 +282,7 @@ const installShutdownHandlers = (server: Server, stopJobs: () => void): void => 
   }
 };
 
-/** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
+/** A failed child's error carries `stderr` as a string or Buffer; other shapes aren't stringified. */
 const stringifyStderr = (value: unknown): string | undefined => {
   if (typeof value === "string") return value;
   if (value instanceof Buffer) return value.toString();

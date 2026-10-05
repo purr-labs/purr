@@ -52,7 +52,7 @@ const sessionFor = async (root: string, base: string, head: string) => {
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  return { session, scope: resolvedScope(session, null) };
+  return { session, scope: await resolvedScope(session, null) };
 };
 
 void test("whitespaceSignificant names the languages where indentation is syntax", () => {

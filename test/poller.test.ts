@@ -1347,3 +1347,36 @@ void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unr
     "acknowledgeOwnUpdate outside any mutation window purges nothing",
   );
 });
+
+void test("a tick whose fetch straddles the end of an own mutation is reseeded, not diffed", async (t) => {
+  enableTimers(t);
+  const held: { resolve: ((status: PrStatus) => void) | null } = { resolve: null };
+  const poller = createPoller({
+    fetchStatus: () =>
+      new Promise<PrStatus>((resolve) => {
+        held.resolve = resolve;
+      }),
+    intervalMs: 1000,
+  });
+  t.after(() => poller.stop());
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+
+  // The user's own mutation starts; a scheduled tick starts its fetch inside it…
+  poller.beginOwnMutation(REF);
+  t.mock.timers.tick(1000);
+  await Promise.resolve();
+  assert.ok(held.resolve, "the tick is fetching");
+  // …the mutation finishes and acknowledges its own change…
+  poller.acknowledgeOwnUpdate(REF, "t1", { review: reviewWith([requested("alice")]) });
+  poller.endOwnMutation(REF);
+  // …and only then does the tick's answer, which saw that change, come back.
+  held.resolve({
+    headOid: "aaa",
+    updatedAt: "t1",
+    review: reviewWith([requested("alice")]),
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(poller.activity(REF).events, [], "the user's own action is not an event");
+});

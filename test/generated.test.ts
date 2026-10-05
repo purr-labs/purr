@@ -192,9 +192,9 @@ const buildAttrFixture = (t: TestContext): { root: string; rev: string } => {
   return { root, rev };
 };
 
-void test("checkAttrGenerated: reads linguist-generated from .gitattributes at the given rev", (t) => {
+void test("checkAttrGenerated: reads linguist-generated from .gitattributes at the given rev", async (t) => {
   const { root, rev } = buildAttrFixture(t);
-  const values = checkAttrGenerated(
+  const values = await checkAttrGenerated(
     rev,
     ["hand.ts", "schema.ts", "pnpm-lock.yaml", "db/schema.rb"],
     root,
@@ -206,11 +206,11 @@ void test("checkAttrGenerated: reads linguist-generated from .gitattributes at t
   assert.equal(values["db/schema.rb"], false);
 });
 
-void test("checkAttrGenerated: works against a bare clone via --source", (t) => {
+void test("checkAttrGenerated: works against a bare clone via --source", async (t) => {
   const { root, rev } = buildAttrFixture(t);
   const bare = tmpDir(t, "purr-generated-bare-");
   shell(root, `git clone -q --bare . ${bare}`);
-  const values = checkAttrGenerated(rev, ["hand.ts", "schema.ts", "pnpm-lock.yaml"], bare);
+  const values = await checkAttrGenerated(rev, ["hand.ts", "schema.ts", "pnpm-lock.yaml"], bare);
   assert.equal(values["hand.ts"], undefined);
   assert.equal(values["schema.ts"], true);
   assert.equal(values["pnpm-lock.yaml"], false);
@@ -245,14 +245,14 @@ const buildBooleanSpellingFixture = (t: TestContext): { root: string; rev: strin
   return { root, rev };
 };
 
-void test("checkAttrGenerated: recognizes the documented set/unset boolean spellings", (t) => {
+void test("checkAttrGenerated: recognizes the documented set/unset boolean spellings", async (t) => {
   const { root, rev } = buildBooleanSpellingFixture(t);
-  const values = checkAttrGenerated(rev, ["set.ts", "unset.ts"], root);
+  const values = await checkAttrGenerated(rev, ["set.ts", "unset.ts"], root);
   assert.equal(values["set.ts"], true);
   assert.equal(values["unset.ts"], false);
 });
 
-void test("checkAttrGenerated: an interior empty attribute value doesn't shift later triplets", (t) => {
+void test("checkAttrGenerated: an interior empty attribute value doesn't shift later triplets", async (t) => {
   const root = tmpDir(t, "purr-generated-empty-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -265,7 +265,7 @@ void test("checkAttrGenerated: an interior empty attribute value doesn't shift l
   );
   commit("base");
   const rev = shell(root, "git rev-parse HEAD").trim();
-  const values = checkAttrGenerated(rev, ["empty.ts", "after.ts"], root);
+  const values = await checkAttrGenerated(rev, ["empty.ts", "after.ts"], root);
   // The empty value itself is unknown (not "set"/"unset"/"true"/"false")...
   assert.equal(values["empty.ts"], undefined);
   // ...but critically, "after.ts" still resolves to its OWN value rather

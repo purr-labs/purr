@@ -13,7 +13,12 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 
 import * as git from "./git.ts";
-import { parentEntryOf, invalidateParentMap } from "./parentMap.ts";
+import {
+  knownParentEntry,
+  parentEntryOf,
+  parentMapIsCurrent,
+  type ParentEntry,
+} from "./parentMap.ts";
 import {
   defaultPrRelativeDeps,
   dropPrRelative,
@@ -114,12 +119,12 @@ export const defaultScopeDeps: ScopeDeps = {
  * A since R that couldn't be loaded: the scope falls back to the whole PR,
  * so every left side is the base's own blob.
  */
-export const unavailableSince = (
+export const unavailableSince = async (
   session: ScopeSession,
   reviewed: string,
   reason: ScopeBaselineReason,
 ) => {
-  const changed = git.filesInRange(session.base, session.head, session.dir);
+  const changed = await git.filesInRange(session.base, session.head, session.dir);
   const status: SinceStatus = reviewed === session.head ? "at-head" : "changes";
   return {
     reviewed,
@@ -146,7 +151,7 @@ export const recoverReviewed = async (
   reviewed: string,
   deps: ScopeDeps,
 ): Promise<{ fetched: boolean; offline: boolean }> => {
-  if (git.depthLimited(session.dir)) return { fetched: false, offline: false };
+  if (await git.depthLimited(session.dir)) return { fetched: false, offline: false };
   if (!deps.isOnline()) return { fetched: false, offline: true };
   const fetched = await deps.fetchOid(reviewed, session.dir);
   if (fetched) advanceHistoryGeneration(session);
@@ -302,18 +307,24 @@ export const validateScope = (session: ScopeSession, scope: Scope): Scope => {
   throw new BadRequest("Invalid scope kind");
 };
 
-/** Design 2026-09-28 §2: each scope's (X, Y), and whether it can ever replay. */
-export const endpointsOf = (
-  session: ScopeSession,
-  scope: Scope,
-): { x: string; y: string; cached: boolean } => {
+interface Endpoints {
+  x: string;
+  y: string;
+  cached: boolean;
+}
+
+/** The commit whose parent entry a scope's endpoints read, if any. */
+const parentOidOf = (scope: Scope): string | null =>
+  scope.kind === "commit" ? scope.oid : scope.kind === "range" ? scope.from : null;
+
+const endpointsWith = (session: ScopeSession, scope: Scope, entry?: ParentEntry): Endpoints => {
   switch (scope.kind) {
     case "head":
       return { x: session.base, y: session.head, cached: false };
     case "commit": {
       // A shallow boundary's parent is only missing: it resolves (and
       // re-resolves when history completes) like a merge, never as a root.
-      const { parents, shallow } = parentEntryOf(session, scope.oid);
+      const { parents, shallow } = entry ?? { parents: [], shallow: true };
       return {
         x: parents[0] ?? git.EMPTY_TREE_SHA,
         y: scope.oid,
@@ -321,13 +332,28 @@ export const endpointsOf = (
       };
     }
     case "range": {
-      const { parents } = parentEntryOf(session, scope.from);
+      const parents = entry?.parents ?? [];
       return { x: parents[0] ?? git.EMPTY_TREE_SHA, y: scope.to, cached: true };
     }
     case "since":
       return { x: scope.oid, y: session.head, cached: true };
   }
   throw new BadRequest("Invalid scope kind");
+};
+
+/** `endpointsOf` without waiting, when the parents it needs are already held. */
+const endpointsNow = (session: ScopeSession, scope: Scope): Endpoints | null => {
+  const oid = parentOidOf(scope);
+  if (oid === null) return endpointsWith(session, scope);
+  const entry = knownParentEntry(session, oid);
+  return entry ? endpointsWith(session, scope, entry) : null;
+};
+
+/** Design 2026-09-28 §2: each scope's (X, Y), and whether it can ever replay. */
+export const endpointsOf = async (session: ScopeSession, scope: Scope): Promise<Endpoints> => {
+  const oid = parentOidOf(scope);
+  if (oid === null) return endpointsWith(session, scope);
+  return endpointsWith(session, scope, await parentEntryOf(session, oid));
 };
 
 const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
@@ -341,6 +367,10 @@ const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
   paths: EMPTY_SET,
   conflicted: EMPTY_SET,
 });
+
+/** The head scope, resolved: base..head needs no git, so this never waits. */
+export const resolvedHeadScope = (session: ScopeSession): ResolvedScope =>
+  syncResolved({ kind: "head" }, session.base, session.head);
 
 const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
   scope,
@@ -365,15 +395,15 @@ const sinceRecord = async (
   pairOf: PairOf,
 ): Promise<ResolvedScope> => {
   const reviewed = scope.oid;
-  const shallow = git.depthLimited(session.dir);
-  let present = git.hasCommit(reviewed, session.dir);
+  const shallow = await git.depthLimited(session.dir);
+  let present = await git.hasCommit(reviewed, session.dir);
   if (!present && !shallow && deps.isOnline()) {
     present = await deps.fetchOid(reviewed, session.dir);
     if (present) advanceHistoryGeneration(session);
   }
   if (!present) {
     const reason: ScopeBaselineReason = shallow ? "shallow" : deps.isOnline() ? "fetch" : "offline";
-    const u = unavailableSince(session, reviewed, reason);
+    const u = await unavailableSince(session, reviewed, reason);
     return {
       scope,
       left: u.from,
@@ -473,13 +503,31 @@ const beginRetry = (
   return promise;
 };
 
+/**
+ * Starts (or joins) a scope's resolution. Once its parents are held this runs
+ * synchronously, so concurrent callers share one entry and one promise; the
+ * first read of the parent map waits for it, then claims the entry the same
+ * way.
+ */
 export const ensureScope = (
   session: ScopeSession,
   raw: Scope,
   deps: ScopeDeps = defaultScopeDeps,
 ): Promise<ResolvedScope> => {
   const scope = validateScope(session, raw);
-  const { x, y, cached } = endpointsOf(session, scope);
+  const now = endpointsNow(session, scope);
+  if (now) return ensureWith(session, scope, now, deps);
+  return endpointsOf(session, scope).then((endpoints) =>
+    ensureWith(session, scope, endpoints, deps),
+  );
+};
+
+const ensureWith = (
+  session: ScopeSession,
+  scope: Scope,
+  { x, y, cached }: Endpoints,
+  deps: ScopeDeps,
+): Promise<ResolvedScope> => {
   if (!cached) return Promise.resolve(syncResolved(scope, x, y));
   const map = entriesOf(session);
   const key = formatScope(scope);
@@ -536,7 +584,7 @@ export const ensureScopes = async (
       checks.add(value.reviewed);
     }
   }
-  const missing = git.missingObjects([...checks], session.dir);
+  const missing = await git.missingObjects([...checks], session.dir);
   for (const entry of named) {
     const value = valueOf(entry);
     const state = entry.state;
@@ -606,12 +654,12 @@ const recoverMissingReviewed = (
   map.set(key, recovering);
 };
 
-export const resolvedScope = (
+export const resolvedScope = async (
   session: ScopeSession,
   raw: Scope | string | null | undefined,
-): ResolvedScope => {
+): Promise<ResolvedScope> => {
   const scope = validateScope(session, toScope(raw));
-  const { x, y, cached } = endpointsOf(session, scope);
+  const { x, y, cached } = await endpointsOf(session, scope);
   if (!cached) return syncResolved(scope, x, y);
   const entry = entries.get(session)?.get(formatScope(scope));
   const value = entry ? valueOf(entry) : undefined;
@@ -692,7 +740,11 @@ export const reresolveScopes = async (
     return value !== undefined && entry.state.kind !== "retrying" && when(value);
   });
   if (selected.length === 0) return [];
-  invalidateParentMap(session);
+  // The history changed — that is why these scopes re-resolve — so the
+  // parents are read again. A history completion has usually advanced the
+  // generation already (`reconcileOnce`); advancing again would only drop
+  // every other cache a second time.
+  if (parentMapIsCurrent(session)) advanceHistoryGeneration(session);
 
   const pairs = new Map<string, Promise<PrRelativeResolution>>();
   // Filled as each pair settles, so the swap below can install them without awaiting.
@@ -713,7 +765,7 @@ export const reresolveScopes = async (
   };
   const next = await Promise.all(
     selected.map(async ([key, entry]) => {
-      const { x, y } = endpointsOf(session, entry.scope);
+      const { x, y } = await endpointsOf(session, entry.scope);
       const value = await computeEntry(session, entry.scope, x, y, deps, offCache);
       return { key, entry, x, y, value };
     }),

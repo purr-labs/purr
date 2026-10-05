@@ -93,8 +93,8 @@ const managed = (
 });
 
 /** The cache clone the shallow path fetches into, pointed at the path remote. */
-const initAgainst = (fixture: ScratchRemote, dir: string): string => {
-  initCacheClone(`${fixture.owner}/${fixture.repo}`, dir, fixture.originDir);
+const initAgainst = async (fixture: ScratchRemote, dir: string): Promise<string> => {
+  await initCacheClone(`${fixture.owner}/${fixture.repo}`, dir, fixture.originDir);
   return dir;
 };
 
@@ -105,7 +105,7 @@ const fetchArgv = (argv: string[][]): string[][] => argv.filter((args) => args.i
 void test("initCacheClone writes exactly the url + the two credential helpers, and reads as depth-limited", async (t) => {
   const root = scratchRoot(t, "shallow-init");
   const fixture = makeScratchRemote(root, { baseCommits: 8 });
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
 
   assert.equal(scratchGit(dir, "config", "core.bare"), "true");
   assert.equal(scratchGit(dir, "config", "remote.origin.url"), fixture.originDir);
@@ -120,12 +120,12 @@ void test("initCacheClone writes exactly the url + the two credential helpers, a
 
   // The path remote is laid out as `.../github.com/<owner>/<repo>.git`, so
   // `remoteRepoOf` resolves it exactly as it would a real GitHub url.
-  assert.equal(remoteRepoOf(dir), `${fixture.owner}/${fixture.repo}`);
+  assert.equal(await remoteRepoOf(dir), `${fixture.owner}/${fixture.repo}`);
 
   // A fresh init is NOT shallow (it is empty) — which is precisely why
   // `depthLimited` cannot just be `isShallowRepository`.
-  assert.equal(isShallowRepository(dir), false);
-  assert.equal(depthLimited(dir), true);
+  assert.equal(await isShallowRepository(dir), false);
+  assert.equal(await depthLimited(dir), true);
 });
 
 /* ------------------------------------------------------------------ test 2 */
@@ -133,7 +133,7 @@ void test("initCacheClone writes exactly the url + the two credential helpers, a
 void test("fetchPullRequest (shallow): base is GitHub's merge base, never the fork point, and the diff matches a full clone's", async (t) => {
   const root = scratchRoot(t, "shallow-fetch");
   const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
 
   const range = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir));
 
@@ -142,11 +142,11 @@ void test("fetchPullRequest (shallow): base is GitHub's merge base, never the fo
   assert.equal(range.base, fixture.mergeBase);
   assert.equal(range.base, fixture.trueMergeBase);
   assert.notEqual(range.base, fixture.forkOid, "the fork point is NOT the merge base here");
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
 
   // Every PR commit is present and none is a shallow root (a root would diff
   // against an empty tree and report the whole file as added).
-  const roots = shallowRoots(dir);
+  const roots = await shallowRoots(dir);
   assert.ok(roots.size > 0);
   for (const oid of fixture.prCommits) {
     assert.equal(scratchGit(dir, "cat-file", "-t", oid), "commit");
@@ -170,8 +170,8 @@ void test("fetchPullRequest on a COMPLETE clone issues no --depth and leaves it 
   const root = scratchRoot(t, "full-fetch");
   const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
   const dir = fullBareClone(fixture, join(root, "full.git"));
-  assert.equal(isShallowRepository(dir), false);
-  assert.equal(depthLimited(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
+  assert.equal(await depthLimited(dir), false);
 
   const { runner, argv } = spyRunner();
   const range = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir, { runner }));
@@ -194,7 +194,7 @@ void test("fetchPullRequest on a COMPLETE clone issues no --depth and leaves it 
   assert.equal(range.history, "full");
   assert.equal(range.head, fixture.headOid);
   assert.equal(range.base, fixture.trueMergeBase, "a full clone computes the merge base locally");
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
 });
 
 /* ------------------------------------------------------------------ test 4 */
@@ -210,7 +210,7 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
     mergeBaseDistance: 9,
   });
   assert.notEqual(stale.mergeBase, stale.trueMergeBase);
-  const staleDir = initAgainst(stale, join(root, "a-cache"));
+  const staleDir = await initAgainst(stale, join(root, "a-cache"));
   const staleSpy = spyRunner();
   const staleRange = await fetchPullRequest(
     prRefOf(stale),
@@ -234,7 +234,7 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
     prCommits: 8,
     mergesBase: true,
   });
-  const truncatedDir = initAgainst(truncated, join(root, "b-cache"));
+  const truncatedDir = await initAgainst(truncated, join(root, "b-cache"));
   const truncatedSpy = spyRunner();
   const oldest = truncated.prCommits[0]!;
   await fetchPullRequest(
@@ -251,7 +251,7 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
     !escalations.includes("--unshallow"),
     `a foreground presence check must never unshallow: ${escalations.join(" ")}`,
   );
-  const truncatedRoots = shallowRoots(truncatedDir);
+  const truncatedRoots = await shallowRoots(truncatedDir);
   for (const oid of truncated.prCommits) {
     assert.equal(scratchGit(truncatedDir, "cat-file", "-t", oid), "commit");
     assert.ok(!truncatedRoots.has(oid));
@@ -263,7 +263,7 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
     prCommits: 3,
     mergesBase: true,
   });
-  const noBaseDir = initAgainst(noBase, join(root, "c-cache"));
+  const noBaseDir = await initAgainst(noBase, join(root, "c-cache"));
   const noBaseSpy = spyRunner();
   const noBaseRange = await fetchPullRequest(
     prRefOf(noBase),
@@ -282,9 +282,9 @@ void test("presence check: a merge base outside the window is fetched by sha; a 
 void test("a second PR into the same shallow clone composes: more roots, both diffs exact", async (t) => {
   const root = scratchRoot(t, "shallow-second");
   const fixture = makeScratchRemote(root, { baseCommits: 25, prCommits: 3, mergesBase: true });
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
   const first = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir));
-  const rootsAfterFirst = shallowRoots(dir).size;
+  const rootsAfterFirst = (await shallowRoots(dir)).size;
 
   const second = addSecondPr(fixture, 8, 2);
   const secondRange = await fetchPullRequest(
@@ -292,7 +292,7 @@ void test("a second PR into the same shallow clone composes: more roots, both di
     { dir, managed: true, mergeBase: second.baseRefOid },
   );
 
-  assert.ok(shallowRoots(dir).size >= rootsAfterFirst);
+  assert.ok((await shallowRoots(dir)).size >= rootsAfterFirst);
   assert.equal(secondRange.head, second.headOid);
   assert.equal(secondRange.base, fixture.forkOid);
   for (const [range, label] of [
@@ -312,7 +312,7 @@ void test("a second PR into the same shallow clone composes: more roots, both di
 void test("a refresh-shaped re-fetch stays depth-limited and never walks to the root commit", async (t) => {
   const root = scratchRoot(t, "shallow-refresh");
   const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
   await fetchPullRequest(prRefOf(fixture), managed(fixture, dir));
   const before = Number(scratchGit(dir, "rev-list", "--count", "FETCH_HEAD"));
 
@@ -328,7 +328,7 @@ void test("a refresh-shaped re-fetch stays depth-limited and never walks to the 
     ["-C", dir, "fetch", "--quiet", "--depth=6", "origin", `pull/${fixture.number}/head`],
   ]);
   assert.equal(Number(scratchGit(dir, "rev-list", "--count", "FETCH_HEAD")), before + 2);
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
   // The §2 E walk-to-root did NOT happen: the fixture's root commit is still
   // absent from the clone.
   assert.notEqual(scratchGitResult(dir, "cat-file", "-t", fixture.rootOid).status, 0);
@@ -339,20 +339,20 @@ void test("a refresh-shaped re-fetch stays depth-limited and never walks to the 
 void test("shallowRoots/blame/history annotations: roots marked, PR lines exact, a complete clone's root never flagged", async (t) => {
   const root = scratchRoot(t, "shallow-annotate");
   const fixture = makeScratchRemote(root, { baseCommits: 20, prCommits: 3, mergesBase: true });
-  const shallowDir = initAgainst(fixture, join(root, "cache"));
+  const shallowDir = await initAgainst(fixture, join(root, "cache"));
   const range = await fetchPullRequest(prRefOf(fixture), managed(fixture, shallowDir));
-  const roots = shallowRoots(shallowDir);
+  const roots = await shallowRoots(shallowDir);
   assert.ok(roots.size > 0);
 
   const fullDir = fullBareClone(fixture, join(root, "full.git"));
-  assert.equal(shallowRoots(fullDir).size, 0, "a complete clone has no shallow roots");
-  assert.equal(cloneHistoryOf(fullDir), "full");
-  assert.equal(cloneHistoryOf(shallowDir), "shallow");
+  assert.equal((await shallowRoots(fullDir)).size, 0, "a complete clone has no shallow roots");
+  assert.equal(await cloneHistoryOf(fullDir), "full");
+  assert.equal(await cloneHistoryOf(shallowDir), "shallow");
 
   // h.txt: lines 1..N are base history (attributed to a shallow root here),
   // the last lines are the PR's own.
   const total = readFileSync(join(fixture.workDir, "h.txt"), "utf8").split("\n").length - 1;
-  const blamed = blameLines(range.head, "h.txt", 1, total, shallowDir);
+  const blamed = await blameLines(range.head, "h.txt", 1, total, shallowDir);
   const flagged = blamed.filter((line) => line.shallow === true);
   const prOwn = blamed.filter((line) => fixture.prCommits.includes(line.oid));
   assert.ok(flagged.length > 0, "at least one line is attributed to a shallow root");
@@ -362,7 +362,7 @@ void test("shallowRoots/blame/history annotations: roots marked, PR lines exact,
 
   // The §2 J pin: a COMPLETE clone's root-commit line is a blame boundary
   // too, and must never be flagged.
-  const fullBlame = blameLines(fixture.mainTip, "f.txt", 1, 1, fullDir);
+  const fullBlame = await blameLines(fixture.mainTip, "f.txt", 1, 1, fullDir);
   assert.equal(fullBlame[0]?.shallow, undefined);
   assert.equal(
     fullBlame[0]?.oid,
@@ -370,10 +370,10 @@ void test("shallowRoots/blame/history annotations: roots marked, PR lines exact,
   );
 
   // History: shallow iff its oldest returned oid is a root.
-  const shallowHistory = fileHistory(range.head, "h.txt", shallowDir);
+  const shallowHistory = await fileHistory(range.head, "h.txt", shallowDir);
   assert.equal(shallowHistory.history, "shallow");
   assert.ok(roots.has(shallowHistory.commits[shallowHistory.commits.length - 1]!.oid));
-  const fullHistory = fileHistory(fixture.headOid, "h.txt", fullDir);
+  const fullHistory = await fileHistory(fixture.headOid, "h.txt", fullDir);
   assert.equal(fullHistory.history, "full");
   assert.ok(fullHistory.commits.length > shallowHistory.commits.length);
 });
@@ -394,7 +394,7 @@ void test("the base branch's TIP is never used as the base — only GitHub's mer
     advanceBaseAfter: 4,
   });
   assert.notEqual(fixture.mainTip, fixture.trueMergeBase, "the fixture must separate the two");
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
 
   // GitHub's merge base: the diff matches the complete repo's, exactly.
   const range = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir));
@@ -409,7 +409,7 @@ void test("the base branch's TIP is never used as the base — only GitHub's mer
   // commits as this PR's. Fetched at a depth that CONNECTS it, so the check is
   // decidable — which is the case that matters, since a disconnected base is
   // one purr cannot judge and defers to GitHub on.
-  const tipDir = initAgainst(fixture, join(root, "tip-cache"));
+  const tipDir = await initAgainst(fixture, join(root, "tip-cache"));
   scratchGit(tipDir, "fetch", "--quiet", "--depth=20", "origin", "main");
   const errors: string[] = [];
   const originalError = console.error;
@@ -460,7 +460,7 @@ void test("a clone purr did not create is never depth-limited by purr, however s
   const own = join(root, "own");
   scratchGit(root, "clone", "-q", "--depth=10", "-b", "main", `file://${fixture.originDir}`, own);
   scratchGit(own, "config", "remote.origin.url", fixture.originDir);
-  assert.equal(isShallowRepository(own), true);
+  assert.equal(await isShallowRepository(own), true);
   const commitsBefore = Number(scratchGit(own, "rev-list", "--count", "HEAD"));
   const tipBefore = scratchGit(own, "rev-parse", "HEAD");
   assert.equal(commitsBefore, 10);
@@ -492,7 +492,10 @@ void test("a clone purr did not create is never depth-limited by purr, however s
     commitsBefore,
     "their history must be exactly as deep as they left it",
   );
-  assert.ok(!shallowRoots(own).has(tipBefore), "their branch tip must not become a boundary");
+  assert.ok(
+    !(await shallowRoots(own)).has(tipBefore),
+    "their branch tip must not become a boundary",
+  );
   assert.equal(range.head, fixture.headOid);
   // Their clone stays shallow, so blame there is still annotated — served, not
   // refused, and never deepened.
@@ -514,7 +517,7 @@ void test("a clone purr did not create is never depth-limited by purr, however s
     bareSpy.argv.flat().filter((arg) => arg.startsWith("--depth")),
     [],
   );
-  assert.equal(isShallowRepository(bare), false, "a plain fetch leaves it complete");
+  assert.equal(await isShallowRepository(bare), false, "a plain fetch leaves it complete");
 });
 
 /* --------------------------- C3: a stacked PR must not corrupt the first one */
@@ -528,7 +531,7 @@ void test("opening a stacked PR leaves the first PR's commits intact", async (t)
   // diffed against the empty tree, so PR 1's last commit "added" every file in
   // the repo until PR 1 was refreshed.
   const stacked = stackedPr(fixture, 9, 2);
-  const dir = initAgainst(fixture, join(root, "cache"));
+  const dir = await initAgainst(fixture, join(root, "cache"));
 
   const first = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir));
   const before = fixture.prCommits.map((oid) => ({
@@ -544,7 +547,10 @@ void test("opening a stacked PR leaves the first PR's commits intact", async (t)
 
   // Every one of PR 1's per-commit views is byte-identical to before.
   for (const commit of before) {
-    assert.ok(!shallowRoots(dir).has(commit.oid), `${commit.oid} must not become a boundary`);
+    assert.ok(
+      !(await shallowRoots(dir)).has(commit.oid),
+      `${commit.oid} must not become a boundary`,
+    );
     assert.equal(scratchGit(dir, "rev-parse", `${commit.oid}^`), commit.parent);
     assert.equal(
       scratchGit(dir, "show", "--format=", "--name-only", commit.oid),
@@ -554,11 +560,11 @@ void test("opening a stacked PR leaves the first PR's commits intact", async (t)
   }
   // And the clone is still a valid, connected, shallow clone.
   assert.equal(scratchGitResult(dir, "fsck", "--no-progress", "--connectivity-only").status, 0);
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
   assert.equal(first.base, fixture.trueMergeBase);
   // The stacked PR's own commits work too.
   for (const oid of stacked.prCommits) {
-    assert.ok(!shallowRoots(dir).has(oid));
+    assert.ok(!(await shallowRoots(dir)).has(oid));
     assert.equal(scratchGitResult(dir, "rev-parse", `${oid}^`).status, 0);
   }
 });
@@ -584,30 +590,38 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
     process.env.PATH = previous;
   });
   assert.equal(gitEnv().PATH, process.env.PATH);
-  // …and the options object every spawn passes must call it, rather than
-  // closing over one built once.
-  // To the closing `});`, not the first `;` — the type annotation has its own.
-  const optionsSource = /const gitSpawnOptions = .*?\n\}\);/s.exec(
-    readFileSync(new URL("../src/git.ts", import.meta.url), "utf8"),
-  )?.[0];
-  assert.ok(optionsSource, "gitSpawnOptions must exist");
-  assert.match(optionsSource, /env: gitEnv\(\)/, "the env must be built per call");
+  // …and every spawn must build it per call, rather than closing over one
+  // built once.
+  const source = readFileSync(new URL("../src/git.ts", import.meta.url), "utf8");
+  const rawSource = /export const gitRaw = .*?\n\s+new Promise/s.exec(source)?.[0];
+  assert.ok(rawSource, "gitRaw must exist");
+  assert.match(rawSource, /env = gitEnv\(\)/, "gitRaw's default env must be built per call");
 
-  // Source scan: every git spawn in the module must reach the shared options,
+  // Source scan: every git spawn in the module must reach a `gitEnv()` env,
   // since one that builds its own inherits `process.env` and can block on a
   // prompt. Checked by looking at the text FOLLOWING each spawn up to the next
-  // one, which is where its options object lives.
-  const source = readFileSync(new URL("../src/git.ts", import.meta.url), "utf8");
-  // Matched on the CALL, not on `("git"`: several spawns wrap their arguments
-  // across lines, and those are exactly the ones a narrower pattern misses.
-  // This module spawns nothing but git, so every occurrence is one.
-  const spawnAt = [...source.matchAll(/(?:execFileSync|spawnSync)\(/g)].map((match) => match.index);
-  assert.ok(spawnAt.length >= 9, `expected the module's git spawns, found ${spawnAt.length}`);
+  // one, which is where its options object lives. This module spawns nothing
+  // but git, so every occurrence is one.
+  const spawnAt = [
+    ...source.matchAll(/(?:\bspawn|execFileAsync|execFile|execFileSync|spawnSync)\(/g),
+  ]
+    .map((match) => match.index)
+    .filter((at) => !source.slice(Math.max(0, at - 10), at).includes("promisify"));
+  assert.ok(spawnAt.length >= 2, `expected the module's git spawns, found ${spawnAt.length}`);
   for (const [index, at] of spawnAt.entries()) {
-    const call = source.slice(at, spawnAt[index + 1] ?? at + 600);
-    assert.ok(
-      call.includes("gitSpawnOptions()"),
-      `a git spawn that does not use the shared env can block on a prompt:\n${call.slice(0, 300)}`,
+    const call = source.slice(at, spawnAt[index + 1] ?? at + 600).slice(0, 200);
+    assert.match(
+      call,
+      /\{ env \}|env: gitEnv\(\)/,
+      `a git spawn that does not use the shared env can block on a prompt:\n${call}`,
+    );
+  }
+  // An env a caller passes in place of the default must still start from it.
+  for (const match of source.matchAll(/(?:const env = |env: )(\{[^}]*)/g)) {
+    assert.match(
+      match[1] ?? "",
+      /\.\.\.gitEnv\(\)/,
+      `an env override drops gitEnv():\n${match[0]}`,
     );
   }
   const deepenSource = readFileSync(new URL("../src/deepen.ts", import.meta.url), "utf8");

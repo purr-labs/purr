@@ -12,7 +12,48 @@
     "@tanstack/query/no-unstable-deps": "error",
     "@tanstack/query/infinite-query-property-order": "error",
     "@tanstack/query/no-void-query-fn": "error",
-    "@tanstack/query/mutation-property-order": "error"
+    "@tanstack/query/mutation-property-order": "error",
+    "typescript/no-misused-promises": "error",
+    "typescript/restrict-template-expressions": "error"
   },
-  "ignorePatterns": ["web/dist", ".smoke/run", "desktop"]
+  "ignorePatterns": ["web/dist", ".smoke/run", "desktop"],
+  "overrides": [
+    {
+      "files": ["src/**", "bin/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "paths": [
+              {
+                "name": "node:child_process",
+                "importNames": ["execSync", "execFileSync", "spawnSync"],
+                "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
+              },
+              {
+                "name": "child_process",
+                "importNames": ["execSync", "execFileSync", "spawnSync"],
+                "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
+              }
+            ]
+          }
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "execSync",
+            "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
+          },
+          {
+            "property": "execFileSync",
+            "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
+          },
+          {
+            "property": "spawnSync",
+            "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
+          }
+        ]
+      }
+    }
+  ]
 }

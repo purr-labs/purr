@@ -10,7 +10,7 @@ import { reconcileScopes } from "../src/server.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
 import { commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 
-void test("F4, spec §6 test 15: a real repo PR with no records builds no chain and computes no line maps", (t) => {
+void test("F4, spec §6 test 15: a real repo PR with no records builds no chain and computes no line maps", async (t) => {
   const root = initRepo(t, "purr-f4-cost-");
   const base = commitFile(root, "a.ts", "base\n", "base");
   const c1 = commitFile(root, "a.ts", "c1\n", "c1");
@@ -24,17 +24,17 @@ void test("F4, spec §6 test 15: a real repo PR with no records builds no chain 
   const chainSpy = installGitCallSpy(t, '*"diff-tree --stdin"*');
   const lineMapSpy = installGitCallSpy(t, '*"-U0"*');
 
-  projectMarks(s, "head");
-  scopeCoverage(s, "head");
-  changedSinceReview(s);
-  projectMarks(s, c1.oid);
-  scopeCoverage(s, c1.oid);
+  await projectMarks(s, "head");
+  await scopeCoverage(s, "head");
+  await changedSinceReview(s);
+  await projectMarks(s, c1.oid);
+  await scopeCoverage(s, c1.oid);
 
   assert.equal(chainSpy.count(), 0, "chain build count is 0");
   assert.equal(lineMapSpy.count(), 0, "line map count is 0");
 });
 
-void test("F6, spec §6 test 17: warm coverage caches invalidate on history generation advance", (t) => {
+void test("F6, spec §6 test 17: warm coverage caches invalidate on history generation advance", async (t) => {
   const root = initRepo(t, "purr-f6-invalidation-");
   const base = commitFile(root, "a.ts", "base\n", "base");
   const c1 = commitFile(root, "a.ts", "hello\n", "c1");
@@ -68,8 +68,8 @@ void test("F6, spec §6 test 17: warm coverage caches invalidate on history gene
   const s = sessionFor(root, [base.oid, c1.oid], state);
 
   // Warm the caches: line map is absent because futureBlob is not in the object store yet
-  const coldCoverage = scopeCoverage(s, "head");
-  const coldMarks = projectMarks(s, "head");
+  const coldCoverage = await scopeCoverage(s, "head");
+  const coldMarks = await projectMarks(s, "head");
   assert.equal(coldCoverage.get("a.ts")?.covered, 0);
   assert.equal(coldMarks.get("a.ts")?.newLines.size ?? 0, 0);
 
@@ -82,13 +82,13 @@ void test("F6, spec §6 test 17: warm coverage caches invalidate on history gene
   advanceHistoryGeneration(s);
 
   // Read again without changing endpoints or record arrays
-  const warmCoverage = scopeCoverage(s, "head");
-  const warmMarks = projectMarks(s, "head");
+  const warmCoverage = await scopeCoverage(s, "head");
+  const warmMarks = await projectMarks(s, "head");
 
   // A fresh session on the same repo and state
   const freshSession = sessionFor(root, [base.oid, c1.oid], state);
-  const freshCoverage = scopeCoverage(freshSession, "head");
-  const freshMarks = projectMarks(freshSession, "head");
+  const freshCoverage = await scopeCoverage(freshSession, "head");
+  const freshMarks = await projectMarks(freshSession, "head");
 
   assert.equal(warmCoverage.get("a.ts")?.covered, 1);
   assert.deepEqual(warmCoverage, freshCoverage);

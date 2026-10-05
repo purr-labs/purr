@@ -11,7 +11,7 @@ import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { createFetchQueue, LaneBusyError } from "../src/fetchQueue.ts";
-import { fetchPullRequest } from "../src/git.ts";
+import { defaultGitRunner, fetchPullRequest, type GitRunner } from "../src/git.ts";
 import { initShallowClone, makeScratchRemote, scratchGitResult } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -275,13 +275,28 @@ void test("git's own shallow.lock makes a concurrent fetch FAIL, and the queue s
   // the background step only starts once the foreground fetch has finished.
   const queue = createFetchQueue();
   const order: string[] = [];
-  const foreground = fetchPullRequest(pr, { ...options, queue }).then(() => order.push("fetch"));
+  // Each of the foreground's git calls, recorded as it ends: the step must
+  // start after the last of them, not merely after the fetch was asked for.
+  const logged =
+    <A extends unknown[], R>(run: (...args: A) => Promise<R>) =>
+    async (...args: A): Promise<R> => {
+      const result = await run(...args);
+      order.push("fetch");
+      return result;
+    };
+  const runner: GitRunner = {
+    run: logged(defaultGitRunner.run),
+    tryRun: logged(defaultGitRunner.tryRun),
+    runWithInput: logged(defaultGitRunner.runWithInput),
+  };
+  const foreground = fetchPullRequest(pr, { ...options, queue, runner });
   const step = queue.runExclusive(dir, { background: true }, () => {
     order.push("deepen");
     return scratchGitResult(dir, "fetch", "--deepen=5", "origin", "+refs/heads/*:refs/heads/*");
   });
   await foreground;
   const result = await step;
-  assert.deepEqual(order, ["fetch", "deepen"]);
+  assert.ok(order.length >= 2 && order.at(-1) === "deepen", order.join(" "));
+  assert.equal(order.indexOf("deepen"), order.length - 1, order.join(" "));
   assert.equal(result.status, 0, result.stderr);
 });

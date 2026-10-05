@@ -9,7 +9,7 @@ import { applyReviewWrite } from "./reviewWrites.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import * as git from "./git.ts";
 import { ensureScope, resolvedScope } from "./scopeResolver.ts";
-import type { CommitView, FileStatus, FileView } from "@purr/api-types";
+import type { CommitView, FileStatus, FileView, ReviewSummary } from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
 
@@ -93,8 +93,12 @@ interface KeypressKey {
 
 export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
   const session = await review.openSession(target);
-  const commits = review.commitViews(session);
-  let viewer = resolveViewer(requestedViewer);
+  const commits = await review.commitViews(session);
+  let viewer = await resolveViewer(requestedViewer);
+  // What the screen draws from, read up front and after every write: drawing
+  // itself never waits on git.
+  let headFiles: FileView[] = await review.headView(session);
+  let summary: ReviewSummary = await review.summary(session);
 
   const scopes: Scope[] = [{ oid: null, label: "All changes (cumulative)" }, ...commits];
   let scopeIndex = 0;
@@ -109,7 +113,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
   };
   const files = (): FileView[] => {
     const current = scope();
-    return current.oid ? current.files : review.headView(session);
+    return current.oid ? current.files : headFiles;
   };
   let fileCache: FileView[] = files();
 
@@ -127,7 +131,6 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     const bodyRows = rows - 4;
     const out = [`${ESC}H${ESC}2J`];
 
-    const summary = review.summary(session);
     const title = ` ${session.repo}#${session.pr.number} ${session.pr.title}`;
     out.push(style.inverse + pad(title, columns) + style.reset + "\n");
     out.push(
@@ -191,9 +194,9 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     const s = scope();
     const rawScope = s.oid ? { kind: "commit" as const, oid: s.oid } : { kind: "head" as const };
     await ensureScope(session, rawScope);
-    const { left: base, right: head } = resolvedScope(session, rawScope);
+    const { left: base, right: head } = await resolvedScope(session, rawScope);
     const range = [base, head];
-    const diff = git.rawDiff({
+    const diff = await git.rawDiff({
       base,
       head,
       paths: [file.oldPath ?? file.path, file.path],
@@ -204,11 +207,19 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
       message = "no textual diff (binary or empty)";
       return;
     }
+    // The terminal belongs to the viewer until it exits: this process stops
+    // reading stdin (a paused stream leaves the keys to the pager), and gets
+    // the terminal back even when the viewer fails.
     process.stdout.write(ALT_OFF + SHOW_CURSOR);
     process.stdin.setRawMode(false);
-    requireViewer(viewer).run(diff, { range, path: file.path });
-    process.stdin.setRawMode(true);
-    process.stdout.write(ALT_ON + HIDE_CURSOR);
+    process.stdin.pause();
+    try {
+      await requireViewer(viewer).run(diff, { range, path: file.path });
+    } finally {
+      process.stdin.setRawMode(true);
+      process.stdin.resume();
+      process.stdout.write(ALT_ON + HIDE_CURSOR);
+    }
     message = `viewed ${file.path} in ${viewer}`;
   };
 
@@ -216,9 +227,9 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
    * Checks or unchecks `paths` in the current scope through the one review
    * write path, then patches every commit view the write reports.
    */
-  const writeReviewed = (paths: string[], reviewed: boolean): void => {
+  const writeReviewed = async (paths: string[], reviewed: boolean): Promise<void> => {
     const oid = scope().oid;
-    const { response } = applyReviewWrite(session, {
+    const { response } = await applyReviewWrite(session, {
       scope: oid ?? HEAD_SCOPE,
       expectedHead: oid ?? session.head,
       changes: [],
@@ -235,29 +246,31 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     for (const entry of commits) {
       entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
     }
+    headFiles = await review.headView(session);
+    summary = await review.summary(session);
     refreshFiles();
   };
 
-  const toggleReviewed = (): void => {
+  const toggleReviewed = async (): Promise<void> => {
     const file = fileCache[fileIndex];
     if (!file) return;
     const reviewed = !file.reviewed;
-    writeReviewed([file.path], reviewed);
+    await writeReviewed([file.path], reviewed);
     if (reviewed && fileIndex < fileCache.length - 1) fileIndex += 1;
   };
 
-  const markAll = (): void => {
+  const markAll = async (): Promise<void> => {
     const count = fileCache.length;
     if (count === 0) return;
-    writeReviewed(
+    await writeReviewed(
       fileCache.map((file) => file.path),
       true,
     );
     message = `marked ${count} file(s) reviewed`;
   };
 
-  const cycleViewer = (): void => {
-    const available = availableViewers();
+  const cycleViewer = async (): Promise<void> => {
+    const available = await availableViewers();
     viewer = available[(available.indexOf(viewer) + 1) % available.length] ?? viewer;
     message = `viewer: ${viewer} (${requireViewer(viewer).label})`;
   };
@@ -266,7 +279,6 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     process.stdout.write(ALT_OFF + SHOW_CURSOR);
     process.stdin.setRawMode(false);
     process.stdin.pause();
-    const summary = review.summary(session);
     console.log(`${summary.reviewed}/${summary.total} files reviewed at head.`);
     console.log(`Run "purr sync ${session.pr.number}" to push viewed state to GitHub.`);
   };
@@ -276,12 +288,31 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     "r toggle reviewed · a mark all · V cycle viewer · s sync · q quit",
   ].join("   ");
 
+  /**
+   * One action at a time: while an action awaits (a write, a sync, a viewer),
+   * keys are ignored, so two never interleave and nothing redraws over a
+   * viewer that owns the terminal.
+   */
+  let busy = false;
+  const act = (action: () => Promise<void>): void => {
+    busy = true;
+    void action()
+      .catch((error: unknown) => {
+        message = error instanceof Error ? error.message : String(error);
+      })
+      .finally(() => {
+        busy = false;
+        draw();
+      });
+  };
+
   const onKey = (_char: string, key: KeypressKey): void => {
     const name = key?.name;
     if (key?.ctrl && name === "c") {
       quit();
       process.exit(0);
     }
+    if (busy) return;
     switch (name) {
       case "q":
         quit();
@@ -316,31 +347,32 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
         break;
       case "return":
       case "space":
-        void openDiff();
-        break;
+        act(openDiff);
+        return;
       case "r":
-        toggleReviewed();
-        break;
+        act(toggleReviewed);
+        return;
       case "a":
-        markAll();
-        break;
+        act(markAll);
+        return;
       case "s":
         message = "syncing…";
-        draw();
-        message = (() => {
-          const result = review.syncViewed(session);
-          return `synced ${result.pushed} change(s) of ${result.total} files`;
-        })();
+        act(async () => {
+          const result = await review.syncViewed(session);
+          message = `synced ${result.pushed} change(s) of ${result.total} files`;
+        });
         break;
       case "V":
-        cycleViewer();
-        break;
+        act(cycleViewer);
+        return;
       case "?":
         message = HELP;
         break;
       default:
-        if (key?.shift && name === "v") cycleViewer();
-        else if (_char === "]") {
+        if (key?.shift && name === "v") {
+          act(cycleViewer);
+          return;
+        } else if (_char === "]") {
           scopeIndex = Math.min(scopeIndex + 1, scopes.length - 1);
           fileIndex = 0;
           refreshFiles();
@@ -361,7 +393,9 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
   process.stdin.resume();
   process.stdout.write(ALT_ON + HIDE_CURSOR);
   process.stdin.on("keypress", onKey);
-  process.stdout.on("resize", draw);
+  process.stdout.on("resize", () => {
+    if (!busy) draw();
+  });
   process.on("exit", () => process.stdout.write(ALT_OFF + SHOW_CURSOR));
   draw();
 };

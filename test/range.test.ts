@@ -118,7 +118,7 @@ void test("rangeView of the middle span lists exactly that span's files", async 
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // c1..c2 = everything those two commits introduced: a.ts, b.ts, c.ts.
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
-  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
+  const view = await rangeView(session, await resolvedScope(session, `${c1}..${c2}`));
   assert.deepEqual(
     view.files.map((file) => [file.path, file.status]),
     [
@@ -129,7 +129,7 @@ void test("rangeView of the middle span lists exactly that span's files", async 
   );
   // c2..c3 must NOT include a.ts — only c1 touched it.
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
-  const tail = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
+  const tail = await rangeView(session, await resolvedScope(session, `${c2}..${c3}`));
   assert.deepEqual(
     tail.files.map((file) => file.path),
     ["b.ts", "c.ts"],
@@ -141,11 +141,11 @@ void test("rangeView resolves blobs at the range's END commit, like a single-com
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
-  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
+  const view = await rangeView(session, await resolvedScope(session, `${c1}..${c2}`));
   const b = view.files.find((file) => file.path === "b.ts");
-  assert.equal(b?.blob, blobAt(c2, "b.ts", root));
+  assert.equal(b?.blob, await blobAt(c2, "b.ts", root));
   // c3 rewrote b.ts, so the range's blob is NOT the head blob.
-  assert.notEqual(b?.blob, blobAt(c3, "b.ts", root));
+  assert.notEqual(b?.blob, await blobAt(c3, "b.ts", root));
 });
 
 void test("reviewed state in a range view is the projected coverage of its combined diff", async (t) => {
@@ -153,18 +153,18 @@ void test("reviewed state in a range view is the projected coverage of its combi
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   // Checking b.ts at commit c2 covers exactly the lines the c1..c2 range shows.
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: c2,
     expectedHead: c2,
     changes: [],
     files: [{ path: "b.ts", reviewed: true }],
   });
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
-  const view = rangeView(session, resolvedScope(session, `${c1}..${c2}`));
+  const view = await rangeView(session, await resolvedScope(session, `${c1}..${c2}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   // The c2..c3 range ends at c3, which rewrote b.ts's line again — unreviewed.
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
-  const tail = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
+  const tail = await rangeView(session, await resolvedScope(session, `${c2}..${c3}`));
   assert.equal(tail.files.find((file) => file.path === "b.ts")?.reviewed, false);
 });
 
@@ -173,7 +173,7 @@ void test("range churn is the span's combined diff, collapsing intermediate rewr
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
-  const view = rangeView(session, resolvedScope(session, `${c2}..${c3}`));
+  const view = await rangeView(session, await resolvedScope(session, `${c2}..${c3}`));
   const b = view.files.find((file) => file.path === "b.ts");
   // b.ts was rewritten twice within the span, but the combined c1..c3 diff
   // is a single one-line change — not the two commits' churn summed.
@@ -191,7 +191,7 @@ void test("diffFor with a range produces the combined from^..to diff", async (t)
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
-  const combined = await diffFor(session, { scope: resolvedScope(session, `${c1}..${c2}`) });
+  const combined = await diffFor(session, { scope: await resolvedScope(session, `${c1}..${c2}`) });
   assert.deepEqual(
     combined.files.map((file) => file.displayPath),
     ["a.ts", "b.ts", "c.ts"],
@@ -199,7 +199,7 @@ void test("diffFor with a range produces the combined from^..to diff", async (t)
   // Path-scoped, the range diff shows b.ts going 1 → 2 in one hunk.
   await ensureScope(session, { kind: "range", from: c1, to: c2 });
   const one = await diffFor(session, {
-    scope: resolvedScope(session, `${c1}..${c2}`),
+    scope: await resolvedScope(session, `${c1}..${c2}`),
     path: "b.ts",
   });
   const lines = one.files[0]?.hunks[0]?.lines.map((line) => `${line.type}:${line.text}`);

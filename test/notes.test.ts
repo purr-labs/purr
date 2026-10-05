@@ -231,7 +231,7 @@ const fakeSession = (
 const blobAt = (root: string, rev: string, path: string): string =>
   shell(root, `git rev-parse ${rev}:${path}`).trim();
 
-void test("resolveNotes resolves a note whose blob is still the head blob", (t) => {
+void test("resolveNotes resolves a note whose blob is still the head blob", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -245,12 +245,12 @@ void test("resolveNotes resolves a note whose blob is still the head blob", (t) 
     name: "keep",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = resolveNotes(session, commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session));
   assert.equal(resolved?.id, note.id);
   assert.deepEqual(resolved?.resolved, { scope: "head", path: "churn.ts" });
 });
 
-void test("resolveNotes falls back to the commit where a since-rewritten blob still lives", (t) => {
+void test("resolveNotes falls back to the commit where a since-rewritten blob still lives", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -261,11 +261,11 @@ void test("resolveNotes falls back to the commit where a since-rewritten blob st
     name: "old churn",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = resolveNotes(session, commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session));
   assert.deepEqual(resolved?.resolved, { scope: first, path: "churn.ts" });
 });
 
-void test("resolveNotes marks a note stale when its blob matches no known commit", (t) => {
+void test("resolveNotes marks a note stale when its blob matches no known commit", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const state = freshState();
@@ -276,7 +276,7 @@ void test("resolveNotes marks a note stale when its blob matches no known commit
     name: "gone",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = resolveNotes(session, commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session));
   assert.equal(resolved?.resolved, null);
 });
 

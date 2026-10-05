@@ -4,7 +4,6 @@ import { execFileSync } from "node:child_process";
 import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
 import {
   getBlobLineMap,
-  getBlobLineMapAsync,
   prefetchLineMaps,
   prepareUntilStable,
   projectMarks,
@@ -64,7 +63,7 @@ void test("spec §6 test 16: 50 records on different blobs prefetched asynchrono
   assert.ok(prefetchedCount > 0, `prefetch spawned line-map commands (${prefetchedCount} > 0)`);
 
   const countBeforeProject = spy.count();
-  projectMarks(s, "head");
+  await projectMarks(s, "head");
   const countAfterProject = spy.count();
   assert.equal(
     countAfterProject - countBeforeProject,
@@ -99,7 +98,7 @@ void test("spec §6 test 23a: partial check whose new mark needs a map for anoth
   await prepareUntilStable(s, () => prefetchWriteDiffs(s, write));
 
   const spy = installGitCallSpy(t, '*"-U0"*');
-  applyReviewWrite(s, write);
+  await applyReviewWrite(s, write);
   assert.equal(spy.count(), 0, "applyReviewWrite spawned 0 line-map commands");
 });
 
@@ -126,7 +125,7 @@ void test("spec §6 test 23b/27: prepareUntilStable retries on marks change up t
   assert.equal(calls2, 3, "runs exactly three times when marks change every call and returns");
 });
 
-void test("spec §6 test 23c: getBlobLineMapAsync drops absent result when generation advances before resolution", async (t) => {
+void test("spec §6 test 23c: getBlobLineMap drops absent result when generation advances before resolution", async (t) => {
   const root = initRepo(t, "purr-test23c-");
   const base = commitFile(root, "a.txt", "base\n", "base");
   const c1 = commitFile(root, "a.txt", "c1\n", "c1");
@@ -135,13 +134,13 @@ void test("spec §6 test 23c: getBlobLineMapAsync drops absent result when gener
   const missingBlob = "0123456789abcdef0123456789abcdef01234567";
   const existingBlob = base.blob;
 
-  const promise = getBlobLineMapAsync(s, existingBlob, missingBlob, "a.txt");
+  const promise = getBlobLineMap(s, existingBlob, missingBlob, "a.txt");
   advanceHistoryGeneration(s);
   const result = await promise;
   assert.equal(result.status, "absent");
 
   const spy = installGitCallSpy(t, '*"-U0"*');
-  const syncResult = getBlobLineMap(s, existingBlob, missingBlob, "a.txt");
+  const syncResult = await getBlobLineMap(s, existingBlob, missingBlob, "a.txt");
   assert.equal(syncResult.status, "absent");
   assert.equal(
     spy.count(),

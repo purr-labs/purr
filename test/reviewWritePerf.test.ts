@@ -105,13 +105,13 @@ const cpuMs = (): number => {
   return (user + system) / 1000 + childrenCpuMs();
 };
 
-const timed = <T>(run: () => T): { ms: number; result: T } => {
+const timed = async <T>(run: () => Promise<T>): Promise<{ ms: number; result: T }> => {
   const start = cpuMs();
-  const result = run();
+  const result = await run();
   return { ms: cpuMs() - start, result };
 };
 
-void test("a file check and a 50-file bulk check stay fast on a large PR", (t) => {
+void test("a file check and a 50-file bulk check stay fast on a large PR", async (t) => {
   resetUndo();
   const { root, oids } = buildPr(t);
   const prev = process.env.PURR_STATE_DIR;
@@ -134,7 +134,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", (t) =
     const touched = Array.from({ length: FILES }, (_, i) => i).filter(
       (i) => i % STRIDE === k % STRIDE,
     );
-    applyReviewWrite(session, {
+    await applyReviewWrite(session, {
       scope: oid,
       expectedHead: oid,
       changes: [],
@@ -146,7 +146,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", (t) =
   assert.ok(markCount >= 2000, `seeded ${markCount} marks`);
 
   // Files no seed wrote, so both writes change records.
-  const single = timed(() =>
+  const single = await timed(() =>
     applyReviewWrite(session, {
       scope: "head",
       expectedHead: head,
@@ -155,7 +155,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", (t) =
     }),
   );
   const bulkPaths = Array.from({ length: 50 }, (_, i) => pathOf(FILES - 2 - i));
-  const bulk = timed(() =>
+  const bulk = await timed(() =>
     applyReviewWrite(session, {
       scope: "head",
       expectedHead: head,
@@ -172,11 +172,11 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", (t) =
       changes: [],
       files: bulkPaths.map((path) => ({ path, reviewed })),
     });
-  const uncheck = timed(() => bulkWrite(false));
-  const warm = timed(() => bulkWrite(true));
+  const uncheck = await timed(() => bulkWrite(false));
+  const warm = await timed(() => bulkWrite(true));
   // The signal on its own, recomputed over every mark with the line maps warm.
   session.state.marks = [...session.state.marks];
-  const signal = timed(() => changedSinceReview(session));
+  const signal = await timed(() => changedSinceReview(session));
   t.diagnostic(
     `marks=${markCount} seed(40 writes)=${seedMs.toFixed(0)}ms single=${single.ms.toFixed(1)}ms bulk50=${bulk.ms.toFixed(1)}ms bulk50-uncheck=${uncheck.ms.toFixed(1)}ms bulk50-warm=${warm.ms.toFixed(1)}ms signal=${signal.ms.toFixed(1)}ms entries=${signal.result.entries.length}`,
   );
@@ -207,7 +207,7 @@ void test("a carry-over of a rebased 50-commit PR with 2,000 records stays fast"
     const touched = Array.from({ length: FILES }, (_, i) => i).filter(
       (i) => i % STRIDE === k % STRIDE,
     );
-    applyReviewWrite(old, {
+    await applyReviewWrite(old, {
       scope: oid,
       expectedHead: oid,
       changes: [],
@@ -233,7 +233,7 @@ void test("a carry-over of a rebased 50-commit PR with 2,000 records stays fast"
   const start = cpuMs();
   const plan = await planCarryOver(next, { online: true, shallow: false });
   assert.ok(plan);
-  const result = applyCarryOver(next, plan);
+  const result = await applyCarryOver(next, plan);
   const ms = cpuMs() - start;
   t.diagnostic(
     `marks=${markCount} carry-over=${ms.toFixed(0)}ms kept=${result.entry?.keptLines} lost=${result.entry?.lostLines}`,

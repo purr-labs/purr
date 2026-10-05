@@ -48,7 +48,7 @@ export const foldBases = async (
     if (merged.kind === "conflict") return { kind: "conflict" };
     if (merged.kind === "no-write-tree") return { kind: "error", reason: "git-version" };
     if (merged.kind !== "clean") return { kind: "error", reason: "git" };
-    const oid = git.commitTree(merged.tree, [acc, next], dir);
+    const oid = await git.commitTree(merged.tree, [acc, next], dir);
     if (oid === null) return { kind: "error", reason: "git" };
     acc = oid;
   }
@@ -99,7 +99,7 @@ const classifyConflicted = async (
   dir: string,
 ): Promise<{ logical: string[]; asides: string[] } | null> => {
   const names = [...new Set(conflicted)];
-  const inputs = [x, basePoint, ...git.mergeBasesAll(x, basePoint, dir)];
+  const inputs = [x, basePoint, ...(await git.mergeBasesAll(x, basePoint, dir))];
   const present = await Promise.all(inputs.map((rev) => git.presentPaths(rev, names, dir)));
   const asides = names.filter((name) => present.every((paths) => !paths.has(name)));
   const logical = new Set(names.filter((name) => !asides.includes(name)));
@@ -122,24 +122,35 @@ export const computePrRelativeLeft = async (
 ): Promise<PrRelativeLeft> => {
   // On a depth-limited clone an empty-tree X may be a hidden parent, not a genuine root.
   if (x === git.EMPTY_TREE_SHA) {
-    return git.depthLimited(dir)
+    return (await git.depthLimited(dir))
       ? approximate(x, y, "shallow", null)
       : { x, y, left: x, baseline: "exact", basePoint: null };
   }
-  if (!git.hasCommit(x, dir)) return approximate(x, y, "shallow", null);
-  const bases = git.mergeBasesAll(y, sessionBase, dir);
+  if (!(await git.hasCommit(x, dir))) return approximate(x, y, "shallow", null);
+  const bases = await git.mergeBasesAll(y, sessionBase, dir);
   // On a depth-limited clone, the ancestor shortcut is sound on a truncated graph,
   // but replay and base-point ambiguity are not: never replay or fetch there.
-  if (git.depthLimited(dir)) {
+  if (await git.depthLimited(dir)) {
     const basePoint = bases[0];
-    if (bases.length === 1 && basePoint !== undefined && git.isAncestor(basePoint, x, dir)) {
+    if (
+      bases.length === 1 &&
+      basePoint !== undefined &&
+      (await git.isAncestor(basePoint, x, dir))
+    ) {
       return { x, y, left: x, baseline: "exact", basePoint };
     }
     return approximate(x, y, "shallow", null);
   }
   if (bases.length === 0) return approximate(x, y, "git", null);
   const external = bases.filter((b) => !ownCommits.has(b));
-  if (external.every((base) => git.isAncestor(base, x, dir))) {
+  let allAncestors = true;
+  for (const base of external) {
+    if (!(await git.isAncestor(base, x, dir))) {
+      allAncestors = false;
+      break;
+    }
+  }
+  if (allAncestors) {
     return {
       x,
       y,
@@ -215,13 +226,13 @@ export interface PrRelativeSession {
   pr?: { commits: readonly { oid: string }[] };
 }
 
-const leftCommitsFor = (
+const leftCommitsFor = async (
   session: PrRelativeSession,
   x: string,
   left: string,
   basePoint: string | null,
   changed: readonly git.FileChange[],
-): Map<string, string> => {
+): Promise<Map<string, string>> => {
   const leftPaths = changed.filter((file) => file.status !== "added").map((file) => file.oldPath);
   const result = new Map<string, string>();
   if (left === x || left === git.EMPTY_TREE_SHA) {
@@ -230,9 +241,10 @@ const leftCommitsFor = (
     }
     return result;
   }
-  const atLeft = git.blobsAt(left, leftPaths, session.dir);
-  const atX = git.blobsAt(x, leftPaths, session.dir);
-  const atBase = basePoint !== null ? git.blobsAt(basePoint, leftPaths, session.dir) : {};
+  const atLeft = await git.blobsAt(left, leftPaths, session.dir);
+  const atX = await git.blobsAt(x, leftPaths, session.dir);
+  const atBase: git.BlobMap =
+    basePoint !== null ? await git.blobsAt(basePoint, leftPaths, session.dir) : {};
   for (const path of leftPaths) {
     const blob = atLeft[path] ?? ABSENT_BLOB;
     if (blob === ABSENT_BLOB) continue;
@@ -256,8 +268,8 @@ export const computePrRelativeResolution = async (
     deps,
     new Set(session.pr?.commits.map((c) => c.oid)),
   );
-  const changed = git.filesInRange(prLeft.left, y, session.dir);
-  const leftCommits = leftCommitsFor(
+  const changed = await git.filesInRange(prLeft.left, y, session.dir);
+  const leftCommits = await leftCommitsFor(
     session,
     x,
     prLeft.left,

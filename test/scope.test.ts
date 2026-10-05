@@ -271,14 +271,14 @@ void test("the unified resolver returns real oids for head, commit, range and si
   const session = { ...originalSession };
 
   // Head scope: both base and head are 40-hex oids
-  const revsHead = resolvedScope(session, "head");
+  const revsHead = await resolvedScope(session, "head");
   assert.equal(isOid(revsHead.left), true);
   assert.equal(isOid(revsHead.right), true);
   assert.equal(revsHead.left, base);
   assert.equal(revsHead.right, c3);
 
   // Commit scope for intermediate commit: base is the parent OID, NOT <oid>^
-  const revsCommit = resolvedScope(session, c2);
+  const revsCommit = await resolvedScope(session, c2);
   assert.equal(isOid(revsCommit.left), true);
   assert.equal(isOid(revsCommit.right), true);
   assert.equal(revsCommit.right, c2);
@@ -286,7 +286,7 @@ void test("the unified resolver returns real oids for head, commit, range and si
   assert.notEqual(revsCommit.left, `${c2}^`, "Base must never be symbolic <oid>^");
 
   // Commit scope for root commit (no parent): base is EMPTY_TREE_SHA (40-hex), NOT <oid>^
-  const revsRoot = resolvedScope(session, base);
+  const revsRoot = await resolvedScope(session, base);
   assert.equal(isOid(revsRoot.left), true);
   assert.equal(isOid(revsRoot.right), true);
   assert.equal(revsRoot.right, base);
@@ -295,7 +295,7 @@ void test("the unified resolver returns real oids for head, commit, range and si
 
   // Range scope: c1..c3 (base is parent of c1, which is base; head is c3)
   await ensureScope(session, { kind: "range", from: c1, to: c3 });
-  const revsRange = resolvedScope(session, `${c1}..${c3}`);
+  const revsRange = await resolvedScope(session, `${c1}..${c3}`);
   assert.equal(isOid(revsRange.left), true);
   assert.equal(isOid(revsRange.right), true);
   assert.equal(revsRange.right, c3);
@@ -304,13 +304,13 @@ void test("the unified resolver returns real oids for head, commit, range and si
 
   // Range scope: reversed pair c3..c1 normalizes to c1..c3
   await ensureScope(session, { kind: "range", from: c3, to: c1 });
-  const revsReversed = resolvedScope(session, `${c3}..${c1}`);
+  const revsReversed = await resolvedScope(session, `${c3}..${c1}`);
   assert.equal(revsReversed.left, base);
   assert.equal(revsReversed.right, c3);
 
   // Since scope: since:c1 (base is anchor c1, head is PR head c3)
   await ensureScope(session, { kind: "since", oid: c1 });
-  const revsSince = resolvedScope(session, `since:${c1}`);
+  const revsSince = await resolvedScope(session, `since:${c1}`);
   assert.equal(isOid(revsSince.left), true);
   assert.equal(isOid(revsSince.right), true);
   assert.equal(revsSince.right, c3);

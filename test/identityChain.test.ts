@@ -16,7 +16,7 @@ const git = (root: string, ...args: string[]): string =>
 
 const emptyState = (): ReviewState => ({ collapsed: [], notes: [], marks: [], acks: [] });
 
-void test("1. reader — firstParentDeltas on a repo", (t) => {
+void test("1. reader — firstParentDeltas on a repo", async (t) => {
   const root = initRepo(t, "purr-ic-1-");
   const base = commitTree(root, { a: "hello\n", keep: "stay\n" }, "base");
   const R = commitTree(root, { a: null, b: "hello\n" }, "R renames a->b");
@@ -34,7 +34,7 @@ void test("1. reader — firstParentDeltas on a repo", (t) => {
     { oid: base, parent: null },
     { oid: M, parent: M },
   ];
-  const deltas = firstParentDeltas(pairs, root);
+  const deltas = await firstParentDeltas(pairs, root);
 
   assert.deepEqual(deltas.get(R), [{ status: "renamed", oldPath: "a", path: "b" }]);
   assert.deepEqual(deltas.get(M), [{ status: "added", oldPath: "h", path: "h" }]);
@@ -46,7 +46,7 @@ void test("1. reader — firstParentDeltas on a repo", (t) => {
   assert.equal(deltas.size, 3);
 });
 
-void test("2. main's rename carries into the PR", (t) => {
+void test("2. main's rename carries into the PR", async (t) => {
   const root = initRepo(t, "purr-ic-2-");
   const O = commitTree(root, { a: "1\n2\n3\n" }, "O");
   const P = commitTree(root, { a: "1\n2\n3\n4\n" }, "P");
@@ -59,7 +59,7 @@ void test("2. main's rename carries into the PR", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [N, P, M], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   assert.equal(inc.at(P, "a"), "base:b");
   assert.equal(inc.at(M, "b"), "base:b");
@@ -67,7 +67,7 @@ void test("2. main's rename carries into the PR", (t) => {
   assert.equal(inc.at(O, "a"), "base:b");
 });
 
-void test("3. main's added file", (t) => {
+void test("3. main's added file", async (t) => {
   const root = initRepo(t, "purr-ic-3-");
   const B = commitTree(root, { f: "orig\n" }, "B");
   const N = commitTree(root, { h: "hello\n" }, "N adds h");
@@ -79,7 +79,7 @@ void test("3. main's added file", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const s1 = sessionFor(root, [N, P, M], emptyState());
-  const inc1 = sessionIncarnations(s1);
+  const inc1 = await sessionIncarnations(s1);
   assert.equal(inc1.at(M, "h"), "base:h");
   assert.equal(inc1.at(N, "h"), "base:h");
 
@@ -90,7 +90,7 @@ void test("3. main's added file", (t) => {
   const M2 = git(root, "rev-parse", "HEAD");
 
   const s2 = sessionFor(root, [N, P, M2], emptyState());
-  const inc2 = sessionIncarnations(s2);
+  const inc2 = await sessionIncarnations(s2);
   assert.equal(inc2.at(M2, "h"), "base:h");
   assert.equal(inc2.at(N, "h"), "base:h");
 });
@@ -111,7 +111,7 @@ void test("4. shallow boundary (pure)", () => {
   assert.equal(inc.hasRev("B"), true);
 });
 
-void test("5. ext: recreation (R2)", (t) => {
+void test("5. ext: recreation (R2)", async (t) => {
   const root = initRepo(t, "purr-ic-5-");
   const O = commitTree(root, { a: "1\n2\n3\n" }, "O");
   const P = commitTree(root, { a: "1\n2\n3\n4\n" }, "P");
@@ -131,7 +131,7 @@ void test("5. ext: recreation (R2)", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [N, P, D, A, M], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   const atP = inc.at(P, "a");
   const atA = inc.at(A, "a");
@@ -145,7 +145,7 @@ void test("5. ext: recreation (R2)", (t) => {
   assert.equal(atM, atA);
 });
 
-void test("6. ext: rename (R1)", (t) => {
+void test("6. ext: rename (R1)", async (t) => {
   const root = initRepo(t, "purr-ic-6-");
   const O = commitTree(root, { a: "1\n2\n3\n" }, "O");
   const P = commitTree(root, { a: "1\n2\n3\n4\n" }, "P");
@@ -164,7 +164,7 @@ void test("6. ext: rename (R1)", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [N, P, R, M], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   const atR = inc.at(R, "b");
   const atP = inc.at(P, "a");
@@ -173,7 +173,7 @@ void test("6. ext: rename (R1)", (t) => {
   assert.ok(atR !== null && atR.startsWith("ext:"), `expected ext: prefix, got ${atR}`);
 });
 
-void test("7. ext: across main's rename", (t) => {
+void test("7. ext: across main's rename", async (t) => {
   const root = initRepo(t, "purr-ic-7-");
   const O = commitTree(root, { a: "1\n2\n3\n" }, "O");
   const P = commitTree(root, { a: "1\n2\n3\n4\n" }, "P");
@@ -195,7 +195,7 @@ void test("7. ext: across main's rename", (t) => {
   const M2 = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [N2, P, M1, D, M2], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   const atN1 = inc.at(N1, "b");
   const atM1 = inc.at(M1, "b");
@@ -205,7 +205,7 @@ void test("7. ext: across main's rename", (t) => {
   assert.ok(atM1 !== null && atM1.startsWith("ext:"), `expected ext: prefix for M1, got ${atM1}`);
 });
 
-void test("8. rename then re-add in main", (t) => {
+void test("8. rename then re-add in main", async (t) => {
   const root = initRepo(t, "purr-ic-8-");
   commitTree(root, { a: "1\n2\n3\n", c: "c\n" }, "O");
   commitTree(root, { a: null, b: "1\n2\n3\n" }, "A");
@@ -219,7 +219,7 @@ void test("8. rename then re-add in main", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [C, P, M], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   const atA = inc.at(P, "a");
   const atB = inc.at(P, "b");
@@ -229,7 +229,7 @@ void test("8. rename then re-add in main", (t) => {
   assert.notEqual(atA, atB);
 });
 
-void test("9. a rename seen by both comparisons", (t) => {
+void test("9. a rename seen by both comparisons", async (t) => {
   const root = initRepo(t, "purr-ic-9-");
   const O = commitTree(root, { a: "1\n2\n3\n", f: "f\n" }, "O");
   const N = commitTree(root, { a: null, b: "1\n2\n3\n" }, "N");
@@ -241,7 +241,7 @@ void test("9. a rename seen by both comparisons", (t) => {
   const M = git(root, "rev-parse", "HEAD");
 
   const session = sessionFor(root, [N, P, M], emptyState());
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   assert.equal(inc.at(O, "a"), "base:b");
 });

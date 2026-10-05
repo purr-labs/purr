@@ -135,7 +135,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
 
   // Check top.txt in All changes — the marks the cascade must survive.
   const topBlob = shell(cloneDir, `git rev-parse ${layer2C}:top.txt`).trim();
-  applyReviewWrite(first, {
+  await applyReviewWrite(first, {
     scope: "head",
     expectedHead: first.head,
     changes: [],
@@ -186,7 +186,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   const topBlobAfter = shell(cloneDir, `git rev-parse ${layer2C2}:top.txt`).trim();
   assert.equal(topBlobAfter, topBlob, "top.txt's content — and so its blob sha — never changed");
   assert.ok(
-    fileReviewedAt(rebuilt, undefined, "top.txt"),
+    await fileReviewedAt(rebuilt, undefined, "top.txt"),
     "the pre-cascade check must still cover the post-cascade blob",
   );
 

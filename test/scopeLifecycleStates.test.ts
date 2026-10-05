@@ -13,6 +13,7 @@ import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { shallowP2 } from "./helpers/shallowP2.ts";
 import * as git from "../src/git.ts";
+import { parentMapOf } from "../src/parentMap.ts";
 import {
   defaultScopeDeps,
   ensureScope,
@@ -49,12 +50,19 @@ const elsewhere = (t: TestContext, dir: string) => {
   return { oid, fetchOid };
 };
 
+/** Yields to the event loop until `ready` holds (the batched object check is async). */
+const settleUntil = async (ready: () => boolean): Promise<void> => {
+  for (let i = 0; i < 1000 && !ready(); i++) await new Promise((r) => setImmediate(r));
+};
+
 const looseObject = (dir: string, oid: string): string =>
   join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2));
 
 void test("pending settles, or stays provisional while history is shallow", async (t) => {
   const { p2, session } = p2Session(t);
   const merge = { kind: "commit", oid: p2.merge } as const;
+  // With the parents held, the entry is claimed before ensureScope returns.
+  await parentMapOf(session);
   const landing = ensureScope(session, merge);
   assert.equal(entryStateOf(session, merge), "pending");
   await landing;
@@ -97,7 +105,7 @@ void test("an unavailable result retries once due, serving the old answer meanwh
   const retry = ensureScope(session, since, deps);
   assert.equal(entryStateOf(session, since), "retrying");
   assert.equal(
-    resolvedScope(session, `since:${oid}`).reason,
+    (await resolvedScope(session, `since:${oid}`)).reason,
     "offline",
     "the old answer is served",
   );
@@ -105,7 +113,7 @@ void test("an unavailable result retries once due, serving the old answer meanwh
   release();
   await retry;
   assert.equal(entryStateOf(session, since), "settled");
-  assert.notEqual(resolvedScope(session, `since:${oid}`).baseline, "unavailable");
+  assert.notEqual((await resolvedScope(session, `since:${oid}`)).baseline, "unavailable");
 });
 
 void test("a retry that throws goes back to its old answer, with a fresh settle time", async (t) => {
@@ -148,12 +156,16 @@ void test("a missing replayed tree makes readers wait for the rebuild, never rea
   const { left } = await ensureScope(session, range);
   rmSync(looseObject(dir, left));
   const rebuilding = ensureScopes(session, [range]);
+  await settleUntil(() => entryStateOf(session, range) !== "settled");
   assert.equal(entryStateOf(session, range), "pending");
-  assert.throws(() => resolvedScope(session, `${p2.merge}..${p2.change3}`), ScopeNotResolvedError);
+  await assert.rejects(
+    () => resolvedScope(session, `${p2.merge}..${p2.change3}`),
+    ScopeNotResolvedError,
+  );
   await rebuilding;
   assert.equal(entryStateOf(session, range), "settled");
   assert.equal(
-    resolvedScope(session, `${p2.merge}..${p2.change3}`).left,
+    (await resolvedScope(session, `${p2.merge}..${p2.change3}`)).left,
     left,
     "the replay is deterministic",
   );
@@ -179,7 +191,7 @@ void test("a missing R under a readable left degrades once, and R stops being a 
   await ensureScopes(session, [since], deps);
   assert.equal(entryStateOf(session, since), "degraded");
   assert.equal(
-    resolvedScope(session, `since:${p2.change1}`).baseline,
+    (await resolvedScope(session, `since:${p2.change1}`)).baseline,
     "replayed",
     "the baseline stands",
   );

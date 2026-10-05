@@ -36,7 +36,7 @@ export const resetBaseChangeCacheForTests = (): void => {
 };
 
 const present = async (oid: string, dir: string, deps: BaseChangeDeps): Promise<boolean> =>
-  git.hasCommit(oid, dir) || (deps.isOnline() && (await deps.fetchOid(oid, dir)));
+  (await git.hasCommit(oid, dir)) || (deps.isOnline() && (await deps.fetchOid(oid, dir)));
 
 export const replaySound = async (
   dir: string,
@@ -46,7 +46,7 @@ export const replaySound = async (
   deps: BaseChangeDeps = defaultBaseChangeDeps,
 ): Promise<boolean> => {
   // Not cached: the clone may deepen later.
-  if (git.depthLimited(dir)) return false;
+  if (await git.depthLimited(dir)) return false;
   const key = `${dir}\u0000${reviewed}\u0000${old}\u0000${baseTip}`;
   const known = replaySoundCache.get(key);
   if (known !== undefined) return known;
@@ -54,13 +54,13 @@ export const replaySound = async (
     replaySoundCache.set(key, false);
     return false;
   }
-  const fork = git.mergeBaseOf(reviewed, old, dir);
+  const fork = await git.mergeBaseOf(reviewed, old, dir);
   if (!fork) {
     replaySoundCache.set(key, false);
     return false;
   }
   const merged = await deps.mergeTree(fork, baseTip, dir);
-  const result = merged.kind === "clean" && merged.tree === git.treeOf(baseTip, dir);
+  const result = merged.kind === "clean" && merged.tree === (await git.treeOf(baseTip, dir));
   replaySoundCache.set(key, result);
   return result;
 };

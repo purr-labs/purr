@@ -18,13 +18,19 @@ import {
   summary,
   syncViewed,
 } from "../src/review.ts";
-import { applyReviewWrite, reviewKey, undoReviewWrite } from "../src/reviewWrites.ts";
+import {
+  applyReviewWrite,
+  queuedReviewWrites,
+  reviewKey,
+  undoReviewWrite,
+} from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import { resetForTests as resetUndo, stackDepth, topTransactionId } from "../src/reviewUndo.ts";
 import type { Session } from "../src/review.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { addNote, listSessions, load, save, ABSENT_BLOB, type ReviewState } from "../src/state.ts";
 import * as marks from "../src/marks.ts";
@@ -137,13 +143,13 @@ const isolateState = (t: TestContext): void => {
 };
 
 /** Checks or unchecks one file at `commit` (or head) through the one review write path. */
-const check = (
+const check = async (
   session: Session,
   path: string,
   reviewed: boolean,
   commit?: string,
-): { path: string; reviewed: boolean; headChanged: boolean; transactionId: string } => {
-  const { response } = applyReviewWrite(session, {
+): Promise<{ path: string; reviewed: boolean; headChanged: boolean; transactionId: string }> => {
+  const { response } = await applyReviewWrite(session, {
     scope: commit ?? "head",
     expectedHead: commit ?? session.head,
     changes: [],
@@ -158,66 +164,66 @@ const check = (
   };
 };
 
-void test("marking a file reviewed at head flips headChanged true", (t) => {
+void test("marking a file reviewed at head flips headChanged true", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const result = check(session, "stable.ts", true);
+  const result = await check(session, "stable.ts", true);
   assert.equal(result.headChanged, true);
 });
 
-void test("re-marking an already head-reviewed file reports no head change", (t) => {
+void test("re-marking an already head-reviewed file reports no head change", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  check(session, "stable.ts", true);
-  const again = check(session, "stable.ts", true);
+  await check(session, "stable.ts", true);
+  const again = await check(session, "stable.ts", true);
   assert.equal(again.headChanged, false);
 });
 
-void test("marking reviewed at a commit a later commit rewrites leaves head-status untouched", (t) => {
+void test("marking reviewed at a commit a later commit rewrites leaves head-status untouched", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const session = fakeSessionWithCommits(root, base, head, [{ oid: first }, { oid: head }]);
   // churn.ts's blob at `first` differs from its blob at `head` — "second" rewrites it.
-  const result = check(session, "churn.ts", true, first);
+  const result = await check(session, "churn.ts", true, first);
   assert.equal(result.headChanged, false, "the head blob is still unreviewed");
 });
 
-void test("marking reviewed at a commit whose file is untouched afterward flips head status", (t) => {
+void test("marking reviewed at a commit whose file is untouched afterward flips head status", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const session = fakeSessionWithCommits(root, base, head, [{ oid: first }, { oid: head }]);
   // stable.ts isn't touched by "second", so its blob at `first` equals its blob at head.
-  const result = check(session, "stable.ts", true, first);
+  const result = await check(session, "stable.ts", true, first);
   assert.equal(result.headChanged, true);
 });
 
-void test("unmarking a head-reviewed file flips headChanged back to true", (t) => {
+void test("unmarking a head-reviewed file flips headChanged back to true", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  check(session, "stable.ts", true);
-  const result = check(session, "stable.ts", false);
+  await check(session, "stable.ts", true);
+  const result = await check(session, "stable.ts", false);
   assert.equal(result.headChanged, true);
 });
 
-void test("unmarking a file whose commit-scope blob was never the head blob reports no head change", (t) => {
+void test("unmarking a file whose commit-scope blob was never the head blob reports no head change", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const session = fakeSessionWithCommits(root, base, head, [{ oid: first }, { oid: head }]);
-  check(session, "churn.ts", true, first); // headChanged: false
-  const result = check(session, "churn.ts", false, first);
+  await check(session, "churn.ts", true, first); // headChanged: false
+  const result = await check(session, "churn.ts", false, first);
   assert.equal(result.headChanged, false);
 });
 
-void test("a bulk-style loop over several paths reports headChanged independently per path", (t) => {
+void test("a bulk-style loop over several paths reports headChanged independently per path", async (t) => {
   isolateState(t);
   const { root, base, first, head } = buildFixture(t);
   const session = fakeSessionWithCommits(root, base, head, [{ oid: first }, { oid: head }]);
   const results = [
-    check(session, "stable.ts", true, first),
-    check(session, "churn.ts", true, first),
+    await check(session, "stable.ts", true, first),
+    await check(session, "churn.ts", true, first),
   ];
   assert.deepEqual(
     results.map((r) => [r.path, r.headChanged]),
@@ -241,13 +247,13 @@ void test("a bulk-style loop over several paths reports headChanged independentl
  * flaky): a churn payload that survives a reviewed-state change unchanged,
  * by reference, proves it was reused rather than recomputed.
  */
-void test("churnBreakdown's payload is the same cached object across a reviewed-state change", (t) => {
+void test("churnBreakdown's payload is the same cached object across a reviewed-state change", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const before = churnBreakdown(session);
-  check(session, "stable.ts", true);
-  const after = churnBreakdown(session);
+  const before = await churnBreakdown(session);
+  await check(session, "stable.ts", true);
+  const after = await churnBreakdown(session);
   assert.equal(
     after,
     before,
@@ -255,25 +261,25 @@ void test("churnBreakdown's payload is the same cached object across a reviewed-
   );
 });
 
-void test("summary still reflects a reviewed-state change even though the head shape is cached", (t) => {
+void test("summary still reflects a reviewed-state change even though the head shape is cached", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const before = summary(session);
-  const result = check(session, "stable.ts", true);
+  const before = await summary(session);
+  const result = await check(session, "stable.ts", true);
   assert.equal(result.headChanged, true);
-  const after = summary(session);
+  const after = await summary(session);
   assert.equal(after.reviewed, before.reviewed + 1);
   assert.equal(after.total, before.total);
 });
 
-void test("headView's non-reviewed fields (additions/deletions/generated) are stable across a reviewed toggle", (t) => {
+void test("headView's non-reviewed fields (additions/deletions/generated) are stable across a reviewed toggle", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const before = headView(session).find((file) => file.path === "churn.ts");
-  check(session, "stable.ts", true);
-  const after = headView(session).find((file) => file.path === "churn.ts");
+  const before = (await headView(session)).find((file) => file.path === "churn.ts");
+  await check(session, "stable.ts", true);
+  const after = (await headView(session)).find((file) => file.path === "churn.ts");
   assert.ok(before && after);
   assert.equal(after.additions, before.additions);
   assert.equal(after.deletions, before.deletions);
@@ -308,11 +314,11 @@ const buildChurnFixture = (t: TestContext) => {
   return { root, base, head };
 };
 
-void test("churnBreakdown splits hand-written from generated files", (t) => {
+void test("churnBreakdown splits hand-written from generated files", async (t) => {
   isolateState(t);
   const { root, base, head } = buildChurnFixture(t);
   const session = fakeSession(root, base, head);
-  const churn = churnBreakdown(session);
+  const churn = await churnBreakdown(session);
   assert.deepEqual(churn.handwritten, { additions: 1, deletions: 0 });
   assert.equal(churn.generated.additions, 3); // 2 (pnpm-lock.yaml) + 1 (override.ts)
   assert.equal(churn.generated.deletions, 0);
@@ -328,7 +334,7 @@ void test("churnBreakdown splits hand-written from generated files", (t) => {
   ]);
 });
 
-void test("churnBreakdown: a linguist-generated=false override wins over a built-in match", (t) => {
+void test("churnBreakdown: a linguist-generated=false override wins over a built-in match", async (t) => {
   isolateState(t);
   const { root, base } = buildChurnFixture(t);
   // Force the lockfile back to hand-written via an explicit override, added
@@ -343,7 +349,7 @@ void test("churnBreakdown: a linguist-generated=false override wins over a built
   );
   const newHead = shell(root, "git rev-parse HEAD").trim();
   const session = fakeSession(root, base, newHead);
-  const churn = churnBreakdown(session);
+  const churn = await churnBreakdown(session);
   const paths = churn.generated.files.map((file) => file.path);
   assert.deepEqual(paths, ["override.ts"]);
   // app.ts (+1) + pnpm-lock.yaml (+2, now hand-written) + .gitattributes' own
@@ -352,7 +358,7 @@ void test("churnBreakdown: a linguist-generated=false override wins over a built
   assert.equal(churn.generated.additions, 1); // override.ts alone
 });
 
-void test("churnBreakdown caps generated.files at 50 while totalFiles reports the true count", (t) => {
+void test("churnBreakdown caps generated.files at 50 while totalFiles reports the true count", async (t) => {
   isolateState(t);
   const root = tmpDir(t, "purr-churn-cap-");
   const commit = (message: string) =>
@@ -370,7 +376,7 @@ void test("churnBreakdown caps generated.files at 50 while totalFiles reports th
   const head = shell(root, "git rev-parse HEAD").trim();
 
   const session = fakeSession(root, base, head);
-  const churn = churnBreakdown(session);
+  const churn = await churnBreakdown(session);
   assert.equal(churn.generated.totalFiles, 55);
   assert.equal(churn.generated.files.length, 50);
   // The totals still reflect all 55 files, not just the capped list.
@@ -411,11 +417,11 @@ const buildCommitChurnFixture = (t: TestContext) => {
   return { root, base, first, second };
 };
 
-void test("commitViews splits each commit's OWN churn hand-written vs generated", (t) => {
+void test("commitViews splits each commit's OWN churn hand-written vs generated", async (t) => {
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
-  const [firstView, secondView] = commitViews(session);
+  const [firstView, secondView] = await commitViews(session);
   if (!firstView || !secondView) throw new Error("expected two commit views");
 
   // The first commit touched only app.ts — no generated churn.
@@ -443,11 +449,11 @@ void test("commitViews splits each commit's OWN churn hand-written vs generated"
   ]);
 });
 
-void test("commitViews' per-file churn matches each commit's own diff, not the cumulative range", (t) => {
+void test("commitViews' per-file churn matches each commit's own diff, not the cumulative range", async (t) => {
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
-  const [firstView, secondView] = commitViews(session);
+  const [firstView, secondView] = await commitViews(session);
   if (!firstView || !secondView) throw new Error("expected two commit views");
 
   const firstAppFile = firstView.files.find((f) => f.path === "app.ts");
@@ -461,17 +467,17 @@ void test("commitViews' per-file churn matches each commit's own diff, not the c
   assert.equal(secondLockFile.generated, true);
 });
 
-void test("commitViews' checks is null for every commit when nothing was ever fetched", (t) => {
+void test("commitViews' checks is null for every commit when nothing was ever fetched", async (t) => {
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   // `commitChecks` left undefined — the "built offline, never resolved" case.
-  const [firstView, secondView] = commitViews(session);
+  const [firstView, secondView] = await commitViews(session);
   assert.equal(firstView!.checks, null);
   assert.equal(secondView!.checks, null);
 });
 
-void test("commitViews' checks normalizes a mixed-state commit through the SAME logic as the header chip", (t) => {
+void test("commitViews' checks normalizes a mixed-state commit through the SAME logic as the header chip", async (t) => {
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
@@ -496,7 +502,7 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
     // shape, distinct from "never fetched" but rendered the same (null).
     [second, null],
   ]);
-  const [firstView, secondView] = commitViews(session);
+  const [firstView, secondView] = await commitViews(session);
   assert.equal(firstView!.checks?.overall, "failure");
   assert.equal(firstView!.checks?.checks.length, 3);
   assert.deepEqual(
@@ -506,7 +512,7 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
   assert.equal(secondView!.checks, null);
 });
 
-void test("commitViews' checks carries every context it's given, honestly — no second truncation on top of the query's own first:100 cap", (t) => {
+void test("commitViews' checks carries every context it's given, honestly — no second truncation on top of the query's own first:100 cap", async (t) => {
   isolateState(t);
   const { root, base, first, second } = buildCommitChurnFixture(t);
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
@@ -520,7 +526,7 @@ void test("commitViews' checks carries every context it's given, honestly — no
     conclusion: "SUCCESS",
   }));
   session.commitChecks = new Map([[first, many]]);
-  const [firstView] = commitViews(session);
+  const [firstView] = await commitViews(session);
   assert.equal(firstView!.checks?.checks.length, 100);
   assert.equal(firstView!.checks?.overall, "success");
 });
@@ -537,11 +543,11 @@ void test("attachCommitChecks is a no-op while offline, carrying the previous ma
   assert.equal(session.commitChecks, previous);
 });
 
-void test("headView enriches each file with its own additions/deletions/generated flag", (t) => {
+void test("headView enriches each file with its own additions/deletions/generated flag", async (t) => {
   isolateState(t);
   const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
-  const files = headView(session);
+  const files = await headView(session);
   const app = files.find((f) => f.path === "app.ts");
   const lock = files.find((f) => f.path === "pnpm-lock.yaml");
   assert.ok(app && lock);
@@ -733,7 +739,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
  * BOTH the numerator and the denominator. Reviewing only generated files
  * therefore raises mode 2 while mode 3 legitimately stays at 0.
  */
-void test("size modes share reviewed-set semantics; generated-only reviews move only mode 2", (t) => {
+void test("size modes share reviewed-set semantics; generated-only reviews move only mode 2", async (t) => {
   isolateState(t);
   const root = tmpDir(t, "purr-review-gen-");
   const commit = (message: string): void => {
@@ -750,7 +756,7 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
   const head = shell(root, "git rev-parse HEAD").trim();
   const session = fakeSession(root, base, head);
 
-  const files = headView(session);
+  const files = await headView(session);
   const generated = files.find((file) => file.path === "bundle.min.js");
   const hand = files.find((file) => file.path === "app.ts");
   assert.ok(generated?.generated, "bundle.min.js must count as generated");
@@ -758,7 +764,7 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
   const genChurn = (generated?.additions ?? 0) + (generated?.deletions ?? 0);
   assert.ok(genChurn > 0);
 
-  const s0 = summary(session);
+  const s0 = await summary(session);
   // Excluding generated removes exactly the generated file's churn
   // from both sides of the fraction.
   assert.equal(s0.sizeExcludingGenerated.total, s0.size.total - genChurn);
@@ -766,14 +772,14 @@ void test("size modes share reviewed-set semantics; generated-only reviews move 
   assert.equal(s0.size.reviewed, 0);
 
   // Review ONLY the generated file: mode 2 rises, mode 3 stays put.
-  check(session, "bundle.min.js", true);
-  const s1 = summary(session);
+  await check(session, "bundle.min.js", true);
+  const s1 = await summary(session);
   assert.equal(s1.size.reviewed, genChurn);
   assert.equal(s1.sizeExcludingGenerated.reviewed, 0);
 
   // Review the hand-written file too: both modes agree on its credit.
-  check(session, "app.ts", true);
-  const s2 = summary(session);
+  await check(session, "app.ts", true);
+  const s2 = await summary(session);
   assert.equal(
     s2.sizeExcludingGenerated.reviewed,
     s2.size.reviewed - genChurn,
@@ -839,7 +845,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 1. Requesting the renamed file by its new path in commit scope
   const commitDiff = await diffFor(session, {
-    scope: resolvedScope(session, head),
+    scope: await resolvedScope(session, head),
     path: "fulfillment/orders.ts",
   });
   assert.equal(commitDiff.files.length, 1);
@@ -855,7 +861,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 2. Requesting a rename-only file by its new path
   const renameOnlyDiff = await diffFor(session, {
-    scope: resolvedScope(session, head),
+    scope: await resolvedScope(session, head),
     path: "fulfillment/renameOnly.ts",
   });
   assert.equal(renameOnlyDiff.files.length, 1);
@@ -867,7 +873,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
 
   // 3. Requesting the renamed file in head scope (without commit param)
   const headDiff = await diffFor(session, {
-    scope: resolvedScope(session, null),
+    scope: await resolvedScope(session, null),
     path: "fulfillment/orders.ts",
   });
   assert.equal(headDiff.files.length, 1);
@@ -908,8 +914,8 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
   const blob = (rev: string, path: string): string =>
     shell(root, `git rev-parse ${rev}:${path}`).trim();
   for (const diff of await Promise.all([
-    diffFor(session, { scope: resolvedScope(session, null) }),
-    diffFor(session, { scope: resolvedScope(session, head) }),
+    diffFor(session, { scope: await resolvedScope(session, null) }),
+    diffFor(session, { scope: await resolvedScope(session, head) }),
   ])) {
     const byPath = new Map(diff.files.map((file) => [file.displayPath, file]));
     assert.deepEqual(
@@ -934,22 +940,22 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
 
 /* ----------------------------------------------------------- marks & rollup */
 
-void test("file rollup: full coverage makes a file reviewed, partial coverage leaves it unreviewed", (t) => {
+void test("file rollup: full coverage makes a file reviewed, partial coverage leaves it unreviewed", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
   // churn.ts modified: 1 deletion, 1 addition = 2 churn
-  const headBlob = git.blobAt(head, "churn.ts", root);
-  const baseBlob = git.blobAt(base, "churn.ts", root);
+  const headBlob = await git.blobAt(head, "churn.ts", root);
+  const baseBlob = await git.blobAt(base, "churn.ts", root);
 
   // 1. Initially unreviewed
-  const f0 = headView(session).find((f) => f.path === "churn.ts");
+  const f0 = (await headView(session)).find((f) => f.path === "churn.ts");
   assert.equal(f0?.reviewed, false);
   assert.deepEqual(f0?.coverage, { covered: 0, total: 2 });
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
 
   // 2. Mark only the addition (RIGHT line 1) -> partial coverage
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: baseBlob,
     newBlob: headBlob,
     changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
@@ -959,16 +965,16 @@ void test("file rollup: full coverage makes a file reviewed, partial coverage le
     target: targetFor("churn.ts"),
   });
 
-  const f1 = headView(session).find((f) => f.path === "churn.ts");
+  const f1 = (await headView(session)).find((f) => f.path === "churn.ts");
   assert.equal(f1?.reviewed, false);
   assert.deepEqual(f1?.coverage, { covered: 1, total: 2 });
   // files mode stays all-or-nothing
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
   // size mode reflects partial covered changed lines
-  assert.equal(summary(session).size.reviewed, 1);
+  assert.equal((await summary(session)).size.reviewed, 1);
 
   // 3. Mark deletion line on LEFT as well -> all 2 churn lines covered
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: baseBlob,
     newBlob: headBlob,
     changes: [{ side: "LEFT", start: 1, end: 1, on: true }],
@@ -978,22 +984,22 @@ void test("file rollup: full coverage makes a file reviewed, partial coverage le
     target: targetFor("churn.ts"),
   });
 
-  const f2 = headView(session).find((f) => f.path === "churn.ts");
+  const f2 = (await headView(session)).find((f) => f.path === "churn.ts");
   assert.equal(f2?.reviewed, true);
   assert.deepEqual(f2?.coverage, { covered: 2, total: 2 });
   // now reviewed count in files mode is 1
-  assert.equal(summary(session).reviewed, 1);
-  assert.equal(summary(session).size.reviewed, 2);
+  assert.equal((await summary(session)).reviewed, 1);
+  assert.equal((await summary(session)).size.reviewed, 2);
 });
 
-void test("checking a file covers every changed line; unchecking removes that coverage", (t) => {
+void test("checking a file covers every changed line; unchecking removes that coverage", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const headBlob = git.blobAt(head, "churn.ts", root);
-  const baseBlob = git.blobAt(base, "churn.ts", root);
+  const headBlob = await git.blobAt(head, "churn.ts", root);
+  const baseBlob = await git.blobAt(base, "churn.ts", root);
 
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: baseBlob,
     newBlob: headBlob,
     changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
@@ -1005,41 +1011,41 @@ void test("checking a file covers every changed line; unchecking removes that co
   assert.equal(session.state.marks.length, 1);
 
   // Check file: the marks cover both changed lines.
-  check(session, "churn.ts", true);
-  assert.deepEqual(headView(session).find((f) => f.path === "churn.ts")?.coverage, {
+  await check(session, "churn.ts", true);
+  assert.deepEqual((await headView(session)).find((f) => f.path === "churn.ts")?.coverage, {
     covered: 2,
     total: 2,
   });
 
   // Uncheck file: the coverage is gone.
-  check(session, "churn.ts", false);
+  await check(session, "churn.ts", false);
   assert.equal(session.state.marks.length, 0);
-  assert.equal(headView(session).find((f) => f.path === "churn.ts")?.reviewed, false);
+  assert.equal((await headView(session)).find((f) => f.path === "churn.ts")?.reviewed, false);
 });
 
-void test("unmarking one line of a checked file preserves the remaining coverage", (t) => {
+void test("unmarking one line of a checked file preserves the remaining coverage", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
 
-  check(session, "churn.ts", true);
-  assert.equal(headView(session).find((f) => f.path === "churn.ts")?.reviewed, true);
+  await check(session, "churn.ts", true);
+  assert.equal((await headView(session)).find((f) => f.path === "churn.ts")?.reviewed, true);
 
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: "head",
     expectedBase: base,
     expectedHead: head,
     changes: [{ path: "churn.ts", side: "RIGHT", start: 1, end: 1, on: false }],
   });
 
-  const f = headView(session).find((entry) => entry.path === "churn.ts");
+  const f = (await headView(session)).find((entry) => entry.path === "churn.ts");
   assert.equal(f?.reviewed, false, "file must be unreviewed after unmarking a line");
   assert.deepEqual(f?.coverage, { covered: 1, total: 2 });
-  assert.equal(summary(session).reviewed, 0);
-  assert.equal(summary(session).size.reviewed, 1);
+  assert.equal((await summary(session)).reviewed, 0);
+  assert.equal((await summary(session)).size.reviewed, 1);
 });
 
-void test("a write whose persist fails restores the exact prior records and records no transaction", (t) => {
+void test("a write whose persist fails restores the exact prior records and records no transaction", async (t) => {
   resetUndo();
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
@@ -1050,19 +1056,19 @@ void test("a write whose persist fails restores the exact prior records and reco
   const priorMarks = session.state.marks;
   const priorAcks = session.state.acks;
 
-  assert.throws(() => check(session, "churn.ts", true));
+  await assert.rejects(() => check(session, "churn.ts", true));
   assert.equal(session.state.marks, priorMarks, "the exact prior marks array is back");
   assert.equal(session.state.acks, priorAcks, "the exact prior acks array is back");
-  assert.equal(headView(session).find((f) => f.path === "churn.ts")?.reviewed, false);
+  assert.equal((await headView(session)).find((f) => f.path === "churn.ts")?.reviewed, false);
   assert.equal(topTransactionId(reviewKey(session)), null, "a failed write is not undoable");
 });
 
-void test("an undo whose persist fails leaves the records and the transaction intact for a retry", (t) => {
+void test("an undo whose persist fails leaves the records and the transaction intact for a retry", async (t) => {
   resetUndo();
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const { transactionId } = check(session, "churn.ts", true);
+  const { transactionId } = await check(session, "churn.ts", true);
   const marksBefore = session.state.marks;
   const acksBefore = session.state.acks;
 
@@ -1070,25 +1076,25 @@ void test("an undo whose persist fails leaves the records and the transaction in
   const blocker = join(tmpDir(t, "purr-review-undo-blocked-"), "not-a-dir");
   writeFileSync(blocker, "");
   process.env.PURR_STATE_DIR = blocker;
-  assert.throws(() => undoReviewWrite(session, transactionId));
+  await assert.rejects(() => undoReviewWrite(session, transactionId));
   assert.equal(session.state.marks, marksBefore, "the check's records are still applied");
   assert.equal(session.state.acks, acksBefore);
-  assert.equal(headView(session).find((f) => f.path === "churn.ts")?.reviewed, true);
+  assert.equal((await headView(session)).find((f) => f.path === "churn.ts")?.reviewed, true);
   assert.equal(topTransactionId(reviewKey(session)), transactionId, "Undo is still offered");
 
   process.env.PURR_STATE_DIR = goodDir;
-  assert.equal(undoReviewWrite(session, transactionId).undone, true);
+  assert.equal((await undoReviewWrite(session, transactionId)).undone, true);
   assert.deepEqual(session.state.marks, []);
   assert.equal(topTransactionId(reviewKey(session)), null);
 });
 
-void test("cross-file move marks: unmarking one endpoint does not erase the other", (t) => {
+void test("cross-file move marks: unmarking one endpoint does not erase the other", async (t) => {
   isolateState(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
 
   // Source deletion mark on file A (LEFT only)
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: "source_old_blob",
     newBlob: ABSENT_BLOB,
     changes: [{ side: "LEFT", start: 10, end: 20, on: true }],
@@ -1099,7 +1105,7 @@ void test("cross-file move marks: unmarking one endpoint does not erase the othe
   });
 
   // Destination addition mark on file B (RIGHT only)
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: ABSENT_BLOB,
     newBlob: "dest_new_blob",
     changes: [{ side: "RIGHT", start: 30, end: 40, on: true }],
@@ -1112,7 +1118,7 @@ void test("cross-file move marks: unmarking one endpoint does not erase the othe
   assert.equal(session.state.marks.length, 2);
 
   // Unmark source
-  marks.updateMarksForBlobPair(session.state, {
+  await marks.updateMarksForBlobPair(session.state, {
     oldBlob: "source_old_blob",
     newBlob: ABSENT_BLOB,
     changes: [{ side: "LEFT", start: 10, end: 20, on: false }],
@@ -1127,7 +1133,7 @@ void test("cross-file move marks: unmarking one endpoint does not erase the othe
   assert.deepEqual(session.state.marks[0]?.newRange, [30, 40]);
 });
 
-void test("push projection: destination edit invalidates only modified lines, unchanged lines survive", () => {
+void test("push projection: destination edit invalidates only modified lines, unchanged lines survive", async () => {
   const state = freshState();
   // Mark on lines 1..10 of the file commit1 added; the push that follows
   // edits the same file, so the record relates by its identity (the two
@@ -1181,7 +1187,7 @@ void test("push projection: destination edit invalidates only modified lines, un
     },
   ];
 
-  const coverage = marks.projectMarks(session, undefined, {
+  const coverage = await marks.projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "dest_v2", oldBlob: ABSENT_BLOB }],
     incarnations,
     lineMapFn: (from, to) => {
@@ -1229,9 +1235,9 @@ void test("importViewedStates checks files marked VIEWED on GitHub in All change
 
   assert.ok(session.state.marks.length > 0);
   assert.ok(session.state.marks.every((m) => m.context === "all"));
-  assert.equal(fileReviewedAt(session, undefined, "stable.ts"), true);
-  assert.equal(fileReviewedAt(session, undefined, "churn.ts"), false);
-  assert.equal(summary(session).reviewed, 1);
+  assert.equal(await fileReviewedAt(session, undefined, "stable.ts"), true);
+  assert.equal(await fileReviewedAt(session, undefined, "churn.ts"), false);
+  assert.equal((await summary(session)).reviewed, 1);
 
   // Persisted as marks in All changes.
   const persisted = load(session.repo, session.pr.number);
@@ -1244,7 +1250,7 @@ void test("importViewedStates is a background write: it leaves the reviewer's Un
   const gh = installFakeGh(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
-  const { transactionId } = check(session, "churn.ts", true);
+  const { transactionId } = await check(session, "churn.ts", true);
   const depth = stackDepth(reviewKey(session));
 
   gh.respondWhen(
@@ -1265,11 +1271,11 @@ void test("importViewedStates is a background write: it leaves the reviewer's Un
     ]),
   );
   await importViewedStates(session);
-  assert.equal(summary(session).reviewed, 2);
+  assert.equal((await summary(session)).reviewed, 2);
   assert.equal(stackDepth(reviewKey(session)), depth, "the import pushes nothing");
 
-  assert.equal(undoReviewWrite(session, transactionId).undone, true);
-  const files = headView(session);
+  assert.equal((await undoReviewWrite(session, transactionId)).undone, true);
+  const files = await headView(session);
   assert.equal(files.find((f) => f.path === "churn.ts")?.reviewed, false, "the check is undone");
   assert.equal(files.find((f) => f.path === "stable.ts")?.reviewed, true, "the import stays");
 });
@@ -1281,8 +1287,8 @@ void test("importViewedStates does not unmark already checked files when remote 
   const session = fakeSession(root, base, head);
 
   // Check stable.ts locally in purr first
-  check(session, "stable.ts", true);
-  assert.equal(summary(session).reviewed, 1);
+  await check(session, "stable.ts", true);
+  assert.equal((await summary(session)).reviewed, 1);
 
   // GitHub reports stable.ts as UNVIEWED
   gh.respondWhen(
@@ -1305,14 +1311,14 @@ void test("importViewedStates does not unmark already checked files when remote 
 
   await importViewedStates(session);
 
-  const files = headView(session);
+  const files = await headView(session);
   const stable = files.find((file) => file.path === "stable.ts");
   assert.equal(
     stable?.reviewed,
     true,
     "locally checked file must not be unmarked by UNVIEWED remote state",
   );
-  assert.equal(summary(session).reviewed, 1);
+  assert.equal((await summary(session)).reviewed, 1);
 });
 
 void test("importViewedStates preserves lastInteractionAt and does not bump recents order", async (t) => {
@@ -1364,7 +1370,7 @@ void test("importViewedStates is a no-op when offline", async (t) => {
 
   await importViewedStates(session);
 
-  assert.equal(summary(session).reviewed, 0, "no changes when offline");
+  assert.equal((await summary(session)).reviewed, 0, "no changes when offline");
 });
 
 void test("importViewedStates gracefully handles empty or failing GitHub responses without throwing", async (t) => {
@@ -1375,7 +1381,7 @@ void test("importViewedStates gracefully handles empty or failing GitHub respons
 
   gh.respondWhen("viewerViewedState", "!error:API error");
   await importViewedStates(session);
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
 });
 
 void test("importViewedStates does not resurrect a file with a pending unmark intent", async (t) => {
@@ -1416,14 +1422,14 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
 
   await importViewedStates(session);
 
-  const files = headView(session);
+  const files = await headView(session);
   const stable = files.find((file) => file.path === "stable.ts");
   assert.equal(
     stable?.reviewed,
     false,
     "file with a pending unmark push must not be resurrected by stale remote VIEWED state",
   );
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
 });
 
 /** GitHub's Viewed states for the fixture: stable.ts VIEWED. */
@@ -1450,12 +1456,12 @@ const stableViewed = JSON.stringify([
 const importWhile = async (
   gh: ReturnType<typeof installFakeGh>,
   session: Session,
-  during: () => void,
+  during: () => Promise<void>,
 ): Promise<void> => {
   const gate = gh.respondWhenGated("viewerViewedState", stableViewed);
   const importing = importViewedStates(session);
   await gate.reached();
-  during();
+  await during();
   gate.release();
   await importing;
 };
@@ -1468,8 +1474,8 @@ void test("importViewedStates keeps a gesture the serving session makes during t
   const state = freshState();
   const serving = { ...fakeSession(root, base, head), state };
   const building = { ...fakeSession(root, base, head), state };
-  await importWhile(gh, building, () => {
-    check(serving, "churn.ts", true);
+  await importWhile(gh, building, async () => {
+    await check(serving, "churn.ts", true);
     addNote(serving.state, {
       blobSha: "blob123",
       line: 10,
@@ -1479,8 +1485,8 @@ void test("importViewedStates keeps a gesture the serving session makes during t
     });
   });
   for (const session of [serving, building]) {
-    assert.equal(fileReviewedAt(session, undefined, "churn.ts"), true);
-    assert.equal(fileReviewedAt(session, undefined, "stable.ts"), true);
+    assert.equal(await fileReviewedAt(session, undefined, "churn.ts"), true);
+    assert.equal(await fileReviewedAt(session, undefined, "stable.ts"), true);
     assert.equal(session.state.notes.length, 1);
   }
   const persisted = load(serving.repo, serving.pr.number);
@@ -1496,11 +1502,11 @@ void test("importViewedStates does not re-check a file the serving session unche
   const state = freshState();
   const serving = { ...fakeSession(root, base, head), state };
   const building = { ...fakeSession(root, base, head), state };
-  check(serving, "stable.ts", true);
-  await importWhile(gh, building, () => {
-    check(serving, "stable.ts", false);
+  await check(serving, "stable.ts", true);
+  await importWhile(gh, building, async () => {
+    await check(serving, "stable.ts", false);
   });
-  assert.equal(fileReviewedAt(serving, undefined, "stable.ts"), false);
+  assert.equal(await fileReviewedAt(serving, undefined, "stable.ts"), false);
 });
 
 void test("importViewedStates still checks a Viewed file nobody touched during the fetch", async (t) => {
@@ -1510,15 +1516,45 @@ void test("importViewedStates still checks a Viewed file nobody touched during t
   const state = freshState();
   const serving = { ...fakeSession(root, base, head), state };
   const building = { ...fakeSession(root, base, head), state };
-  await importWhile(gh, building, () => {
-    check(serving, "churn.ts", true);
+  await importWhile(gh, building, async () => {
+    await check(serving, "churn.ts", true);
   });
   assert.equal(
-    fileReviewedAt(serving, undefined, "stable.ts"),
+    await fileReviewedAt(serving, undefined, "stable.ts"),
     true,
     "a gesture elsewhere does not block the import",
   );
-  assert.equal(fileReviewedAt(serving, undefined, "churn.ts"), true);
+  assert.equal(await fileReviewedAt(serving, undefined, "churn.ts"), true);
+});
+
+void test("importViewedStates waiting behind an uncheck does not re-check the file", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const state = freshState();
+  const building = { ...fakeSession(root, base, head), state };
+  // One reviewed line: the file isn't reviewed yet, so GitHub's Viewed would
+  // check it.
+  await applyReviewWrite(building, {
+    scope: "head",
+    expectedHead: head,
+    changes: [{ path: "stable.ts", side: "RIGHT", start: 1, end: 1, on: true }],
+  });
+  // A session that hasn't read the diff yet: its uncheck takes the PR's write
+  // turn and holds it on that read.
+  const serving = { ...fakeSession(root, base, head), state };
+  const held = installGitBarrier(t, "*diff*");
+  const unchecking = check(serving, "stable.ts", false);
+  await held.captured();
+  // The import decides while the uncheck holds the turn, then queues behind it.
+  gh.respondWhen("viewerViewedState", stableViewed);
+  const importing = importViewedStates(building);
+  // The import has reached the write queue, behind the uncheck.
+  while (queuedReviewWrites(serving) < 2) await new Promise((resolve) => setTimeout(resolve, 5));
+  held.release();
+  assert.equal((await unchecking).reviewed, false);
+  await importing;
+  assert.equal(await fileReviewedAt(serving, undefined, "stable.ts"), false);
 });
 
 void test("importViewedStates keeps an acknowledgement committed to disk during the fetch", async (t) => {
@@ -1534,14 +1570,14 @@ void test("importViewedStates keeps an acknowledgement committed to disk during 
   const state = freshState();
   const session = { ...fakeSessionWithCommits(root, base, head, commits), state };
   const serving = { ...fakeSessionWithCommits(root, base, head, commits), state };
-  await importWhile(gh, session, () => {
-    check(serving, "churn.ts", true, head);
+  await importWhile(gh, session, async () => {
+    await check(serving, "churn.ts", true, head);
   });
 
   const persisted = load(session.repo, session.pr.number);
   assert.equal(persisted.acks.length, 1, "the concurrent ack must survive the import's save");
-  assert.equal(fileReviewedAt(session, { kind: "commit", oid: head }, "churn.ts"), true);
-  assert.equal(fileReviewedAt(session, undefined, "stable.ts"), true);
+  assert.equal(await fileReviewedAt(session, { kind: "commit", oid: head }, "churn.ts"), true);
+  assert.equal(await fileReviewedAt(session, undefined, "stable.ts"), true);
 });
 
 void test("importViewedStates exits early and touches nothing if remote has no VIEWED files", async (t) => {
@@ -1572,20 +1608,20 @@ void test("importViewedStates exits early and touches nothing if remote has no V
   );
 
   await importViewedStates(session);
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
   const persisted = load(session.repo, session.pr.number);
   assert.deepEqual(persisted.marks, []);
   assert.deepEqual(persisted.acks, []);
 });
 
-void test("syncViewed pushes local unreviewed state to GitHub even when remote is VIEWED", (t) => {
+void test("syncViewed pushes local unreviewed state to GitHub even when remote is VIEWED", async (t) => {
   isolateState(t);
   const gh = installFakeGh(t);
   const { root, base, head } = buildFixture(t);
   const session = fakeSession(root, base, head);
 
   // File is unreviewed locally in session
-  assert.equal(summary(session).reviewed, 0);
+  assert.equal((await summary(session)).reviewed, 0);
 
   // GitHub currently has it as VIEWED
   gh.respondWhen(
@@ -1610,7 +1646,7 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
     JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
   );
 
-  const result = syncViewed(session);
+  const result = await syncViewed(session);
   assert.equal(result.pushed, 1);
 
   const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
@@ -1631,7 +1667,7 @@ void test("buildRenameLookup keeps the first entry when a path collides", () => 
   assert.equal(buildRenameLookup([added, rename]).get("a.ts"), added);
 });
 
-void test("resolveDiffPaths caches a span's lookup per session", (t) => {
+void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
   const root = tmpDir(t, "purr-resolve-paths-cache-");
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
@@ -1673,7 +1709,7 @@ void test("resolveDiffPaths caches a span's lookup per session", (t) => {
   const span: [string, string] = [c1Oid, headOid];
 
   assert.deepEqual(
-    resolveDiffPaths(session, span, "new.ts"),
+    await resolveDiffPaths(session, span, "new.ts"),
     ["old.ts", "new.ts"],
     "the rename resolves inside the c1..head span",
   );
@@ -1684,11 +1720,11 @@ void test("resolveDiffPaths caches a span's lookup per session", (t) => {
   rmSync(join(root, ".git"), { recursive: true, force: true });
 
   assert.deepEqual(
-    resolveDiffPaths(session, span, "new.ts"),
+    await resolveDiffPaths(session, span, "new.ts"),
     ["old.ts", "new.ts"],
     "the cached span lookup answers without spawning git again",
   );
   // A different span was never cached, so it degrades to the fallback rather
   // than borrowing this span's answer.
-  assert.deepEqual(resolveDiffPaths(session, [baseOid, c1Oid], "new.ts"), ["new.ts"]);
+  assert.deepEqual(await resolveDiffPaths(session, [baseOid, c1Oid], "new.ts"), ["new.ts"]);
 });

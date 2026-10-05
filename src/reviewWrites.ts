@@ -149,12 +149,12 @@ interface HeadFiles {
  * would leave `ABSENT_BLOB` in a record's anchors, so the write is refused
  * before anything changes.
  */
-const checkedDiff = (
+const checkedDiff = async (
   session: Session,
   revs: { base: string; head: string },
   what: string,
-): DiffFileInput[] => {
-  const { files, cached } = marks.scopeDiffLoad(session, revs);
+): Promise<DiffFileInput[]> => {
+  const { files, cached } = await marks.scopeDiffLoad(session, revs);
   if (!cached) throw new Error(`could not read the ${what} diff or its blobs; nothing written`);
   return files;
 };
@@ -185,13 +185,13 @@ interface ViewCandidate {
  * incarnation (or path) before any view's coverage is read, so only the
  * views that actually hold an affected file are projected.
  */
-const viewsOf = (
+const viewsOf = async (
   session: Session,
   inc: Incarnations,
   head: HeadFiles,
   affected: ReadonlyMap<string, Affected>,
   changedPaths: ReadonlySet<string>,
-): FileViewUpdate[] => {
+): Promise<FileViewUpdate[]> => {
   const byIncarnation = new Map<string, ViewCandidate[]>();
   const byKey = new Map<string, ViewCandidate[]>();
   const add = (c: ViewCandidate): void => {
@@ -206,7 +206,7 @@ const viewsOf = (
   for (const { file, incarnation } of head.files) {
     add({ scope: "head", scopeArg: undefined, key: pathOf(file), incarnation, file });
   }
-  for (const shape of review.commitShapes(session)) {
+  for (const shape of await review.commitShapes(session)) {
     for (const f of shape.files) {
       add({
         scope: shape.oid,
@@ -234,7 +234,7 @@ const viewsOf = (
       const viewKey = `${c.scope}\x1f${c.key}`;
       if (seen.has(viewKey)) continue;
       seen.add(viewKey);
-      const cov = scopeCoverage(session, c.scopeArg).get(c.key);
+      const cov = (await scopeCoverage(session, c.scopeArg)).get(c.key);
       views.push({
         scope: c.scope,
         path: c.key,
@@ -304,28 +304,29 @@ const transactionMeta = (
  * commit) or no longer holds the file; its line re-mapped onto that side's
  * current blob, and left out once the line is gone.
  */
-const locationNow = (session: Session, meta: TransactionMeta): UndoLocation => {
+const locationNow = async (session: Session, meta: TransactionMeta): Promise<UndoLocation> => {
   const { scope, path, side, line } = meta.location;
-  const fileIn = (where: string): DiffFileInput | undefined => {
+  const fileIn = async (where: string): Promise<DiffFileInput | undefined> => {
     try {
       const parsed = parseScope(where);
       if (!parsed) return undefined;
-      return findFile(marks.scopeDiffLoad(session, marks.scopeRevs(session, parsed)).files, path);
+      const { files } = await marks.scopeDiffLoad(session, await marks.scopeRevs(session, parsed));
+      return findFile(files, path);
     } catch {
       return undefined;
     }
   };
   let where = scope;
-  let file = fileIn(scope);
+  let file = await fileIn(scope);
   if (!file && scope !== HEAD_SCOPE) {
     where = HEAD_SCOPE;
-    file = fileIn(HEAD_SCOPE);
+    file = await fileIn(HEAD_SCOPE);
   }
   if (!file) return { scope: where, path };
   const at: UndoLocation = { scope: where, path: pathOf(file) };
   if (side === undefined || line === undefined || meta.lineBlob === undefined) return at;
   const blob = (side === "RIGHT" ? file.blob : file.oldBlob) ?? store.ABSENT_BLOB;
-  const lm = marks.getBlobLineMap(session, meta.lineBlob, blob, at.path);
+  const lm = await marks.getBlobLineMap(session, meta.lineBlob, blob, at.path);
   const now =
     lm.status === "same" ? line : lm.status === "mapped" ? marks.mapLine(lm.hunks, line) : null;
   return now === null ? at : { ...at, side, line: now };
@@ -352,16 +353,16 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
   try {
     const scope = parseScope(write.scope);
     if (!scope) return;
-    const revs = marks.scopeRevs(session, scope);
+    const revs = await marks.scopeRevs(session, scope);
     await marks.prefetchScopeDiff(session, revs);
-    const { files: scopeFiles } = marks.scopeDiffLoad(session, revs);
+    const { files: scopeFiles } = await marks.scopeDiffLoad(session, revs);
 
     const writtenPaths = new Set<string>();
     for (const f of write.files ?? []) writtenPaths.add(f.path);
     for (const c of write.changes ?? []) writtenPaths.add(c.path);
     for (const n of write.names ?? []) writtenPaths.add(n.path);
 
-    const context = viewContextOf(session, scope);
+    const context = await viewContextOf(session, scope);
     const planned: Mark[] = [];
     const seenFiles = new Set<DiffFileInput>();
     const allWrittenPaths = new Set(writtenPaths);
@@ -388,7 +389,7 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
     }
 
     const scopesToWarm: ScopeArg[] = [scope, undefined];
-    const shapes = review.commitShapes(session);
+    const shapes = await review.commitShapes(session);
     for (const shape of shapes) {
       const hasWrittenPath = shape.files.some(
         (f) =>
@@ -409,14 +410,70 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
 };
 
 /**
+ * The PR's review writers (a write, an undo, a carry-over) run one at a time:
+ * each reads the records, awaits git, and then replaces them, so two of them
+ * interleaving would lose one's update. Keyed by the PR (`reviewKey`), whose
+ * state every session of it shares. A writer's failure does not stop the next.
+ */
+const writeChains = new Map<string, Promise<unknown>>();
+/** Writers waiting or running, per PR. */
+const writeDepth = new Map<string, number>();
+const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
+  const key = reviewKey(session);
+  writeDepth.set(key, (writeDepth.get(key) ?? 0) + 1);
+  const next = (writeChains.get(key) ?? Promise.resolve()).then(run, run);
+  const settled = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  writeChains.set(key, settled);
+  void settled.then(() => {
+    const depth = (writeDepth.get(key) ?? 1) - 1;
+    if (depth === 0) writeDepth.delete(key);
+    else writeDepth.set(key, depth);
+    if (writeChains.get(key) === settled) writeChains.delete(key);
+  });
+  return next;
+};
+
+/** How many of the PR's review writers are waiting or running: what a test waits on. */
+export const queuedReviewWrites = (session: Session): number =>
+  writeDepth.get(reviewKey(session)) ?? 0;
+
+/**
  * Applies one review write. Throws `BadRequest` (nothing written) for a
  * malformed scope, stale revisions, or a path outside the scope's diff.
+ * Serialized with the PR's other review writers; the stale-revision check runs
+ * once the write holds its turn.
  */
-export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWriteResult => {
+export const applyReviewWrite = (
+  session: Session,
+  write: ReviewWrite,
+): Promise<ReviewWriteResult> => serialized(session, () => applyReviewWriteNow(session, write));
+
+/**
+ * A write decided once it holds its turn: `decide` sees the records every
+ * write queued ahead of it left, and answers the write to apply, or null for
+ * none. For a background writer whose choice depends on the records (the
+ * Viewed import), so a gesture queued ahead of it is never overwritten.
+ */
+export const applyDecidedReviewWrite = (
+  session: Session,
+  decide: () => ReviewWrite | null,
+): Promise<ReviewWriteResult | null> =>
+  serialized(session, async () => {
+    const write = decide();
+    return write ? applyReviewWriteNow(session, write) : null;
+  });
+
+const applyReviewWriteNow = async (
+  session: Session,
+  write: ReviewWrite,
+): Promise<ReviewWriteResult> => {
   const scope: Scope | null = parseScope(write.scope);
   if (!scope) throw new BadRequest(`invalid scope: ${write.scope}`);
-  const revs = marks.scopeRevs(session, scope);
-  const context = viewContextOf(session, scope);
+  const revs = await marks.scopeRevs(session, scope);
+  const context = await viewContextOf(session, scope);
 
   if (write.expectedBase !== undefined) {
     const baseMatches =
@@ -428,11 +485,11 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     throw staleRevisions(write, revs);
   }
 
-  const diffFiles = checkedDiff(session, revs, "scope");
+  const diffFiles = await checkedDiff(session, revs, "scope");
   const claimed = claimedPaths(diffFiles);
-  const inc = sessionIncarnations(session);
-  const headRevs = marks.scopeRevs(session, undefined);
-  const headFiles = checkedDiff(session, headRevs, "head");
+  const inc = await sessionIncarnations(session);
+  const headRevs = await marks.scopeRevs(session, undefined);
+  const headFiles = await checkedDiff(session, headRevs, "head");
   const headClaimed = claimedPaths(headFiles);
   const head: HeadFiles = {
     revs: headRevs,
@@ -465,7 +522,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     // renamed by a later commit is judged (and pushed) under its head paths,
     // each captured once before the write.
     const headBefore = new Map<string, boolean>();
-    const touch = (file: DiffFileInput): Affected => {
+    const touch = async (file: DiffFileInput): Promise<Affected> => {
       const path = pathOf(file);
       let entry = affected.get(path);
       if (!entry) {
@@ -478,7 +535,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
         const headPaths = [...headPathsSet];
         for (const headPath of headPaths) {
           if (!headBefore.has(headPath)) {
-            headBefore.set(headPath, fileReviewedAt(session, undefined, headPath));
+            headBefore.set(headPath, await fileReviewedAt(session, undefined, headPath));
           }
         }
         entry = { file, target, identityAt, headPaths };
@@ -525,7 +582,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
         if (!file || file.status === "removed") {
           throw new BadRequest(`cannot review rename of missing or removed file: ${item.path}`);
         }
-        touch(file);
+        await touch(file);
         const p = file.path!;
         const headMode = file.newMode ?? undefined;
         const exists =
@@ -570,7 +627,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
-      const { target, identityAt } = touch(file);
+      const { target, identityAt } = await touch(file);
       const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const obs = entry.reviewed ? getFileObs(file) : null;
@@ -605,7 +662,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     for (const ch of lineChanges) {
       const file = findFile(diffFiles, ch.path);
       if (!file) throw new BadRequest(`unknown ${ch.side} path in scope: ${ch.path}`);
-      const { target, identityAt } = touch(file);
+      const { target, identityAt } = await touch(file);
       const path = pathOf(file);
       const oldBlob = file.oldBlob ?? store.ABSENT_BLOB;
       const newBlob = file.blob ?? store.ABSENT_BLOB;
@@ -626,6 +683,10 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
       ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
     }
 
+    // The records are rewritten on a draft, and replace the state's in one
+    // synchronous step once every git read is done: a read that runs while
+    // this write awaits never sees it half applied.
+    const draft: store.ReviewState = { ...state };
     for (const ep of endpoints.values()) {
       // A gesture that clips to nothing (context lines only) changes no record.
       if (ep.sideChanges.length === 0) continue;
@@ -634,8 +695,8 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
       if (ep.sideChanges.some((c) => c.on)) {
         nameId = getFileObs(file).id;
       }
-      marks.updateMarksForBlobPair(
-        state,
+      await marks.updateMarksForBlobPair(
+        draft,
         {
           oldBlob: ep.oldBlob,
           newBlob: ep.newBlob,
@@ -650,27 +711,27 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
         session,
       );
     }
+    state.marks = draft.marks;
     if (acks !== state.acks) state.acks = acks;
     for (const obs of fileObs.values()) {
       if (!newNames.includes(obs)) newNames.push(obs);
     }
     if (newNames.length > 0) state.names = [...(state.names ?? []), ...newNames];
 
-    const projected = marks.projectMarks(session, scope);
-    const scopeCov = scopeCoverage(session, scope);
+    const projected = await marks.projectMarks(session, scope);
+    const scopeCov = await scopeCoverage(session, scope);
     // Head coverage for every affected file that exists at head, from the
     // head view itself — a file with no covering record reads as
     // `{ covered: 0, total: <head churn> }` there, never as missing.
     const headCoverageByPath = new Map(
-      review.headView(session).map((f) => [f.path, f.coverage] as const),
+      (await review.headView(session)).map((f) => [f.path, f.coverage] as const),
     );
     // One transition per head path whose verdict flipped, whichever and
     // however many affected files share it.
-    const headAfter = new Map(
-      [...headBefore.keys()].map(
-        (headPath) => [headPath, fileReviewedAt(session, undefined, headPath)] as const,
-      ),
-    );
+    const headAfter = new Map<string, boolean>();
+    for (const headPath of headBefore.keys()) {
+      headAfter.set(headPath, await fileReviewedAt(session, undefined, headPath));
+    }
     const headChanges: ViewedChange[] = [];
     for (const [headPath, was] of headBefore) {
       const now = headAfter.get(headPath) ?? false;
@@ -724,7 +785,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
     for (const n of state.names ?? []) {
       if (!priorNameIds.has(n.id) && n.path) changedPaths.add(n.path);
     }
-    const views = viewsOf(session, inc, head, affected, changedPaths);
+    const views = await viewsOf(session, inc, head, affected, changedPaths);
 
     state.heads = withHead(priorHeads, session.head);
     review.persist(session, { interaction: write.undoable !== false });
@@ -758,7 +819,7 @@ export const applyReviewWrite = (session: Session, write: ReviewWrite): ReviewWr
         head: revs.head,
         coverage: marks.serializeCoverage(projected),
         files,
-        summary: review.summary(session),
+        summary: await review.summary(session),
         views,
         transactionId,
       },
@@ -806,7 +867,13 @@ export interface UndoOutcome {
  * persist that fails hands back the prior arrays and leaves the entry for a
  * retry. An unsafe revert changes nothing and clears the stack.
  */
-export const undoReviewWrite = (session: Session, transactionId?: string): UndoOutcome => {
+export const undoReviewWrite = (session: Session, transactionId?: string): Promise<UndoOutcome> =>
+  serialized(session, () => undoReviewWriteNow(session, transactionId));
+
+const undoReviewWriteNow = async (
+  session: Session,
+  transactionId?: string,
+): Promise<UndoOutcome> => {
   const key = reviewKey(session);
   const state = session.state;
   const prepared = prepareUndo(key, transactionId, state);
@@ -814,7 +881,7 @@ export const undoReviewWrite = (session: Session, transactionId?: string): UndoO
   if (prepared.kind !== "ok") {
     return { undone: false, reason: prepared.kind, remaining: stackDepth(key), headChanges: [] };
   }
-  const before = scopeCoverage(session);
+  const before = await scopeCoverage(session);
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorNames = state.names;
@@ -830,11 +897,11 @@ export const undoReviewWrite = (session: Session, transactionId?: string): UndoO
     throw err;
   }
   popTransaction(key, prepared.id);
-  const headChanges = viewedFlips(before, scopeCoverage(session));
+  const headChanges = viewedFlips(before, await scopeCoverage(session));
   return {
     undone: true,
     label: prepared.meta.label,
-    location: locationNow(session, prepared.meta),
+    location: await locationNow(session, prepared.meta),
     remaining: stackDepth(key),
     headChanges,
   };
@@ -855,8 +922,9 @@ export interface CarryOverResult {
 const CARRY_OVER_LOG_LIMIT = 10;
 
 /**
- * Writes a carry-over plan (see `planCarryOver`) in one synchronous step. A
- * plan made at other revisions is discarded. Each source record is re-read by
+ * Writes a carry-over plan (see `planCarryOver`), serialized with the PR's
+ * other review writers; the records are replaced in one step. A plan made at
+ * other revisions is discarded. Each source record is re-read by
  * id first, so one a reviewer removed or changed while the plan was being
  * made stays as the reviewer left it, and its replacement is dropped: writers
  * never change a record in place, and one that changes a record's lines gives
@@ -865,7 +933,13 @@ const CARRY_OVER_LOG_LIMIT = 10;
  * owner's record. The write replaces records the Undo stack's entries may
  * name, so it clears the stack; it is not an interaction.
  */
-export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOverResult => {
+export const applyCarryOver = (session: Session, plan: CarryOverPlan): Promise<CarryOverResult> =>
+  serialized(session, () => applyCarryOverNow(session, plan));
+
+const applyCarryOverNow = async (
+  session: Session,
+  plan: CarryOverPlan,
+): Promise<CarryOverResult> => {
   if (plan.base !== session.base || plan.head !== session.head) {
     return { applied: false, changed: false, headChanges: [] };
   }
@@ -920,7 +994,7 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
     }
   }
 
-  const before = live.length > 0 || namesChanged ? scopeCoverage(session) : null;
+  const before = live.length > 0 || namesChanged ? await scopeCoverage(session) : null;
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorLog = state.carryOvers;
@@ -930,8 +1004,13 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
     if (live.length > 0 || namesChanged) {
       if (live.length > 0) {
         const gone = new Set(live.map((s) => s.id));
-        state.marks = state.marks.filter((m) => !gone.has(m.id));
-        state.acks = state.acks.filter((a) => !gone.has(a.id));
+        // As in a write: the records change on a draft and replace the
+        // state's in one step once every git read is done.
+        const draft: store.ReviewState = {
+          ...state,
+          marks: state.marks.filter((m) => !gone.has(m.id)),
+          acks: state.acks.filter((a) => !gone.has(a.id)),
+        };
         // One write per owner and blob pair: pieces two sources carry to one place merge.
         const groups = new Map<
           string,
@@ -964,8 +1043,8 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
               .setToIntervals(right)
               .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: true })),
           ];
-          marks.updateMarksForBlobPair(
-            state,
+          await marks.updateMarksForBlobPair(
+            draft,
             {
               oldBlob: piece.oldBlob,
               newBlob: piece.newBlob,
@@ -980,7 +1059,7 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
             session,
           );
         }
-        const acks = [...state.acks];
+        const acks = [...draft.acks];
         for (const ack of live.flatMap((s) => s.acks)) {
           const duplicate = acks.some(
             (a) =>
@@ -991,6 +1070,7 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
           );
           if (!duplicate) acks.push(ack);
         }
+        state.marks = draft.marks;
         state.acks = acks;
       }
       if (namesChanged && state.names) {
@@ -1023,6 +1103,6 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): CarryOver
     applied: true,
     changed: true,
     entry,
-    headChanges: viewedFlips(before, scopeCoverage(session)),
+    headChanges: viewedFlips(before, await scopeCoverage(session)),
   };
 };

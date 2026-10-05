@@ -305,7 +305,7 @@ void test("checking a file in a range view whose change is only in the range's f
   assert.deepEqual(await s.coverage(range, "a.ts"), { newLines: [1], oldLines: [1] });
 });
 
-void test("a check on a file a later commit renamed reports the head transition under the head path", (t) => {
+void test("a check on a file a later commit renamed reports the head transition under the head path", async (t) => {
   const root = initRepo(t, "purr-write-rename-");
   const base = commitTree(root, { "other.txt": "x\n" }, "base");
   const c1 = commitTree(root, { "old.ts": "a\n" }, "c1");
@@ -321,7 +321,7 @@ void test("a check on a file a later commit renamed reports the head transition 
     marks: [],
     acks: [],
   });
-  const { response, headChanges } = applyReviewWrite(session, {
+  const { response, headChanges } = await applyReviewWrite(session, {
     scope: c1,
     expectedHead: c1,
     changes: [],
@@ -333,7 +333,7 @@ void test("a check on a file a later commit renamed reports the head transition 
   assert.deepEqual(headChanges, []);
 });
 
-void test("a file rewritten then renamed reports a head transition for each of its head entries", (t) => {
+void test("a file rewritten then renamed reports a head transition for each of its head entries", async (t) => {
   // c1 rewrites old.ts entirely; c2 renames it unchanged. Per-commit rename
   // edges keep one incarnation, but base..head has no similarity left and
   // shows deleted old.ts + added new.ts: two head entries of the same file.
@@ -352,7 +352,7 @@ void test("a file rewritten then renamed reports a head transition for each of i
     marks: [],
     acks: [],
   });
-  const { response, headChanges } = applyReviewWrite(session, {
+  const { response, headChanges } = await applyReviewWrite(session, {
     scope: c1,
     expectedHead: c1,
     changes: [],
@@ -419,7 +419,7 @@ void test("GET marks and the file verdict agree for files checked through the wr
   assert.equal(session.summary.reviewed, 2);
 });
 
-void test("every session of one PR shares its records: a write on the replaced session is in the swapped-in one", (t) => {
+void test("every session of one PR shares its records: a write on the replaced session is in the swapped-in one", async (t) => {
   const root = initRepo(t, "purr-write-shared-");
   const base = commitTree(root, { "a.ts": "1\n" }, "base");
   const c1 = commitTree(root, { "a.ts": "2\n" }, "c1");
@@ -431,7 +431,7 @@ void test("every session of one PR shares its records: a write on the replaced s
   const replaced = sessionFor(root, [base, c1], stateFor("octo/smoke", 1));
   const swappedIn = sessionFor(root, [base, c1], stateFor("octo/smoke", 1));
   assert.equal(replaced.state, swappedIn.state, "one state per PR");
-  applyReviewWrite(replaced, {
+  await applyReviewWrite(replaced, {
     scope: "head",
     expectedHead: c1,
     changes: [],

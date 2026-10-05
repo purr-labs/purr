@@ -153,9 +153,9 @@ const targetFor = (
   claimed: claimed ?? new Set([path]),
 });
 
-void test("updateMarksForBlobPair merges adjacent ranges into one mark on on=true", () => {
+void test("updateMarksForBlobPair merges adjacent ranges into one mark on on=true", async () => {
   const state = freshState();
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [
@@ -175,9 +175,9 @@ void test("updateMarksForBlobPair merges adjacent ranges into one mark on on=tru
   assert.equal(state.marks[0]?.newBlob, "new1");
 });
 
-void test("updateMarksForBlobPair splits a mark into two marks when unmarking the middle", () => {
+void test("updateMarksForBlobPair splits a mark into two marks when unmarking the middle", async () => {
   const state = freshState();
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [{ side: "RIGHT", start: 1, end: 10, on: true }],
@@ -187,7 +187,7 @@ void test("updateMarksForBlobPair splits a mark into two marks when unmarking th
     target: targetFor("src/a.ts"),
   });
 
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [{ side: "RIGHT", start: 4, end: 6, on: false }],
@@ -205,9 +205,9 @@ void test("updateMarksForBlobPair splits a mark into two marks when unmarking th
   ]);
 });
 
-void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides without mixing offsets", () => {
+void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides without mixing offsets", async () => {
   const state = freshState();
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [
@@ -229,7 +229,7 @@ void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides
   assert.deepEqual(rightMarks[0]?.newRange, [20, 30]);
 
   // Unmarking part of RIGHT side leaves LEFT completely untouched
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [{ side: "RIGHT", start: 25, end: 27, on: false }],
@@ -253,9 +253,9 @@ void test("updateMarksForBlobPair operates independently on LEFT and RIGHT sides
   );
 });
 
-void test("unmarking entire range deletes mark completely", () => {
+void test("unmarking entire range deletes mark completely", async () => {
   const state = freshState();
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [{ side: "RIGHT", start: 5, end: 10, on: true }],
@@ -266,7 +266,7 @@ void test("unmarking entire range deletes mark completely", () => {
   });
   assert.equal(state.marks.length, 1);
 
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: "old1",
     newBlob: "new1",
     changes: [{ side: "RIGHT", start: 1, end: 20, on: false }],
@@ -284,7 +284,7 @@ const sortedOwners = (state: ReviewState): unknown[][] =>
     .map((m) => [m.context, m.newRange])
     .toSorted((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
-void test("marking an already-covered line from a second context keeps both owners", () => {
+void test("marking an already-covered line from a second context keeps both owners", async () => {
   const state = freshState();
   const args = {
     oldBlob: "o",
@@ -293,12 +293,12 @@ void test("marking an already-covered line from a second context keeps both owne
     path: "a.ts",
     target: targetFor("a.ts"),
   };
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     ...args,
     context: "all",
     changes: [{ side: "RIGHT", start: 1, end: 3, on: true }],
   });
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     ...args,
     context: "pair:x..y",
     changes: [{ side: "RIGHT", start: 2, end: 2, on: true }],
@@ -334,7 +334,7 @@ void test("serializeCoverage lists each covered line's owners parallel to its li
   });
 });
 
-void test("stage-1 unmark removes the line from every owner", () => {
+void test("stage-1 unmark removes the line from every owner", async () => {
   const state = freshState();
   const args = {
     oldBlob: "o",
@@ -343,12 +343,12 @@ void test("stage-1 unmark removes the line from every owner", () => {
     path: "a.ts",
     target: targetFor("a.ts"),
   };
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     ...args,
     context: "all",
     changes: [{ side: "RIGHT", start: 1, end: 3, on: true }],
   });
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     ...args,
     context: "pair:x..y",
     changes: [{ side: "RIGHT", start: 2, end: 2, on: true }],
@@ -360,7 +360,7 @@ void test("stage-1 unmark removes the line from every owner", () => {
     ["pair:x..y", [2, 2]],
   ]);
 
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     ...args,
     context: "all",
     changes: [{ side: "RIGHT", start: 2, end: 2, on: false }],
@@ -482,7 +482,7 @@ const dummySession = (state: ReviewState): Session => ({
   dir: "",
 });
 
-void test("projectMarks identity: lines in newRange covered when target blob is identical", () => {
+void test("projectMarks identity: lines in newRange covered when target blob is identical", async () => {
   const state = freshState();
   state.marks.push({
     id: "m1",
@@ -522,7 +522,7 @@ void test("projectMarks identity: lines in newRange covered when target blob is 
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_1", oldBlob: "old_blob" }],
   });
 
@@ -532,7 +532,7 @@ void test("projectMarks identity: lines in newRange covered when target blob is 
   assert.deepEqual(Array.from(fileCov.oldLines), []);
 });
 
-void test("projectMarks insert inside range: shifted line mapped, inserted line not covered", () => {
+void test("projectMarks insert inside range: shifted line mapped, inserted line not covered", async () => {
   const state = freshState();
   // Mark was on lines [2, 3] of blob_v1
   state.marks.push({
@@ -580,7 +580,7 @@ void test("projectMarks insert inside range: shifted line mapped, inserted line 
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -594,7 +594,7 @@ void test("projectMarks insert inside range: shifted line mapped, inserted line 
   assert.deepEqual(Array.from(fileCov.newLines), [3, 4]);
 });
 
-void test("projectMarks delete inside range: deleted line has no counterpart, surviving lines covered", () => {
+void test("projectMarks delete inside range: deleted line has no counterpart, surviving lines covered", async () => {
   const state = freshState();
   // Mark on lines 2..4 of blob_v1
   state.marks.push({
@@ -640,7 +640,7 @@ void test("projectMarks delete inside range: deleted line has no counterpart, su
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -654,7 +654,7 @@ void test("projectMarks delete inside range: deleted line has no counterpart, su
   assert.deepEqual(Array.from(fileCov.newLines), [2, 3]);
 });
 
-void test("projectMarks change at range edge: modified line loses coverage, unchanged lines map cleanly", () => {
+void test("projectMarks change at range edge: modified line loses coverage, unchanged lines map cleanly", async () => {
   const state = freshState();
   // Mark on lines 2..4 of blob_v1
   state.marks.push({
@@ -701,7 +701,7 @@ void test("projectMarks change at range edge: modified line loses coverage, unch
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -715,7 +715,7 @@ void test("projectMarks change at range edge: modified line loses coverage, unch
   assert.deepEqual(Array.from(fileCov.newLines), [2, 3]);
 });
 
-void test("projectMarks rename: coverage follows rename lineage onto new file path", () => {
+void test("projectMarks rename: coverage follows rename lineage onto new file path", async () => {
   const state = freshState();
   state.marks.push({
     id: "m1",
@@ -753,7 +753,7 @@ void test("projectMarks rename: coverage follows rename lineage onto new file pa
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "old_post", oldBlob: "old_pre" }],
   });
 
@@ -762,7 +762,7 @@ void test("projectMarks rename: coverage follows rename lineage onto new file pa
   assert.deepEqual(Array.from(fileCov.newLines), [1, 2]);
 });
 
-void test("projectMarks binary (absent): covers nothing", () => {
+void test("projectMarks binary (absent): covers nothing", async () => {
   const state = freshState();
   state.marks.push({
     id: "m1",
@@ -790,7 +790,7 @@ void test("projectMarks binary (absent): covers nothing", () => {
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "bin_new2", oldBlob: "bin_old" }],
     lineMapFn: () => ({ status: "absent", hunks: [] }),
   });
@@ -801,7 +801,7 @@ void test("projectMarks binary (absent): covers nothing", () => {
   assert.equal(fileCov.oldLines.size, 0);
 });
 
-void test("projectMarks context lines are never included in coverage", () => {
+void test("projectMarks context lines are never included in coverage", async () => {
   const state = freshState();
   // Mark range covers lines 1..3
   state.marks.push({
@@ -841,7 +841,7 @@ void test("projectMarks context lines are never included in coverage", () => {
     },
   ];
 
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [{ ...diffFiles[0]!, blob: "post", oldBlob: "pre" }],
   });
 
@@ -1147,12 +1147,12 @@ void test("hunk unmark in a commit view keeps another commit's coverage of its c
   assert.deepEqual(c1Marks.coverage["a.ts"]?.newLines, [3]);
 });
 
-void test("marks on byte-identical files do not hijack each other", () => {
+void test("marks on byte-identical files do not hijack each other", async () => {
   const state = freshState();
   const targetA = targetFor("src/a.ts", "c1:src/a.ts", new Set(["src/a.ts", "src/b.ts"]));
   const targetB = targetFor("src/b.ts", "c1:src/b.ts", new Set(["src/a.ts", "src/b.ts"]));
   // Mark file A (empty file, newBlob = "empty_sha")
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: ABSENT_BLOB,
     newBlob: "empty_sha",
     changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
@@ -1164,7 +1164,7 @@ void test("marks on byte-identical files do not hijack each other", () => {
   });
 
   // Mark file B (also empty file, newBlob = "empty_sha")
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: ABSENT_BLOB,
     newBlob: "empty_sha",
     changes: [{ side: "RIGHT", start: 1, end: 1, on: true }],
@@ -1184,7 +1184,7 @@ void test("marks on byte-identical files do not hijack each other", () => {
   assert.equal(markB.path, "src/b.ts");
 
   // Unmarking file A leaves file B completely untouched
-  updateMarksForBlobPair(state, {
+  await updateMarksForBlobPair(state, {
     oldBlob: ABSENT_BLOB,
     newBlob: "empty_sha",
     changes: [{ side: "RIGHT", start: 1, end: 1, on: false }],
@@ -1199,7 +1199,7 @@ void test("marks on byte-identical files do not hijack each other", () => {
   assert.equal(state.marks[0]?.path, "src/b.ts");
 });
 
-void test("renamed file with recreated old pathname resolves LEFT path to renamed source", () => {
+void test("renamed file with recreated old pathname resolves LEFT path to renamed source", async () => {
   const state = freshState();
   const diffFiles: DiffFile[] = [
     {
@@ -1261,7 +1261,7 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
   });
 
   const session = dummySession(state);
-  const coverage = projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, {
     diffFiles: [
       { ...diffFiles[0]!, blob: "new_source_blob", oldBlob: "old_source_blob" },
       { ...diffFiles[1]!, blob: "recreated_blob", oldBlob: ABSENT_BLOB },
@@ -1526,7 +1526,7 @@ void test("marks on a side branch's recreated file still cover it after a merge 
   assert.deepEqual(head.coverage["a.ts"]?.newLines, [1, 2]);
 });
 
-void test("a file removed by a first commit whose parent is not the session base keeps its incarnation", (t) => {
+void test("a file removed by a first commit whose parent is not the session base keeps its incarnation", async (t) => {
   // session.base is the base branch tip, ahead of the merge base the PR's
   // first commit sits on — so that commit view's base is off the chain.
   const root = tmpDir(t, "purr-marks-offchain-parent-");
@@ -1563,7 +1563,7 @@ void test("a file removed by a first commit whose parent is not the session base
   };
   assert.equal(
     fileIncarnation(
-      sessionIncarnations(session),
+      await sessionIncarnations(session),
       { status: "removed", oldPath: "a.ts", path: null },
       { base: mergeBase, head: c1 },
     ),
@@ -1571,7 +1571,7 @@ void test("a file removed by a first commit whose parent is not the session base
   );
 });
 
-void test("an incarnation-less mark does not cover a byte-identical file or fall to its unmark", (t) => {
+void test("an incarnation-less mark does not cover a byte-identical file or fall to its unmark", async (t) => {
   const root = tmpDir(t, "purr-marks-legacy-identical-");
   const git = (...args: string[]): string =>
     execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -1615,12 +1615,12 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     dir: root,
   };
 
-  const cov = projectMarks(session, "head");
+  const cov = await projectMarks(session, "head");
   assert.deepEqual(Array.from(cov.get("a.ts")?.newLines ?? []), [1]);
   assert.deepEqual(Array.from(cov.get("b.ts")?.newLines ?? []), []);
 
   // Unmarking b.ts (as another owner, so no normalisation) punches only b.ts.
-  updateMarksForBlobPair(
+  await updateMarksForBlobPair(
     session.state,
     {
       oldBlob: ABSENT_BLOB,
@@ -1630,7 +1630,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
       path: "b.ts",
       context: `commit:${c1}`,
       target: relationTarget(
-        sessionIncarnations(session),
+        await sessionIncarnations(session),
         { status: "added", path: "b.ts" },
         { base: baseOid, head: c1 },
         new Set(["a.ts", "b.ts"]),
@@ -1645,7 +1645,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
   );
 });
 
-void test("unplacedReviewCount places a review on a file removed at head by the base's blob", (t) => {
+void test("unplacedReviewCount places a review on a file removed at head by the base's blob", async (t) => {
   const root = tmpDir(t, "purr-marks-deleted-file-");
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
@@ -1694,10 +1694,10 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
   };
 
   // The pre-image at base places it.
-  assert.equal(unplacedReviewCount(session), 0);
+  assert.equal(await unplacedReviewCount(session), 0);
 });
 
-void test("cross-scope unmark removes coverage from marks created in earlier commits sharing blob", (t) => {
+void test("cross-scope unmark removes coverage from marks created in earlier commits sharing blob", async (t) => {
   const root = tmpDir(t, "purr-marks-cross-scope-");
   execFileSync("git", ["init", "-q", "-b", "main", root]);
   execFileSync("git", ["-C", root, "config", "user.name", "tester"]);
@@ -1758,12 +1758,12 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   };
 
   // Initially, line 5 is covered at head (c2)
-  let cov = projectMarks(session, "head");
+  let cov = await projectMarks(session, "head");
   assert.equal(cov.get("a.ts")?.newLines.has(5), true);
 
   // Unmark line 5 at head
   const headBlob = c1Blob; // since a.ts is unchanged in c2
-  updateMarksForBlobPair(
+  await updateMarksForBlobPair(
     session.state,
     {
       oldBlob: baseBlob,
@@ -1773,7 +1773,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
       path: "a.ts",
       context: "all",
       target: relationTarget(
-        sessionIncarnations(session),
+        await sessionIncarnations(session),
         { status: "modified", path: "a.ts" },
         { base: baseOid, head: c2Oid },
         new Set(["a.ts"]),
@@ -1784,7 +1784,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   );
 
   // After unmarking, line 5 must no longer be covered at head!
-  cov = projectMarks(session, "head");
+  cov = await projectMarks(session, "head");
   assert.equal(
     cov.get("a.ts")?.newLines.has(5),
     false,

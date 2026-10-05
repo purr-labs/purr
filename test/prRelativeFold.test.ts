@@ -40,7 +40,7 @@ const crissCross = (t: import("node:test").TestContext) => {
 
 void test("two merge bases fold into a virtual base and the merge from base is empty", async (t) => {
   const f = crissCross(t);
-  assert.equal(git.mergeBasesAll(f.merge, f.base, f.dir).length, 2);
+  assert.equal((await git.mergeBasesAll(f.merge, f.base, f.dir)).length, 2);
   const ownCommits = new Set([f.first, f.merge]);
   const merge = await computePrRelativeLeft(
     f.dir,
@@ -52,7 +52,7 @@ void test("two merge bases fold into a virtual base and the merge from base is e
   );
   assert.equal(merge.baseline, "replayed");
   assert.equal(merge.virtualBase, undefined);
-  assert.deepEqual(git.filesInRange(merge.left, f.merge, f.dir), []);
+  assert.deepEqual(await git.filesInRange(merge.left, f.merge, f.dir), []);
   const range = await computePrRelativeLeft(
     f.dir,
     f.base,
@@ -64,7 +64,7 @@ void test("two merge bases fold into a virtual base and the merge from base is e
   assert.equal(range.baseline, "replayed");
   assert.equal(range.virtualBase, undefined);
   assert.deepEqual(
-    git.filesInRange(range.left, f.merge, f.dir).map((file) => file.path),
+    (await git.filesInRange(range.left, f.merge, f.dir)).map((file) => file.path),
     ["cc.txt"],
   );
 });
@@ -125,7 +125,7 @@ const externalCrissCross = (t: import("node:test").TestContext) => {
 
 void test("two external merge bases fold into virtual base V and replay", async (t) => {
   const f = externalCrissCross(t);
-  assert.equal(git.mergeBasesAll(f.pr1, f.base, f.dir).length, 2);
+  assert.equal((await git.mergeBasesAll(f.pr1, f.base, f.dir)).length, 2);
   const ownCommits = new Set([f.pr1]);
   const result = await computePrRelativeLeft(
     f.dir,
@@ -139,7 +139,7 @@ void test("two external merge bases fold into virtual base V and replay", async 
   assert.equal(result.virtualBase, true);
   assert.ok(result.basePoint !== null);
   assert.deepEqual(
-    git.filesInRange(result.left, f.pr1, f.dir).map((file) => file.path),
+    (await git.filesInRange(result.left, f.pr1, f.dir)).map((file) => file.path),
     ["pr.txt"],
   );
 });
@@ -161,7 +161,7 @@ void test("three bases fold pairwise", async (t) => {
   const base = sh(f.dir, "git rev-parse HEAD");
   sh(f.dir, `git checkout -q pr && ${G} merge -q --no-edit ${b3}`);
   const head = sh(f.dir, "git rev-parse HEAD");
-  const bases = git.mergeBasesAll(head, base, f.dir);
+  const bases = await git.mergeBasesAll(head, base, f.dir);
   assert.ok(bases.length >= 3, `fixture must produce three bases, got ${bases.length}`);
   const folded = await foldBases(bases, f.dir, defaultPrRelativeDeps);
   assert.equal(folded.kind, "commit");
@@ -196,7 +196,7 @@ void test("foldBases is deterministic without a user identity", async (t) => {
     process.env.HOME = previous.HOME;
     process.env.XDG_CONFIG_HOME = previous.XDG_CONFIG_HOME;
   });
-  const bases = git.mergeBasesAll(f.merge, f.base, f.dir);
+  const bases = await git.mergeBasesAll(f.merge, f.base, f.dir);
   const a = await foldBases(bases, f.dir, defaultPrRelativeDeps);
   const now = Math.floor(Date.now() / 1000);
   while (Math.floor(Date.now() / 1000) === now) {

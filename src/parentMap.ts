@@ -5,6 +5,7 @@
 // on a depth-limited clone) also marks the commit shallow.
 
 import * as git from "./git.ts";
+import { historyGeneration } from "./historyGeneration.ts";
 
 export interface ParentEntry {
   parents: readonly string[];
@@ -16,15 +17,33 @@ export interface ParentMapSession {
   pr: { commits: readonly { oid: string }[] };
 }
 
-const maps = new WeakMap<ParentMapSession, Map<string, ParentEntry>>();
+/**
+ * Each session's map, with the history generation it was read under. A
+ * generation that has since advanced (a history completing, a fetch) makes
+ * it no one's to use: a read spanning that advance would otherwise pin the
+ * shallow answer — empty parents — for the rest of the session.
+ */
+const maps = new WeakMap<
+  ParentMapSession,
+  { generation: number; entries: Map<string, ParentEntry> }
+>();
 
-const read = (dir: string, oids: readonly string[]): Map<string, ParentEntry> => {
-  const listed = git.parentsOf(oids, dir);
-  const roots = git.shallowRoots(dir);
+/** The session's map, if one was read under its current generation. */
+const currentMap = (session: ParentMapSession): Map<string, ParentEntry> | undefined => {
+  const cached = maps.get(session);
+  return cached && cached.generation === historyGeneration(session) ? cached.entries : undefined;
+};
+
+const read = async (dir: string, oids: readonly string[]): Promise<Map<string, ParentEntry>> => {
+  // Roots before parents: a history completing between the two reads then
+  // leaves a boundary looking shallow (re-resolved later), never like a
+  // genuine root — its parents listed empty, its name gone from the roots.
+  const roots = await git.shallowRoots(dir);
+  const listed = await git.parentsOf(oids, dir);
   const missing =
     roots.size === 0
       ? new Set<string>()
-      : git.missingObjects([...new Set([...listed.values()].flat())], dir);
+      : await git.missingObjects([...new Set([...listed.values()].flat())], dir);
   const entries = new Map<string, ParentEntry>();
   for (const oid of oids) {
     const parents = listed.get(oid);
@@ -35,32 +54,48 @@ const read = (dir: string, oids: readonly string[]): Map<string, ParentEntry> =>
   return entries;
 };
 
-const mutableParentMapOf = (session: ParentMapSession): Map<string, ParentEntry> => {
-  let map = maps.get(session);
-  if (!map) {
-    map = read(
+const mutableParentMapOf = async (session: ParentMapSession): Promise<Map<string, ParentEntry>> => {
+  for (;;) {
+    const cached = currentMap(session);
+    if (cached) return cached;
+    const generation = historyGeneration(session);
+    const entries = await read(
       session.dir,
       session.pr.commits.map((commit) => commit.oid),
     );
-    maps.set(session, map);
+    // The history changed under the read: read again.
+    if (historyGeneration(session) !== generation) continue;
+    // Another read may have published while this one ran; keep the first.
+    const published = currentMap(session);
+    if (published) return published;
+    maps.set(session, { generation, entries });
+    return entries;
   }
-  return map;
 };
 
-export const parentMapOf = (session: ParentMapSession): ReadonlyMap<string, ParentEntry> =>
+export const parentMapOf = (session: ParentMapSession): Promise<ReadonlyMap<string, ParentEntry>> =>
   mutableParentMapOf(session);
 
-export const parentEntryOf = (session: ParentMapSession, oid: string): ParentEntry => {
-  const map = mutableParentMapOf(session);
-  let entry = map.get(oid);
-  if (!entry) {
-    entry = read(session.dir, [oid]).get(oid) ?? { parents: [], shallow: true };
+export const parentEntryOf = async (
+  session: ParentMapSession,
+  oid: string,
+): Promise<ParentEntry> => {
+  for (;;) {
+    const map = await mutableParentMapOf(session);
+    const known = map.get(oid);
+    if (known) return known;
+    const generation = historyGeneration(session);
+    const entry = (await read(session.dir, [oid])).get(oid) ?? { parents: [], shallow: true };
+    if (historyGeneration(session) !== generation) continue;
     map.set(oid, entry);
+    return entry;
   }
-  return entry;
 };
 
-/** Drops the map so the next reader re-reads it (a clone's history just completed). */
-export const invalidateParentMap = (session: ParentMapSession): void => {
-  maps.delete(session);
-};
+/** Whether the session's map was read under its current history generation. */
+export const parentMapIsCurrent = (session: ParentMapSession): boolean =>
+  currentMap(session) !== undefined;
+
+/** The entry for `oid` if the map already holds it, without reading git. */
+export const knownParentEntry = (session: ParentMapSession, oid: string): ParentEntry | undefined =>
+  currentMap(session)?.get(oid);

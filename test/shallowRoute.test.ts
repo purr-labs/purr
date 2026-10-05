@@ -223,9 +223,29 @@ const waitForState = async (h: Harness, want: string): Promise<ClonePayload> => 
 /* ----------------------------------------------------------------- test 19 */
 
 void test("a first open builds a shallow cache clone, serves the shallow session, and deepens it afterwards; a merge from the base is PR-relative once the history arrives", async (t) => {
-  const h = await harness(t, { policy: "after-open" });
+  // The download's steps wait until the shallow session has been read: the
+  // payload is built when first asked for, and a small fixture could
+  // otherwise finish deepening before then.
+  const held: { open: (() => void) | null } = { open: null };
+  const gate = new Promise<void>((resolve) => {
+    held.open = resolve;
+  });
+  t.after(() => held.open?.());
+  const h = await harness(t, {
+    policy: "after-open",
+    spawn: (args, onStderr) => {
+      const step = gate.then(() => spawnDeepenStep(args, onStderr));
+      return {
+        done: step.then((started) => started.done),
+        kill: (signal) => {
+          void step.then((started) => started.kill(signal));
+        },
+      };
+    },
+  });
 
   const session = await openSession(h);
+  held.open?.();
   assert.deepEqual(session.clone, { managed: true, history: "shallow" });
   assert.equal(session.base, h.fixture.mergeBase, "GitHub's merge base, not the fork point");
   assert.notEqual(session.base, h.fixture.forkOid);
@@ -244,7 +264,7 @@ void test("a first open builds a shallow cache clone, serves the shallow session
   );
   const done = await waitForState(h, "full");
   assert.equal(done.progress, null);
-  assert.equal(isShallowRepository(h.dir), false);
+  assert.equal(await isShallowRepository(h.dir), false);
   assert.ok(h.deepenSteps.length >= 1);
   for (const args of h.deepenSteps) {
     assert.ok(args.includes("+refs/heads/*:refs/heads/*"), args.join(" "));
@@ -291,7 +311,25 @@ void test("a first open builds a shallow cache clone, serves the shallow session
 /* ----------------------------------------------------------------- test 20 */
 
 void test("on-demand: no job after the open, blame annotates and starts one, and repaints exact once full", async (t) => {
-  const h = await harness(t, { policy: "on-demand" });
+  // The download's steps wait for the shallow answers below to be read: blame
+  // and history are async, so an unheld step could complete in between.
+  const held: { open: (() => void) | null } = { open: null };
+  const gate = new Promise<void>((resolve) => {
+    held.open = resolve;
+  });
+  t.after(() => held.open?.());
+  const h = await harness(t, {
+    policy: "on-demand",
+    spawn: (args, onStderr) => {
+      const step = gate.then(() => spawnDeepenStep(args, onStderr));
+      return {
+        done: step.then((started) => started.done),
+        kill: (signal) => {
+          void step.then((started) => started.kill(signal));
+        },
+      };
+    },
+  });
   const session = await openSession(h);
   assert.deepEqual(session.clone, { managed: true, history: "shallow" });
 
@@ -311,7 +349,8 @@ void test("on-demand: no job after the open, blame annotates and starts one, and
 
   // …and that request is what armed the download.
   const armed = await json<ClonePayload>(await fetch(h.clonePath));
-  assert.ok(armed.state === "deepening" || armed.state === "full", armed.state);
+  assert.equal(armed.state, "deepening");
+  held.open?.();
   await waitForState(h, "full");
 
   // N1: the SAME request, on the SAME session, with no refresh in between —
@@ -423,7 +462,7 @@ void test("a session on a COMPLETE clone never receives a --depth fetch, whateve
   mkdirSync(join(h.dir, ".."), { recursive: true });
   rmSync(h.dir, { recursive: true, force: true });
   fullBareClone(h.fixture, h.dir);
-  assert.equal(isShallowRepository(h.dir), false);
+  assert.equal(await isShallowRepository(h.dir), false);
 
   const session = await openSession(h);
   assert.deepEqual(session.clone, { managed: true, history: "full" });
@@ -434,7 +473,7 @@ void test("a session on a COMPLETE clone never receives a --depth fetch, whateve
     h.gh.calls().filter((args) => args.some((arg) => arg.includes("/compare/"))),
     [],
   );
-  assert.equal(isShallowRepository(h.dir), false, "still complete after the fetch");
+  assert.equal(await isShallowRepository(h.dir), false, "still complete after the fetch");
   assert.deepEqual(h.deepenSteps, [], "nothing to deepen");
   await tick();
   assert.equal((await json<ClonePayload>(await fetch(h.clonePath))).state, "full");
@@ -457,7 +496,7 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
     },
     { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
   );
-  assert.equal(isShallowRepository(ownDir), true);
+  assert.equal(await isShallowRepository(ownDir), true);
   writeFileSync(
     join(
       process.env.PURR_STATE_DIR ?? "",
@@ -601,7 +640,7 @@ void test("under on-demand, a blame on a clone purr did NOT create starts no dow
   await tick();
   await tick();
   assert.deepEqual(h.deepenSteps, [], "purr must not fetch in a directory it does not own");
-  assert.equal(isShallowRepository(ownDir), true, "and their clone is untouched");
+  assert.equal(await isShallowRepository(ownDir), true, "and their clone is untouched");
 });
 
 /* ------- C2: which wait is bounded, and which one is not ------- */

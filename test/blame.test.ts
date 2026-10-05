@@ -130,10 +130,10 @@ void test("parseBlamePorcelain: throws on a malformed header rather than silentl
 
 /* ------------------------------------------------------------- blameLines */
 
-void test("blameLines: a requested line range matches real `git blame` output", (t) => {
+void test("blameLines: a requested line range matches real `git blame` output", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
-  const lines = blameLines(head, "new.ts", 1, 3, root);
+  const lines = await blameLines(head, "new.ts", 1, 3, root);
   assert.equal(lines.length, 3);
   // Line 2 was rewritten by the "edit after rename" commit; lines 1 and 3
   // still trace back to the rename commit itself.
@@ -154,7 +154,7 @@ void test("blameLines: a requested line range matches real `git blame` output", 
  * always correct once given the right path — this test is the "given the
  * right path" half of that story).
  */
-void test("blameLines: blaming a renamed file's OLD path at the rename commit's parent rev works", (t) => {
+void test("blameLines: blaming a renamed file's OLD path at the rename commit's parent rev works", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
   // `head` = "edit after rename" (captured before `buildFixture` adds the
@@ -162,42 +162,42 @@ void test("blameLines: blaming a renamed file's OLD path at the rename commit's 
   // parent chain must be walked from `head`, not from the current `HEAD`).
   // head^ = "rename"; head^^ = "second commit" (old.ts untouched there,
   // still under its pre-rename name and content).
-  const lines = blameLines(`${head}^^`, "old.ts", 1, 1, root);
+  const lines = await blameLines(`${head}^^`, "old.ts", 1, 1, root);
   assert.equal(lines.length, 1);
   assert.equal(lines[0]!.summary, "root");
 });
 
-void test("blameLines: -L bounds the spawn to the requested range, not the whole file", (t) => {
+void test("blameLines: -L bounds the spawn to the requested range, not the whole file", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
-  const lines = blameLines(head, "a.ts", 2, 2, root);
+  const lines = await blameLines(head, "a.ts", 2, 2, root);
   assert.equal(lines.length, 1);
   assert.equal(lines[0]!.line, 2);
   assert.equal(lines[0]!.summary, "second commit");
 });
 
-void test("blameLines: a missing path throws BlameError", (t) => {
+void test("blameLines: a missing path throws BlameError", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
-  assert.throws(() => blameLines(head, "nope.ts", 1, 1, root), BlameError);
+  await assert.rejects(() => blameLines(head, "nope.ts", 1, 1, root), BlameError);
 });
 
-void test("blameLines: a binary file still blames its owning commit (git itself doesn't refuse)", (t) => {
+void test("blameLines: a binary file still blames its owning commit (git itself doesn't refuse)", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
   const binHead = shell(root, "git rev-parse HEAD").trim();
   assert.notEqual(binHead, head); // sanity: the binary commit is really the tip
-  const lines = blameLines(binHead, "bin/blob", 1, 1, root);
+  const lines = await blameLines(binHead, "bin/blob", 1, 1, root);
   assert.equal(lines.length, 1);
   assert.equal(lines[0]!.summary, "binary");
 });
 
 /* ------------------------------------------------------------- fileHistory */
 
-void test("fileHistory: rename-aware, oldest-first is not assumed — just check membership + previousPath", (t) => {
+void test("fileHistory: rename-aware, oldest-first is not assumed — just check membership + previousPath", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
-  const { commits: entries, truncated } = fileHistory(head, "new.ts", root);
+  const { commits: entries, truncated } = await fileHistory(head, "new.ts", root);
   assert.equal(truncated, false);
   const subjects = entries.map((e) => e.subject);
   // "second commit" only touched a.ts, never old.ts/new.ts — new.ts's own
@@ -212,20 +212,20 @@ void test("fileHistory: rename-aware, oldest-first is not assumed — just check
   assert.equal(rootEntry?.previousPath, undefined);
 });
 
-void test("fileHistory: a file added mid-PR has history starting at its add commit", (t) => {
+void test("fileHistory: a file added mid-PR has history starting at its add commit", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
-  const { commits: entries } = fileHistory(head, "a.ts", root);
+  const { commits: entries } = await fileHistory(head, "a.ts", root);
   assert.deepEqual(
     entries.map((e) => e.subject),
     ["second commit", "root"],
   );
 });
 
-void test("fileHistory: a bad rev throws HistoryError", (t) => {
+void test("fileHistory: a bad rev throws HistoryError", async (t) => {
   const { root } = buildFixture(t);
   t.after(() => {});
-  assert.throws(() => fileHistory("not-a-rev", "a.ts", root), HistoryError);
+  await assert.rejects(() => fileHistory("not-a-rev", "a.ts", root), HistoryError);
 });
 
 /**
@@ -239,7 +239,7 @@ void test("fileHistory: a bad rev throws HistoryError", (t) => {
  * ("error: a NUL byte in commit log message not allowed", verified live),
  * so no field can ever contain the delimiter.
  */
-void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimiter bytes doesn't corrupt the parse", (t) => {
+void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimiter bytes doesn't corrupt the parse", async (t) => {
   const root = tmpDir(t, "purr-blame-hostile-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
@@ -251,13 +251,13 @@ void test("fileHistory: a commit subject containing the old \\x01/\\x1f delimite
   const head = shell(root, "git rev-parse HEAD").trim();
   t.after(() => {});
 
-  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  const { commits, truncated } = await fileHistory(head, "f.txt", root);
   assert.equal(truncated, false);
   assert.equal(commits.length, 1);
   assert.equal(commits[0]!.subject, "subj \x01 with soh \x1f us");
 });
 
-void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false", (t) => {
+void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false", async (t) => {
   const root = tmpDir(t, "purr-blame-few-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
@@ -272,12 +272,12 @@ void test("fileHistory: well under MAX_HISTORY_COMMITS reports truncated: false"
   const head = shell(root, "git rev-parse HEAD").trim();
   t.after(() => {});
 
-  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  const { commits, truncated } = await fileHistory(head, "f.txt", root);
   assert.equal(truncated, false);
   assert.equal(commits.length, 6);
 });
 
-void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports truncated: true", (t) => {
+void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports truncated: true", async (t) => {
   const root = tmpDir(t, "purr-blame-many-");
   shell(root, "git init -q -b main");
   shell(root, "git config user.email t@t");
@@ -293,7 +293,7 @@ void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports 
   const head = shell(root, "git rev-parse HEAD").trim();
   t.after(() => {});
 
-  const { commits, truncated } = fileHistory(head, "f.txt", root);
+  const { commits, truncated } = await fileHistory(head, "f.txt", root);
   assert.equal(truncated, true);
   assert.equal(commits.length, MAX_HISTORY_COMMITS);
   // The cap keeps the NEWEST commits (git log is newest-first) — dropping
@@ -313,27 +313,27 @@ const fakeSession = (dir: string, base: string, head: string): Session => ({
   dir,
 });
 
-void test("review.blameFor caches by (path, rev, range): a second call is memoized", (t) => {
+void test("review.blameFor caches by (path, rev, range): a second call is memoized", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, head, head);
-  const first = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
-  const second = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
+  const first = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
+  const second = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 1 });
   assert.equal(first, second, "same session + same key returns the cached object, not a rebuild");
-  const differentRange = blameFor(session, { path: "a.ts", rev: head, from: 1, to: 2 });
+  const differentRange = await blameFor(session, { path: "a.ts", rev: head, from: 1, to: 2 });
   assert.notEqual(first, differentRange, "a different range is its own cache entry");
 });
 
-void test("review.historyFor caches by (path, rev)", (t) => {
+void test("review.historyFor caches by (path, rev)", async (t) => {
   const { root, head } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, head, head);
-  const first = historyFor(session, "new.ts", head);
-  const second = historyFor(session, "new.ts", head);
+  const first = await historyFor(session, "new.ts", head);
+  const second = await historyFor(session, "new.ts", head);
   assert.equal(first, second);
 });
 
-void test("review.isKnownPath accepts head files, commit-only files, oldPath, and rejects strangers", (t) => {
+void test("review.isKnownPath accepts head files, commit-only files, oldPath, and rejects strangers", async (t) => {
   const { root, head, rootCommit } = buildFixture(t);
   t.after(() => {});
   const session = fakeSession(root, rootCommit, head);
@@ -373,6 +373,10 @@ void test("review.isKnownPath accepts head files, commit-only files, oldPath, an
       ],
     },
   ];
-  assert.equal(isKnownPath(session, commits, "mid-only.ts"), true, "known via a commit-only file");
-  assert.equal(isKnownPath(session, commits, "does-not-exist.ts"), false);
+  assert.equal(
+    await isKnownPath(session, commits, "mid-only.ts"),
+    true,
+    "known via a commit-only file",
+  );
+  assert.equal(await isKnownPath(session, commits, "does-not-exist.ts"), false);
 });

@@ -46,7 +46,7 @@ export const installGitCallSpy = (t: TestContext, caseGlob: string): { count: ()
   };
 };
 
-/** Counts `git cat-file --batch-check` calls (`blobsAtChecked` and `blobsAtCheckedAsync`). */
+/** Counts `git cat-file --batch-check` calls (`blobsAtChecked`). */
 export const countGitCatFileBatchCheck = (t: TestContext): { count: () => number } =>
   installGitCallSpy(t, '*"cat-file --batch-check"*');
 

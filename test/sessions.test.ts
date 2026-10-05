@@ -199,6 +199,34 @@ void test("resolveRepoDir removes and re-clones a poisoned cache entry", async (
   assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
 });
 
+void test("two opens of one repo wait for the cache clone being made, never delete it", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  // The clone's directory exists from its first moment; its remote comes last.
+  const clone = { started: false, made: false, waiting: [] as (() => void)[] };
+  const deps = makeDeps({
+    exists: (dir) => dir === expected && clone.started,
+    remoteRepoOf: (dir) => (dir === expected && clone.made ? "o/r" : null),
+    clone: (repo, dir) => {
+      clone.started = true;
+      deps.cloned.push(`${repo} -> ${dir}`);
+      return new Promise<void>((resolve) => {
+        clone.waiting.push(resolve);
+      });
+    },
+  });
+  const first = resolveRepoDir(REF, deps);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(clone.started, true);
+  const second = resolveRepoDir({ ...REF, number: 2 }, deps);
+  await new Promise((resolve) => setImmediate(resolve));
+  clone.made = true;
+  for (const resolve of clone.waiting) resolve();
+  assert.deepEqual(await Promise.all([first, second]), [expected, expected]);
+  assert.deepEqual(deps.removed, [], "the second open never took the clone for a broken one");
+  assert.equal(deps.cloned.length, 1);
+});
+
 /* --------------------------------------------- onCloneComplete (storage §3) */
 
 void test("resolveRepoDir's onCloneComplete fires only on the clone branch", async (t) => {
@@ -721,7 +749,7 @@ const sessionWithUnwarmableMerge = async (t: import("node:test").TestContext) =>
   const { session, p2, root } = await p2CachedSession(t);
   const { rmSync } = await import("node:fs");
   const { commitParents } = await import("../src/git.ts");
-  const parents = commitParents(p2.merge, root);
+  const parents = await commitParents(p2.merge, root);
   rmSync(`${root}/.git/objects/${parents[0]!.slice(0, 2)}/${parents[0]!.slice(2)}`, {
     force: true,
   });
@@ -755,7 +783,7 @@ void test("a disk-restored session serves a merge commit's replayed view", async
   const { session, p2 } = await p2CachedSession(t);
   const { sessions, ref } = restoreHarness(t, { cachedSession: session });
   const entry = await sessions.open(ref);
-  const views = entry.commitViews();
+  const views = await entry.commitViews();
   const merge = views.find((v) => v.oid === p2.merge)!;
 
   assert.equal(merge.baseline, "replayed");

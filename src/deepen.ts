@@ -420,9 +420,9 @@ export interface DeepenerOptions {
    */
   onTransition?: (dir: string) => void;
   sleep?: (ms: number) => Promise<void>;
-  isShallow?: (dir: string) => boolean;
-  commitsLocal?: (dir: string) => number;
-  shallowRoots?: (dir: string) => Set<string>;
+  isShallow?: (dir: string) => boolean | Promise<boolean>;
+  commitsLocal?: (dir: string) => number | Promise<number>;
+  shallowRoots?: (dir: string) => Set<string> | Promise<Set<string>>;
   /** How long `state()`'s size/shallow reads are reused; defaults to 2s. */
   readCacheTtlMs?: number;
   /**
@@ -434,7 +434,7 @@ export interface DeepenerOptions {
    */
   maxSteps?: number;
   /** Drops shallow boundaries whose parents are already local — see `git.ungraftReachableRoots`. */
-  ungraft?: (dir: string) => void;
+  ungraft?: (dir: string) => void | Promise<void>;
   sizeOf?: (dir: string) => number;
   exists?: (dir: string) => boolean;
 }
@@ -453,15 +453,15 @@ export interface Deepener {
    * (reporting `full`) when the clone is not shallow — including on a clone
    * that finished while nobody was looking.
    */
-  ensure: (dir: string, repo: string, options?: EnsureOptions) => ClonePayload;
+  ensure: (dir: string, repo: string, options?: EnsureOptions) => Promise<ClonePayload>;
   /** The current state without ever starting anything. */
-  state: (dir: string, repo: string) => ClonePayload;
+  state: (dir: string, repo: string) => Promise<ClonePayload>;
   /**
    * SIGTERMs this clone's step and leaves the job `shallow` — resumable, since
    * every completed step's pack is already committed. The user's answer to a
    * download that turned out to be bigger or slower than they wanted.
    */
-  cancel: (dir: string, repo: string) => ClonePayload;
+  cancel: (dir: string, repo: string) => Promise<ClonePayload>;
   /** Dirs with a job in flight — unioned into the storage janitor's protected set. */
   activeDirs: () => Set<string>;
   /**
@@ -531,22 +531,31 @@ interface Job {
   /**
    * Who is allowed to act on this job right now. Every `ensure` that starts a
    * loop mints a fresh token and claims the job with it; `stopAll` and `cancel`
-   * set it to null. A loop spawns, and writes to the job, only while it still
-   * holds the token — which closes two races a boolean cannot:
+   * replace it with one nobody holds. A loop spawns, and writes to the job,
+   * only while it still holds the token — which closes three races a boolean
+   * cannot:
    *
    * - a step already QUEUED on the fetch lane when `stopAll` ran would spawn
    *   afterwards, with nothing left to SIGTERM (the handle is stored BY the
    *   spawn, and `stopAll` had already looked);
    * - an `ensure` after `stopAll` — a Retry click racing shutdown — starts a
    *   second loop while the first is still unwinding, and the stale one's
-   *   "cancelled" bookkeeping then reports the LIVE job as stopped.
+   *   "cancelled" bookkeeping then reports the LIVE job as stopped;
+   * - an `ensure` still in its preflight reads when the job was cancelled or
+   *   stopped would start it again after: it notes the token before reading,
+   *   and starts only if nobody has acted on the job since.
    *
    * A token rather than a counter so that claiming is the only way to run at
    * all: a loop that was never handed one cannot proceed, instead of silently
    * sharing a number with its predecessor.
    */
-  owner: object | null;
+  owner: object;
+  /** The clone's first observed state, read once when the record is made. */
+  ready: Promise<void>;
 }
+
+/** A job's state read fresh, where control flow would narrow it across an await. */
+const currentState = (job: Job): CloneHistoryState => job.state;
 
 export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
   const queue = options.queue ?? fetchQueue;
@@ -566,13 +575,13 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       }));
   const rawIsShallow = options.isShallow ?? git.isShallowRepository;
   /** The job's own reads are always fresh — it is the thing doing the changing. */
-  const isShallow = rawIsShallow;
-  const rootsOf = options.shallowRoots ?? git.shallowRoots;
-  const ungraft =
-    options.ungraft ??
-    ((dir: string) => {
-      git.ungraftReachableRoots(dir);
-    });
+  const isShallow = async (dir: string): Promise<boolean> => rawIsShallow(dir);
+  const rootsOf = async (dir: string): Promise<Set<string>> =>
+    (options.shallowRoots ?? git.shallowRoots)(dir);
+  const ungraft = async (dir: string): Promise<void> => {
+    if (options.ungraft) await options.ungraft(dir);
+    else await git.ungraftReachableRoots(dir);
+  };
   const rawSizeOf = options.sizeOf ?? sizeOfDir;
   /**
    * How long a clone's size and shallow-state reads are reused. The UI polls
@@ -584,10 +593,11 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
    */
   const readCacheTtlMs = options.readCacheTtlMs ?? 2_000;
   const reads = new Map<string, { at: number; bytes: number; shallow: boolean }>();
-  const readsFor = (dir: string): { bytes: number; shallow: boolean } => {
+  const readsFor = async (dir: string): Promise<{ bytes: number; shallow: boolean }> => {
     const cached = reads.get(dir);
     if (cached && now() - cached.at < readCacheTtlMs) return cached;
-    const fresh = { at: now(), bytes: rawSizeOf(dir), shallow: rawIsShallow(dir) };
+    const shallow = await rawIsShallow(dir);
+    const fresh = { at: now(), bytes: rawSizeOf(dir), shallow };
     reads.set(dir, fresh);
     return fresh;
   };
@@ -598,17 +608,24 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
   const exists = options.exists ?? existsSync;
   const commitsLocalOf =
     options.commitsLocal ??
-    ((dir: string) => {
+    (async (dir: string) => {
       // `--all` alone answers 0 for the whole of the first step: the depth fetch
       // that opened the PR wrote no ref at all, only `FETCH_HEAD` (it fetches
       // `pull/N/head` with no destination), so a clone that already held the
       // PR's commits reported none of them and the UI had "0 commits" as the
       // only thing it could say. Counted together — `rev-list` unions its revs,
       // so nothing is double-counted once a step writes `refs/heads/*`.
-      const withFetchHead = git.gitOrNull("-C", dir, "rev-list", "--count", "--all", "FETCH_HEAD");
+      const withFetchHead = await git.gitOrNull(
+        "-C",
+        dir,
+        "rev-list",
+        "--count",
+        "--all",
+        "FETCH_HEAD",
+      );
       // No `FETCH_HEAD` (a clone purr did not fetch into this run) makes that
       // whole command fail, not just skip the rev — fall back to `--all`.
-      const raw = withFetchHead ?? git.gitOrNull("-C", dir, "rev-list", "--count", "--all");
+      const raw = withFetchHead ?? (await git.gitOrNull("-C", dir, "rev-list", "--count", "--all"));
       return Number(raw?.trim() || 0);
     });
 
@@ -626,17 +643,24 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     options.onTransition?.(dir);
   };
 
-  const payloadOf = (dir: string, job: Job): ClonePayload => ({
-    repo: job.repo,
-    state: job.state,
-    progress: job.state === "deepening" ? job.progress : null,
-    error: job.state === "failed" || job.state === "large" ? job.error : null,
-    failure: job.state === "failed" ? job.failure : null,
-    bytes: readsFor(dir).bytes,
-    remoteBytes: job.remoteBytes,
-    finishing: job.state === "deepening" && job.finishing,
-    updatedAt: job.updatedAt,
-  });
+  /**
+   * The job as it stands when asked: its fields are read before the size read
+   * awaits, so a step that lands meanwhile cannot leak into this answer.
+   */
+  const payloadOf = async (dir: string, job: Job): Promise<ClonePayload> => {
+    const progress = job.state === "deepening" && job.progress ? { ...job.progress } : null;
+    const snapshot = {
+      repo: job.repo,
+      state: job.state,
+      progress,
+      error: job.state === "failed" || job.state === "large" ? job.error : null,
+      failure: job.state === "failed" ? job.failure : null,
+      remoteBytes: job.remoteBytes,
+      finishing: job.state === "deepening" && job.finishing,
+      updatedAt: job.updatedAt,
+    };
+    return { ...snapshot, bytes: (await readsFor(dir)).bytes };
+  };
 
   /**
    * One `--deepen=<step>` fetch, taken through the queue as a BACKGROUND
@@ -708,13 +732,13 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
         // the instant this step ended would be rewriting the very `shallow` file
         // these three read — and `ungraft`'s own write would then race git's
         // `shallow.lock` and fail the job over a bookkeeping tidy-up.
-        ungraft(dir);
+        await ungraft(dir);
         return {
           ...done,
           after: {
-            commitsLocal: commitsLocalOf(dir),
-            shallow: isShallow(dir),
-            roots: rootsOf(dir),
+            commitsLocal: await commitsLocalOf(dir),
+            shallow: await isShallow(dir),
+            roots: await rootsOf(dir),
           },
         };
       },
@@ -785,11 +809,11 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     let step = FIRST_STEP;
     let attempt = 0;
     let steps = 0;
-    let roots = rootsOf(dir);
+    let roots = await rootsOf(dir);
     const escalateAfter = options.maxSteps ?? MAX_DEEPEN_STEPS;
     // Becomes `--unshallow` once stepping stops paying — see MAX_DEEPEN_STEPS.
     let depth = `--deepen=${step}`;
-    while (!job.stopped && job.owner === token && isShallow(dir)) {
+    while (!job.stopped && job.owner === token && (await isShallow(dir))) {
       if (job.progress) {
         job.progress.step += 1;
         job.progress.phase = "counting";
@@ -918,9 +942,15 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     await finish(dir, job);
   };
 
-  const observedState = (dir: string): CloneHistoryState => (isShallow(dir) ? "shallow" : "full");
+  const observedState = async (dir: string): Promise<CloneHistoryState> =>
+    (await isShallow(dir)) ? "shallow" : "full";
 
-  const record = (dir: string, repo: string): Job => {
+  /**
+   * The clone's job record, created on first sight. Created synchronously, so
+   * two callers never make two records and a caller can note its owner before
+   * anything awaits; its first state is read after (`ready`).
+   */
+  const jobFor = (dir: string, repo: string): Job => {
     const existing = jobs.get(dir);
     if (existing) {
       existing.repo = repo;
@@ -928,7 +958,7 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     }
     const job: Job = {
       repo,
-      state: observedState(dir),
+      state: "shallow",
       progress: null,
       error: null,
       failure: null,
@@ -936,19 +966,36 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       running: false,
       child: null,
       stopped: false,
-      owner: null,
+      owner: {},
+      ready: Promise.resolve(),
       remoteBytes: null,
       finishing: false,
       consented: false,
       largeSeen: false,
     };
     jobs.set(dir, job);
+    job.ready = observedState(dir).then(
+      (observed) => {
+        if (!job.running && job.state === "shallow") job.state = observed;
+      },
+      (error: unknown) => {
+        // A record whose first read failed is not kept: the next caller reads again.
+        if (jobs.get(dir) === job) jobs.delete(dir);
+        throw error;
+      },
+    );
+    return job;
+  };
+
+  const record = async (dir: string, repo: string): Promise<Job> => {
+    const job = jobFor(dir, repo);
+    await job.ready;
     return job;
   };
 
   return {
-    state: (dir, repo) => {
-      const job = record(dir, repo);
+    state: async (dir, repo) => {
+      const job = await record(dir, repo);
       // A job that is not running re-derives its answer from the clone —
       // another process (or another purr) may have deepened it, and
       // `is-shallow-repository` is the single source of truth. Through the
@@ -956,13 +1003,23 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       // answer cannot change faster than a step boundary. `large` is a decision
       // this process made, not an observation, so it survives a re-derive.
       if (!job.running && job.state !== "failed" && job.state !== "large") {
-        job.state = readsFor(dir).shallow ? "shallow" : "full";
+        const { shallow } = await readsFor(dir);
+        // A job started (or a decision made) while the read ran is the live
+        // answer: the state is re-read, not narrowed from before the await.
+        const settled = currentState(job);
+        if (!job.running && settled !== "failed" && settled !== "large") {
+          job.state = shallow ? "shallow" : "full";
+        }
       }
       return payloadOf(dir, job);
     },
 
-    ensure: (dir, repo, ensureOptions) => {
-      const job = record(dir, repo);
+    ensure: async (dir, repo, ensureOptions) => {
+      const job = jobFor(dir, repo);
+      // Noted before anything awaits: a cancel, a stop or another start while
+      // this one reads means this one must not start.
+      const seen = job.owner;
+      await job.ready;
       const consented = ensureOptions?.consented === true;
       if (job.running) {
         // An explicit Download now that lands on an ALREADY-RUNNING automatic
@@ -973,8 +1030,18 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
         if (consented) job.consented = true;
         return payloadOf(dir, job);
       }
-      if (!exists(dir) || !isShallow(dir)) {
-        job.state = observedState(dir);
+      const shallowNow = exists(dir) && (await isShallow(dir));
+      // Read before the claim, so the job opens with the commits already local.
+      const commitsLocal = shallowNow ? await commitsLocalOf(dir) : 0;
+      // Re-checked after the reads: a concurrent `ensure` may have started the
+      // job meanwhile, and nothing below awaits until this one claims it.
+      if (job.running) {
+        if (consented) job.consented = true;
+        return payloadOf(dir, job);
+      }
+      if (job.owner !== seen) return payloadOf(dir, job);
+      if (!shallowNow) {
+        job.state = exists(dir) ? "full" : await observedState(dir);
         return payloadOf(dir, job);
       }
       // An automatic trigger must not restart a job the size gate already
@@ -999,7 +1066,7 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       job.progress = {
         phase: "counting",
         percent: null,
-        commitsLocal: commitsLocalOf(dir),
+        commitsLocal,
         commitsTotal: null,
         objectsDone: 0,
         objectsTotal: 0,
@@ -1023,12 +1090,14 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       return payloadOf(dir, job);
     },
 
-    cancel: (dir, repo) => {
-      const job = record(dir, repo);
+    cancel: async (dir, repo) => {
+      const job = jobFor(dir, repo);
+      // At once, before anything awaits: the running loop, a step still queued
+      // on the lane and a start still reading all decline from here on.
+      job.owner = {};
+      await job.ready;
       if (!job.running) return payloadOf(dir, job);
       job.stopped = true;
-      // Before the kill, so a step still queued on the lane declines to spawn.
-      job.owner = null;
       killStep(job.child);
       job.child = null;
       job.running = false;
@@ -1041,8 +1110,9 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
       // UNPROMPTED, and re-deriving `shallow` here made the next automatic
       // trigger spend a step to rediscover it.
       invalidateReads(dir);
-      const observed = observedState(dir);
-      job.state = observed === "shallow" && job.largeSeen ? "large" : observed;
+      const observed = await observedState(dir);
+      // A new `ensure` may have claimed the job during the read: it owns the state.
+      if (!job.running) job.state = observed === "shallow" && job.largeSeen ? "large" : observed;
       job.updatedAt = stamp();
       notifyTransition(dir);
       return payloadOf(dir, job);
@@ -1061,11 +1131,11 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
 
     stopAll: () => {
       for (const [dir, job] of jobs) {
+        // Every job, running or not: a start still reading declines too, and a
+        // step still queued on the fetch lane checks this before spawning.
+        job.owner = {};
         if (!job.running) continue;
         job.stopped = true;
-        // Before the kill: a step still queued on the fetch lane checks this
-        // and declines to spawn at all.
-        job.owner = null;
         killStep(job.child);
         job.child = null;
         job.state = "shallow";

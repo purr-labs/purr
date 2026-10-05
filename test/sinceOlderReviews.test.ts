@@ -64,7 +64,7 @@ void test("an oid only on an older page resolves once ensureScopesForRequest pag
   assert.deepEqual(session.reviewCommits, [olderReviewOid]);
   assert.equal(session.reviewCommitsBefore, "cursor-2");
   assert.ok(
-    resolvedScope(session, `since:${olderReviewOid}`),
+    await resolvedScope(session, `since:${olderReviewOid}`),
     "ensureScopesForRequest resolved the now-known oid",
   );
   const range = requireSince(
@@ -88,7 +88,7 @@ void test("abbreviated since pages older reviews", async (t) => {
     ALL_SCOPE_PARAMS,
   );
   assert.equal(
-    resolvedScope(session, `since:${olderReviewOid.slice(0, 7)}`).reviewed,
+    (await resolvedScope(session, `since:${olderReviewOid.slice(0, 7)}`)).reviewed,
     olderReviewOid,
   );
 });
@@ -221,8 +221,8 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
     2,
     "exactly two paging calls total: one per page actually needed",
   );
-  assert.ok(resolvedScope(session, `since:${oidA}`), "oidA resolved off the first page");
-  assert.ok(resolvedScope(session, `since:${oidB}`), "oidB resolved off the second page");
+  assert.ok(await resolvedScope(session, `since:${oidA}`), "oidA resolved off the first page");
+  assert.ok(await resolvedScope(session, `since:${oidB}`), "oidB resolved off the second page");
   assert.deepEqual(new Set(session.reviewCommits), new Set([oidA, oidB]));
   assert.equal(session.reviewCommitsBefore, null);
 });

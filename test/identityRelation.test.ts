@@ -49,7 +49,7 @@ void test("§6 test 1: replayed since view", async (t) => {
   const s = sessionFor(root, [main, c1, merge, c2], emptyState());
   await warmMergeCommits(s);
 
-  applyReviewWrite(s, {
+  await applyReviewWrite(s, {
     scope: "head",
     expectedBase: main,
     expectedHead: c2,
@@ -58,9 +58,9 @@ void test("§6 test 1: replayed since view", async (t) => {
   });
 
   await ensureScope(s, { kind: "since", oid: c1 });
-  const resolved = resolvedScope(s, "since:" + c1);
+  const resolved = await resolvedScope(s, "since:" + c1);
   assert.equal(resolved.baseline, "replayed");
-  const cov = scopeCoverage(s, "since:" + c1);
+  const cov = await scopeCoverage(s, "since:" + c1);
   assert.equal(cov.get("f.txt")?.reviewed, true);
 });
 
@@ -72,14 +72,14 @@ void test("§6 test 2: record written before a merge of main renaming a->b", asy
 
   const state = emptyState();
   const s1 = sessionFor(root, [O, P], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: O,
     expectedHead: P,
     changes: [],
     files: [{ path: "a", reviewed: true }],
   });
-  assert.equal(scopeCoverage(s1, "head").get("a")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("a")?.reviewed, true);
 
   git(root, "checkout", "-q", "--detach", O);
   const N = commitTree(root, { a: null, b: "1\n2\n3\n" }, "N renames a->b");
@@ -90,7 +90,7 @@ void test("§6 test 2: record written before a merge of main renaming a->b", asy
 
   const s2 = sessionFor(root, [N, P, M], state);
   await warmMergeCommits(s2);
-  const cov2 = scopeCoverage(s2, "head").get("b");
+  const cov2 = (await scopeCoverage(s2, "head")).get("b");
   assert.equal(cov2?.covered, cov2?.total);
   // Renamed since review (spec 2026-10-01 §3, §5): reads unreviewed until the rename is reviewed
   assert.equal(cov2?.reviewed, false);
@@ -106,14 +106,14 @@ void test("§6 test 4: rebase keeps unchanged lines", async (t) => {
 
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
     changes: [],
     files: [{ path: "g.txt", reviewed: true }],
   });
-  assert.equal(scopeCoverage(s1, "head").get("g.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("g.txt")?.reviewed, true);
 
   git(root, "checkout", "-q", "--detach", base);
   const mainPrime = commitTree(root, { "g.txt": tenLines({ 5: "main edit 5" }) }, "main'");
@@ -124,7 +124,7 @@ void test("§6 test 4: rebase keeps unchanged lines", async (t) => {
   );
 
   const s2 = sessionFor(root, [mainPrime, c1Prime], state);
-  const cov2 = scopeCoverage(s2, "head").get("g.txt");
+  const cov2 = (await scopeCoverage(s2, "head")).get("g.txt");
   assert.equal(cov2?.covered, 4);
   assert.equal(cov2?.total, 4);
   assert.equal(cov2?.reviewed, true);
@@ -138,7 +138,7 @@ void test("§6 test 6: twins", async (t) => {
 
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
@@ -148,8 +148,8 @@ void test("§6 test 6: twins", async (t) => {
       { path: "b.txt", reviewed: true },
     ],
   });
-  assert.equal(scopeCoverage(s1, "head").get("a.txt")?.reviewed, true);
-  assert.equal(scopeCoverage(s1, "head").get("b.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("b.txt")?.reviewed, true);
 
   // Force-push / rewrite: new base drops c1
   git(root, "checkout", "-q", "--detach", base);
@@ -157,11 +157,11 @@ void test("§6 test 6: twins", async (t) => {
   const c1Prime = commitTree(root, { "a.txt": "identical\n", "b.txt": "identical\n" }, "c1'");
 
   const s2 = sessionFor(root, [base2, c1Prime], state);
-  assert.equal(scopeCoverage(s2, "head").get("a.txt")?.reviewed, true);
-  assert.equal(scopeCoverage(s2, "head").get("b.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head")).get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head")).get("b.txt")?.reviewed, true);
 
   // Uncheck a.txt in head
-  applyReviewWrite(s2, {
+  await applyReviewWrite(s2, {
     scope: "head",
     expectedBase: base2,
     expectedHead: c1Prime,
@@ -169,7 +169,7 @@ void test("§6 test 6: twins", async (t) => {
     files: [{ path: "a.txt", reviewed: false }],
   });
 
-  const covAfter = scopeCoverage(s2, "head");
+  const covAfter = await scopeCoverage(s2, "head");
   assert.equal(covAfter.get("a.txt")?.reviewed, false);
   assert.equal(covAfter.get("b.txt")?.reviewed, true);
 });
@@ -182,14 +182,14 @@ void test("§6 test 7: different path, same blob", async (t) => {
 
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.txt", reviewed: true }],
   });
-  assert.equal(scopeCoverage(s1, "head").get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("a.txt")?.reviewed, true);
 
   // New history has c.txt with a.txt's blob, and no a.txt
   git(root, "checkout", "-q", "--detach", base);
@@ -197,7 +197,7 @@ void test("§6 test 7: different path, same blob", async (t) => {
   const c1Prime = commitTree(root, { "c.txt": "hello world\n" }, "c1'");
 
   const s2 = sessionFor(root, [base2, c1Prime], state);
-  assert.equal(scopeCoverage(s2, "head").get("c.txt")?.reviewed, false);
+  assert.equal((await scopeCoverage(s2, "head")).get("c.txt")?.reviewed, false);
 });
 
 void test("§6 test 8: rename fan-out with both file orders", async (t) => {
@@ -208,14 +208,14 @@ void test("§6 test 8: rename fan-out with both file orders", async (t) => {
 
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.txt", reviewed: true }],
   });
-  assert.equal(scopeCoverage(s1, "head").get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head")).get("a.txt")?.reviewed, true);
 
   // Build the fan-out view by a commit that renames a->b and adds a new a
   git(root, "checkout", "-q", "--detach", base);
@@ -226,7 +226,7 @@ void test("§6 test 8: rename fan-out with both file orders", async (t) => {
   const s2 = sessionFor(root, [base2, c2], state);
   // View c2 shows a->b (renamed) and a (added)
   // b.txt must NOT be reviewed (record on a.txt relates to new a.txt only, not to b.txt)
-  const cov = scopeCoverage(s2, c2);
+  const cov = await scopeCoverage(s2, c2);
   assert.equal(cov.get("b.txt")?.reviewed, false);
 
   const fileA: DiffFile = {
@@ -277,7 +277,7 @@ void test("§6 test 8: rename fan-out with both file orders", async (t) => {
   const aBlob = git(root, "rev-parse", `${c2}:a.txt`);
   const bBlob = git(root, "rev-parse", `${c2}:b.txt`);
   const baseBlob = git(root, "rev-parse", `${base2}:a.txt`);
-  const inc = sessionIncarnations(s2);
+  const inc = await sessionIncarnations(s2);
   const revs = { base: base2, head: c2 };
 
   // Order 1: [fileA, fileB]
@@ -291,7 +291,7 @@ void test("§6 test 8: rename fan-out with both file orders", async (t) => {
     "does not relate to b in order [A, B]",
   );
 
-  const covAB = projectMarks(s2, undefined, {
+  const covAB = await projectMarks(s2, undefined, {
     diffFiles: [
       { ...fileA, blob: aBlob, oldBlob: "absent" },
       { ...fileB, blob: bBlob, oldBlob: baseBlob },
@@ -309,7 +309,7 @@ void test("§6 test 8: rename fan-out with both file orders", async (t) => {
     "does not relate to b in order [B, A]",
   );
 
-  const covBA = projectMarks(s2, undefined, {
+  const covBA = await projectMarks(s2, undefined, {
     diffFiles: [
       { ...fileB, blob: bBlob, oldBlob: baseBlob },
       { ...fileA, blob: aBlob, oldBlob: "absent" },
@@ -327,7 +327,7 @@ void test("§6 test 9: normalization does not absorb a different path's record",
 
   const state = emptyState();
   const s1 = sessionFor(root, [base, C, D], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: D,
@@ -342,7 +342,7 @@ void test("§6 test 9: normalization does not absorb a different path's record",
   const E = commitTree(root, { a: null, b: "line 1\nline 2\n" }, "E renames a->b");
 
   const s2 = sessionFor(root, [base, C, E], state);
-  applyReviewWrite(s2, {
+  await applyReviewWrite(s2, {
     scope: "head",
     expectedBase: base,
     expectedHead: E,
@@ -377,7 +377,7 @@ void test("§6 test 10: deletion record from synthetic since view relates to del
   await ensureScope(s, { kind: "since", oid: c1 });
 
   // Check deletion of f.txt in synthetic since:c1 view
-  applyReviewWrite(s, {
+  await applyReviewWrite(s, {
     scope: "since:" + c1,
     expectedHead: c2,
     changes: [],
@@ -385,7 +385,7 @@ void test("§6 test 10: deletion record from synthetic since view relates to del
   });
 
   // Deletion record relates to the same path's deletion in head (All changes)
-  const headCov = scopeCoverage(s, "head");
+  const headCov = await scopeCoverage(s, "head");
   assert.equal(headCov.get("f.txt")?.reviewed, true);
 });
 
@@ -397,7 +397,7 @@ void test("§6 test 19: dropped deletion stays path mode; restoring D's oid make
 
   const state = emptyState();
   const s1 = sessionFor(root, [B, D], state);
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: B,
     expectedHead: D,
@@ -410,7 +410,7 @@ void test("§6 test 19: dropped deletion stays path mode; restoring D's oid make
   assert.equal(record.identityAt, B);
   assert.equal(record.markedAt, D);
 
-  const inc1 = sessionIncarnations(s1);
+  const inc1 = await sessionIncarnations(s1);
   assert.equal(recordIdentity(inc1, record), "base:a");
 
   // Force-push to B -> R(rename a->b) -> A(add a=U) -> E(delete a)
@@ -420,15 +420,15 @@ void test("§6 test 19: dropped deletion stays path mode; restoring D's oid make
   const E = commitTree(root, { a: null }, "E deletes a");
 
   const s2 = sessionFor(root, [B, R, A, E], state);
-  const inc2 = sessionIncarnations(s2);
+  const inc2 = await sessionIncarnations(s2);
   // D was dropped, so markedAt (D) does not survive: recordIdentity must be null (path mode)
   assert.equal(recordIdentity(inc2, record), null);
   // In path mode, E's deletion of a is reviewed
-  assert.equal(scopeCoverage(s2, E).get("a")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, E)).get("a")?.reviewed, true);
 
   // Restore D's original oid by a second force-push
   const s3 = sessionFor(root, [B, D], state);
-  const inc3 = sessionIncarnations(s3);
+  const inc3 = await sessionIncarnations(s3);
   // Restoring D makes it identified again
   assert.equal(recordIdentity(inc3, record), "base:a");
 });
@@ -441,7 +441,7 @@ void test("§6 test 22: partial uncheck leaves untouched fragment's identityAt a
 
   const state = emptyState();
   const s = sessionFor(root, [base, c1], state);
-  applyReviewWrite(s, {
+  await applyReviewWrite(s, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
@@ -455,7 +455,7 @@ void test("§6 test 22: partial uncheck leaves untouched fragment's identityAt a
   assert.deepEqual(originalMark.oldRange, [1, 5]);
 
   // Partial uncheck: uncheck lines 1..2 on LEFT
-  applyReviewWrite(s, {
+  await applyReviewWrite(s, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,
@@ -491,10 +491,10 @@ void test("§6 test 24: path-mode record in two commit views reports both on unc
   });
 
   const s = sessionFor(root, [base, c1, c2, c3], state);
-  assert.equal(scopeCoverage(s, c1).get("a.txt")?.reviewed, true);
-  assert.equal(scopeCoverage(s, c3).get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s, c1)).get("a.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s, c3)).get("a.txt")?.reviewed, true);
 
-  const res = applyReviewWrite(s, {
+  const res = await applyReviewWrite(s, {
     scope: c1,
     expectedBase: base,
     expectedHead: c1,

@@ -37,16 +37,16 @@ const cacheOf = <V>(caches: WeakMap<Session, Map<string, V>>, session: Session):
   return cache;
 };
 
-const blobsFor = (
+const blobsFor = async (
   session: Session,
   rev: string,
   paths: Iterable<string>,
-): ReadonlyMap<string, string> | null => {
+): Promise<ReadonlyMap<string, string> | null> => {
   const cache = cacheOf(blobCache, session);
   const wanted = [...new Set(paths)];
   const unread = wanted.filter((path) => !cache.has(`${rev}\0${path}`));
   if (unread.length > 0) {
-    const read = git.blobsAtChecked(rev, unread, session.dir);
+    const read = await git.blobsAtChecked(rev, unread, session.dir);
     if (!read) return null;
     for (const path of unread) cache.set(`${rev}\0${path}`, read[path] ?? ABSENT_BLOB);
   }
@@ -65,10 +65,10 @@ const blobsFor = (
  * - Deduplicates by target occurrence: newest R wins, then larger reviewed mask.
  * - Memoizes derived payload per session by marks, head, generation, and anchor identities.
  */
-export const movedSinceReview = (
+export const movedSinceReview = async (
   session: Session,
   moveService: MoveService = defaultMoveService,
-): MovedSinceReviewPayload => {
+): Promise<MovedSinceReviewPayload> => {
   const marks = session.state?.marks ?? [];
   if (marks.length === 0 || !session.dir) {
     return { moves: [], pending: false, incomplete: false };
@@ -87,10 +87,10 @@ export const movedSinceReview = (
   }
 
   const gen = historyGeneration(session);
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
 
   // Where each incarnation stands at head: its All changes path and its blob there.
-  const headShape = review.headShape(session);
+  const headShape = await review.headShape(session);
   const headPathOf = new Map<string, string>();
   const headBlob = new Map<string, string>();
   for (const file of headShape.files) {
@@ -117,7 +117,7 @@ export const movedSinceReview = (
   }
 
   const readAtHead =
-    unreadPaths.size > 0 ? blobsFor(session, session.head, unreadPaths) : new Map();
+    unreadPaths.size > 0 ? await blobsFor(session, session.head, unreadPaths) : new Map();
 
   const blobAtHead = (id: string): string | null => {
     const listed = headBlob.get(id);
@@ -146,7 +146,7 @@ export const movedSinceReview = (
       // Identical post-image at head -> unchanged, nothing lost
       lost = [];
     } else {
-      const map = getBlobLineMap(session, m.newBlob, H, headPath);
+      const map = await getBlobLineMap(session, m.newBlob, H, headPath);
       if (map.status === "mapped") {
         lost = unmappedIntervals(map.hunks, m.newRange!);
       } else if (map.status === "same") {
@@ -179,11 +179,12 @@ export const movedSinceReview = (
   }
 
   // Check cache hit for the derived payload
-  const currentAnchorIdentities = selectedAnchors.map((R) => {
+  const currentAnchorIdentities: unknown[] = [];
+  for (const R of selectedAnchors) {
     const pair = { repoDir: session.dir, baseRev: R, headRev: session.head };
-    const peeked = moveService.peek(pair);
-    return peeked ?? moveService.historicalStatus(pair, gen);
-  });
+    const peeked = await moveService.peek(pair);
+    currentAnchorIdentities.push(peeked ?? (await moveService.historicalStatus(pair, gen)));
+  }
 
   const hit = payloadCache.get(session);
   if (
@@ -207,19 +208,19 @@ export const movedSinceReview = (
   const witnesses: MovedSinceReview[] = [];
 
   // Load All changes diff hunks to compute changed intervals on targets
-  const headRevs = scopeRevs(session, undefined);
-  const { files: headDiffFiles } = scopeDiffLoad(session, headRevs);
+  const headRevs = await scopeRevs(session, undefined);
+  const { files: headDiffFiles } = await scopeDiffLoad(session, headRevs);
 
   for (const R of selectedAnchors) {
     const pair = { repoDir: session.dir, baseRev: R, headRev: session.head };
-    const cached = moveService.peek(pair);
+    const cached = await moveService.peek(pair);
 
     if (!cached) {
-      const status = moveService.historicalStatus(pair, gen);
+      const status = await moveService.historicalStatus(pair, gen);
       if (status === "failed") {
         incomplete = true;
       } else {
-        moveService.enqueueHistorical({
+        await moveService.enqueueHistorical({
           ...pair,
           prRef,
           generation: gen,

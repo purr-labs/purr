@@ -225,12 +225,12 @@ export const basePathOf = (id: string): string | null =>
  * a path only the parent has gets an `ext:` id carried from its unique nearest
  * outside ancestor, else a fresh `ext:<parent>:<path>` root.
  */
-const outsideSnapshots = (
+const outsideSnapshots = async (
   base: string,
   oids: readonly string[],
   parents: ReadonlyMap<string, readonly string[]>,
   dir: string | undefined,
-): Map<string, Map<string, string | null>> => {
+): Promise<Map<string, Map<string, string | null>>> => {
   const chain = new Set(oids);
   const outsideSet = new Set<string>();
   for (const oid of oids) {
@@ -252,7 +252,7 @@ const outsideSnapshots = (
   for (const P of outside) {
     const map = new Map<string, string | null>();
     const parentOnly: string[] = [];
-    const d = git.filesInRange(base, P, dir);
+    const d = await git.filesInRange(base, P, dir);
     for (const f of d) {
       if (f.status === "renamed") {
         map.set(f.path, `${BASE_PREFIX}${f.oldPath}`);
@@ -273,7 +273,7 @@ const outsideSnapshots = (
   for (const P of outside) {
     const ancestors = new Set<string>();
     for (const Q of E) {
-      if (Q !== P && git.isAncestor(Q, P, dir)) {
+      if (Q !== P && (await git.isAncestor(Q, P, dir))) {
         ancestors.add(Q);
       }
     }
@@ -287,7 +287,7 @@ const outsideSnapshots = (
     for (const Q of ancestors) {
       let hasDescendantInAnc = false;
       for (const R of ancestors) {
-        if (R !== Q && git.isAncestor(Q, R, dir)) {
+        if (R !== Q && (await git.isAncestor(Q, R, dir))) {
           hasDescendantInAnc = true;
           break;
         }
@@ -311,7 +311,7 @@ const outsideSnapshots = (
       const [Q] = near;
       if (Q !== undefined && Q !== base) {
         const qMap = maps.get(Q);
-        const dq = git.filesInRange(Q, P, dir);
+        const dq = await git.filesInRange(Q, P, dir);
         const renamedTo = new Map<string, string>();
         const createdPaths = new Set<string>();
         for (const entry of dq) {
@@ -347,52 +347,65 @@ const outsideSnapshots = (
   return maps;
 };
 
-const cache = new WeakMap<Session, { generation: number; inc: Incarnations }>();
+const cache = new WeakMap<Session, { generation: number; inc: Promise<Incarnations> }>();
 
-/**
- * The session's incarnations, built once from its commit shapes. A failed
- * build throws and is not cached; only a hand-built session without a clone
- * gets an (uncached) empty chain.
- */
-export const sessionIncarnations = (session: Session): Incarnations => {
-  const gen = historyGeneration(session);
-  const hit = cache.get(session);
-  if (hit && hit.generation === gen) return hit.inc;
-  if (!session.dir) return buildIncarnations(session.base, []);
-  const dir = session.dir;
+const build = async (session: Session, dir: string): Promise<Incarnations> => {
   const oids = (session.pr.commits ?? []).map((c) => c.oid);
-  const parents = git.parentsOf(oids, dir);
+  const parents = await git.parentsOf(oids, dir);
   for (const oid of oids)
     if (!parents.has(oid)) throw new Error(`commit ${oid} is not in the clone`);
-  const shallow = git.shallowRoots(dir);
+  const shallow = await git.shallowRoots(dir);
   const unknown = new Set(oids.filter((oid) => shallow.has(oid)));
-  const deltas = git.firstParentDeltas(
+  const deltas = await git.firstParentDeltas(
     oids
       .filter((oid) => !unknown.has(oid))
       .map((oid) => ({ oid, parent: parents.get(oid)![0] ?? null })),
     dir,
   );
-  const commits = oids.map((oid): ChainCommit => {
+  const commits: ChainCommit[] = [];
+  for (const oid of oids) {
     const ps = parents.get(oid)!;
     const files = deltas.get(oid) ?? [];
-    if (ps.length < 2) return { oid, parents: ps, files };
+    if (ps.length < 2) {
+      commits.push({ oid, parents: ps, files });
+      continue;
+    }
     const paths = files.filter((f) => f.status !== "removed").map((f) => f.path);
-    const blobs = git.blobsAt(oid, paths, dir);
-    return {
+    const blobs = await git.blobsAt(oid, paths, dir);
+    const parentBlobs: git.BlobMap[] = [];
+    for (const p of ps) parentBlobs.push(await git.blobsAt(p, paths, dir));
+    commits.push({
       oid,
       parents: ps,
       files: files.map((f) => ({ ...f, blob: blobs[f.path] ?? ABSENT_BLOB })),
-      parentBlobs: ps.map((p) => git.blobsAt(p, paths, dir)),
-    };
-  });
-  const inc = buildIncarnations(
+      parentBlobs,
+    });
+  }
+  return buildIncarnations(
     session.base,
     commits,
-    outsideSnapshots(session.base, oids, parents, dir),
+    await outsideSnapshots(session.base, oids, parents, dir),
     unknown,
   );
-  cache.set(session, { generation: gen, inc });
-  return inc;
+};
+
+/**
+ * The session's incarnations, built once from its commit shapes; concurrent
+ * callers share one build. A failed build rejects and is not cached; only a
+ * hand-built session without a clone gets an (uncached) empty chain. A build
+ * that finishes after the history generation moved is not kept.
+ */
+export const sessionIncarnations = (session: Session): Promise<Incarnations> => {
+  const gen = historyGeneration(session);
+  const hit = cache.get(session);
+  if (hit && hit.generation === gen) return hit.inc;
+  if (!session.dir) return Promise.resolve(buildIncarnations(session.base, []));
+  const pending = build(session, session.dir);
+  cache.set(session, { generation: gen, inc: pending });
+  pending.catch(() => {
+    if (cache.get(session)?.inc === pending) cache.delete(session);
+  });
+  return pending;
 };
 
 /** The revision a view's file's identity is read at: its left for a removal, else its right. */

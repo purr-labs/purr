@@ -3072,7 +3072,7 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
               className="btn btn-primary"
               disabled={busy}
               aria-busy={busy || undefined}
-              onClick={save}
+              onClick={() => void save()}
             >
               <ButtonProgress busy={busy} idleLabel="Save" busyLabel="Saving…" />
             </button>

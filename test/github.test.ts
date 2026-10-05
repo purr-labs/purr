@@ -21,7 +21,6 @@ import {
   pullRequestStatusFor,
   stackFromAlias,
   viewedStates,
-  viewedStatesAsync,
   mergedHeadOf,
 } from "../src/github.ts";
 import { remoteRepoOf } from "../src/git.ts";
@@ -201,7 +200,7 @@ void test("pullRequestIdentities carries a parsed stack for a stacked alias, nul
   assert.equal(identities["octo/purr#200"]?.stack, null);
 });
 
-void test("cwd repo resolution follows gh's base-repo pick, not the origin remote", (t) => {
+void test("cwd repo resolution follows gh's base-repo pick, not the origin remote", async (t) => {
   // A fork clone: origin points at the fork, but gh resolves the base repo
   // (preferring the upstream remote). Bare PR numbers and /api/prs/recent
   // must scope to what gh says — psf/requests — never to the origin URL.
@@ -224,13 +223,13 @@ void test("cwd repo resolution follows gh's base-repo pick, not the origin remot
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  assert.equal(remoteRepoOf(root), "someone/requests", "origin names the fork");
-  assert.equal(currentRepoOrNull(), "psf/requests", "gh names the base repo");
+  assert.equal(await remoteRepoOf(root), "someone/requests", "origin names the fork");
+  assert.equal(await currentRepoOrNull(), "psf/requests", "gh names the base repo");
 });
 
-void test("currentRepoOrNull is null when gh cannot resolve a repo", (t) => {
+void test("currentRepoOrNull is null when gh cannot resolve a repo", async (t) => {
   installFakeGh(t, "exit 1");
-  assert.equal(currentRepoOrNull(), null);
+  assert.equal(await currentRepoOrNull(), null);
 });
 
 /* -------------------------------------------- array-field normalization boundary
@@ -300,17 +299,17 @@ const PULL_REQUEST_ARRAY_FIELDS = [
 ] as const;
 
 for (const field of PULL_REQUEST_ARRAY_FIELDS) {
-  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to []`, (t) => {
+  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to []`, async (t) => {
     fakeGhPrView(t, fullPrJson(field));
-    const pr = pullRequestFor("o/r", 1);
+    const pr = await pullRequestFor("o/r", 1);
     assert.ok(isRecord(pr));
     assert.deepEqual(pr[field as keyof typeof pr], []);
   });
 }
 
-void test("pullRequestFor leaves every array field alone when gh's response is fully populated", (t) => {
+void test("pullRequestFor leaves every array field alone when gh's response is fully populated", async (t) => {
   fakeGhPrView(t, fullPrJson());
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.commits, [{ oid: "aaa" }]);
   assert.deepEqual(pr.assignees, [{ login: "carol" }]);
 });
@@ -332,9 +331,9 @@ const fullPrJsonWithAuthor = (author: unknown): string => {
   return JSON.stringify(raw);
 };
 
-void test("pullRequestFor strips the app/ prefix from a bot author's login and synthesizes its apps/<slug> url", (t) => {
+void test("pullRequestFor strips the app/ prefix from a bot author's login and synthesizes its apps/<slug> url", async (t) => {
   fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "app/dependabot" }));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, {
     is_bot: true,
     login: "dependabot",
@@ -342,31 +341,31 @@ void test("pullRequestFor strips the app/ prefix from a bot author's login and s
   });
 });
 
-void test("pullRequestFor leaves a human author untouched (no prefix, no synthesized url)", (t) => {
+void test("pullRequestFor leaves a human author untouched (no prefix, no synthesized url)", async (t) => {
   fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: false, login: "BagToad", name: "Kynan Ware" }));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, { is_bot: false, login: "BagToad", name: "Kynan Ware" });
 });
 
-void test("pullRequestFor treats a missing is_bot the same as false", (t) => {
+void test("pullRequestFor treats a missing is_bot the same as false", async (t) => {
   fakeGhPrView(t, fullPrJsonWithAuthor({ login: "octocat" }));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, { login: "octocat" });
 });
 
-void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: null) without throwing", (t) => {
+void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: null) without throwing", async (t) => {
   // Verified live: `gh pr view --json author` returns `{"author":null}` for
   // a PR whose author's account no longer exists. `normalizeGhAuthor` used
   // to dereference `.is_bot` unconditionally — a real TypeError, not a
   // theoretical one — which meant opening any such PR failed outright.
   fakeGhPrView(t, fullPrJsonWithAuthor(null));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.equal(pr.author, null);
 });
 
-void test("pullRequestFor skips url synthesis for a bot author with an empty login", (t) => {
+void test("pullRequestFor skips url synthesis for a bot author with an empty login", async (t) => {
   fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "" }));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, { is_bot: true, login: "" });
 });
 
@@ -387,17 +386,17 @@ const PULL_REQUEST_NULLABLE_FIELDS = [
 ] as const;
 
 for (const field of PULL_REQUEST_NULLABLE_FIELDS) {
-  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to null`, (t) => {
+  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to null`, async (t) => {
     fakeGhPrView(t, fullPrJson(field));
-    const pr = pullRequestFor("o/r", 1);
+    const pr = await pullRequestFor("o/r", 1);
     assert.ok(isRecord(pr));
     assert.equal(pr[field as keyof typeof pr], null);
   });
 }
 
-void test("pullRequestFor leaves every nullable field alone when gh's response is fully populated", (t) => {
+void test("pullRequestFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
   fakeGhPrView(t, fullPrJson());
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.equal(pr.reviewDecision, "APPROVED");
   assert.equal(pr.mergedAt, "2026-01-02T00:00:00Z");
   assert.deepEqual(pr.mergedBy, { login: "dana" });
@@ -415,10 +414,10 @@ void test("pullRequestFor leaves every nullable field alone when gh's response i
  * `mergedBy`/`mergeCommit` — this is the one test that chains both real
  * layers together, the shape nothing else here exercised.
  */
-void test("a merged PR's gh response flows through to a real PrLifecyclePayload.merged", (t) => {
+void test("a merged PR's gh response flows through to a real PrLifecyclePayload.merged", async (t) => {
   const merged = { ...JSON.parse(fullPrJson()), state: "MERGED" };
   fakeGhPrView(t, JSON.stringify(merged));
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   const lifecycle = deriveLifecycle({
     state: pr.state,
     mergedAt: pr.mergedAt,
@@ -553,7 +552,7 @@ for (const expectedHeadOid of NO_HEAD_PIN) {
   });
 }
 
-void test("viewedStates uses $endCursor for pagination and flattens paginated files", (t) => {
+void test("viewedStates uses $endCursor for pagination and flattens paginated files", async (t) => {
   const gh = installRecordingGh(t);
   gh.respond(
     JSON.stringify([
@@ -583,7 +582,7 @@ void test("viewedStates uses $endCursor for pagination and flattens paginated fi
       },
     ]),
   );
-  const result = viewedStates("owner/repo", 42);
+  const result = await viewedStates("owner/repo", 42);
   const calls = gh.calls();
   assert.equal(calls.length, 1);
   const call = calls[0]!;
@@ -602,7 +601,7 @@ void test("viewedStates uses $endCursor for pagination and flattens paginated fi
   assert.deepEqual(result, { "a.ts": "VIEWED", "b.ts": "UNVIEWED" });
 });
 
-void test("viewedStatesAsync uses $endCursor and flattens paginated files", async (t) => {
+void test("viewedStates uses $endCursor and flattens paginated files", async (t) => {
   const gh = installRecordingGh(t);
   gh.respond(
     JSON.stringify([
@@ -632,7 +631,7 @@ void test("viewedStatesAsync uses $endCursor and flattens paginated files", asyn
       },
     ]),
   );
-  const result = await viewedStatesAsync("owner/repo", 42);
+  const result = await viewedStates("owner/repo", 42);
   const calls = gh.calls();
   assert.equal(calls.length, 1);
   const call = calls[0]!;
@@ -841,9 +840,9 @@ if printf '%s\\n' "$@" | tr ',' '\\n' | grep -qx reviews; then echo '${JSON.stri
   );
 };
 
-void test("pullRequestFor fills each latest review's commit from gh's reviews, so an old review reads stale", (t) => {
+void test("pullRequestFor fills each latest review's commit from gh's reviews, so an old review reads stale", async (t) => {
   fakeGhPrViewWithReviews(t, fullPrJson());
-  const pr = pullRequestFor("o/r", 1);
+  const pr = await pullRequestFor("o/r", 1);
   assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
   // No `reviews` twin: honestly unknown, not an empty oid posing as a commit.
   assert.equal(pr.latestReviews[1]?.commit, null);
@@ -853,7 +852,7 @@ void test("pullRequestFor fills each latest review's commit from gh's reviews, s
   assert.equal("reviews" in pr, false);
 });
 
-void test("a latest review's own commit, when gh supplies one, is kept even with no reviews twin", (t) => {
+void test("a latest review's own commit, when gh supplies one, is kept even with no reviews twin", async (t) => {
   const raw: unknown = JSON.parse(fullPrJson());
   if (!isRecord(raw)) throw new Error("fixture must parse to an object");
   raw.latestReviews = [
@@ -866,10 +865,10 @@ void test("a latest review's own commit, when gh supplies one, is kept even with
   ];
   raw.reviews = [];
   installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
-  assert.deepEqual(pullRequestFor("o/r", 1).latestReviews[0]?.commit, { oid: "c7" });
+  assert.deepEqual((await pullRequestFor("o/r", 1)).latestReviews[0]?.commit, { oid: "c7" });
 });
 
-void test("two reviews by one author in the same second join on state too", (t) => {
+void test("two reviews by one author in the same second join on state too", async (t) => {
   const raw: unknown = JSON.parse(fullPrJson());
   if (!isRecord(raw)) throw new Error("fixture must parse to an object");
   raw.latestReviews = [
@@ -891,7 +890,7 @@ void test("two reviews by one author in the same second join on state too", (t) 
     },
   ];
   installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
-  assert.deepEqual(pullRequestFor("o/r", 1).latestReviews[0]?.commit, { oid: "c1" });
+  assert.deepEqual((await pullRequestFor("o/r", 1)).latestReviews[0]?.commit, { oid: "c1" });
 });
 
 void test("pullRequestStatusFor fills each latest review's commit from gh's reviews, so the poll sees staleness", async (t) => {

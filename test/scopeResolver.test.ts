@@ -44,22 +44,22 @@ const countingDeps = (): ScopeDeps & { calls: string[] } => {
   };
 };
 
-void test("the head scope and a one-parent commit resolve without ensure", (t) => {
+void test("the head scope and a one-parent commit resolve without ensure", async (t) => {
   const { p2, session } = p2Session(t);
-  const head = resolvedScope(session, null);
+  const head = await resolvedScope(session, null);
   assert.equal(head.left, p2.base);
   assert.equal(head.right, p2.change3);
   assert.equal(head.baseline, "exact");
-  const one = resolvedScope(session, p2.change3);
+  const one = await resolvedScope(session, p2.change3);
   assert.equal(one.left, p2.merge);
   assert.equal(one.baseline, "exact");
 });
 
 void test("a merge commit throws until ensured, then reads replayed", async (t) => {
   const { p2, session } = p2Session(t);
-  assert.throws(() => resolvedScope(session, p2.merge), ScopeNotResolvedError);
+  await assert.rejects(() => resolvedScope(session, p2.merge), ScopeNotResolvedError);
   await ensureScope(session, { kind: "commit", oid: p2.merge });
-  assert.equal(resolvedScope(session, p2.merge).baseline, "replayed");
+  assert.equal((await resolvedScope(session, p2.merge)).baseline, "replayed");
 });
 
 void test("a range and a since scope with the same (X, Y) replay once", async (t) => {
@@ -68,8 +68,8 @@ void test("a range and a since scope with the same (X, Y) replay once", async (t
   await ensureScope(session, { kind: "range", from: p2.change2, to: p2.change3 }, deps);
   await ensureScope(session, { kind: "since", oid: p2.change1 }, deps);
   assert.deepEqual(deps.calls, [`${p2.change1}..${p2.base}`]);
-  const range = resolvedScope(session, `${p2.change2}..${p2.change3}`);
-  const since = resolvedScope(session, `since:${p2.change1}`);
+  const range = await resolvedScope(session, `${p2.change2}..${p2.change3}`);
+  const since = await resolvedScope(session, `since:${p2.change1}`);
   assert.equal(range.left, since.left);
 });
 
@@ -77,18 +77,21 @@ void test("an abbreviated since expands to the full oid", async (t) => {
   const { p2, session } = p2Session(t);
   const resolved = await ensureScope(session, { kind: "since", oid: p2.change1.slice(0, 7) });
   assert.deepEqual(resolved.scope, { kind: "since", oid: p2.change1 });
-  assert.equal(resolvedScope(session, `since:${p2.change1.slice(0, 7)}`).reviewed, p2.change1);
+  assert.equal(
+    (await resolvedScope(session, `since:${p2.change1.slice(0, 7)}`)).reviewed,
+    p2.change1,
+  );
 });
 
-void test("scopes naming commits outside the PR are BadRequest with today's messages", (t) => {
+void test("scopes naming commits outside the PR are BadRequest with today's messages", async (t) => {
   const { p2, session } = p2Session(t);
-  assert.throws(
+  await assert.rejects(
     () => resolvedScope(session, p2.base),
     (error: unknown) =>
       error instanceof BadRequest &&
       error.message === "commit must name a commit of this pull request",
   );
-  assert.throws(
+  await assert.rejects(
     () => resolvedScope(session, `${p2.base}..${p2.change3}`),
     (error: unknown) =>
       error instanceof BadRequest &&
@@ -120,10 +123,10 @@ void test("a pruned replayed left is regenerated on the next request", async (t)
     ["-c", `rm -f .git/objects/${first.left.slice(0, 2)}/${first.left.slice(2)}`],
     { cwd: dir },
   );
-  assert.equal(git.hasObject(first.left, dir), false);
+  assert.equal(await git.hasObject(first.left, dir), false);
   await ensureScopes(session, [{ kind: "commit", oid: p2.merge }]);
-  assert.equal(resolvedScope(session, p2.merge).left, first.left);
-  assert.equal(git.hasObject(first.left, dir), true);
+  assert.equal((await resolvedScope(session, p2.merge)).left, first.left);
+  assert.equal(await git.hasObject(first.left, dir), true);
 });
 
 void test("a since scope with a pruned R that is re-fetched successfully recovers", async (t) => {
@@ -154,7 +157,7 @@ void test("a since scope with a pruned R that is re-fetched successfully recover
   rmSync(objectPath);
   await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
 
-  const second = resolvedScope(session, `since:${s4.reviewed}`);
+  const second = await resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1);
   assert.equal(second.baseline, "replayed");
   assert.equal(second.left, first.left);
@@ -166,9 +169,9 @@ void test("known revs are since R and left, replayed lefts, and a named base poi
   await ensureScope(session, { kind: "commit", oid: p2.merge });
   await ensureScope(session, { kind: "since", oid: p2.change1 });
   const known = knownScopeRevs(session);
-  assert.ok(known.has(resolvedScope(session, p2.merge).left));
+  assert.ok(known.has((await resolvedScope(session, p2.merge)).left));
   assert.ok(known.has(p2.change1));
-  assert.ok(known.has(resolvedScope(session, `since:${p2.change1}`).left));
+  assert.ok(known.has((await resolvedScope(session, `since:${p2.change1}`)).left));
 });
 
 /** A commit only a sibling clone has, and a fetch that brings it in from there. */
@@ -271,10 +274,10 @@ void test("an exact since whose R was pruned resolves again instead of diffing a
 
   // Unreferenced after the fetch, so a gc may prune it.
   rmSync(join(dir, ".git", "objects", oid.slice(0, 2), oid.slice(2)));
-  assert.equal(git.hasCommit(oid, dir), false);
+  assert.equal(await git.hasCommit(oid, dir), false);
   canFetch = false;
   await ensureScopes(session, [{ kind: "since", oid }], deps);
-  const again = resolvedScope(session, `since:${oid}`);
+  const again = await resolvedScope(session, `since:${oid}`);
   assert.equal(again.baseline, "unavailable");
   assert.equal(again.reason, "fetch");
 });
@@ -284,7 +287,7 @@ void test("an abbreviated since link's view names its reviewed commit in full", 
   const s = sessionFor(dir, { base: p2.base, head: p2.change3 }, []);
   s.pr = { ...s.pr, commits: base.pr.commits.map((c) => ({ ...c })) };
   await ensureScope(s, { kind: "since", oid: p2.change1.slice(0, 7) });
-  const view = rangeView(s, resolvedScope(s, `since:${p2.change1.slice(0, 7)}`));
+  const view = await rangeView(s, await resolvedScope(s, `since:${p2.change1.slice(0, 7)}`));
   assert.equal(view.reviewed, p2.change1);
 });
 
@@ -306,7 +309,7 @@ void test("a retry keeps the previous answer readable until the new one lands", 
   online = true;
   const retry = ensureScope(session, { kind: "since", oid }, deps);
   // Mid-fetch: the old answer, not ScopeNotResolvedError, and one retry only.
-  assert.equal(resolvedScope(session, `since:${oid}`).reason, "offline");
+  assert.equal((await resolvedScope(session, `since:${oid}`)).reason, "offline");
   assert.equal(ensureScope(session, { kind: "since", oid }, deps), retry);
   release();
   assert.notEqual((await retry).baseline, "unavailable");
@@ -335,13 +338,13 @@ void test("another reviewer's since link that loads once back online tells the c
     [`since:${oid}`],
   );
   assert.equal(moved, true, "the served views are dropped too");
-  assert.notEqual(resolvedScope(s, `since:${oid}`).baseline, "unavailable");
+  assert.notEqual((await resolvedScope(s, `since:${oid}`)).baseline, "unavailable");
 });
 
 void test("a resolution token names left, right, baseline and reason, and nothing else", async (t) => {
   const { p2, session } = p2Session(t);
   await ensureScope(session, { kind: "commit", oid: p2.merge });
-  const merge = resolvedScope(session, p2.merge);
+  const merge = await resolvedScope(session, p2.merge);
   const token = resolutionOf(merge);
   assert.match(token, /^[0-9a-f]{16}$/);
   assert.equal(resolutionOf({ ...merge, paths: new Set(), leftCommits: new Map() }), token);
@@ -361,9 +364,9 @@ void test("range views and commit views carry their scope's resolution token", a
   const s = sessionFor(dir, { base: p2.base, head: p2.change3 }, []);
   s.pr = { ...s.pr, commits: base.pr.commits.map((c) => ({ ...c })) };
   await ensureScope(s, { kind: "range", from: p2.merge, to: p2.change3 });
-  const range = resolvedScope(s, `${p2.merge}..${p2.change3}`);
-  assert.equal(rangeView(s, range).resolution, resolutionOf(range));
+  const range = await resolvedScope(s, `${p2.merge}..${p2.change3}`);
+  assert.equal((await rangeView(s, range)).resolution, resolutionOf(range));
   await warmMergeCommits(s);
-  const merge = commitViews(s).find((view) => view.oid === p2.merge);
-  assert.equal(merge?.resolution, resolutionOf(resolvedScope(s, p2.merge)));
+  const merge = (await commitViews(s)).find((view) => view.oid === p2.merge);
+  assert.equal(merge?.resolution, resolutionOf(await resolvedScope(s, p2.merge)));
 });

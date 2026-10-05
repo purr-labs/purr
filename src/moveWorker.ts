@@ -68,7 +68,7 @@ export type MoveWorkerResponse =
  * Uses checked execFile collection with canonical flags (--no-ext-diff, --no-textconv)
  * and bounded buffer/timeout so Git failures throw rather than silently producing zero moves.
  */
-parentPort?.on("message", async (req: MoveWorkerDetectRequest) => {
+const handleDetect = async (req: MoveWorkerDetectRequest): Promise<void> => {
   if (!req || req.type !== "detect") return;
 
   try {
@@ -225,4 +225,8 @@ parentPort?.on("message", async (req: MoveWorkerDetectRequest) => {
     // oxlint-disable-next-line unicorn/require-post-message-target-origin -- Node worker_threads postMessage does not take targetOrigin
     parentPort?.postMessage(response);
   }
+};
+
+parentPort?.on("message", (req: MoveWorkerDetectRequest) => {
+  void handleDetect(req);
 });

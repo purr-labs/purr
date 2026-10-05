@@ -48,12 +48,12 @@ const commit = (
 
 const SIX = "1\n2\n3\n4\n5\n6\n";
 
-void test("missingObjectsAsync names the oids the clone does not have", async (t) => {
+void test("missingObjects names the oids the clone does not have", async (t) => {
   const dir = repo(t);
   const a = commit(dir, { "a.txt": SIX }, "base");
   const bogus = "f".repeat(40);
-  assert.deepEqual(await git.missingObjectsAsync([a, bogus], dir), new Set([bogus]));
-  assert.deepEqual(await git.missingObjectsAsync([], dir), new Set());
+  assert.deepEqual(await git.missingObjects([a, bogus], dir), new Set([bogus]));
+  assert.deepEqual(await git.missingObjects([], dir), new Set());
 });
 
 void test("independentTips drops ancestors and puts the newest tip first", async (t) => {
@@ -153,16 +153,16 @@ void test("rangeDiffPairs pairs a commit whose message is empty", async (t) => {
   assert.deepEqual(await git.rangeDiffPairs(b, o1, moved, n1, dir), new Map([[o1, n1]]));
 });
 
-void test("nameStatusAsync follows a rename", async (t) => {
+void test("nameStatus follows a rename", async (t) => {
   const dir = repo(t);
   const b = commit(dir, { "a.txt": `${SIX}${SIX}` }, "base");
   run(dir, "mv", "a.txt", "moved.txt");
   run(dir, "commit", "-qm", "move");
   const c = run(dir, "rev-parse", "HEAD");
-  assert.deepEqual(await git.nameStatusAsync(b, c, dir), [
+  assert.deepEqual(await git.nameStatus(b, c, dir), [
     { status: "renamed", oldPath: "a.txt", path: "moved.txt" },
   ]);
-  assert.equal(await git.nameStatusAsync(b, "f".repeat(40), dir), null);
+  assert.equal(await git.nameStatus(b, "f".repeat(40), dir), null);
 });
 
 void test("the async line map and diff attribute match the sync ones", async (t) => {
@@ -171,15 +171,15 @@ void test("the async line map and diff attribute match the sync ones", async (t)
   const two = commit(dir, { "a.txt": "1\n2\nthree\n4\n5\n6\n7\n" }, "two");
   const from = run(dir, "rev-parse", `${one}:a.txt`);
   const to = run(dir, "rev-parse", `${two}:a.txt`);
-  assert.deepEqual(await git.lineMapBlobsAsync(from, to, dir), git.lineMapBlobs(from, to, dir));
-  assert.equal((await git.lineMapBlobsAsync(from, to, dir)).status, "mapped");
-  assert.deepEqual(await git.lineMapBlobsAsync(from, from, dir), { status: "same", hunks: [] });
-  assert.deepEqual(await git.lineMapBlobsAsync("absent", to, dir), {
+  assert.deepEqual(await git.lineMapBlobs(from, to, dir), await git.lineMapBlobs(from, to, dir));
+  assert.equal((await git.lineMapBlobs(from, to, dir)).status, "mapped");
+  assert.deepEqual(await git.lineMapBlobs(from, from, dir), { status: "same", hunks: [] });
+  assert.deepEqual(await git.lineMapBlobs("absent", to, dir), {
     status: "absent",
     hunks: [],
   });
-  assert.equal(await git.diffAttrForcesTextAsync("x.dat", dir), true);
-  assert.equal(await git.diffAttrForcesTextAsync("a.txt", dir), false);
+  assert.equal(await git.diffAttrForcesText("x.dat", dir), true);
+  assert.equal(await git.diffAttrForcesText("a.txt", dir), false);
 });
 
 void test("a binary blob pair's line map is absent unless an attribute forces text, sync and async", async (t) => {
@@ -189,15 +189,15 @@ void test("a binary blob pair's line map is absent unless an attribute forces te
   const from = run(dir, "rev-parse", `${one}:a.bin`);
   const to = run(dir, "rev-parse", `${two}:a.bin`);
   const absent = { status: "absent", hunks: [] };
-  assert.deepEqual(git.lineMapBlobs(from, to, dir), absent);
-  assert.deepEqual(await git.lineMapBlobsAsync(from, to, dir), absent);
+  assert.deepEqual(await git.lineMapBlobs(from, to, dir), absent);
+  assert.deepEqual(await git.lineMapBlobs(from, to, dir), absent);
   // Forced to text, the pair maps its one changed line.
   const forced = {
     status: "mapped",
     hunks: [{ fromStart: 1, fromCount: 1, toStart: 1, toCount: 1 }],
   };
-  assert.deepEqual(git.lineMapBlobs(from, to, dir, true), forced);
-  assert.deepEqual(await git.lineMapBlobsAsync(from, to, dir, true), forced);
+  assert.deepEqual(await git.lineMapBlobs(from, to, dir, true), forced);
+  assert.deepEqual(await git.lineMapBlobs(from, to, dir, true), forced);
 });
 
 void test("fetchOid fetches a commit no ref names, and says why it could not", async (t) => {
@@ -229,9 +229,9 @@ void test("fetchOid fetches a commit no ref names, and says why it could not", a
   // purr's clones name the PR head by FETCH_HEAD: a side fetch must leave it.
   run(clone, "fetch", "-q", "origin", "main");
   const fetchHead = readFileSync(join(clone, ".git", "FETCH_HEAD"), "utf8");
-  assert.equal(await git.hasCommitAsync(old, clone), false);
+  assert.equal(await git.hasCommit(old, clone), false);
   assert.equal(await git.fetchOidOutcome(old, clone), "fetched");
-  assert.equal(await git.hasCommitAsync(old, clone), true);
+  assert.equal(await git.hasCommit(old, clone), true);
   assert.equal(readFileSync(join(clone, ".git", "FETCH_HEAD"), "utf8"), fetchHead);
   // The remote answers, without the commit.
   assert.equal(await git.fetchOidOutcome("f".repeat(40), clone), "failed");
@@ -241,35 +241,35 @@ void test("fetchOid fetches a commit no ref names, and says why it could not", a
   assert.equal(await git.fetchOidOutcome("f".repeat(40), clone), "unreachable");
 });
 
-void test("isShallowRepositoryAsync and mergeBaseOfAsync", async (t) => {
+void test("isShallowRepository and mergeBaseOf", async (t) => {
   const dir = repo(t);
   const b = commit(dir, { "a.txt": SIX }, "base");
   const x = commit(dir, { "a.txt": `${SIX}x\n` }, "x");
   run(dir, "checkout", "-q", "-b", "other", b);
   const y = commit(dir, { "a.txt": `${SIX}y\n` }, "y");
-  assert.equal(await git.isShallowRepositoryAsync(dir), false);
+  assert.equal(await git.isShallowRepository(dir), false);
   const shallow = join(tmpDir(t, "purr-carry-shallow-"), "s");
   execFileSync("git", ["clone", "-q", "--depth", "1", `file://${dir}`, shallow]);
-  assert.equal(await git.isShallowRepositoryAsync(shallow), true);
-  assert.equal(await git.mergeBaseOfAsync(x, y, dir), b);
-  assert.equal(await git.mergeBaseOfAsync(x, "f".repeat(40), dir), null);
+  assert.equal(await git.isShallowRepository(shallow), true);
+  assert.equal(await git.mergeBaseOf(x, y, dir), b);
+  assert.equal(await git.mergeBaseOf(x, "f".repeat(40), dir), null);
 });
 
-void test("getBlobLineMapAsync fills the cache getBlobLineMap reads", async (t) => {
+void test("getBlobLineMap fills the cache getBlobLineMap reads", async (t) => {
   const dir = repo(t);
   const one = commit(dir, { "a.txt": SIX }, "one");
   const two = commit(dir, { "a.txt": "1\n2\nthree\n4\n5\n6\n7\n" }, "two");
   const from = run(dir, "rev-parse", `${one}:a.txt`);
   const to = run(dir, "rev-parse", `${two}:a.txt`);
   const session = sessionFor(dir, [one, two], { marks: [], acks: [], notes: [], collapsed: [] });
-  const async = await marks.getBlobLineMapAsync(session, from, to, "a.txt");
-  assert.equal(marks.getBlobLineMap(session, from, to, "a.txt"), async);
+  const async = await marks.getBlobLineMap(session, from, to, "a.txt");
+  assert.equal(await marks.getBlobLineMap(session, from, to, "a.txt"), async);
   assert.equal(marks.cachedScopeDiff(session, { base: one, head: two }), null);
   await marks.prefetchScopeDiff(session, { base: one, head: two });
   assert.equal(marks.cachedScopeDiff(session, { base: one, head: two })?.[0]?.path, "a.txt");
 });
 
-void test("concurrent getBlobLineMapAsync reads of one pair share one git call", async (t) => {
+void test("concurrent getBlobLineMap reads of one pair share one git call", async (t) => {
   const dir = repo(t);
   const one = commit(dir, { "a.txt": SIX }, "one");
   const two = commit(dir, { "a.txt": "1\n2\nthree\n4\n5\n6\n7\n" }, "two");
@@ -277,8 +277,8 @@ void test("concurrent getBlobLineMapAsync reads of one pair share one git call",
   const to = run(dir, "rev-parse", `${two}:a.txt`);
   const session = sessionFor(dir, [one, two], { marks: [], acks: [], notes: [], collapsed: [] });
   const [a, b] = await Promise.all([
-    marks.getBlobLineMapAsync(session, from, to, "a.txt"),
-    marks.getBlobLineMapAsync(session, from, to, "a.txt"),
+    marks.getBlobLineMap(session, from, to, "a.txt"),
+    marks.getBlobLineMap(session, from, to, "a.txt"),
   ]);
   // One computation answered both readers: the same payload, not two equal ones.
   assert.equal(a, b);

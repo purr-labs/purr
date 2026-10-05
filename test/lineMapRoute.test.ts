@@ -22,7 +22,7 @@ import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 // The LIVE implementation the GET .../lines route calls (`review.blobLinesFor`):
 // there is no second copy of the split/clip rule any more — `git.blobLineArray`
 // is the shared split it slices.
-void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", (t) => {
+void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, empty past it or for a missing file", async (t) => {
   const dir = tmpDir(t, "purr-bloblines-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -35,9 +35,9 @@ void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, e
   // read here.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   const session = { dir, head: rev, base: rev } as Session;
-  const slice = (path: string, from: number, to: number): BlobLinesPayload =>
+  const slice = (path: string, from: number, to: number): Promise<BlobLinesPayload> =>
     blobLinesFor(session, { rev, path, from, to });
-  assert.deepEqual(slice("f.txt", 2, 3), {
+  assert.deepEqual(await slice("f.txt", 2, 3), {
     rev,
     path: "f.txt",
     from: 2,
@@ -45,7 +45,7 @@ void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, e
     lines: ["two", "three"],
   });
   // `to` past the last line clips — the file's trailing newline is not a line.
-  assert.deepEqual(slice("f.txt", 2, 10), {
+  assert.deepEqual(await slice("f.txt", 2, 10), {
     rev,
     path: "f.txt",
     from: 2,
@@ -53,10 +53,16 @@ void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, e
     lines: ["two", "three"],
   });
   // Wholly past the end: no lines, and `to` reports "before your from".
-  assert.deepEqual(slice("f.txt", 4, 6), { rev, path: "f.txt", from: 4, to: 3, lines: [] });
-  assert.deepEqual(slice("nope.txt", 1, 2), { rev, path: "nope.txt", from: 1, to: 0, lines: [] });
+  assert.deepEqual(await slice("f.txt", 4, 6), { rev, path: "f.txt", from: 4, to: 3, lines: [] });
+  assert.deepEqual(await slice("nope.txt", 1, 2), {
+    rev,
+    path: "nope.txt",
+    from: 1,
+    to: 0,
+    lines: [],
+  });
   // A second range of the same blob is served from the per-session cache.
-  assert.deepEqual(slice("f.txt", 1, 1).lines, ["one"]);
+  assert.deepEqual((await slice("f.txt", 1, 1)).lines, ["one"]);
 });
 
 const git = (dir: string, ...args: string[]): string =>
@@ -73,7 +79,7 @@ void test("lineMapFromDiff fails CLOSED: differing blobs with no hunks are `abse
   assert.equal(lineMapFromDiff("@@ -1 +1 @@\n-a\n+b\n").status, "mapped");
 });
 
-void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pane's diff textual) still yields real hunks", (t) => {
+void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pane's diff textual) still yields real hunks", async (t) => {
   const dir = tmpDir(t, "purr-linemap-nul-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -89,13 +95,13 @@ void test("lineMap: a text file with a NUL byte (a `diff` attribute makes the pa
   // Without `--text` git prints "Binary files … differ" for the two blobs (no
   // hunks) — which used to read as "no changes", an identity map: line 3 of
   // `one` would have been drawn as line 3 of `two`, a different line.
-  assert.deepEqual(lineMap(one, "data.dat", two, "data.dat", dir), {
+  assert.deepEqual(await lineMap(one, "data.dat", two, "data.dat", dir), {
     status: "mapped",
     hunks: [{ fromStart: 3, fromCount: 1, toStart: 3, toCount: 1 }],
   });
 });
 
-void test("lineMap: a `diff.external` driver in git config is bypassed, not trusted", (t) => {
+void test("lineMap: a `diff.external` driver in git config is bypassed, not trusted", async (t) => {
   const dir = tmpDir(t, "purr-linemap-ext-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -115,7 +121,7 @@ void test("lineMap: a `diff.external` driver in git config is bypassed, not trus
   const two = git(dir, "rev-parse", "HEAD");
   // Sanity: the driver really is in effect for a plain diff.
   assert.equal(git(dir, "diff", one, two, "--", "a.txt"), "");
-  assert.deepEqual(lineMap(one, "a.txt", two, "a.txt", dir), {
+  assert.deepEqual(await lineMap(one, "a.txt", two, "a.txt", dir), {
     status: "mapped",
     hunks: [{ fromStart: 2, fromCount: 1, toStart: 1, toCount: 0 }],
   });
@@ -132,7 +138,7 @@ const pngLike = (seed: number): Buffer => {
   return Buffer.from(bytes);
 };
 
-void test("lineMap: a genuinely binary pair (no `diff` attribute) is `absent`, never byte-diff garbage hunks", (t) => {
+void test("lineMap: a genuinely binary pair (no `diff` attribute) is `absent`, never byte-diff garbage hunks", async (t) => {
   const dir = tmpDir(t, "purr-linemap-bin-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -148,7 +154,10 @@ void test("lineMap: a genuinely binary pair (no `diff` attribute) is `absent`, n
   // produce hunks — the very output this must never pass through.
   assert.match(git(dir, "diff", "--numstat", one, two, "--", "img.png"), /^-\t-\t/);
   assert.ok(git(dir, "diff", "-U0", "--text", `${one}:img.png`, `${two}:img.png`).includes("@@"));
-  assert.deepEqual(lineMap(one, "img.png", two, "img.png", dir), { status: "absent", hunks: [] });
+  assert.deepEqual(await lineMap(one, "img.png", two, "img.png", dir), {
+    status: "absent",
+    hunks: [],
+  });
 });
 
 /* ------------------------------------------------------------------- F7 */

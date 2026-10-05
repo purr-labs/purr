@@ -256,14 +256,14 @@ export class MoveService {
     return `${repoDir}::${baseRev}::${headRev}::${DETECTOR_VERSION}::${optionsKey}`;
   }
 
-  private resolveRepoName(
+  private async resolveRepoName(
     repoDir: string,
     explicitRepo?: string,
     prRef?: { owner: string; repo: string; number: number },
-  ): string {
+  ): Promise<string> {
     if (explicitRepo) return explicitRepo;
     if (prRef && prRef.owner && prRef.repo) return `${prRef.owner}/${prRef.repo}`;
-    const remote = git.remoteRepoOf(repoDir);
+    const remote = await git.remoteRepoOf(repoDir);
     if (remote) return remote;
     return basename(repoDir) || "repo";
   }
@@ -1045,7 +1045,7 @@ export class MoveService {
       throw new Error("MoveService terminated");
     }
 
-    const repo = this.resolveRepoName(options.repoDir, options.repo, options.prRef);
+    const repo = await this.resolveRepoName(options.repoDir, options.repo, options.prRef);
     const key = this.getCacheKey(
       options.repoDir,
       options.baseRev,
@@ -1247,13 +1247,17 @@ export class MoveService {
   /**
    * Peek the cached moves result for a revision pair from memory or disk without starting work.
    */
-  peek(pair: { repoDir: string; baseRev: string; headRev: string }): MovesResponse | null {
+  async peek(pair: {
+    repoDir: string;
+    baseRev: string;
+    headRev: string;
+  }): Promise<MovesResponse | null> {
     const key = this.getCacheKey(pair.repoDir, pair.baseRev, pair.headRev);
     const mem = this.cache.get(key);
     if (mem && mem.complete) {
       return mem;
     }
-    const repo = this.resolveRepoName(pair.repoDir);
+    const repo = await this.resolveRepoName(pair.repoDir);
     const disk = this.moveCache.read(repo, pair.baseRev, pair.headRev, DETECTOR_VERSION);
     if (disk && disk.complete) {
       const diskSeq = "seq" in disk && typeof disk.seq === "number" ? disk.seq : undefined;
@@ -1263,11 +1267,11 @@ export class MoveService {
     return null;
   }
 
-  historicalStatus(
+  async historicalStatus(
     pair: { repoDir: string; baseRev: string; headRev: string },
     generation?: number,
-  ): "cached" | "queued" | "running" | "failed" {
-    if (this.peek(pair) !== null) return "cached";
+  ): Promise<"cached" | "queued" | "running" | "failed"> {
+    if ((await this.peek(pair)) !== null) return "cached";
     const key = this.getPairKey(pair.repoDir, pair.baseRev, pair.headRev);
     if (this.runningHistoricalKey === key) return "running";
     if (this.historicalQueue.some((j) => j.key === key)) return "queued";
@@ -1275,16 +1279,19 @@ export class MoveService {
     return "queued";
   }
 
-  enqueueHistorical(options: {
+  async enqueueHistorical(options: {
     repoDir: string;
     baseRev: string;
     headRev: string;
     prRef?: { owner: string; repo: string; number: number };
     publish?: MoveEventPublisher;
     generation?: number;
-  }): void {
+  }): Promise<void> {
     if (this.isTerminated) return;
-    if (this.peek(options) !== null) return;
+    // The one await: every check below runs after it and before the push, so
+    // two concurrent calls still enqueue the pair once.
+    if ((await this.peek(options)) !== null) return;
+    if (this.isTerminated) return;
     const key = this.getPairKey(options.repoDir, options.baseRev, options.headRev);
     if (this.isHistoricalFailed(key, options.headRev, options.generation)) return;
     if (this.runningHistoricalKey === key) return;
@@ -1507,7 +1514,7 @@ export class MoveService {
           continue;
         }
 
-        if (this.peek(job) !== null) {
+        if ((await this.peek(job)) !== null) {
           this.runningHistoricalKey = null;
           continue;
         }
@@ -1534,7 +1541,7 @@ export class MoveService {
           };
 
           const cacheKey = this.getCacheKey(job.repoDir, job.baseRev, job.headRev);
-          const repo = this.resolveRepoName(job.repoDir, undefined, job.prRef);
+          const repo = await this.resolveRepoName(job.repoDir, undefined, job.prRef);
           const seq = this.nextScopeSeq(cacheKey);
 
           this.setMemoryCache(cacheKey, finalResponse, seq);

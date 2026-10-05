@@ -185,7 +185,7 @@ void test("an undone line's location follows the line through a push, and drops 
   assert.deepEqual((await undo(s)).location, { scope: "head", path: "a.ts" });
 });
 
-void test("an undone action whose commit a force-push dropped points at All changes", (t) => {
+void test("an undone action whose commit a force-push dropped points at All changes", async (t) => {
   const { session, root, oids } = inProcess(t, "purr-undo-dropped-", [
     { "a.ts": "1\n" },
     { "a.ts": "2\n" },
@@ -193,7 +193,7 @@ void test("an undone action whose commit a force-push dropped points at All chan
   ]);
   const [base, c1, c2] = oids;
   assert.ok(base && c1 && c2);
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: c1,
     expectedHead: c1,
     changes: [],
@@ -201,19 +201,19 @@ void test("an undone action whose commit a force-push dropped points at All chan
   });
   // The same PR once a force-push left c1 out of its commits.
   const after = sessionFor(root, [base, c2], session.state);
-  const result = undoReviewWrite(after);
+  const result = await undoReviewWrite(after);
   assert.equal(result.undone, true);
   assert.deepEqual(result.location, { scope: "head", path: "a.ts" });
 });
 
-void test("a background write that touched the newest action's records refuses Undo and clears the stack", (t) => {
+void test("a background write that touched the newest action's records refuses Undo and clears the stack", async (t) => {
   const { session, oids } = inProcess(t, "purr-undo-unsafe-", [
     { "a.ts": "1\n", "b.ts": "1\n" },
     { "a.ts": "2\n", "b.ts": "2\n" },
   ]);
   const head = oids[1]!;
-  const check = (path: string, reviewed: boolean, undoable = true): void => {
-    applyReviewWrite(session, {
+  const check = async (path: string, reviewed: boolean, undoable = true): Promise<void> => {
+    await applyReviewWrite(session, {
       scope: "head",
       expectedHead: head,
       changes: [],
@@ -221,26 +221,26 @@ void test("a background write that touched the newest action's records refuses U
       undoable,
     });
   };
-  check("a.ts", true);
-  check("b.ts", true);
-  check("b.ts", false, false);
+  await check("a.ts", true);
+  await check("b.ts", true);
+  await check("b.ts", false, false);
   const marks = session.state.marks;
 
-  const refused = undoReviewWrite(session);
+  const refused = await undoReviewWrite(session);
   assert.deepEqual([refused.undone, refused.reason, refused.remaining], [false, "unsafe", 0]);
   assert.equal(session.state.marks, marks, "a refused undo changes nothing");
-  assert.equal(undoReviewWrite(session).reason, "empty", "the older check went with it");
+  assert.equal((await undoReviewWrite(session)).reason, "empty", "the older check went with it");
 });
 
-void test("a background write that leaves the newest action's records as they were keeps Undo safe", (t) => {
+void test("a background write that leaves the newest action's records as they were keeps Undo safe", async (t) => {
   const { session, oids } = inProcess(t, "purr-undo-stable-", [
     { "a.ts": "1\n2\n3\n" },
     { "a.ts": "1\nX\n3\nY\n" },
   ]);
   const c1 = oids[1]!;
   // A re-check the Viewed import could make: the same intervals at the same head.
-  const checkA = (undoable: boolean): void => {
-    applyReviewWrite(session, {
+  const checkA = async (undoable: boolean): Promise<void> => {
+    await applyReviewWrite(session, {
       scope: "head",
       expectedHead: c1,
       changes: [],
@@ -248,28 +248,28 @@ void test("a background write that leaves the newest action's records as they we
       undoable,
     });
   };
-  checkA(true);
-  checkA(false);
-  assert.equal(undoReviewWrite(session).undone, true);
+  await checkA(true);
+  await checkA(false);
+  assert.equal((await undoReviewWrite(session)).undone, true);
   assert.deepEqual(session.state.marks, []);
 
   // An unmark in another view of the same file that cuts none of the newest action's records.
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: "head",
     expectedHead: c1,
     changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: c1,
     expectedHead: c1,
     changes: [{ path: "a.ts", side: "RIGHT", start: 4, end: 4, on: false }],
     undoable: false,
   });
-  assert.equal(undoReviewWrite(session).undone, true);
+  assert.equal((await undoReviewWrite(session)).undone, true);
   assert.deepEqual(session.state.marks, []);
 });
 
-void test("a background re-check after a push that left the file alone keeps an older Undo safe", (t) => {
+void test("a background re-check after a push that left the file alone keeps an older Undo safe", async (t) => {
   const { session, root, oids } = inProcess(t, "purr-undo-pushed-", [
     { "a.ts": "1\n2\n3\n" },
     { "a.ts": "1\nX\n3\nY\n" },
@@ -280,14 +280,14 @@ void test("a background re-check after a push that left the file alone keeps an 
   // The reviewer checks a.ts at c1; c2 then lands without touching it, and
   // the Viewed import re-applies the same check there.
   const atC1 = sessionFor(root, [base, c1], session.state);
-  applyReviewWrite(atC1, {
+  await applyReviewWrite(atC1, {
     scope: "head",
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
   });
   const marks = session.state.marks;
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: "head",
     expectedHead: c2,
     changes: [],
@@ -299,7 +299,7 @@ void test("a background re-check after a push that left the file alone keeps an 
     sorted({ marks, acks: [] }),
     "the re-check kept every record",
   );
-  assert.equal(undoReviewWrite(session).undone, true);
+  assert.equal((await undoReviewWrite(session)).undone, true);
   assert.deepEqual(session.state.marks, []);
 });
 

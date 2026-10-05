@@ -104,7 +104,7 @@ void test("1. Exact same-file move of a fully reviewed PR-added function (server
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
   // First call: pending true
-  const initialPayload = movedSinceReview(session, moveService);
+  const initialPayload = await movedSinceReview(session, moveService);
   assert.equal(initialPayload.pending, true);
   assert.equal(initialPayload.moves.length, 0);
 
@@ -112,7 +112,7 @@ void test("1. Exact same-file move of a fully reviewed PR-added function (server
   await moveService.historicalIdle();
 
   // Second call: witness appears
-  const finalPayload = movedSinceReview(session, moveService);
+  const finalPayload = await movedSinceReview(session, moveService);
   assert.equal(finalPayload.pending, false);
   assert.equal(finalPayload.incomplete, false);
   assert.equal(finalPayload.moves.length, 1);
@@ -133,7 +133,7 @@ void test("1. Exact same-file move of a fully reviewed PR-added function (server
   // Coverage, progress, checkbox unchanged by the marker
   assert.equal(session.state.marks.length, 1);
   assert.equal(session.state.marks[0], mark);
-  const coverage = scopeCoverage(session, undefined);
+  const coverage = await scopeCoverage(session, undefined);
   const fileCov = coverage.get("a.ts");
   assert.equal(fileCov?.reviewed, false);
 
@@ -199,10 +199,10 @@ void test("2. Exact cross-file move", async (t) => {
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [2, 6]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   const witness = payload.moves[0]!;
   assert.equal(witness.source.path, "a.ts");
@@ -241,10 +241,10 @@ void test("3. Partly reviewed source: 12 of 19 lines", async (t) => {
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [1, 12]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   const witness = payload.moves[0]!;
   assert.equal(witness.source.startLine, 1);
@@ -291,10 +291,10 @@ void test("4. Source wholly outside the reviewed intervals: no witness", async (
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [7, 10]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   // Source lines 1-4 is wholly outside reviewed lines 7-10 -> no witness!
   assert.equal(payload.moves.length, 0);
 });
@@ -336,15 +336,15 @@ void test("5. Edited move, copy, consolidation, a partial-column endpoint: no wi
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [1, 7]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 0);
 
   // Partial column test: if move has startColumn or endColumn, it is rejected
   class PartialMoveService extends MoveService {
-    override peek() {
+    override async peek() {
       return {
         base: c1Oid,
         head: c2Oid,
@@ -364,7 +364,7 @@ void test("5. Edited move, copy, consolidation, a partial-column endpoint: no wi
     }
   }
 
-  const payloadWithPartial = movedSinceReview(session, new PartialMoveService());
+  const payloadWithPartial = await movedSinceReview(session, new PartialMoveService());
   assert.equal(
     payloadWithPartial.moves.length,
     0,
@@ -425,10 +425,10 @@ void test("7. Replay safety: R reviewed; main inserts 100 lines above the block 
 
   const session = sessionFor(repo, [mainHead, c1Oid, mergeOid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   const witness = payload.moves[0]!;
   // Source must be in R's coordinates (3-6), NOT the replayed tree's coordinates (103-106)!
@@ -467,10 +467,10 @@ void test("8. Several review revisions pointing to one target: one marker, the n
 
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid, c3Oid], makeState([mark1, mark2]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   assert.equal(payload.moves[0]!.reviewedAt, c2Oid);
 });
@@ -507,10 +507,10 @@ void test("9. Target unchanged relative to the PR base: no inline marker (anchor
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [1, 4]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   const witness = payload.moves[0]!;
   assert.equal(witness.target.path, "b.ts");
@@ -550,10 +550,10 @@ void test("9a. Partial overlap: target first lines unchanged in All changes, mar
   const mark = makeMark("a.ts", c1Oid, "absent", c1Blob, [1, 5]);
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  movedSinceReview(session, moveService);
+  await movedSinceReview(session, moveService);
   await moveService.historicalIdle();
 
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 1);
   const witness = payload.moves[0]!;
   // Changed lines in All changes are lines 3-5
@@ -592,7 +592,7 @@ void test("9b. Main absorbed the reviewed block (unchanged at head relative to n
 
   // At head (newBaseOid), a.ts has the function! It is present in head tree!
   // It is NOT lost, so c1 is NOT an anchor!
-  const payload = movedSinceReview(session, moveService);
+  const payload = await movedSinceReview(session, moveService);
   assert.equal(payload.moves.length, 0);
   assert.equal(payload.pending, false);
   assert.equal(payload.incomplete, false);
@@ -613,18 +613,18 @@ void test("10. No lost intervals: GET moves/since-review does no move-service wo
   let peekCalls = 0;
   let enqueueCalls = 0;
   class SpyService extends MoveService {
-    override peek() {
+    override async peek() {
       peekCalls++;
       return null;
     }
-    override enqueueHistorical() {
+    override async enqueueHistorical() {
       enqueueCalls++;
     }
   }
 
   const session = sessionFor(repo, [baseOid, c1Oid, c2Oid], makeState([mark]));
 
-  const payload = movedSinceReview(session, new SpyService());
+  const payload = await movedSinceReview(session, new SpyService());
   assert.equal(payload.moves.length, 0);
   assert.equal(payload.pending, false);
   assert.equal(payload.incomplete, false);
@@ -667,7 +667,7 @@ void test("11. Uncached: pending: true immediately; interactive move detection i
   assert.equal(interactiveResult.head, c2Oid);
 
   // 2. While that background pass runs, movedSinceReview enqueues a historical job.
-  const p1 = movedSinceReview(session, moveService);
+  const p1 = await movedSinceReview(session, moveService);
   assert.equal(p1.pending, true);
 
   // 4. Await historical queue completion
@@ -675,10 +675,10 @@ void test("11. Uncached: pending: true immediately; interactive move detection i
   // The interactive pair's background pass ran to the end: the historical job
   // waited for it rather than cutting it short.
   const deadline = Date.now() + 20_000;
-  let interactive = moveService.peek({ repoDir: repo, baseRev: baseOid, headRev: c2Oid });
+  let interactive = await moveService.peek({ repoDir: repo, baseRev: baseOid, headRev: c2Oid });
   while (interactive?.complete !== true && Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, 50));
-    interactive = moveService.peek({ repoDir: repo, baseRev: baseOid, headRev: c2Oid });
+    interactive = await moveService.peek({ repoDir: repo, baseRev: baseOid, headRev: c2Oid });
   }
   assert.equal(
     interactive?.complete,
@@ -687,7 +687,7 @@ void test("11. Uncached: pending: true immediately; interactive move detection i
   );
 
   // 5. Witness appears
-  const p2 = movedSinceReview(session, moveService);
+  const p2 = await movedSinceReview(session, moveService);
   assert.equal(p2.pending, false);
   assert.equal(p2.moves.length, 1);
 });
@@ -723,14 +723,14 @@ void test("12. More than four anchors: incomplete: true, four newest analysed; f
 
   const session = sessionFor(repo, [baseOid, ...cOids, c6Oid], makeState(marks));
 
-  const p1 = movedSinceReview(session, moveService);
+  const p1 = await movedSinceReview(session, moveService);
   // More than 4 anchors -> incomplete must be true!
   assert.equal(p1.incomplete, true);
   assert.equal(p1.pending, true);
 
   await moveService.historicalIdle();
 
-  const p2 = movedSinceReview(session, moveService);
+  const p2 = await movedSinceReview(session, moveService);
   assert.equal(p2.incomplete, true);
   assert.equal(p2.pending, false);
   // The 4 newest anchors (c5, c4, c3, c2) are analyzed; c5's move is found
@@ -739,15 +739,15 @@ void test("12. More than four anchors: incomplete: true, four newest analysed; f
 
   // A failing detection ends incomplete, not pending
   class FailingService extends MoveService {
-    override peek() {
+    override async peek() {
       return null;
     }
-    override historicalStatus() {
+    override async historicalStatus() {
       return "failed" as const;
     }
   }
 
-  const pFailing = movedSinceReview(session, new FailingService());
+  const pFailing = await movedSinceReview(session, new FailingService());
   assert.equal(pFailing.incomplete, true, "failing detection must report incomplete");
   assert.equal(pFailing.pending, false, "failing detection must not report pending");
 });

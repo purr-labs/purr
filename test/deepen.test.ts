@@ -64,10 +64,14 @@ const realSpawn: DeepenSpawn = spawnDeepenStep;
  * assertion started timing out. Real elapsed time is what these tests actually
  * mean.
  */
-const until = async (predicate: () => boolean, what: string, timeoutMs = 30_000): Promise<void> => {
+const until = async (
+  predicate: () => boolean | Promise<boolean>,
+  what: string,
+  timeoutMs = 30_000,
+): Promise<void> => {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
-    if (predicate()) return;
+    if (await predicate()) return;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.fail(`timed out waiting for: ${what}`);
@@ -264,8 +268,8 @@ const shallowFixture = (
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
     { dir, managed: true, mergeBase: fixture.mergeBase },
-  ).then(() => {
-    assert.equal(isShallowRepository(dir), true, "the fixture clone must start shallow");
+  ).then(async () => {
+    assert.equal(await isShallowRepository(dir), true, "the fixture clone must start shallow");
     return { fixture, dir, repo };
   });
 };
@@ -289,15 +293,15 @@ void test("a job steps a real shallow clone to complete, reports progress, and s
     },
   });
 
-  const started = deepener.ensure(dir, repo);
+  const started = await deepener.ensure(dir, repo);
   assert.equal(started.state, "deepening");
   assert.equal(started.progress?.step, 0, "no step has been attempted yet");
   assert.deepEqual(deepener.activeDirs(), new Set([dir]));
 
   const observedSteps: number[] = [];
   const observedPercents: (number | null)[] = [];
-  await until(() => {
-    const snapshot = deepener.state(dir, repo);
+  await until(async () => {
+    const snapshot = await deepener.state(dir, repo);
     if (snapshot.progress) {
       observedSteps.push(snapshot.progress.step);
       observedPercents.push(snapshot.progress.percent);
@@ -313,12 +317,12 @@ void test("a job steps a real shallow clone to complete, reports progress, and s
     observedPercents.every((percent) => percent === null || (percent >= 0 && percent <= 99)),
     `percent must stay a clamped estimate: ${observedPercents.join(",")}`,
   );
-  const done = deepener.state(dir, repo);
+  const done = await deepener.state(dir, repo);
   assert.equal(done.state, "full");
   assert.equal(done.progress, null, "a finished job carries no progress");
   assert.equal(done.error, null);
   assert.ok(done.bytes > 0);
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
   assert.ok(steps.length >= 1, "at least one step ran");
   assert.deepEqual(swept, [dir], "the cap-only sweep fires exactly once, on completion");
   assert.deepEqual(deepener.activeDirs(), new Set());
@@ -355,12 +359,18 @@ void test("single-flight: two ensure calls share one job; a complete clone spawn
     },
   });
 
-  const first = deepener.ensure(dir, repo);
-  const second = deepener.ensure(dir, repo);
+  // Both asked before either answers: their preflight reads overlap.
+  const [first, second] = await Promise.all([
+    deepener.ensure(dir, repo),
+    deepener.ensure(dir, repo),
+  ]);
   assert.equal(first.state, "deepening");
   assert.equal(second.state, "deepening");
   assert.deepEqual(deepener.activeDirs(), new Set([dir]), "one job, not two");
-  await until(() => deepener.state(dir, repo).state === "full", "the job to complete");
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "full",
+    "the job to complete",
+  );
   assert.equal(peak, 1, "never two git children at once");
   // ONE job, so exactly one step at the opening size — two jobs sharing the
   // queue would still never overlap, but they would each open with their own.
@@ -372,7 +382,7 @@ void test("single-flight: two ensure calls share one job; a complete clone spawn
 
   // A complete clone: no-op, and no spawn at all.
   const before = argv.length;
-  const again = deepener.ensure(dir, repo);
+  const again = await deepener.ensure(dir, repo);
   assert.equal(again.state, "full");
   await tick();
   assert.equal(argv.length, before, "a complete clone spawns nothing");
@@ -397,14 +407,14 @@ void test("resume: a job stopped after two steps continues from that depth, neve
       return handle;
     },
   });
-  firstDeepener.ensure(dir, repo);
+  await firstDeepener.ensure(dir, repo);
   await until(
-    () => firstDeepener.state(dir, repo).state === "shallow",
+    async () => (await firstDeepener.state(dir, repo)).state === "shallow",
     "the interrupted job to stop",
   );
   const afterStop = commitsAt();
   assert.ok(afterStop > 0, "the completed steps' packs are committed");
-  assert.equal(isShallowRepository(dir), true, "still a valid shallow clone");
+  assert.equal(await isShallowRepository(dir), true, "still a valid shallow clone");
   assert.deepEqual(firstDeepener.activeDirs(), new Set());
 
   // A FRESH deepener, with nothing persisted anywhere: the clone's own
@@ -415,17 +425,17 @@ void test("resume: a job stopped after two steps continues from that depth, neve
     spawn: realSpawn,
   });
   const observed: number[] = [];
-  resumed.ensure(dir, repo);
-  await until(() => {
+  await resumed.ensure(dir, repo);
+  await until(async () => {
     observed.push(commitsAt());
-    return resumed.state(dir, repo).state === "full";
+    return (await resumed.state(dir, repo)).state === "full";
   }, "the resumed job to complete");
   assert.ok(
     observed.every((count, index) => index === 0 || count >= (observed[index - 1] ?? 0)),
     `commits local never decreased: ${observed.join(",")}`,
   );
   assert.ok(commitsAt() > afterStop, "it made progress past where it stopped");
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
 });
 
 /* ----------------------------------------------------------------- test 16 */
@@ -447,11 +457,14 @@ void test("retry: two network failures then success; a disk failure never retrie
       return realSpawn(args, onStderr);
     },
   });
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "full", "the retried job to complete");
+  await deepener.ensure(dir, repo);
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "full",
+    "the retried job to complete",
+  );
   assert.ok(attempts >= 3, `three or more attempts, got ${attempts}`);
   assert.deepEqual(slept, [10_000, 60_000], "the network backoff schedule, in order");
-  assert.equal(deepener.state(dir, repo).error, null);
+  assert.equal((await deepener.state(dir, repo)).error, null);
 
   // A disk failure: no retry at all, and the disk copy.
   const { dir: diskDir, repo: diskRepo } = await shallowFixture(t, "deepen-disk");
@@ -469,9 +482,12 @@ void test("retry: two network failures then success; a disk failure never retrie
       return failingStep("fatal: write error: No space left on device");
     },
   });
-  diskDeepener.ensure(diskDir, diskRepo);
-  await until(() => diskDeepener.state(diskDir, diskRepo).state === "failed", "the disk failure");
-  const failed = diskDeepener.state(diskDir, diskRepo);
+  await diskDeepener.ensure(diskDir, diskRepo);
+  await until(
+    async () => (await diskDeepener.state(diskDir, diskRepo)).state === "failed",
+    "the disk failure",
+  );
+  const failed = await diskDeepener.state(diskDir, diskRepo);
   assert.equal(diskAttempts, 1);
   assert.deepEqual(diskSlept, []);
   assert.equal(failed.failure, "disk");
@@ -499,11 +515,14 @@ void test("a step that removes no shallow root escalates straight to --unshallow
       return realSpawn(args, onStderr);
     },
   });
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "full", "the unshallow to finish it");
+  await deepener.ensure(dir, repo);
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "full",
+    "the unshallow to finish it",
+  );
   // ONE deepen (which removed nothing), then the finishing fetch — not a loop.
   assert.deepEqual(flags, ["--deepen=100", "--unshallow"]);
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
 });
 
 void test("stepping is capped: after MAX_DEEPEN_STEPS the job finishes with one --unshallow", async (t) => {
@@ -521,7 +540,7 @@ void test("stepping is capped: after MAX_DEEPEN_STEPS the job finishes with one 
       return realSpawn(flag === "--unshallow" ? args : withStep(args, 1), onStderr);
     },
   });
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   // A BOUND on the number of fetches, checked before waiting for completion:
   // without the finishing `--unshallow` the loop would step forever and this
   // test would hang rather than fail, which is the difference between a test
@@ -534,14 +553,17 @@ void test("stepping is capped: after MAX_DEEPEN_STEPS the job finishes with one 
     flags.length <= MAX_DEEPEN_STEPS + 1,
     `the loop must stop stepping at the cap, got ${flags.length}: ${flags.join(" ")}`,
   );
-  await until(() => deepener.state(dir, repo).state === "full", "the capped job to finish");
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "full",
+    "the capped job to finish",
+  );
   assert.equal(flags[flags.length - 1], "--unshallow", flags.join(" "));
   assert.equal(
     flags.filter((flag) => flag.startsWith("--deepen=")).length,
     MAX_DEEPEN_STEPS,
     `exactly the cap, then the finishing fetch: ${flags.join(" ")}`,
   );
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
 });
 
 void test("roots that even --unshallow cannot resolve fail the job, without touching the review", async (t) => {
@@ -556,13 +578,16 @@ void test("roots that even --unshallow cannot resolve fail the job, without touc
       kill: () => {},
     }),
   });
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "failed", "the stuck job to give up");
-  const failed = deepener.state(dir, repo);
+  await deepener.ensure(dir, repo);
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "failed",
+    "the stuck job to give up",
+  );
+  const failed = await deepener.state(dir, repo);
   assert.equal(failed.failure, "unknown");
   assert.match(failed.error ?? "", /shallow root\(s\) remain after an unshallow fetch/);
   // The clone is untouched and still perfectly usable for the review.
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
   assert.deepEqual(deepener.activeDirs(), new Set());
 });
 
@@ -591,17 +616,17 @@ void test("stopAll SIGTERMs the child, leaves the job shallow (not failed), and 
     },
   });
 
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   await until(() => started, "the first step to start");
   deepener.stopAll();
 
   assert.deepEqual(signals, ["SIGTERM"]);
-  const state = deepener.state(dir, repo);
+  const state = await deepener.state(dir, repo);
   assert.equal(state.state, "shallow", "a stopped job is shallow, not failed");
   assert.equal(state.error, null);
   assert.equal(state.progress, null);
   assert.deepEqual(deepener.activeDirs(), new Set());
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
 });
 
 /* --------------------------------------------------------- test helpers */
@@ -645,7 +670,7 @@ void test("stopAll kills the process GROUP, so a fetch's transport helpers die w
       };
     },
   });
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   await until(() => existsSync(grandchildPidFile), "the grandchild to report its pid");
   const grandchildPid = Number(readFileSync(grandchildPidFile, "utf8").trim());
   assert.ok(grandchildPid > 0);
@@ -653,9 +678,11 @@ void test("stopAll kills the process GROUP, so a fetch's transport helpers die w
 
   deepener.stopAll();
   await until(() => !alive(grandchildPid), "the grandchild to die with the group");
-  assert.ok(childPid !== undefined && !alive(childPid));
+  // Killed is not yet reaped: the shell lingers as a zombie until Node collects it.
+  assert.ok(childPid !== undefined);
+  await until(() => !alive(childPid!), "the child to be reaped");
   assert.deepEqual(deepener.activeDirs(), new Set());
-  assert.equal(deepener.state(dir, repo).state, "shallow");
+  assert.equal((await deepener.state(dir, repo)).state, "shallow");
 });
 
 void test("a step reaps the tmp_pack debris a killed fetch left, and the inventory never counted it", async (t) => {
@@ -685,13 +712,83 @@ void test("a step reaps the tmp_pack debris a killed fetch left, and the invento
     commitsTotal: () => Promise.resolve(41),
     spawn: realSpawn,
   });
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "full", "the job to finish");
+  await deepener.ensure(dir, repo);
+  await until(async () => (await deepener.state(dir, repo)).state === "full", "the job to finish");
   for (const name of debris) {
     assert.ok(!existsSync(join(packDir, name)), `${name} must be gone`);
   }
   assert.ok(existsSync(realPack));
 });
+
+void test("a record whose first read failed is not kept: the next call reads again", async () => {
+  let reads = 0;
+  const deepener = newDeepener({
+    exists: () => true,
+    sizeOf: () => 0,
+    isShallow: () => {
+      reads++;
+      if (reads === 1) return Promise.reject(new Error("first read"));
+      return false;
+    },
+  });
+  await assert.rejects(deepener.state("/unused", "o/r"), /first read/);
+  assert.equal((await deepener.state("/unused", "o/r")).state, "full");
+});
+
+for (const stop of ["cancel", "stopAll"] as const) {
+  void test(`an ensure still reading when ${stop} runs never starts a job after it`, async (t) => {
+    const dir = tmpDir(t, "purr-deepen-pending-");
+    const read: { entered: () => void; release: (n: number) => void } = {
+      entered: () => {},
+      release: () => {},
+    };
+    const reading = new Promise<void>((resolve) => {
+      read.entered = resolve;
+    });
+    let reads = 0;
+    let spawns = 0;
+    const deepener = newDeepener({
+      queue: createFetchQueue(),
+      exists: () => true,
+      isShallow: () => true,
+      shallowRoots: () => new Set(),
+      sizeOf: () => 0,
+      commitsTotal: () => Promise.resolve(100),
+      commitsLocal: () => {
+        reads++;
+        if (reads > 1) return 5;
+        read.entered();
+        return new Promise<number>((resolve) => {
+          read.release = resolve;
+        });
+      },
+      spawn: () => {
+        spawns++;
+        const step: { finish: (result: StepResult) => void } = { finish: () => {} };
+        return {
+          done: new Promise<StepResult>((resolve) => {
+            step.finish = resolve;
+          }),
+          kill: () => step.finish({ status: null, signal: "SIGTERM", stderr: "" }),
+        };
+      },
+    });
+    // An automatic ensure waits on its first read...
+    const older = deepener.ensure(dir, "o/r");
+    await reading;
+    // ...while an explicit one starts the job, which is then stopped.
+    await deepener.ensure(dir, "o/r", { consented: true });
+    await until(() => spawns === 1, "the started job's first step");
+    if (stop === "cancel") await deepener.cancel(dir, "o/r");
+    else deepener.stopAll();
+    read.release(5);
+    await older;
+    await tick();
+    await tick();
+    assert.equal(spawns, 1, "the older ensure must not restart the stopped download");
+    assert.deepEqual(deepener.activeDirs(), new Set());
+  });
+}
 
 void test("a step queued when stopAll runs never spawns, and ensure afterwards starts exactly one loop", async (t) => {
   const { dir, repo } = await shallowFixture(t, "deepen-race");
@@ -712,7 +809,7 @@ void test("a step queued when stopAll runs never spawns, and ensure afterwards s
     },
   });
 
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   await until(() => spawns.length === 1, "the first step to spawn");
   // Occupy the lane with a FOREGROUND section, so the job's next step queues
   // behind it — the window in which `stopAll` used to leave a step that would
@@ -727,6 +824,8 @@ void test("a step queued when stopAll runs never spawns, and ensure afterwards s
       }),
   );
   gate.release?.();
+  // The step's own git reads finish before it frees the lane.
+  await until(() => foregroundGate.release !== null, "the foreground section to start");
   await tick();
 
   deepener.stopAll();
@@ -737,7 +836,7 @@ void test("a step queued when stopAll runs never spawns, and ensure afterwards s
   // once. This is the window the generation counter exists for — the stale
   // loop's own cleanup must not report the LIVE job as finished on its way out,
   // and its queued step must not spawn.
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   foregroundGate.release?.();
   await foreground;
   await until(() => spawns.length === afterStop + 1, "the retried job's first step");
@@ -763,7 +862,7 @@ void test("a step queued when stopAll runs never spawns, and ensure afterwards s
     new Set([dir]),
     "the previous generation's unwind must not clear the new job's `running`",
   );
-  assert.equal(deepener.state(dir, repo).state, "deepening");
+  assert.equal((await deepener.state(dir, repo)).state, "deepening");
   deepener.stopAll();
 });
 
@@ -791,13 +890,13 @@ void test("cancel stops a running job, leaves it resumable, and is a no-op when 
   });
 
   // Nothing running: reports the clone, changes nothing.
-  const idle = deepener.cancel(dir, repo);
+  const idle = await deepener.cancel(dir, repo);
   assert.equal(idle.state, "shallow");
   assert.deepEqual(signals, []);
 
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   await until(() => started, "the step to start");
-  const cancelled = deepener.cancel(dir, repo);
+  const cancelled = await deepener.cancel(dir, repo);
   assert.deepEqual(signals, ["SIGTERM"]);
   assert.equal(
     cancelled.state,
@@ -807,9 +906,9 @@ void test("cancel stops a running job, leaves it resumable, and is a no-op when 
   assert.equal(cancelled.progress, null);
   assert.equal(cancelled.error, null);
   assert.deepEqual(deepener.activeDirs(), new Set());
-  assert.equal(isShallowRepository(dir), true);
+  assert.equal(await isShallowRepository(dir), true);
   // Resumable: asking again starts a new job from where the clone is.
-  const resumed = deepener.ensure(dir, repo);
+  const resumed = await deepener.ensure(dir, repo);
   assert.equal(resumed.state, "deepening");
   deepener.stopAll();
 });
@@ -835,23 +934,29 @@ void test("the finishing unshallow stops for consent above the size cap, and pro
     autoMaxBytes: () => 500 * 1024 * 1024,
     spawn: stepping,
   });
-  deepener.ensure(big.dir, big.repo);
-  await until(() => deepener.state(big.dir, big.repo).state === "large", "the consent stop");
-  const large = deepener.state(big.dir, big.repo);
+  await deepener.ensure(big.dir, big.repo);
+  await until(
+    async () => (await deepener.state(big.dir, big.repo)).state === "large",
+    "the consent stop",
+  );
+  const large = await deepener.state(big.dir, big.repo);
   assert.ok(!flags.includes("--unshallow"), `it must not have started: ${flags.join(" ")}`);
   assert.equal(large.remoteBytes, 900 * 1024 * 1024, "the size the UI puts in front of the user");
   assert.match(large.error ?? "", /900 MB/);
-  assert.equal(isShallowRepository(big.dir), true, "and the clone is untouched and usable");
+  assert.equal(await isShallowRepository(big.dir), true, "and the clone is untouched and usable");
 
   // An AUTOMATIC trigger must not restart it — that is what `large` means.
-  const again = deepener.ensure(big.dir, big.repo);
+  const again = await deepener.ensure(big.dir, big.repo);
   assert.equal(again.state, "large");
   await tick();
   assert.ok(!flags.includes("--unshallow"));
 
   // An explicit request does, and finishes.
-  deepener.ensure(big.dir, big.repo, { consented: true });
-  await until(() => deepener.state(big.dir, big.repo).state === "full", "the consented download");
+  await deepener.ensure(big.dir, big.repo, { consented: true });
+  await until(
+    async () => (await deepener.state(big.dir, big.repo)).state === "full",
+    "the consented download",
+  );
   assert.ok(flags.includes("--unshallow"));
 
   // Under the cap, nothing changes: no consent, no stop.
@@ -868,8 +973,11 @@ void test("the finishing unshallow stops for consent above the size cap, and pro
       return stepping(args, onStderr);
     },
   });
-  smallDeepener.ensure(small.dir, small.repo);
-  await until(() => smallDeepener.state(small.dir, small.repo).state === "full", "the small repo");
+  await smallDeepener.ensure(small.dir, small.repo);
+  await until(
+    async () => (await smallDeepener.state(small.dir, small.repo)).state === "full",
+    "the small repo",
+  );
   assert.ok(smallFlags.includes("--unshallow"));
 });
 
@@ -890,13 +998,17 @@ void test("`eager` is exempt from the size cap, and a job that is finishing repo
       return realSpawn(args, onStderr);
     },
   });
-  deepener.ensure(dir, repo);
-  await until(() => {
-    const now = deepener.state(dir, repo);
+  await deepener.ensure(dir, repo);
+  await until(async () => {
+    const now = await deepener.state(dir, repo);
     if (now.progress) states.push({ finishing: now.finishing, percent: now.progress.percent });
     return now.state === "full";
   }, "the exempt job to finish");
-  assert.notEqual(deepener.state(dir, repo).state, "large", "eager must never stop for consent");
+  assert.notEqual(
+    (await deepener.state(dir, repo)).state,
+    "large",
+    "eager must never stop for consent",
+  );
   const finishing = states.filter((entry) => entry.finishing);
   assert.ok(finishing.length > 0, "the finishing phase must be visible");
   assert.ok(
@@ -936,15 +1048,18 @@ void test("Download now on an already-running automatic job is consent, not a no
   });
   t.after(() => deepener.stopAll());
 
-  deepener.ensure(dir, repo);
+  await deepener.ensure(dir, repo);
   await until(() => flags.length === 1, "the automatic job's first step");
-  const consented = deepener.ensure(dir, repo, { consented: true });
+  const consented = await deepener.ensure(dir, repo, { consented: true });
   assert.equal(consented.state, "deepening", "the running job is what answers");
 
   firstStep.release?.();
-  await until(() => deepener.state(dir, repo).state === "full", "the consented download to finish");
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "full",
+    "the consented download to finish",
+  );
   assert.ok(flags.includes("--unshallow"), `the finishing fetch must have run: ${flags.join(" ")}`);
-  assert.notEqual(deepener.state(dir, repo).state, "large");
+  assert.notEqual((await deepener.state(dir, repo)).state, "large");
 });
 
 void test("a cancel remembers the size gate: the next automatic trigger stops without a fetch", async (t) => {
@@ -979,25 +1094,25 @@ void test("a cancel remembers the size gate: the next automatic trigger stops wi
   });
   t.after(() => deepener.stopAll());
 
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "large", "the size gate");
+  await deepener.ensure(dir, repo);
+  await until(async () => (await deepener.state(dir, repo)).state === "large", "the size gate");
   // Consented, then stopped half way — the shape a user who changes their mind
   // produces.
-  deepener.ensure(dir, repo, { consented: true });
+  await deepener.ensure(dir, repo, { consented: true });
   await until(() => flags.includes("--unshallow"), "the consented finishing fetch");
-  const cancelled = deepener.cancel(dir, repo);
+  const cancelled = await deepener.cancel(dir, repo);
   assert.equal(cancelled.state, "large", "still the answer for what purr does UNPROMPTED");
 
   const fetchesBefore = flags.length;
   const scaleBefore = scaleCalls;
-  const automatic = deepener.ensure(dir, repo);
+  const automatic = await deepener.ensure(dir, repo);
   assert.equal(automatic.state, "large");
   await tick();
   await tick();
   assert.equal(flags.length, fetchesBefore, "no step may run to rediscover a decided cap");
   assert.equal(scaleCalls, scaleBefore, "and no GraphQL call either");
   // An explicit ask still overrides it.
-  assert.equal(deepener.ensure(dir, repo, { consented: true }).state, "deepening");
+  assert.equal((await deepener.ensure(dir, repo, { consented: true })).state, "deepening");
   deepener.stopAll();
 });
 
@@ -1028,9 +1143,12 @@ void test("a job that keeps stepping past the hard cap fails cleanly instead of 
   });
   t.after(() => deepener.stopAll());
 
-  deepener.ensure(dir, repo);
-  await until(() => deepener.state(dir, repo).state === "failed", "the runaway job to give up");
-  const failed = deepener.state(dir, repo);
+  await deepener.ensure(dir, repo);
+  await until(
+    async () => (await deepener.state(dir, repo)).state === "failed",
+    "the runaway job to give up",
+  );
+  const failed = await deepener.state(dir, repo);
   assert.equal(failed.failure, "unknown");
   assert.match(failed.error ?? "", /stopped making progress after \d+ fetches/);
   assert.ok(
@@ -1060,7 +1178,7 @@ void test("commitsLocal counts the PR fetch's FETCH_HEAD, so a job never starts 
     spawn: () => ({ done: new Promise<StepResult>(() => {}), kill: () => {} }),
   });
   t.after(() => deepener.stopAll());
-  const started = deepener.ensure(dir, repo);
+  const started = await deepener.ensure(dir, repo);
   assert.equal(started.progress?.step, 0, "no step has run yet");
   assert.ok(
     (started.progress?.commitsLocal ?? 0) > 0,
@@ -1084,14 +1202,14 @@ void test("a completed job reports `full` at once, even with a long read cache",
   });
   // Warm the cache while the clone is still shallow, so a stale read has
   // something wrong to report.
-  assert.equal(deepener.state(dir, repo).state, "shallow");
-  deepener.ensure(dir, repo);
+  assert.equal((await deepener.state(dir, repo)).state, "shallow");
+  await deepener.ensure(dir, repo);
   await until(
-    () => deepener.state(dir, repo).state === "full",
+    async () => (await deepener.state(dir, repo)).state === "full",
     "the completed job to report `full` without waiting out the read cache",
     10_000,
   );
-  assert.equal(isShallowRepository(dir), false);
+  assert.equal(await isShallowRepository(dir), false);
   // And the reported size is the post-download one, not the warmed read.
-  assert.ok(deepener.state(dir, repo).bytes > 0);
+  assert.ok((await deepener.state(dir, repo)).bytes > 0);
 });

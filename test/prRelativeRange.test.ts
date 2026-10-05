@@ -41,7 +41,10 @@ void test("prRelative range", async (t) => {
         null,
         ALL_SCOPE_PARAMS,
       );
-      const view = rangeView(session, resolvedScope(session, `${s.p2.change2}..${s.p2.change3}`));
+      const view = await rangeView(
+        session,
+        await resolvedScope(session, `${s.p2.change2}..${s.p2.change3}`),
+      );
       assert.equal(view.baseline, "replayed");
       assert.notEqual(view.left, s.p2.change1);
       assert.deepEqual(
@@ -60,9 +63,12 @@ void test("prRelative range", async (t) => {
         null,
         ALL_SCOPE_PARAMS,
       );
-      const view = rangeView(session, resolvedScope(session, `${s.p2.change1}..${s.p2.change2}`));
+      const view = await rangeView(
+        session,
+        await resolvedScope(session, `${s.p2.change1}..${s.p2.change2}`),
+      );
       assert.equal(view.baseline, "exact");
-      assert.equal(view.left, git.commitParents(s.p2.change1, s.root)[0]);
+      assert.equal(view.left, (await git.commitParents(s.p2.change1, s.root))[0]);
     },
   );
 
@@ -76,7 +82,7 @@ void test("prRelative range", async (t) => {
         null,
         ALL_SCOPE_PARAMS,
       );
-      const oids = resolvedScope(session, scope);
+      const oids = await resolvedScope(session, scope);
       assert.deepEqual(patchLines(s.root, oids.left, oids.right), ["+p2 change 2", "+p2 change 3"]);
     },
   );
@@ -91,7 +97,7 @@ void test("prRelative range", async (t) => {
         null,
         ALL_SCOPE_PARAMS,
       );
-      const parsed = resolvedScope(session, scope);
+      const parsed = await resolvedScope(session, scope);
       assert.deepEqual(patchLines(s.root, parsed.left, parsed.right), [
         "+p2 change 2",
         "+p2 change 3",
@@ -101,8 +107,8 @@ void test("prRelative range", async (t) => {
 
   await t.test(
     "a range scope used before its resolution throws ScopeNotResolvedError (a 500, never a silent plain diff)",
-    () => {
-      assert.throws(
+    async () => {
+      await assert.rejects(
         () => resolvedScope(freshSession, `${s.p2.change2}..${s.p2.change3}`),
         ScopeNotResolvedError,
       );
@@ -135,24 +141,24 @@ void test("prRelative range", async (t) => {
         null,
         ALL_SCOPE_PARAMS,
       );
-      const t1 = resolvedScope(session, `${s.p2.change2}..${s.p2.change3}`).left;
-      assert.equal(requireKnownRev(session, t1), t1);
+      const t1 = (await resolvedScope(session, `${s.p2.change2}..${s.p2.change3}`)).left;
+      assert.equal(await requireKnownRev(session, t1), t1);
     },
   );
 
   await t.test(
     "requireKnownRev accepts the left of the PR's first commit once the PR merged its base",
-    () => {
+    async () => {
       // The merge moved the merge base past the fork point, so the first
       // commit's parent is neither a PR commit nor the base. It is the left
       // side of that commit's scope, and of a range starting there. A fresh
       // session, so no earlier resolution has made it known.
       const fresh = sessionFor(root, { base: s.p2.base, head: s.p2.change3 }, []);
       fresh.pr.commits = session.pr.commits;
-      const fork = git.commitParents(s.p2.change1, root)[0];
+      const fork = (await git.commitParents(s.p2.change1, root))[0];
       assert.ok(fork && fork !== fresh.base);
-      assert.equal(resolvedScope(fresh, s.p2.change1).left, fork);
-      assert.equal(requireKnownRev(fresh, fork), fork);
+      assert.equal((await resolvedScope(fresh, s.p2.change1)).left, fork);
+      assert.equal(await requireKnownRev(fresh, fork), fork);
     },
   );
 
@@ -170,10 +176,14 @@ void test("prRelative range", async (t) => {
     // Review records take a file's left side from the revision the scope
     // diffs from. In p2, change1 has the old upstream v1; T includes upstream
     // v2 from the merge. A left side of T gives v2; from^ would give v1.
-    const left = marks.scopeRevs(session, scope).base;
-    const oldBlob = git.blobsAt(left, ["upstream.txt"], root)["upstream.txt"];
-    const expectedOldBlob = git.blobsAt(s.p2.change3, ["upstream.txt"], root)["upstream.txt"];
-    const plainFromOldBlob = git.blobsAt(s.p2.change1, ["upstream.txt"], root)["upstream.txt"];
+    const left = (await marks.scopeRevs(session, scope)).base;
+    const oldBlob = (await git.blobsAt(left, ["upstream.txt"], root))["upstream.txt"];
+    const expectedOldBlob = (await git.blobsAt(s.p2.change3, ["upstream.txt"], root))[
+      "upstream.txt"
+    ];
+    const plainFromOldBlob = (await git.blobsAt(s.p2.change1, ["upstream.txt"], root))[
+      "upstream.txt"
+    ];
 
     assert.equal(
       oldBlob,

@@ -410,6 +410,12 @@ interface TrackedPr {
    * impossible against every ordering).
    */
   mutationStartedAt: number | null;
+  /**
+   * Own mutations begun so far, ever. A tick notes it before its fetch: a
+   * mutation that began (and maybe ended) while the fetch was out shows as
+   * a change here even after `mutating` is back to 0.
+   */
+  mutationsBegun: number;
 }
 
 export const createPoller = (deps: PollerDeps): Poller => {
@@ -433,6 +439,9 @@ export const createPoller = (deps: PollerDeps): Poller => {
     if (Date.now() - state.lastAccess >= idleMs) return; // idle: no `gh` call
     try {
       const previous = state.latest;
+      // Whether an own mutation overlaps this tick, at any point of its fetch.
+      const busyAtStart = state.mutating > 0;
+      const begunAtStart = state.mutationsBegun;
       const fetched = await deps.fetchStatus(ref);
       state.latestAt = Date.now();
       state.errored = false;
@@ -444,8 +453,11 @@ export const createPoller = (deps: PollerDeps): Poller => {
           // Poller hook errors must never crash the poller
         }
       }
-      if (state.mutating > 0) {
-        // One of purr's OWN mutations is in flight for this PR (see
+      const overlapped = busyAtStart || state.mutating > 0 || state.mutationsBegun !== begunAtStart;
+      if (overlapped) {
+        // One of purr's OWN mutations overlapped this tick's fetch — in
+        // flight at its start, now, or begun and ended while it was out (an
+        // async `gh` lets a tick straddle a mutation's end; see
         // `beginOwnMutation`'s doc) — this tick's observation folds straight
         // into `latest`, exactly like a fresh `track()` baseline: a reseed,
         // never diffed. Otherwise this independent tick could see the user's
@@ -491,6 +503,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       events: [],
       mutating: 0,
       mutationStartedAt: null,
+      mutationsBegun: 0,
     });
   };
 
@@ -524,6 +537,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       if (!state) return;
       if (state.mutating === 0) state.mutationStartedAt = Date.now();
       state.mutating += 1;
+      state.mutationsBegun += 1;
     },
 
     endOwnMutation: (ref) => {

@@ -203,13 +203,16 @@ export interface RepoSearchScope {
 }
 
 /** Runs `git grep` at `rev`, mapping its `-z --null` records into results. */
-export const searchRepo = (query: ParsedQuery, { rev, dir }: RepoSearchScope): SearchResult[] => {
+export const searchRepo = async (
+  query: ParsedQuery,
+  { rev, dir }: RepoSearchScope,
+): Promise<SearchResult[]> => {
   // `query.pattern` is JS-regex syntax (already validated by `parseQuery` via
   // `RegExp`); `git grep -E` speaks POSIX ERE, so it's translated on the way
   // in — never on `query.match`, which still highlights using the original
   // JS semantics.
   const pattern = query.isRegex ? toEreCompatible(query.pattern) : query.pattern;
-  const result = git.grepAtRev(rev, pattern, { regex: query.isRegex, dir });
+  const result = await git.grepAtRev(rev, pattern, { regex: query.isRegex, dir });
   if (result.status !== 0 && result.status !== 1) {
     const detail = (result.stderr || "git grep failed").trim();
     throw new SearchQueryError(
@@ -254,17 +257,20 @@ export interface SearchOptions {
 }
 
 /** Runs a validated search and caps the results, flagging truncation. */
-export const runSearch = (scope: SearchScope, { q, mode, ctx }: SearchOptions): SearchResponse => {
+export const runSearch = async (
+  scope: SearchScope,
+  { q, mode, ctx }: SearchOptions,
+): Promise<SearchResponse> => {
   const query = parseQuery(q);
   const parsedMode = parseMode(mode);
   const parsedCtx = parseCtx(ctx);
 
   const results =
     parsedMode === "repo"
-      ? searchRepo(query, { rev: scope.head, dir: scope.dir })
+      ? await searchRepo(query, { rev: scope.head, dir: scope.dir })
       : searchDiff(
           git.parseDiff(
-            git.rawDiff({
+            await git.rawDiff({
               base: scope.base,
               head: scope.head,
               dir: scope.dir,

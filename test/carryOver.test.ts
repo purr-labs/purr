@@ -59,7 +59,7 @@ const setup = (t: TestContext, prefix: string): string => {
 
 const fresh = (): ReviewState => ({ collapsed: [], notes: [], marks: [], acks: [] });
 
-const mark = (
+const mark = async (
   session: Session,
   scope: string,
   path: string,
@@ -67,8 +67,8 @@ const mark = (
   start: number,
   end: number,
   on = true,
-): void => {
-  applyReviewWrite(session, { scope, changes: [{ path, side, start, end, on }] });
+): Promise<void> => {
+  await applyReviewWrite(session, { scope, changes: [{ path, side, start, end, on }] });
 };
 
 /** Resolves `scope` as the write route does before its handler runs. */
@@ -77,8 +77,8 @@ const resolveScope = async (session: Session, scope: string): Promise<void> => {
   if (parsed && parsed.kind !== "head") await ensureScope(session, parsed);
 };
 
-const check = (session: Session, scope: string, path: string): void => {
-  applyReviewWrite(session, { scope, changes: [], files: [{ path, reviewed: true }] });
+const check = async (session: Session, scope: string, path: string): Promise<void> => {
+  await applyReviewWrite(session, { scope, changes: [], files: [{ path, reviewed: true }] });
 };
 
 /** Resets the working tree to `onto` and commits `commits` on it; returns their oids. */
@@ -107,12 +107,14 @@ const commitDated = (root: string, files: Commit, message: string, date: string)
 const carry = async (session: Session, env: CarryOverEnv = ONLINE) => {
   const plan = await planCarryOver(session, env);
   assert.ok(plan, "a carry-over was planned");
-  return { plan, result: applyCarryOver(session, plan) };
+  return { plan, result: await applyCarryOver(session, plan) };
 };
 
 /** The new-side lines the scope counts as reviewed for `path`, ascending. */
-const covered = (session: Session, scope: string, path: string): number[] =>
-  [...(marks.projectMarks(session, scope).get(path)?.newLines ?? [])].toSorted((a, b) => a - b);
+const covered = async (session: Session, scope: string, path: string): Promise<number[]> =>
+  [...((await marks.projectMarks(session, scope)).get(path)?.newLines ?? [])].toSorted(
+    (a, b) => a - b,
+  );
 
 const markOn = (session: Session, path: string): Mark => {
   const found = session.state.marks.filter((m) => m.path === path);
@@ -223,8 +225,8 @@ void test("a clean rebase that reorders and rewords carries every mark to its re
   const c2 = commitTree(root, { "b.ts": "x\ny\n" }, "c2");
   const state = fresh();
   const old = sessionFor(root, [base, c1, c2], state);
-  mark(old, c1, "a.ts", "RIGHT", 7, 8);
-  check(old, "head", "b.ts");
+  await mark(old, c1, "a.ts", "RIGHT", 7, 8);
+  await check(old, "head", "b.ts");
 
   const [base2 = "", c2b = "", c1b = ""] = rebuild(
     root,
@@ -243,11 +245,11 @@ void test("a clean rebase that reorders and rewords carries every mark to its re
   assert.deepEqual([a.context, a.markedAt], [`pair:${c2b}..${c1b}`, c1b]);
   const b = markOn(next, "b.ts");
   assert.deepEqual([b.context, b.markedAt], ["all", c2b]);
-  assert.deepEqual(covered(next, "head", "a.ts"), [7, 8]);
-  assert.deepEqual(covered(next, "head", "b.ts"), [2]);
-  assert.deepEqual(covered(next, c1b, "a.ts"), [7, 8]);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
+  assert.deepEqual(await covered(next, "head", "b.ts"), [2]);
+  assert.deepEqual(await covered(next, c1b, "a.ts"), [7, 8]);
   assert.deepEqual([result.entry?.keptLines, result.entry?.lostLines], [3, 0]);
-  assert.equal(needsCarryOver(next, ONLINE), null);
+  assert.equal(await needsCarryOver(next, ONLINE), null);
 });
 
 void test("a conflict resolved during the rebase keeps the lines still byte-identical and counts the rest", async (t) => {
@@ -255,7 +257,7 @@ void test("a conflict resolved during the rebase keeps the lines still byte-iden
   const base = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": "1\n2\n3\n4\nfive\nsix\n" }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 5, 6);
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 5, 6);
 
   const [base2 = "", c1b = ""] = rebuild(
     root,
@@ -269,7 +271,7 @@ void test("a conflict resolved during the rebase keeps the lines still byte-iden
   const a = markOn(next, "a.ts");
   assert.deepEqual([a.context, a.newRange], [`pair:${base2}..${c1b}`, [5, 5]]);
   assert.deepEqual([result.entry?.keptLines, result.entry?.lostLines], [1, 1]);
-  assert.deepEqual(covered(next, c1b, "a.ts"), [5]);
+  assert.deepEqual(await covered(next, c1b, "a.ts"), [5]);
 });
 
 void test("range-diff pairs a commit whose message and patch both changed", async (t) => {
@@ -278,7 +280,7 @@ void test("range-diff pairs a commit whose message and patch both changed", asyn
   const o1 = commitTree(root, { "a.ts": `${SIX}seven\neight\n` }, "add seven and eight");
   const o2 = commitTree(root, { "b.ts": "x\n" }, "add b");
   const state = fresh();
-  mark(sessionFor(root, [base, o1, o2], state), o1, "a.ts", "RIGHT", 7, 8);
+  await mark(sessionFor(root, [base, o1, o2], state), o1, "a.ts", "RIGHT", 7, 8);
 
   const [n1 = "", n2 = ""] = rebuild(
     root,
@@ -302,8 +304,8 @@ void test("records from two old tips each carry to their own rewritten commit", 
   run(root, "reset", "-q", "--hard", base);
   const d1 = commitTree(root, { "b.ts": `${SIX}7\n` }, "b");
   const state = fresh();
-  check(sessionFor(root, [base, c1], state), "head", "a.ts");
-  check(sessionFor(root, [base, d1], state), "head", "b.ts");
+  await check(sessionFor(root, [base, c1], state), "head", "a.ts");
+  await check(sessionFor(root, [base, d1], state), "head", "b.ts");
 
   // On a new base: rebuilt on `base` itself, "a" would come out as c1 again.
   const [base2 = "", n1 = "", n2 = ""] = rebuild(
@@ -320,8 +322,8 @@ void test("records from two old tips each carry to their own rewritten commit", 
   const a = markOn(next, "a.ts");
   assert.deepEqual([a.context, a.markedAt], ["all", n1]);
   assert.equal(markOn(next, "b.ts").markedAt, n2);
-  assert.deepEqual(covered(next, "head", "a.ts"), [7]);
-  assert.deepEqual(covered(next, "head", "b.ts"), [7]);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7]);
+  assert.deepEqual(await covered(next, "head", "b.ts"), [7]);
 });
 
 void test("a commit-view record's old chain runs to the head it was made under, with no reflog", async (t) => {
@@ -330,7 +332,7 @@ void test("a commit-view record's old chain runs to the head it was made under, 
   const c1 = commitTree(root, { "x.ts": SIX }, "add x");
   const c2 = commitTree(root, { "other.txt": "o\n" }, "other");
   const state = fresh();
-  mark(sessionFor(root, [base, c1, c2], state), c1, "x.ts", "RIGHT", 1, 6);
+  await mark(sessionFor(root, [base, c1, c2], state), c1, "x.ts", "RIGHT", 1, 6);
   assert.deepEqual(state.heads, [c2]);
 
   // The rewrite folds "add x" into "other"; purr's bare clone keeps no reflog.
@@ -343,7 +345,7 @@ void test("a commit-view record's old chain runs to the head it was made under, 
   assert.deepEqual([plan.matched, plan.unmatched], [1, 1]);
   const x = markOn(next, "x.ts");
   assert.deepEqual([x.context, x.markedAt], [`pair:${base}..${c1}`, n1]);
-  assert.deepEqual(covered(next, "head", "x.ts"), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(await covered(next, "head", "x.ts"), [1, 2, 3, 4, 5, 6]);
 });
 
 void test("a head whose records all carried earlier is not an old tip", async (t) => {
@@ -351,7 +353,7 @@ void test("a head whose records all carried earlier is not an old tip", async (t
   const base = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
   const state = fresh();
-  check(sessionFor(root, [base, c1], state), "head", "a.ts");
+  await check(sessionFor(root, [base, c1], state), "head", "a.ts");
 
   const [base2 = "", n1 = ""] = rebuild(
     root,
@@ -374,7 +376,7 @@ void test("a head whose records all carried earlier is not an old tip", async (t
   assert.deepEqual(plan.oldTips, [n1]);
   assert.deepEqual([plan.matched, plan.unmatched], [1, 0]);
   assert.equal(markOn(next, "a.ts").markedAt, m1);
-  assert.deepEqual(covered(next, "head", "a.ts"), [7]);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7]);
 });
 
 /**
@@ -382,7 +384,7 @@ void test("a head whose records all carried earlier is not an old tip", async (t
  * check made under c2b, then everything rebased onto a new base: both old
  * heads' chains hold c1. `c2Date`, when given, pins c2's committer date.
  */
-const rewordedThenRebased = (
+const rewordedThenRebased = async (
   t: TestContext,
   prefix: string,
   dates?: { c2: string; c2b: string },
@@ -394,12 +396,12 @@ const rewordedThenRebased = (
     ? commitDated(root, { "b.ts": `${SIX}7\n` }, "b", dates.c2)
     : commitTree(root, { "b.ts": `${SIX}7\n` }, "b");
   const state = fresh();
-  mark(sessionFor(root, [base, c1, c2], state), c1, "a.ts", "RIGHT", 7, 7);
+  await mark(sessionFor(root, [base, c1, c2], state), c1, "a.ts", "RIGHT", 7, 7);
   run(root, "reset", "-q", "--hard", c1);
   const c2b = dates
     ? commitDated(root, { "b.ts": `${SIX}7\n` }, "b reworded", dates.c2b)
     : commitTree(root, { "b.ts": `${SIX}7\n` }, "b reworded");
-  check(sessionFor(root, [base, c1, c2b], state), "head", "b.ts");
+  await check(sessionFor(root, [base, c1, c2b], state), "head", "b.ts");
   assert.deepEqual(state.heads, [c2, c2b]);
 
   const [base2 = "", n1 = "", n2 = ""] = rebuild(
@@ -412,7 +414,7 @@ const rewordedThenRebased = (
 };
 
 void test("an old chain whose stranded revisions a newer chain carried is not walked, and counts nothing", async (t) => {
-  const { next, c2b, n1, n2 } = rewordedThenRebased(t, "purr-carry-overlap-");
+  const { next, c2b, n1, n2 } = await rewordedThenRebased(t, "purr-carry-overlap-");
   const { plan } = await carry(next);
 
   assert.deepEqual(plan.oldTips, [c2b]);
@@ -423,7 +425,7 @@ void test("an old chain whose stranded revisions a newer chain carried is not wa
 
 void test("old chains are walked newest head first, whatever their committer dates", async (t) => {
   // The reword carries the OLDER committer date, so date order would walk c2 first.
-  const { next, c2b, n2 } = rewordedThenRebased(t, "purr-carry-headorder-", {
+  const { next, c2b, n2 } = await rewordedThenRebased(t, "purr-carry-headorder-", {
     c2: "2026-09-01T12:00:10+00:00",
     c2b: "2026-09-01T12:00:00+00:00",
   });
@@ -441,8 +443,8 @@ void test("a partial rewrite leaves the untouched commit's records alone", async
   const c2 = commitTree(root, { "b.ts": "b\n" }, "c2");
   const state = fresh();
   const old = sessionFor(root, [base, c1, c2], state);
-  mark(old, c1, "a.ts", "RIGHT", 7, 7);
-  mark(old, c2, "b.ts", "RIGHT", 1, 1);
+  await mark(old, c1, "a.ts", "RIGHT", 7, 7);
+  await mark(old, c2, "b.ts", "RIGHT", 1, 1);
   const untouched = markOn(old, "a.ts");
 
   const [c2b = "", c3 = ""] = rebuild(
@@ -486,9 +488,9 @@ void test("range and All-changes records re-anchor through the new base and the 
   const old = sessionFor(root, [B, c1, c2, c3], state);
   await resolveScope(old, `${c2}..${c3}`);
   await resolveScope(old, `${c1}..${c2}`);
-  mark(old, `${c2}..${c3}`, "c.ts", "RIGHT", 1, 1);
-  mark(old, `${c1}..${c2}`, "b.ts", "RIGHT", 1, 1);
-  check(old, "head", "a.ts");
+  await mark(old, `${c2}..${c3}`, "c.ts", "RIGHT", 1, 1);
+  await mark(old, `${c1}..${c2}`, "b.ts", "RIGHT", 1, 1);
+  await check(old, "head", "a.ts");
   assert.equal(markOn(old, "c.ts").context, `pair:${c1}..${c3}`);
   assert.equal(markOn(old, "b.ts").context, `pair:${B}..${c2}`);
 
@@ -510,7 +512,7 @@ void test("a since-review record re-anchors its since revision", async (t) => {
   const state = fresh();
   const old = sessionFor(root, [B, c1, c2, c3], state);
   await resolveScope(old, `since:${c1}`);
-  mark(old, `since:${c1}`, "c.ts", "RIGHT", 1, 1);
+  await mark(old, `since:${c1}`, "c.ts", "RIGHT", 1, 1);
   assert.equal(markOn(old, "c.ts").context, `since:${c1}`);
 
   const [B2 = "", c1b = "", c2b = "", c3b = ""] = onNewBase(root, B);
@@ -519,7 +521,7 @@ void test("a since-review record re-anchors its since revision", async (t) => {
 
   const c = markOn(next, "c.ts");
   assert.deepEqual([c.context, c.markedAt], [`since:${c1b}`, c3b]);
-  assert.deepEqual(covered(next, "head", "c.ts"), [1]);
+  assert.deepEqual(await covered(next, "head", "c.ts"), [1]);
 });
 
 void test("a commit record follows its file through a rename in the rewrite", async (t) => {
@@ -527,7 +529,7 @@ void test("a commit record follows its file through a rename in the rewrite", as
   const base = commitTree(root, { "z.txt": "z\n" }, "base");
   const c1 = commitTree(root, { "a.ts": SIX }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 1, 6);
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 1, 6);
 
   const [c1b = ""] = rebuild(root, base, [{ "b.ts": SIX }], ["c1"]);
   const next = sessionFor(root, [base, c1b], state);
@@ -543,7 +545,7 @@ void test("a reordered range keeps its context verbatim", async (t) => {
   const state = fresh();
   const old = sessionFor(root, [B, c1, c2, c3], state);
   await resolveScope(old, `${c2}..${c3}`);
-  mark(old, `${c2}..${c3}`, "c.ts", "RIGHT", 1, 1);
+  await mark(old, `${c2}..${c3}`, "c.ts", "RIGHT", 1, 1);
 
   // c3 now comes first: no view of the new chain spans what c1..c3 spanned.
   const [c3b = "", c1b = "", c2b = ""] = rebuild(
@@ -558,7 +560,7 @@ void test("a reordered range keeps its context verbatim", async (t) => {
   assert.equal(plan.matched, 3);
   const c = markOn(next, "c.ts");
   assert.deepEqual([c.context, c.markedAt], [`pair:${c1}..${c3}`, c2b]);
-  assert.deepEqual(covered(next, "head", "c.ts"), [1]);
+  assert.deepEqual(await covered(next, "head", "c.ts"), [1]);
 });
 
 void test("a record whose commit was dropped follows two renames to the head, context verbatim", async (t) => {
@@ -568,7 +570,7 @@ void test("a record whose commit was dropped follows two renames to the head, co
   const c2 = commitTree(root, { "x.ts": null, "y.ts": SIX }, "rename");
   const c3 = commitTree(root, { "other.txt": "o\n" }, "other");
   const state = fresh();
-  mark(sessionFor(root, [base, c1, c2, c3], state), c1, "x.ts", "RIGHT", 1, 6);
+  await mark(sessionFor(root, [base, c1, c2, c3], state), c1, "x.ts", "RIGHT", 1, 6);
 
   // The rewrite squashed the file's history into one commit that names it z.ts.
   const [n1 = ""] = rebuild(root, base, [{ "other.txt": "o\n", "z.ts": SIX }], ["other"]);
@@ -578,7 +580,7 @@ void test("a record whose commit was dropped follows two renames to the head, co
   assert.deepEqual([plan.matched, plan.unmatched], [1, 2]);
   const z = markOn(next, "z.ts");
   assert.deepEqual([z.context, z.markedAt], [`pair:${base}..${c1}`, n1]);
-  assert.deepEqual(covered(next, "head", "z.ts"), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(await covered(next, "head", "z.ts"), [1, 2, 3, 4, 5, 6]);
 });
 
 void test("a record whose file is gone from the head is lost and removed", async (t) => {
@@ -587,7 +589,7 @@ void test("a record whose file is gone from the head is lost and removed", async
   const c1 = commitTree(root, { "x.ts": "x1\nx2\n" }, "c1");
   const c2 = commitTree(root, { "y.ts": "y\n" }, "c2");
   const state = fresh();
-  mark(sessionFor(root, [base, c1, c2], state), c1, "x.ts", "RIGHT", 1, 2);
+  await mark(sessionFor(root, [base, c1, c2], state), c1, "x.ts", "RIGHT", 1, 2);
 
   const [n1 = ""] = rebuild(root, base, [{ "y.ts": "y\n" }], ["c2"]);
   const next = sessionFor(root, [base, n1], state);
@@ -605,8 +607,8 @@ void test("an ack carries only when its paths, modes and head blob are unchanged
   const c2 = commitTree(root, { "r.txt": null, "s.txt": SIX }, "c2");
   const state = fresh();
   const old = sessionFor(root, [base, c1, c2], state);
-  check(old, c1, "m.sh");
-  check(old, c2, "s.txt");
+  await check(old, c1, "m.sh");
+  await check(old, c2, "s.txt");
   assert.equal(state.acks.length, 2);
 
   // The mode change is the same; the rename now goes to another name.
@@ -625,16 +627,23 @@ void test("an ack carries only when its paths, modes and head blob are unchanged
   );
   assert.deepEqual([result.entry?.keptLines, result.entry?.lostLines], [0, 0]);
   assert.deepEqual([result.entry?.keptChecks, result.entry?.lostChecks], [1, 1]);
-  assert.equal(summary(next).carryOver?.keptChecks, 1, "a checks-only carry-over is reported");
+  assert.equal(
+    (await summary(next)).carryOver?.keptChecks,
+    1,
+    "a checks-only carry-over is reported",
+  );
 });
 
 /** A mark in c1's commit view, then c1 rebased onto a new base that leaves a.ts alone. */
-const rebased = (t: TestContext, prefix: string): { root: string; next: Session; c1b: string } => {
+const rebased = async (
+  t: TestContext,
+  prefix: string,
+): Promise<{ root: string; next: Session; c1b: string }> => {
   const root = setup(t, prefix);
   const base = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n8\n` }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 8);
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 8);
   const [base2 = "", c1b = ""] = rebuild(
     root,
     base,
@@ -645,40 +654,40 @@ const rebased = (t: TestContext, prefix: string): { root: string; next: Session;
 };
 
 void test("records git could not place stay stranded, and the next build retries them", async (t) => {
-  const { next, c1b } = rebased(t, "purr-carry-incomplete-");
+  const { next, c1b } = await rebased(t, "purr-carry-incomplete-");
   const stranded = markOn(next, "a.ts").markedAt;
   // The session's own commit shapes read name-status too: built before git fails.
-  commitShapes(next);
+  await commitShapes(next);
   const gits = flakyGit(t, "diff", "--name-status");
   gits.fail();
   const { plan } = await carry(next);
   assert.equal(plan.incomplete, true);
   assert.equal(markOn(next, "a.ts").markedAt, stranded, "left stranded");
-  assert.deepEqual(needsCarryOver(next, ONLINE), [stranded], "retried at the same head");
+  assert.deepEqual(await needsCarryOver(next, ONLINE), [stranded], "retried at the same head");
   gits.heal();
   await carry(next);
   assert.equal(markOn(next, "a.ts").markedAt, c1b);
-  assert.equal(needsCarryOver(next, ONLINE), null);
+  assert.equal(await needsCarryOver(next, ONLINE), null);
 });
 
 void test("a source removed while planning stays removed", async (t) => {
-  const { next } = rebased(t, "purr-carry-removed-");
+  const { next } = await rebased(t, "purr-carry-removed-");
   const plan = await planCarryOver(next, ONLINE);
   assert.ok(plan);
   assert.equal(plan.sources.length, 1);
   assert.equal(plan.sources[0]?.kept.length, 2);
 
   // The reviewer unmarks the lines between planning and writing.
-  mark(next, "head", "a.ts", "RIGHT", 7, 8, false);
-  const result = applyCarryOver(next, plan);
+  await mark(next, "head", "a.ts", "RIGHT", 7, 8, false);
+  const result = await applyCarryOver(next, plan);
 
   assert.equal(result.changed, false);
-  assert.deepEqual(covered(next, "head", "a.ts"), []);
+  assert.deepEqual(await covered(next, "head", "a.ts"), []);
   assert.deepEqual(next.state.marks, []);
 });
 
 void test("a plan for another head is discarded", async (t) => {
-  const { root, next, c1b } = rebased(t, "purr-carry-moved-");
+  const { root, next, c1b } = await rebased(t, "purr-carry-moved-");
   const plan = await planCarryOver(next, ONLINE);
   assert.ok(plan);
 
@@ -686,7 +695,7 @@ void test("a plan for another head is discarded", async (t) => {
   const moved = sessionFor(root, [next.base, c1b, c2], next.state);
   const marksBefore = moved.state.marks;
   const logBefore = moved.state.carryOvers;
-  const result = applyCarryOver(moved, plan);
+  const result = await applyCarryOver(moved, plan);
 
   assert.equal(result.applied, false);
   assert.equal(moved.state.marks, marksBefore);
@@ -694,20 +703,23 @@ void test("a plan for another head is discarded", async (t) => {
 });
 
 void test("a carry-over clears the undo stack", async (t) => {
-  const { next } = rebased(t, "purr-carry-undo-");
+  const { next } = await rebased(t, "purr-carry-undo-");
   await carry(next);
   // Undoing the mark would now remove records the carry-over replaced.
-  assert.equal(undoReviewWrite(next).reason, "empty");
+  assert.equal((await undoReviewWrite(next)).reason, "empty");
   assert.equal(next.state.marks.length, 1);
 });
 
 /** A head check of a.ts, then c1 rebased onto a base that changed a.ts's first line. */
-const rebasedOntoChange = (t: TestContext, prefix: string): { next: Session; c1b: string } => {
+const rebasedOntoChange = async (
+  t: TestContext,
+  prefix: string,
+): Promise<{ next: Session; c1b: string }> => {
   const root = setup(t, prefix);
   const base = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n8\n` }, "c1");
   const state = fresh();
-  check(sessionFor(root, [base, c1], state), "head", "a.ts");
+  await check(sessionFor(root, [base, c1], state), "head", "a.ts");
   const [base2 = "", c1b = ""] = rebuild(
     root,
     base,
@@ -723,8 +735,8 @@ void test("a carry-over reports each file whose All-changes verdict flipped", as
   const c1 = commitTree(root, { "a.ts": SIX }, "add a");
   const c2 = commitTree(root, { "a.ts": null, "b.ts": SIX }, "rename a->b");
   const state = fresh();
-  check(sessionFor(root, [base, c1, c2], state), c1, "a.ts");
-  check(sessionFor(root, [base, c1, c2], state), c2, "b.ts");
+  await check(sessionFor(root, [base, c1, c2], state), c1, "a.ts");
+  await check(sessionFor(root, [base, c1, c2], state), c2, "b.ts");
   assert.deepEqual(state.heads, [c2]);
 
   const [n1 = ""] = rebuild(root, base, [{ "b.ts": SIX }], ["add b"]);
@@ -734,9 +746,9 @@ void test("a carry-over reports each file whose All-changes verdict flipped", as
 });
 
 void test("a carried piece merges into the same owner's record at the head", async (t) => {
-  const { next, c1b } = rebasedOntoChange(t, "purr-carry-merge-");
+  const { next, c1b } = await rebasedOntoChange(t, "purr-carry-merge-");
   // The reviewer re-marks the lines at the new head before the carry-over lands.
-  mark(next, "head", "a.ts", "RIGHT", 7, 8);
+  await mark(next, "head", "a.ts", "RIGHT", 7, 8);
   const own = next.state.marks.find((m) => m.markedAt === c1b);
   assert.ok(own);
 
@@ -749,14 +761,14 @@ void test("offline with missing old commits carries by content and says why", as
   const B = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n8\n` }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [B, c1], state), c1, "a.ts", "RIGHT", 7, 8);
+  await mark(sessionFor(root, [B, c1], state), c1, "a.ts", "RIGHT", 7, 8);
 
   const [c1b = ""] = rebuild(root, B, [{ "a.ts": `${SIX}7\n8\n` }], ["c1 reworded"]);
   // Drop every trace of c1 from the clone (reset left it in ORIG_HEAD and the reflog).
   run(root, "update-ref", "-d", "ORIG_HEAD");
   run(root, "reflog", "expire", "--expire=now", "--all");
   run(root, "gc", "-q", "--prune=now");
-  assert.ok((await git.missingObjectsAsync([c1], root)).has(c1), "the old commit is gone");
+  assert.ok((await git.missingObjects([c1], root)).has(c1), "the old commit is gone");
 
   const next = sessionFor(root, [B, c1b], state);
   const { plan } = await carry(next, { online: false, shallow: false });
@@ -764,7 +776,7 @@ void test("offline with missing old commits carries by content and says why", as
   assert.deepEqual([plan.mode, plan.reason], ["content", "offline"]);
   const a = markOn(next, "a.ts");
   assert.deepEqual([a.context, a.markedAt], [`pair:${B}..${c1}`, c1b]);
-  assert.deepEqual(covered(next, "head", "a.ts"), [7, 8]);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
 });
 
 void test("a fetch that cannot reach GitHub carries by content and says offline", async (t) => {
@@ -772,13 +784,13 @@ void test("a fetch that cannot reach GitHub carries by content and says offline"
   const B = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n8\n` }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [B, c1], state), c1, "a.ts", "RIGHT", 7, 8);
+  await mark(sessionFor(root, [B, c1], state), c1, "a.ts", "RIGHT", 7, 8);
 
   const [c1b = ""] = rebuild(root, B, [{ "a.ts": `${SIX}7\n8\n` }], ["c1 reworded"]);
   run(root, "update-ref", "-d", "ORIG_HEAD");
   run(root, "reflog", "expire", "--expire=now", "--all");
   run(root, "gc", "-q", "--prune=now");
-  assert.ok((await git.missingObjectsAsync([c1], root)).has(c1), "the old commit is gone");
+  assert.ok((await git.missingObjects([c1], root)).has(c1), "the old commit is gone");
   // gh still answers (ONLINE below), but nothing listens on port 9 for git.
   run(root, "remote", "set-url", "origin", "https://127.0.0.1:9/x.git");
 
@@ -787,7 +799,7 @@ void test("a fetch that cannot reach GitHub carries by content and says offline"
 
   assert.deepEqual([plan.mode, plan.reason], ["content", "offline"]);
   assert.equal(result.entry?.reason, "offline");
-  assert.deepEqual(covered(next, "head", "a.ts"), [7, 8]);
+  assert.deepEqual(await covered(next, "head", "a.ts"), [7, 8]);
 });
 
 void test("content-only matching names why: shallow, offline, or the fetch failed", async (t) => {
@@ -818,18 +830,18 @@ void test("content-only matching names why: shallow, offline, or the fetch faile
   assert.ok(plan);
   assert.deepEqual([plan.mode, plan.reason], ["content", "fetch"]);
 
-  applyCarryOver(session, plan);
+  await applyCarryOver(session, plan);
   const m = markOn(session, "a.ts");
   assert.deepEqual([m.markedAt, m.context, m.newRange], [c1, "all", [7, 8]]);
 });
 
-void test("needsCarryOver runs once per head, and again once a content-only reason no longer holds", (t) => {
+void test("needsCarryOver runs once per head, and again once a content-only reason no longer holds", async (t) => {
   const root = setup(t, "purr-carry-needs-");
   const B = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
   const state = fresh();
   const session = sessionFor(root, [B, c1], state);
-  assert.equal(needsCarryOver(session, ONLINE), null, "nothing stranded");
+  assert.equal(await needsCarryOver(session, ONLINE), null, "nothing stranded");
 
   const gone = "d".repeat(40);
   state.marks = [
@@ -843,7 +855,7 @@ void test("needsCarryOver runs once per head, and again once a content-only reas
       context: "all",
     },
   ];
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone]);
+  assert.deepEqual(await needsCarryOver(session, ONLINE), [gone]);
 
   const logged = (over: Partial<CarryOverLogEntry>): CarryOverLogEntry => ({
     oldTips: [gone],
@@ -858,31 +870,43 @@ void test("needsCarryOver runs once per head, and again once a content-only reas
     ...over,
   });
   state.carryOvers = [logged({})];
-  assert.equal(needsCarryOver(session, ONLINE), null, "already carried at this head");
+  assert.equal(await needsCarryOver(session, ONLINE), null, "already carried at this head");
   state.carryOvers = [logged({ head: B })];
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone], "carried at another head");
+  assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "carried at another head");
   state.carryOvers = [logged({ revisions: [] })];
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone], "a revision the entry did not cover");
+  assert.deepEqual(
+    await needsCarryOver(session, ONLINE),
+    [gone],
+    "a revision the entry did not cover",
+  );
   state.carryOvers = [logged({ mode: "content", reason: "offline" })];
-  assert.equal(needsCarryOver(session, { online: false, shallow: false }), null, "still offline");
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone], "back online");
+  assert.equal(
+    await needsCarryOver(session, { online: false, shallow: false }),
+    null,
+    "still offline",
+  );
+  assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "back online");
   state.carryOvers = [logged({ mode: "content", reason: "shallow" })];
-  assert.equal(needsCarryOver(session, { online: true, shallow: true }), null, "still shallow");
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone], "deepened");
+  assert.equal(
+    await needsCarryOver(session, { online: true, shallow: true }),
+    null,
+    "still shallow",
+  );
+  assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "deepened");
   state.carryOvers = [logged({ mode: "content", reason: "fetch" })];
-  assert.equal(needsCarryOver(session, ONLINE), null, "a failed fetch is not retried");
+  assert.equal(await needsCarryOver(session, ONLINE), null, "a failed fetch is not retried");
   state.carryOvers = [logged({ incomplete: true })];
-  assert.deepEqual(needsCarryOver(session, ONLINE), [gone], "git could not finish");
+  assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "git could not finish");
 });
 
-void test("an unreviewed session runs no git to look for stranded records", (t) => {
+void test("an unreviewed session runs no git to look for stranded records", async (t) => {
   const root = setup(t, "purr-carry-unreviewed-");
   const base = commitTree(root, { "a.ts": SIX }, "base");
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
   const c2 = commitTree(root, { "a.ts": `${SIX}7\n8\n` }, "c2");
   const session = sessionFor(root, [base, c1, c2], fresh());
   const gits = flakyGit(t, "never-a-subcommand");
-  assert.deepEqual(strandedRevisions(session), []);
+  assert.deepEqual(await strandedRevisions(session), []);
   assert.equal(gits.calls(), 0);
 });
 
@@ -891,7 +915,7 @@ void test("§6 test 20: carry-over of a deletion across main's rename", async (t
   const B = commitTree(root, { "a.ts": SIX }, "base B");
   const D = commitTree(root, { "a.ts": null }, "delete a");
   const state = fresh();
-  check(sessionFor(root, [B, D], state), "head", "a.ts");
+  await check(sessionFor(root, [B, D], state), "head", "a.ts");
   assert.equal(markOn(sessionFor(root, [B, D], state), "a.ts").newBlob, ABSENT_BLOB);
 
   // Main renames a->b
@@ -906,7 +930,7 @@ void test("§6 test 20: carry-over of a deletion across main's rename", async (t
   const m = markOn(next, "b.ts");
   assert.equal(m.newBlob, ABSENT_BLOB);
   assert.equal(m.identityAt, B2);
-  assert.equal(summary(next).reviewed, 1);
+  assert.equal((await summary(next)).reviewed, 1);
 });
 
 void test("§6 test 11: legacy mark without path stays stranded and untouched", async (t) => {
@@ -943,7 +967,7 @@ void test("§6 test 11: legacy mark without path stays stranded and untouched", 
   run(root, "update-ref", "-d", "ORIG_HEAD");
   run(root, "reflog", "expire", "--expire=now", "--all");
   run(root, "gc", "-q", "--prune=now");
-  assert.ok((await git.missingObjectsAsync([c1], root)).has(c1), "c1 is gone");
+  assert.ok((await git.missingObjects([c1], root)).has(c1), "c1 is gone");
 
   const session2 = sessionFor(root, [base, c1b], structuredClone(state));
   const { plan: plan2 } = await carry(session2, { online: false, shallow: false });
@@ -956,7 +980,7 @@ void test("content mode never crosses paths even with matching blob", async (t) 
   const base = commitTree(root, { "base.txt": "b\n" }, "base");
   const c1 = commitTree(root, { "a.ts": SIX }, "c1");
   const state = fresh();
-  mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 1, 6);
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 1, 6);
   assert.equal(markOn(sessionFor(root, [base, c1], state), "a.ts").path, "a.ts");
 
   // Rebuild: new history has c.ts with exact same content SIX, and no a.ts.
@@ -965,7 +989,7 @@ void test("content mode never crosses paths even with matching blob", async (t) 
   run(root, "update-ref", "-d", "ORIG_HEAD");
   run(root, "reflog", "expire", "--expire=now", "--all");
   run(root, "gc", "-q", "--prune=now");
-  assert.ok((await git.missingObjectsAsync([c1], root)).has(c1));
+  assert.ok((await git.missingObjects([c1], root)).has(c1));
 
   const next = sessionFor(root, [base, c1b], state);
   const { plan } = await carry(next, { online: false, shallow: false });
@@ -973,7 +997,7 @@ void test("content mode never crosses paths even with matching blob", async (t) 
 
   const markOnC = next.state.marks.find((m) => m.path === "c.ts");
   assert.equal(markOnC, undefined, "record on a is not placed on c");
-  assert.deepEqual(covered(next, "head", "c.ts"), [], "c.ts has no coverage");
+  assert.deepEqual(await covered(next, "head", "c.ts"), [], "c.ts has no coverage");
 });
 
 void test("§6 test 12: binary ack is not carried when old blob changed", async (t) => {
@@ -982,7 +1006,7 @@ void test("§6 test 12: binary ack is not carried when old blob changed", async 
   const c1 = commitTree(root, { "bin.dat": "V\0" }, "c1");
   const state = fresh();
   const old = sessionFor(root, [base, c1], state);
-  check(old, c1, "bin.dat");
+  await check(old, c1, "bin.dat");
   assert.equal(state.acks.length, 1);
 
   const [base2 = "", c1b = ""] = rebuild(
@@ -1027,7 +1051,7 @@ void test("§6 test 22: carried piece takes destination anchors, untouched recor
   const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
   const state = fresh();
   // Stranded record on a.ts
-  mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 7);
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 7);
 
   // Untouched record on keep.ts, marked at base
   const untouchedMark: Mark = {
@@ -1077,7 +1101,7 @@ void test("observations alone never trigger carry-over", async (t) => {
     ],
   };
   const session = sessionFor(root, [base, c1], state);
-  assert.equal(needsCarryOver(session, ONLINE), null);
+  assert.equal(await needsCarryOver(session, ONLINE), null);
   assert.equal(await planCarryOver(session, ONLINE), null);
 });
 
@@ -1087,7 +1111,7 @@ void test("renamed-since §6 test 6: squash through carry-over", async (t) => {
   const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "add a");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "a.ts");
+  await check(s1, "head", "a.ts");
   assert.equal(state.names?.length, 1);
   assert.equal(state.names?.[0]?.seen, "a.ts");
 
@@ -1118,12 +1142,12 @@ void test("renamed-since §6 test 6: squash through carry-over", async (t) => {
   assert.equal(state.names?.[0]?.markedAt, c_squash);
 
   // The rename item stands
-  const signal = changedSinceReview(next);
+  const signal = await changedSinceReview(next);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
   assert.equal(signal.outstanding.get("b.ts"), 1);
-  assert.equal(scopeCoverage(next, "head").get("b.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(next, "head")).get("b.ts")?.reviewed, false);
 });
 
 void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
@@ -1132,14 +1156,14 @@ void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
   const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "add a");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "a.ts");
+  await check(s1, "head", "a.ts");
 
   // Rename a to b in c2
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "line 1\nline 2\n" }, "rename to b");
   const s2 = sessionFor(root, [base, c1, c2], state);
 
   // Mark reviewed on b.ts
-  applyReviewWrite(s2, {
+  await applyReviewWrite(s2, {
     scope: "head",
     expectedBase: base,
     expectedHead: c2,
@@ -1147,7 +1171,7 @@ void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
     names: [{ path: "b.ts" }],
   });
   // Item cleared
-  assert.equal(changedSinceReview(s2).entries.length, 0);
+  assert.equal((await changedSinceReview(s2)).entries.length, 0);
 
   // Rebase onto base2
   const [base2 = "", c1b = "", c2b = ""] = rebuild(
@@ -1170,8 +1194,8 @@ void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
   assert.equal(bObs.markedAt, c2b);
 
   // The item stays cleared
-  assert.equal(changedSinceReview(next).entries.length, 0);
-  assert.equal(scopeCoverage(next, "head").get("b.ts")?.reviewed, true);
+  assert.equal((await changedSinceReview(next)).entries.length, 0);
+  assert.equal((await scopeCoverage(next, "head")).get("b.ts")?.reviewed, true);
 });
 
 void test("renamed-since §6 test 16: carry-over failure leaves observations unchanged, retry places them", async (t) => {
@@ -1180,7 +1204,7 @@ void test("renamed-since §6 test 16: carry-over failure leaves observations unc
   const base = commitTree(root, { "a.ts": ten }, "base");
   const c1 = commitTree(root, { "a.ts": tenLines({ 1: "edit 1" }) }, "edit a");
   const state = fresh();
-  check(sessionFor(root, [base, c1], state), c1, "a.ts");
+  await check(sessionFor(root, [base, c1], state), c1, "a.ts");
 
   // Rebase onto base: c1b and c2b (where c2b renames a to b)
   const [c1b = "", c2b = ""] = rebuild(
@@ -1190,7 +1214,7 @@ void test("renamed-since §6 test 16: carry-over failure leaves observations unc
     ["c1b", "c2b"],
   );
   const next = sessionFor(root, [base, c1b, c2b], state);
-  commitShapes(next);
+  await commitShapes(next);
 
   const obsBefore = structuredClone(state.names);
 
@@ -1201,12 +1225,12 @@ void test("renamed-since §6 test 16: carry-over failure leaves observations unc
   const plan = await planCarryOver(next, ONLINE);
   assert.ok(plan);
   assert.equal(plan.incomplete, true);
-  applyCarryOver(next, plan);
+  await applyCarryOver(next, plan);
 
   // Observations left unchanged
   assert.deepEqual(state.names, obsBefore);
   // Retained coverage keeps its rename item (in path mode through rename alias)
-  const signal = changedSinceReview(next);
+  const signal = await changedSinceReview(next);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
@@ -1220,7 +1244,7 @@ void test("renamed-since §6 test 16: carry-over failure leaves observations unc
   assert.equal(state.names?.[0]?.path, "b.ts");
   assert.equal(state.names?.[0]?.markedAt, c2b);
 
-  const signalAfter = changedSinceReview(next);
+  const signalAfter = await changedSinceReview(next);
   assert.equal(signalAfter.entries.length, 1);
   assert.equal(signalAfter.entries[0]?.headPath, "b.ts");
   assert.equal(signalAfter.entries[0]?.renamedFrom, "a.ts");
@@ -1236,8 +1260,8 @@ void test("renamed-since §6 test 17: unchanged file absent from destination dif
   );
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "unchanged.ts");
-  mark(s1, c1, "work.ts", "RIGHT", 7, 7);
+  await check(s1, "head", "unchanged.ts");
+  await mark(s1, c1, "work.ts", "RIGHT", 7, 7);
 
   const obsUnchanged = state.names?.find((n) => n.path === "unchanged.ts");
   assert.ok(obsUnchanged);
@@ -1270,7 +1294,7 @@ void test("renamed-since §6 test 22: head absence keeps evidence, second force-
   const D = commitTree(root, { "a.ts": null }, "D: delete a");
   const state = fresh();
   const s1 = sessionFor(root, [base, P, D], state);
-  mark(s1, P, "a.ts", "RIGHT", 1, 1);
+  await mark(s1, P, "a.ts", "RIGHT", 1, 1);
   const obsP = state.names?.[0];
   assert.ok(obsP);
   assert.equal(obsP.seen, "a.ts");
@@ -1307,7 +1331,7 @@ void test("renamed-since §6 test 22: head absence keeps evidence, second force-
   assert.equal(state.names?.[0]?.seen, "a.ts");
 
   // The rename item stands!
-  const signal = changedSinceReview(s3);
+  const signal = await changedSinceReview(s3);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
@@ -1319,7 +1343,7 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "add a");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "a.ts");
+  await check(s1, "head", "a.ts");
   const obs = state.names?.[0];
   assert.ok(obs);
 
@@ -1335,7 +1359,7 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   const next = sessionFor(root, [base, c_squash], state);
 
   // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname)
-  // which is only called by own placement (blobsAtCheckedAsync)
+  // which is only called by own placement (blobsAtChecked)
   const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname)");
   gits.fail();
 
@@ -1350,7 +1374,7 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   assert.equal(state.names?.[0]?.markedAt, c_squash);
 
   // And b shows the rename item
-  const signal = changedSinceReview(next);
+  const signal = await changedSinceReview(next);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
@@ -1366,13 +1390,13 @@ const runTest24 = async (t: TestContext, reverseOrder: boolean) => {
   const state = fresh();
   // Deletion of original a reviewed in All changes
   const sHead = sessionFor(root, [base, c1, c2, H], state);
-  check(sHead, "head", "a.ts");
+  await check(sHead, "head", "a.ts");
   const obsOrig = state.names?.[0];
   assert.ok(obsOrig);
 
   // Deletion of replacement a reviewed in H's commit view
   const sH = sessionFor(root, [base, c1, c2, H], state);
-  check(sH, H, "a.ts");
+  await check(sH, H, "a.ts");
   assert.equal(state.names?.length, 2);
   const obsRepl = state.names?.[1];
   assert.ok(obsRepl);
@@ -1427,11 +1451,11 @@ void test("carry-over grouping key preserves distinct records for different name
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
 
-  mark(s1, c1, "a.ts", "RIGHT", 1, 1);
+  await mark(s1, c1, "a.ts", "RIGHT", 1, 1);
   const mark1 = state.marks[0]!;
   assert.ok(mark1.nameId);
 
-  mark(s1, c1, "a.ts", "RIGHT", 5, 5);
+  await mark(s1, c1, "a.ts", "RIGHT", 5, 5);
   const mark2 = state.marks.find((m) => m.id !== mark1.id)!;
   assert.ok(mark2);
   mark2.nameId = "obs-distinct-2";
@@ -1460,7 +1484,7 @@ void test("mode-since §5 test 7: a rebase re-anchors an observation and keeps s
   const c1 = commitTree(root, { "run.sh": "echo 1\necho 2\n" }, "add run.sh");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "run.sh");
+  await check(s1, "head", "run.sh");
   assert.equal(state.names?.length, 1);
   assert.equal(state.names?.[0]?.seenMode, "100644");
 
@@ -1479,8 +1503,8 @@ void test("mode-since §5 test 7: a rebase re-anchors an observation and keeps s
   assert.equal(state.names?.[0]?.markedAt, c1b);
   assert.equal(state.names?.[0]?.identityAt, c1b);
   assert.equal(state.names?.[0]?.seenMode, "100644");
-  assert.equal(changedSinceReview(s2).entries.length, 0);
-  assert.equal(scopeCoverage(s2, "head").get("run.sh")?.reviewed, true);
+  assert.equal((await changedSinceReview(s2)).entries.length, 0);
+  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, true);
 
   // Fold mode change into a squash
   run(root, "reset", "-q", "--hard", base2);
@@ -1499,14 +1523,14 @@ void test("mode-since §5 test 7: a rebase re-anchors an observation and keeps s
   assert.equal(state.names?.[0]?.seenMode, "100644");
 
   // Mode change folded into squash raises the seen item
-  const signal = changedSinceReview(s3);
+  const signal = await changedSinceReview(s3);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "run.sh");
   assert.equal(signal.entries[0]?.modeFrom, "100644");
   assert.equal(signal.entries[0]?.headMode, "100755");
   assert.equal(signal.entries[0]?.renamedFrom, null);
   assert.equal(signal.outstanding.get("run.sh"), 1);
-  assert.equal(scopeCoverage(s3, "head").get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(s3, "head")).get("run.sh")?.reviewed, false);
 });
 
 void test("mode-since §5 test 14: fold chmod into rewrite before carry-over, observations have head anchors but older seenMode", async (t) => {
@@ -1515,7 +1539,7 @@ void test("mode-since §5 test 14: fold chmod into rewrite before carry-over, ob
   const c1 = commitTree(root, { "run.sh": "echo 1\necho 2\n" }, "add run.sh");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
-  check(s1, "head", "run.sh");
+  await check(s1, "head", "run.sh");
   assert.equal(state.names?.length, 1);
   assert.equal(state.names?.[0]?.seenMode, "100644");
 
@@ -1540,14 +1564,14 @@ void test("mode-since §5 test 14: fold chmod into rewrite before carry-over, ob
   assert.equal(obs.seenMode, "100644");
 
   // The item stands (no shortcut)
-  const signal = changedSinceReview(next);
+  const signal = await changedSinceReview(next);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "run.sh");
   assert.equal(signal.entries[0]?.modeFrom, "100644");
   assert.equal(signal.entries[0]?.headMode, "100755");
   assert.equal(signal.entries[0]?.renamedFrom, null);
   assert.equal(signal.outstanding.get("run.sh"), 1);
-  assert.equal(scopeCoverage(next, "head").get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(next, "head")).get("run.sh")?.reviewed, false);
 });
 
 void test("mode-since §5 test 16: seenMode survives coupled placement and own placement", async (t) => {
@@ -1563,13 +1587,13 @@ void test("mode-since §5 test 16: seenMode survives coupled placement and own p
   const s1 = sessionFor(root, [base, c1], state);
 
   // Review coupled.sh via check (creates mark with nameId -> coupled placement)
-  check(s1, "head", "coupled.sh");
+  await check(s1, "head", "coupled.sh");
   const obsCoupled = state.names?.find((n) => n.path === "coupled.sh");
   assert.ok(obsCoupled);
   assert.equal(obsCoupled.seenMode, "100755");
 
   // Review own.sh via Mark reviewed (names only, no marks -> own placement)
-  applyReviewWrite(s1, {
+  await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
     expectedHead: c1,

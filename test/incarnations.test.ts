@@ -174,7 +174,7 @@ void test("a chain commit's parent outside the chain resolves as base", () => {
   assert.equal(inc.hasRev(C2), false);
 });
 
-void test("a session whose history build fails is not cached as an empty chain", (t) => {
+void test("a session whose history build fails is not cached as an empty chain", async (t) => {
   const root = tmpDir(t, "purr-incarnations-retry-");
   const git = (...args: string[]): string =>
     execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -199,9 +199,9 @@ void test("a session whose history build fails is not cached as an empty chain",
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: join(root, "missing"),
   };
-  assert.throws(() => sessionIncarnations(session));
+  await assert.rejects(() => sessionIncarnations(session));
   session.dir = root;
-  assert.equal(sessionIncarnations(session).at(c1, "a.ts"), `${c1}:a.ts`);
+  assert.equal((await sessionIncarnations(session)).at(c1, "a.ts"), `${c1}:a.ts`);
 });
 
 void test("pathAt names the path an incarnation has at a revision", () => {

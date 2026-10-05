@@ -1,4 +1,4 @@
-import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
@@ -102,9 +102,8 @@ export const inDir = (dir: string | undefined, args: string[]): string[] =>
  * indefinitely; with these three set it exits in well under a second and its
  * stderr classifies as `auth`.
  *
- * That distinction matters twice over here. purr's own fetches are
- * `execFileSync`, so a blocked one freezes the whole event loop — the server
- * stops answering every OTHER PR's requests. And a blocked background deepen
+ * That distinction matters twice over here. A blocked fetch holds its
+ * request open forever, so the PR it serves never answers. And a blocked background deepen
  * step holds its clone's fetch-queue lane forever, so every later fetch for
  * that repo queues behind a child nobody will ever answer.
  *
@@ -121,85 +120,105 @@ export const gitEnv = (): NodeJS.ProcessEnv => ({
 });
 
 /**
- * `execFileSync`/`spawnSync` options every git call in this module shares.
- * A FUNCTION, not a frozen object: `process.env` is mutated at runtime — the
- * test fleet puts its fake `gh` on `PATH` after this module loads, and
- * `!gh auth git-credential` resolves `gh` from `PATH` at fetch time — so a
- * snapshot taken at import would pin the wrong environment for the life of
- * the process.
+ * One git run: its exit status and raw output, without blocking the event
+ * loop. Settles on the child's `close` (every pipe drained), never `exit`.
+ * `input` goes to stdin through `endInput`, which tolerates a child that
+ * exits before reading it. Stdout or stderr past `MAX_BUFFER` kills the child
+ * and rejects. An aborted `signal` kills the child and rejects with its reason.
+ *
+ * The environment is read per call, never snapshotted: `process.env` is
+ * mutated at runtime (the test fleet puts its fake `gh` on `PATH` after this
+ * module loads, and `!gh auth git-credential` resolves `gh` from `PATH` at
+ * fetch time).
  */
-const gitSpawnOptions = (): { encoding: "utf8"; maxBuffer: number; env: NodeJS.ProcessEnv } => ({
-  encoding: "utf8",
-  maxBuffer: MAX_BUFFER,
-  env: gitEnv(),
-});
-
-export const git = (...args: string[]): string =>
-  execFileSync("git", args, gitSpawnOptions()).trim();
-
-/** One git run, without blocking the event loop: its exit status and raw output. */
-const runGitRaw = (
+export const gitRaw = (
   args: string[],
-  input: string | Uint8Array = "",
-  env: NodeJS.ProcessEnv = gitEnv(),
+  {
+    input = "",
+    env = gitEnv(),
+    signal,
+  }: { input?: string | Uint8Array; env?: NodeJS.ProcessEnv; signal?: AbortSignal } = {},
 ): Promise<{ status: number | null; stdout: Buffer; stderr: string }> =>
   new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
     const child = spawn("git", args, { env });
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
+    // Why the run was stopped. It settles once the child has exited, so a
+    // caller that awaited a cancelled run knows its git is gone.
+    let stopped: { reason: unknown } | null = null;
+    const stop = (reason: unknown): void => {
+      if (stopped) return;
+      stopped = { reason };
+      child.kill();
+    };
+    const onAbort = (): void => stop(signal?.reason);
+    signal?.addEventListener("abort", onAbort, { once: true });
     child.stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BUFFER) {
-        child.kill();
-        reject(new Error(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`));
+        stop(new Error(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`));
         return;
       }
       out.push(chunk);
     });
-    child.stderr.on("data", (chunk: Buffer) => err.push(chunk));
+    let errSize = 0;
+    child.stderr.on("data", (chunk: Buffer) => {
+      errSize += chunk.length;
+      if (errSize > MAX_BUFFER) {
+        stop(new Error(`git ${args.join(" ")}: stderr exceeds ${MAX_BUFFER} bytes`));
+        return;
+      }
+      err.push(chunk);
+    });
     child.on("error", reject);
-    child.on("close", (status) =>
+    child.on("close", (status) => {
+      signal?.removeEventListener("abort", onAbort);
+      if (stopped) {
+        reject(stopped.reason);
+        return;
+      }
       resolve({
         status,
         stdout: Buffer.concat(out),
         stderr: Buffer.concat(err).toString("utf8"),
-      }),
-    );
+      });
+    });
     endInput(child.stdin, input);
   });
 
-/** One git run, without blocking the event loop: its exit status and output. */
+/** One git run: its exit status and UTF-8 output. */
 const runGit = async (
   args: string[],
   input?: string,
   env: NodeJS.ProcessEnv = gitEnv(),
 ): Promise<{ status: number | null; stdout: string; stderr: string }> => {
-  const result = await runGitRaw(args, input, env);
+  const result = await gitRaw(args, { input: input ?? "", env });
   return { ...result, stdout: result.stdout.toString("utf8") };
 };
 
 /**
- * `git` without blocking the event loop, for request paths that may run many
- * times a second (per-blob highlighting, diffs): stdout as UTF-8, `input` on
- * stdin. Rejects on a non-zero exit or output past the buffer cap.
+ * A failed `git` run. `status` and `stderr` are what the server's error
+ * mapping reads (`"stderr" in error`).
  */
-export const gitAsync = async (args: string[], input?: string): Promise<string> => {
-  const { status, stdout, stderr } = await runGit(args, input);
-  if (status === 0) return stdout;
-  throw new Error(`git ${args.join(" ")} exited ${status}: ${stderr.trim()}`);
-};
-
-/** `gitOrNull`, without blocking the event loop. */
-export const gitOrNullAsync = async (...args: string[]): Promise<string | null> => {
-  const { status, stdout, stderr } = await runGit(args);
-  if (status === 0) return stdout;
-  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
-  return null;
-};
+export class GitError extends Error {
+  readonly args: readonly string[];
+  readonly status: number | null;
+  readonly stderr: string;
+  constructor(args: readonly string[], status: number | null, stderr: string) {
+    super(`git ${args.join(" ")} exited ${String(status)}: ${stderr.trim()}`);
+    this.args = args;
+    this.status = status;
+    this.stderr = stderr;
+  }
+}
 
 /**
- * Thrown by `gitOrNull` when git couldn't even START the operation because
+ * Thrown by `git`/`gitOrNull` when git couldn't even START the operation because
  * the repo directory itself is gone — evicted from the cache mid-session
  * (`storage.ts`'s janitor, or a `purr gc` from another process/terminal,
  * neither of which this process's own protected set can see once the
@@ -217,28 +236,38 @@ export class RepoMissingError extends Error {}
 /** `git -C <gone-dir> …`'s own, stable wording for "that directory doesn't exist". */
 const REPO_MISSING_PATTERN = /fatal: cannot change to ['"][^'"]*['"]: No such file or directory/;
 
-export const gitOrNull = (...args: string[]): string | null => {
-  const result = spawnSync("git", args, gitSpawnOptions());
-  if (result.status === 0) return result.stdout;
-  if (typeof result.stderr === "string" && REPO_MISSING_PATTERN.test(result.stderr)) {
-    throw new RepoMissingError(result.stderr.trim());
-  }
+/** Trimmed stdout of one git run; throws `GitError` on a non-zero exit. */
+export const git = async (...args: string[]): Promise<string> => {
+  const { status, stdout, stderr } = await runGit(args);
+  if (status === 0) return stdout.trim();
+  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+  throw new GitError(args, status, stderr);
+};
+
+/**
+ * Untrimmed stdout of one git run, `input` on stdin; throws `GitError` on a
+ * non-zero exit. For request paths that keep the output's exact bytes.
+ */
+export const gitText = async (args: string[], input?: string): Promise<string> => {
+  const { status, stdout, stderr } = await runGit(args, input);
+  if (status === 0) return stdout;
+  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+  throw new GitError(args, status, stderr);
+};
+
+/** Untrimmed stdout, or null on a non-zero exit; `RepoMissingError` when the clone is gone. */
+export const gitOrNull = async (...args: string[]): Promise<string | null> => {
+  const { status, stdout, stderr } = await runGit(args);
+  if (status === 0) return stdout;
+  if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
   return null;
 };
 
-export const insideRepo = (): boolean => gitOrNull("rev-parse", "--git-dir") !== null;
+export const insideRepo = async (): Promise<boolean> =>
+  (await gitOrNull("rev-parse", "--git-dir")) !== null;
 
 /** Whether `oid` exists and resolves to a commit object in `dir`. */
-export const hasCommit = (oid: string, dir?: string): boolean => {
-  try {
-    return gitOrNull(...inDir(dir, ["cat-file", "-e", `${oid}^{commit}`])) !== null;
-  } catch {
-    return false;
-  }
-};
-
-/** `hasCommit`, without blocking the event loop. */
-export const hasCommitAsync = async (oid: string, dir?: string): Promise<boolean> => {
+export const hasCommit = async (oid: string, dir?: string): Promise<boolean> => {
   try {
     return (await runGit(inDir(dir, ["cat-file", "-e", `${oid}^{commit}`]))).status === 0;
   } catch {
@@ -247,9 +276,9 @@ export const hasCommitAsync = async (oid: string, dir?: string): Promise<boolean
 };
 
 /** Whether any object (commit, tree, blob) named `oid` exists in `dir`. */
-export const hasObject = (oid: string, dir?: string): boolean => {
+export const hasObject = async (oid: string, dir?: string): Promise<boolean> => {
   try {
-    return gitOrNull(...inDir(dir, ["cat-file", "-e", oid])) !== null;
+    return (await gitOrNull(...inDir(dir, ["cat-file", "-e", oid]))) !== null;
   } catch {
     return false;
   }
@@ -260,7 +289,7 @@ export const hasObject = (oid: string, dir?: string): boolean => {
  * other way: a git failure answers "all of them", so the caller treats every
  * one as gone rather than present.
  */
-export const missingObjectsAsync = async (
+export const missingObjects = async (
   oids: readonly string[],
   dir?: string,
 ): Promise<Set<string>> => {
@@ -283,9 +312,11 @@ export const missingObjectsAsync = async (
 };
 
 /** `git merge-base --is-ancestor` — false (never a throw) for unknown revisions. */
-export const isAncestor = (ancestor: string, rev: string, dir?: string): boolean => {
+export const isAncestor = async (ancestor: string, rev: string, dir?: string): Promise<boolean> => {
   try {
-    return gitOrNull(...inDir(dir, ["merge-base", "--is-ancestor", ancestor, rev])) !== null;
+    return (
+      (await gitOrNull(...inDir(dir, ["merge-base", "--is-ancestor", ancestor, rev]))) !== null
+    );
   } catch {
     return false;
   }
@@ -348,7 +379,11 @@ export const mergeTreeWriteTree = async (
     theirs,
   ];
   try {
-    const { stdout } = await execFileAsync("git", inDir(dir, args), gitSpawnOptions());
+    const { stdout } = await execFileAsync("git", inDir(dir, args), {
+      encoding: "utf8",
+      maxBuffer: MAX_BUFFER,
+      env: gitEnv(),
+    });
     if (favorOurs) mergeTreeFavorOursSupported = true;
     const { tree } = mergeTreeFields(stdout);
     return /^[0-9a-f]{40}$/.test(tree)
@@ -482,7 +517,7 @@ export const treeWithEntriesOf = async (
       oid === null
         ? [{ status: 0, stdout: Buffer.alloc(0) }, ""]
         : await Promise.all([
-            runGitRaw(inDir(dir, ["ls-tree", "-z", "--full-tree", oid]), "", env),
+            gitRaw(inDir(dir, ["ls-tree", "-z", "--full-tree", oid]), { env }),
             run(["ls-tree", "-z", "--full-tree", oid, "--", ...names]),
           ]);
     if (whole.status !== 0 || current === null) return null;
@@ -512,11 +547,10 @@ export const treeWithEntriesOf = async (
       if (entry !== null) added += `${entry}\t${name}\0`;
     }
     if (kept.length === 0 && added === "") return "";
-    const made = await runGitRaw(
-      inDir(dir, ["mktree", "-z"]),
-      Buffer.concat([kept, Buffer.from(added)]),
+    const made = await gitRaw(inDir(dir, ["mktree", "-z"]), {
+      input: Buffer.concat([kept, Buffer.from(added)]),
       env,
-    );
+    });
     const madeTree = made.status === 0 ? made.stdout.toString("utf8").trim() : "";
     return /^[0-9a-f]{40}$/.test(madeTree) ? madeTree : null;
   };
@@ -530,14 +564,13 @@ export const treeWithEntriesOf = async (
  * the same inputs always give the same commit and a clone with no
  * configured identity still works. Writes one loose object, never a ref.
  */
-export const commitTree = (
+export const commitTree = async (
   tree: string,
   parents: readonly string[],
   dir?: string,
-): string | null => {
+): Promise<string | null> => {
   try {
-    const oid = execFileSync(
-      "git",
+    const result = await gitRaw(
       inDir(dir, [
         "-c",
         "user.name=purr",
@@ -550,7 +583,6 @@ export const commitTree = (
         "purr virtual merge base",
       ]),
       {
-        ...gitSpawnOptions(),
         env: {
           ...gitEnv(),
           GIT_AUTHOR_NAME: "purr",
@@ -561,7 +593,9 @@ export const commitTree = (
           GIT_COMMITTER_DATE: "@0 +0000",
         },
       },
-    ).trim();
+    );
+    if (result.status !== 0) return null;
+    const oid = result.stdout.toString("utf8").trim();
     return /^[0-9a-f]{40}$/.test(oid) ? oid : null;
   } catch {
     return null;
@@ -569,9 +603,9 @@ export const commitTree = (
 };
 
 /** `git merge-base --all a b` — every best common ancestor; empty when unrelated or unknown. */
-export const mergeBasesAll = (a: string, b: string, dir?: string): string[] => {
+export const mergeBasesAll = async (a: string, b: string, dir?: string): Promise<string[]> => {
   try {
-    return (gitOrNull(...inDir(dir, ["merge-base", "--all", a, b])) ?? "")
+    return ((await gitOrNull(...inDir(dir, ["merge-base", "--all", a, b]))) ?? "")
       .split("\n")
       .map((line) => line.trim())
       .filter((line) => /^[0-9a-f]{40}$/.test(line));
@@ -581,8 +615,8 @@ export const mergeBasesAll = (a: string, b: string, dir?: string): string[] => {
 };
 
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
-export const remoteRepoOf = (dir: string): string | null => {
-  const url = gitOrNull(...inDir(dir, ["remote", "get-url", "origin"]))?.trim();
+export const remoteRepoOf = async (dir: string): Promise<string | null> => {
+  const url = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
   if (!url) return null;
   const match = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
   return match ? `${match[1]}/${match[2]}` : null;
@@ -597,17 +631,12 @@ export const remoteRepoOf = (dir: string): string | null => {
  */
 
 /** True when `dir` is a shallow clone (`git rev-parse --is-shallow-repository`). */
-export const isShallowRepository = (dir?: string): boolean =>
-  gitOrNull(...inDir(dir, ["rev-parse", "--is-shallow-repository"]))?.trim() === "true";
-
-/** `isShallowRepository`, without blocking the event loop. */
-export const isShallowRepositoryAsync = async (dir?: string): Promise<boolean> =>
-  (await gitOrNullAsync(...inDir(dir, ["rev-parse", "--is-shallow-repository"])))?.trim() ===
-  "true";
+export const isShallowRepository = async (dir?: string): Promise<boolean> =>
+  (await gitOrNull(...inDir(dir, ["rev-parse", "--is-shallow-repository"])))?.trim() === "true";
 
 /** `full` or `shallow` for a clone — the wire-shaped form of `isShallowRepository`. */
-export const cloneHistoryOf = (dir?: string): CloneHistory =>
-  isShallowRepository(dir) ? "shallow" : "full";
+export const cloneHistoryOf = async (dir?: string): Promise<CloneHistory> =>
+  (await isShallowRepository(dir)) ? "shallow" : "full";
 
 const shallowFilePaths = new Map<string, string>();
 
@@ -616,11 +645,11 @@ const shallowFilePaths = new Map<string, string>();
  * `--git-path` answers relative to the process's cwd, which `-C dir` has
  * already moved to `dir` — so a relative answer is relative to `dir`.
  */
-const shallowFilePath = (dir?: string): string | null => {
+const shallowFilePath = async (dir?: string): Promise<string | null> => {
   const key = dir ?? process.cwd();
   const known = shallowFilePaths.get(key);
   if (known !== undefined) return known;
-  const path = gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"]))?.trim();
+  const path = (await gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"])))?.trim();
   if (!path) return null;
   const absolute = isAbsolute(path) ? path : join(key, path);
   shallowFilePaths.set(key, absolute);
@@ -636,8 +665,8 @@ const shallowFilePath = (dir?: string): string | null => {
  * alone says nothing about missing history. A line is only
  * shallow-uncertain when it is a boundary AND its commit is one of these.
  */
-export const shallowRoots = (dir?: string): Set<string> => {
-  const path = shallowFilePath(dir);
+export const shallowRoots = async (dir?: string): Promise<Set<string>> => {
+  const path = await shallowFilePath(dir);
   if (path === null) return new Set();
   try {
     return new Set(
@@ -653,8 +682,12 @@ export const shallowRoots = (dir?: string): Set<string> => {
 };
 
 /** A commit's parent oids, read straight off the object. */
-const rawParentsOf = (oid: string, runner: GitRunner, dir: string | undefined): string[] | null => {
-  const body = runner.tryRun(inDir(dir, ["cat-file", "-p", oid]));
+const rawParentsOf = async (
+  oid: string,
+  runner: GitRunner,
+  dir: string | undefined,
+): Promise<string[] | null> => {
+  const body = await runner.tryRun(inDir(dir, ["cat-file", "-p", oid]));
   if (body === null) return null;
   const parents: string[] = [];
   for (const line of body.split("\n")) {
@@ -687,20 +720,24 @@ const rawParentsOf = (oid: string, runner: GitRunner, dir: string | undefined): 
  * nothing is left is what makes the clone read as complete, which is correct:
  * a repo with no boundaries has none.
  */
-export const ungraftReachableRoots = (
+export const ungraftReachableRoots = async (
   dir: string | undefined,
   runner: GitRunner = defaultGitRunner,
-): { removed: number; remaining: number } => {
-  const path = shallowFilePath(dir);
-  const roots = [...shallowRoots(dir)];
+): Promise<{ removed: number; remaining: number }> => {
+  const path = await shallowFilePath(dir);
+  const roots = [...(await shallowRoots(dir))];
   if (path === null || roots.length === 0) return { removed: 0, remaining: 0 };
-  const present = presentObjects(
-    roots.flatMap((oid) => rawParentsOf(oid, runner, dir) ?? []),
+  // Each root's parents, read once and sequentially (a root count is small,
+  // but a sequential loop never fans out one git process per root).
+  const parentsOf = new Map<string, string[] | null>();
+  for (const oid of roots) parentsOf.set(oid, await rawParentsOf(oid, runner, dir));
+  const present = await presentObjects(
+    roots.flatMap((oid) => parentsOf.get(oid) ?? []),
     runner,
     dir,
   );
   const keep = roots.filter((oid) => {
-    const parents = rawParentsOf(oid, runner, dir);
+    const parents = parentsOf.get(oid) ?? null;
     // A real root (no parents at all) stays; so does one whose parents purr
     // genuinely does not have. Unreadable means leave it alone.
     if (parents === null || parents.length === 0) return true;
@@ -738,11 +775,13 @@ export const ungraftReachableRoots = (
  * recorded as a shallow root. So `fetchPullRequest` requires `managed` too —
  * only a clone purr created may be depth-limited by purr.
  */
-export const depthLimited = (dir?: string): boolean => {
-  if (isShallowRepository(dir)) return true;
-  const fetchHead = gitOrNull(...inDir(dir, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD"]));
+export const depthLimited = async (dir?: string): Promise<boolean> => {
+  if (await isShallowRepository(dir)) return true;
+  const fetchHead = await gitOrNull(
+    ...inDir(dir, ["rev-parse", "--verify", "--quiet", "FETCH_HEAD"]),
+  );
   if (fetchHead?.trim()) return false;
-  return (gitOrNull(...inDir(dir, ["rev-list", "-n1", "--all"])) ?? "").trim() === "";
+  return ((await gitOrNull(...inDir(dir, ["rev-list", "-n1", "--all"]))) ?? "").trim() === "";
 };
 
 /** The https URL purr writes into a cache clone's `remote.origin.url`. */
@@ -766,11 +805,15 @@ export const remoteUrlFor = (repo: string): string =>
  * `!gh auth git-credential` then gives purr's later fetches gh's token. The
  * user's own clones (cwd, saved paths) are never touched.
  */
-export const initCacheClone = (repo: string, dir: string, url = remoteUrlFor(repo)): void => {
-  git("init", "-q", "--bare", dir);
-  git("-C", dir, "config", "remote.origin.url", url);
-  git("-C", dir, "config", "--add", "credential.helper", "");
-  git("-C", dir, "config", "--add", "credential.helper", "!gh auth git-credential");
+export const initCacheClone = async (
+  repo: string,
+  dir: string,
+  url = remoteUrlFor(repo),
+): Promise<void> => {
+  await git("init", "-q", "--bare", dir);
+  await git("-C", dir, "config", "remote.origin.url", url);
+  await git("-C", dir, "config", "--add", "credential.helper", "");
+  await git("-C", dir, "config", "--add", "credential.helper", "!gh auth git-credential");
 };
 
 /**
@@ -779,19 +822,18 @@ export const initCacheClone = (repo: string, dir: string, url = remoteUrlFor(rep
  * the presence check's escalation order) without faking git itself.
  */
 export interface GitRunner {
-  /** `git <args>`; throws on a non-zero exit. */
-  run: (args: string[]) => string;
+  /** `git <args>`; trimmed stdout, rejects on a non-zero exit. */
+  run: (args: string[]) => Promise<string>;
   /** `git <args>`; null on a non-zero exit. */
-  tryRun: (args: string[]) => string | null;
+  tryRun: (args: string[]) => Promise<string | null>;
   /** `git <args>` with `input` on stdin; stdout regardless of exit status. */
-  runWithInput: (args: string[], input: string) => string;
+  runWithInput: (args: string[], input: string) => Promise<string>;
 }
 
 export const defaultGitRunner: GitRunner = {
   run: (args) => git(...args),
   tryRun: (args) => gitOrNull(...args),
-  runWithInput: (args, input) =>
-    spawnSync("git", args, { ...gitSpawnOptions(), input }).stdout ?? "",
+  runWithInput: async (args, input) => (await runGit(args, input)).stdout,
 };
 
 /** A full-length oid `cat-file --batch-check` reported as a present commit or tag. */
@@ -802,9 +844,13 @@ const BATCH_CHECK_PRESENT = /^([0-9a-f]{40}|[0-9a-f]{64}) (?:commit|tag) \d+$/;
  * (a `rev-parse` per commit would multiply this by however many commits the
  * PR has — up to GitHub's cap of 250).
  */
-const presentObjects = (oids: string[], runner: GitRunner, dir?: string): Set<string> => {
+const presentObjects = async (
+  oids: string[],
+  runner: GitRunner,
+  dir?: string,
+): Promise<Set<string>> => {
   if (oids.length === 0) return new Set();
-  const output = runner.runWithInput(
+  const output = await runner.runWithInput(
     inDir(dir, ["cat-file", "--batch-check"]),
     `${oids.join("\n")}\n`,
   );
@@ -823,13 +869,13 @@ const presentObjects = (oids: string[], runner: GitRunner, dir?: string): Set<st
  * silently report every line of every file as added — a wrong diff that
  * looks like a real one, which is exactly why this check exists.
  */
-const unusablePrCommits = (
+const unusablePrCommits = async (
   oids: string[],
   runner: GitRunner,
   dir: string | undefined,
-): string[] => {
-  const present = presentObjects(oids, runner, dir);
-  const roots = shallowRoots(dir);
+): Promise<string[]> => {
+  const present = await presentObjects(oids, runner, dir);
+  const roots = await shallowRoots(dir);
   return oids.filter((oid) => !present.has(oid) || roots.has(oid));
 };
 
@@ -866,43 +912,43 @@ const PRESENCE_ROUND_DEPTH = 250;
  * head, purr diffs from `<firstCommit>^` instead and says so, because a
  * non-ancestor base silently attributes other people's commits to this PR.
  */
-const fetchPullRequestShallow = (
+const fetchPullRequestShallow = async (
   { number, commits }: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
   mergeBase: string | null,
-): PullRequestRange => {
+): Promise<PullRequestRange> => {
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const ref = `pull/${number}/head`;
   const depth = commits.length + 1;
-  runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, "origin", ref]));
+  await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, "origin", ref]));
   // Every depth fetch can record a boundary ON a commit whose parents this
   // clone already holds (a stacked PR does exactly that); drop those before
   // anything reads the graph. See `ungraftReachableRoots`.
-  ungraftReachableRoots(dir, runner);
-  const head = runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"])).trim();
+  await ungraftReachableRoots(dir, runner);
+  const head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
 
   const oids = commits.map((entry) => entry.oid);
   // GitHub caps `commits` at 250, so `depth` under-counts a longer PR. Widen
   // in bounded rounds rather than reaching for the whole history.
   for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
-    if (unusablePrCommits(oids, runner, dir).length === 0) break;
-    runner.tryRun(
+    if ((await unusablePrCommits(oids, runner, dir)).length === 0) break;
+    await runner.tryRun(
       inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, "origin", ref]),
     );
-    ungraftReachableRoots(dir, runner);
+    await ungraftReachableRoots(dir, runner);
   }
 
   // GitHub's merge base can sit outside the depth window; it is one fetch BY
   // SHA away (§2 F/P2).
   let base = "";
   if (mergeBase) {
-    if (!presentObjects([mergeBase], runner, dir).has(mergeBase)) {
-      runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", mergeBase]));
-      ungraftReachableRoots(dir, runner);
+    if (!(await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
+      await runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", mergeBase]));
+      await ungraftReachableRoots(dir, runner);
     }
-    if (presentObjects([mergeBase], runner, dir).has(mergeBase)) {
+    if ((await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
       // The belt that would have caught trusting the base branch's TIP: a base
       // with commits of its own that head does not have is not a merge base,
       // and diffing from it reports work nobody in this PR did.
@@ -916,7 +962,7 @@ const fetchPullRequestShallow = (
       // genuinely has commits of its own — while no common ancestor at all
       // means the graph is cut here and the only honest answer is to trust
       // GitHub, which computed this on the whole graph.
-      const common = runner.tryRun(inDir(dir, ["merge-base", mergeBase, head]))?.trim();
+      const common = (await runner.tryRun(inDir(dir, ["merge-base", mergeBase, head])))?.trim();
       if (common !== undefined && common !== "" && common !== mergeBase) {
         console.error(
           `purr: GitHub's merge base ${mergeBase.slice(0, 10)} is not an ancestor of ${head.slice(0, 10)} for #${number} (their common ancestor is ${common.slice(0, 10)}) — diffing from the first commit's parent instead`,
@@ -931,35 +977,35 @@ const fetchPullRequestShallow = (
     // Last resort: approximate for a PR that merged its base in (it diffs
     // from the fork point, so the base branch's own commits show up as the
     // PR's changes — design §4.3).
-    base: base || runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`])).trim(),
+    base: base || (await runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`]))).trim(),
     // A widening round above can have completed the clone; report what IS.
-    history: cloneHistoryOf(dir),
+    history: await cloneHistoryOf(dir),
   };
 };
 
-const fetchPullRequestFull = (
+const fetchPullRequestFull = async (
   pr: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
-): PullRequestRange => {
+): Promise<PullRequestRange> => {
   const { number, baseRefName, commits } = pr;
-  runner.run(inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
-  const head = runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
+  await runner.run(inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
+  const head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const firstParent = `${firstCommit.oid}^`;
   const baseFetched =
-    runner.tryRun(inDir(dir, ["fetch", "--quiet", "origin", baseRefName])) !== null;
+    (await runner.tryRun(inDir(dir, ["fetch", "--quiet", "origin", baseRefName]))) !== null;
   const mergeBase = baseFetched
-    ? runner.tryRun(inDir(dir, ["merge-base", "FETCH_HEAD", head]))
+    ? await runner.tryRun(inDir(dir, ["merge-base", "FETCH_HEAD", head]))
     : null;
   return {
     head,
-    base: mergeBase?.trim() || runner.run(inDir(dir, ["rev-parse", firstParent])),
+    base: mergeBase?.trim() || (await runner.run(inDir(dir, ["rev-parse", firstParent]))),
     // Read off the clone, not assumed: this branch also serves a clone the USER
     // made shallow, which purr fetches plainly and never deepens — but whose
     // blame and file history must still be annotated at the boundary.
-    history: cloneHistoryOf(dir),
+    history: await cloneHistoryOf(dir),
   };
 };
 
@@ -1026,11 +1072,12 @@ export interface FetchPullRequestOptions {
  * Async, and holding the clone's queue lock across the fetch(es) AND the
  * `rev-parse FETCH_HEAD` that reads their result: a background deepen step
  * writes `FETCH_HEAD` too, and git makes two concurrent fetches in one repo
- * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. The
- * `depthLimited` probe stays outside the lock — it is a read, and the branch
- * it picks is re-derived from the clone's own state on every call.
+ * FAIL rather than wait (`shallow.lock`). See `src/fetchQueue.ts`. The lane
+ * is asked for before anything awaits, so a fetch requested first is queued
+ * first; the `depthLimited` probe runs inside it, re-derived from the clone's
+ * own state on every call.
  */
-export const fetchPullRequest = (
+export const fetchPullRequest = async (
   pr: PullRequestRef,
   {
     dir,
@@ -1042,7 +1089,6 @@ export const fetchPullRequest = (
     laneBusyWhen,
   }: FetchPullRequestOptions = {},
 ): Promise<PullRequestRange> => {
-  const shallow = managed && depthLimited(dir);
   return queue.runExclusive(
     dir ?? process.cwd(),
     laneTimeoutMs === undefined
@@ -1051,8 +1097,8 @@ export const fetchPullRequest = (
           timeoutMs: laneTimeoutMs,
           ...(laneBusyWhen === undefined ? {} : { timeoutWhen: laneBusyWhen }),
         },
-    () =>
-      shallow
+    async () =>
+      managed && (await depthLimited(dir))
         ? fetchPullRequestShallow(pr, dir, runner, mergeBase)
         : fetchPullRequestFull(pr, dir, runner),
   );
@@ -1063,16 +1109,8 @@ export const fetchPullRequest = (
  * locally (the force-push case: the reviewed commit's object may be gone) or
  * they share no history at all.
  */
-export const mergeBaseOf = (a: string, b: string, dir?: string): string | null =>
-  gitOrNull(...inDir(dir, ["merge-base", a, b]))?.trim() || null;
-
-/** `mergeBaseOf`, without blocking the event loop; null when git can't answer. */
-export const mergeBaseOfAsync = async (
-  a: string,
-  b: string,
-  dir?: string,
-): Promise<string | null> =>
-  (await gitOrNullAsync(...inDir(dir, ["merge-base", a, b])))?.trim() || null;
+export const mergeBaseOf = async (a: string, b: string, dir?: string): Promise<string | null> =>
+  (await gitOrNull(...inDir(dir, ["merge-base", a, b])))?.trim() || null;
 
 /**
  * The commits of `oids` no other one of them descends from, newest committer
@@ -1083,11 +1121,11 @@ export const independentTips = async (
   dir?: string,
 ): Promise<string[] | null> => {
   if (oids.length === 0) return [];
-  const out = await gitOrNullAsync(...inDir(dir, ["merge-base", "--independent", ...oids]));
+  const out = await gitOrNull(...inDir(dir, ["merge-base", "--independent", ...oids]));
   if (out === null) return null;
   const tips = out.split("\n").filter(Boolean);
   if (tips.length < 2) return tips;
-  const ordered = await gitOrNullAsync(...inDir(dir, ["rev-list", "--no-walk", ...tips]));
+  const ordered = await gitOrNull(...inDir(dir, ["rev-list", "--no-walk", ...tips]));
   return ordered === null ? null : ordered.split("\n").filter(Boolean);
 };
 
@@ -1106,7 +1144,7 @@ export const chainLog = async (
   tip: string,
   dir?: string,
 ): Promise<LoggedCommit[] | null> => {
-  const out = await gitOrNullAsync(
+  const out = await gitOrNull(
     ...inDir(dir, [
       "log",
       "--reverse",
@@ -1186,7 +1224,7 @@ export const rangeDiffPairs = async (
   head: string,
   dir?: string,
 ): Promise<Map<string, string> | null> => {
-  const out = await gitOrNullAsync(
+  const out = await gitOrNull(
     ...inDir(dir, [
       "range-diff",
       "--creation-factor=80",
@@ -1210,39 +1248,39 @@ export const rangeDiffPairs = async (
 };
 
 /** `git rev-parse --short` for a rev, or null when the rev is unknown locally. */
-export const shortOid = (rev: string, dir?: string): string | null =>
-  gitOrNull(...inDir(dir, ["rev-parse", "--short", rev]))?.trim() || null;
+export const shortOid = async (rev: string, dir?: string): Promise<string | null> =>
+  (await gitOrNull(...inDir(dir, ["rev-parse", "--short", rev])))?.trim() || null;
 
 /** The tree oid of a commit, or null when it is unknown locally. */
-export const treeOf = (rev: string, dir?: string): string | null =>
-  gitOrNull(...inDir(dir, ["rev-parse", `${rev}^{tree}`]))?.trim() || null;
+export const treeOf = async (rev: string, dir?: string): Promise<string | null> =>
+  (await gitOrNull(...inDir(dir, ["rev-parse", `${rev}^{tree}`])))?.trim() || null;
 
-export const blobAt = (rev: string, path: string, dir?: string): string =>
-  gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`]))?.trim() ?? ABSENT_BLOB;
+export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> =>
+  (await gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`])))?.trim() ?? ABSENT_BLOB;
 
 /**
  * Blob shas for many paths at one revision. One `cat-file --batch-check` beats a
  * `rev-parse` per file — a 50-commit PR would otherwise spawn hundreds of gits.
- * Missing paths (deleted at this revision) come back as ABSENT_BLOB.
+ * Missing paths (deleted at this revision) come back as ABSENT_BLOB. Rejects
+ * when git fails.
  */
-export const blobsAt = (rev: string, paths: string[], dir?: string): BlobMap =>
-  batchBlobs(rev, paths, dir).blobs;
+export const blobsAt = async (rev: string, paths: string[], dir?: string): Promise<BlobMap> =>
+  paths.length === 0
+    ? {}
+    : parseBlobs(
+        paths,
+        await gitText(
+          inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
+          blobsQuery(rev, paths),
+        ),
+      );
 
 /**
  * `blobsAt`, or null when the lookup itself failed — git did not run, exited
  * non-zero, or answered fewer lines than it was asked — rather than a map
  * that reads every path as absent. For callers that cache the answer.
  */
-export const blobsAtChecked = (rev: string, paths: string[], dir?: string): BlobMap | null => {
-  const { blobs, ok } = batchBlobs(rev, paths, dir);
-  return ok ? blobs : null;
-};
-
-/**
- * `blobsAtChecked`, without blocking the event loop. Null when git errors, exits
- * non-zero, or answers fewer lines than paths.
- */
-export const blobsAtCheckedAsync = async (
+export const blobsAtChecked = async (
   rev: string,
   paths: string[],
   dir?: string,
@@ -1261,36 +1299,6 @@ export const blobsAtCheckedAsync = async (
     return null;
   }
 };
-
-const batchBlobs = (
-  rev: string,
-  paths: string[],
-  dir?: string,
-): { blobs: BlobMap; ok: boolean } => {
-  if (paths.length === 0) return { blobs: {}, ok: true };
-  const result = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
-    ...gitSpawnOptions(),
-    input: blobsQuery(rev, paths),
-  });
-  const blobs = parseBlobs(paths, result.stdout ?? "");
-  const answered = (result.stdout ?? "").split("\n").filter(Boolean).length;
-  return {
-    blobs,
-    ok: result.error === undefined && result.status === 0 && answered >= paths.length,
-  };
-};
-
-/** `blobsAt`, without blocking the event loop. */
-export const blobsAtAsync = async (rev: string, paths: string[], dir?: string): Promise<BlobMap> =>
-  paths.length === 0
-    ? {}
-    : parseBlobs(
-        paths,
-        await gitAsync(
-          inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
-          blobsQuery(rev, paths),
-        ),
-      );
 
 const blobsQuery = (rev: string, paths: string[]): string =>
   `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`;
@@ -1329,17 +1337,7 @@ const parseModes = (stdout: string): ModeMap => {
  * File modes for paths at one revision using `git ls-tree -z <rev> -- <paths...>`.
  * Returns null when git errors or exits non-zero.
  */
-export const modesAt = (rev: string, paths: string[], dir?: string): ModeMap | null => {
-  if (paths.length === 0) return {};
-  const result = spawnSync("git", inDir(dir, ["ls-tree", "-z", rev, "--", ...paths]), {
-    ...gitSpawnOptions(),
-  });
-  if (result.error !== undefined || result.status !== 0) return null;
-  return parseModes(result.stdout ?? "");
-};
-
-/** `modesAt`, without blocking the event loop. */
-export const modesAtAsync = async (
+export const modesAt = async (
   rev: string,
   paths: string[],
   dir?: string,
@@ -1360,16 +1358,18 @@ export const modesAtAsync = async (
  * rev-list refuses the whole batch when one oid is unknown, so a failed batch
  * falls back to one call per oid; oids git doesn't have are left out.
  */
-export const parentsOf = (oids: readonly string[], dir?: string): Map<string, string[]> => {
+export const parentsOf = async (
+  oids: readonly string[],
+  dir?: string,
+): Promise<Map<string, string[]>> => {
   const result = new Map<string, string[]>();
   if (oids.length === 0) return result;
-  const read = (input: readonly string[]): string | null => {
-    const run = spawnSync(
-      "git",
+  const read = async (input: readonly string[]): Promise<string | null> => {
+    const run = await runGit(
       inDir(dir, ["rev-list", "--no-walk=unsorted", "--parents", "--stdin"]),
-      { ...gitSpawnOptions(), input: `${input.join("\n")}\n` },
+      `${input.join("\n")}\n`,
     );
-    return run.status === 0 ? (run.stdout ?? "") : null;
+    return run.status === 0 ? run.stdout : null;
   };
   const parse = (stdout: string): void => {
     for (const line of stdout.split("\n")) {
@@ -1377,33 +1377,18 @@ export const parentsOf = (oids: readonly string[], dir?: string): Map<string, st
       if (oid !== undefined && /^[0-9a-f]{40}$/.test(oid)) result.set(oid, parents);
     }
   };
-  const batch = read(oids);
+  const batch = await read(oids);
   if (batch !== null) parse(batch);
-  else for (const oid of oids) parse(read([oid]) ?? "");
+  else for (const oid of oids) parse((await read([oid])) ?? "");
   return result;
 };
 
-/** The oids among `oids` that are not in the object store, in one `cat-file --batch-check`. */
-export const missingObjects = (oids: readonly string[], dir?: string): Set<string> => {
-  if (oids.length === 0) return new Set();
-  const run = spawnSync("git", inDir(dir, ["cat-file", "--batch-check=%(objectname)"]), {
-    ...gitSpawnOptions(),
-    input: `${oids.join("\n")}\n`,
-  });
-  const missing = new Set<string>();
-  for (const line of (run.stdout ?? "").split("\n")) {
-    const match = /^([0-9a-f]{40}) missing$/.exec(line.trim());
-    if (match?.[1]) missing.add(match[1]);
-  }
-  return missing;
-};
-
-/** A blob's content, by oid, without blocking the event loop. */
-export const blobContentAsync = (oid: string, dir?: string): Promise<string> =>
-  gitAsync(inDir(dir, ["cat-file", "blob", oid]));
+/** A blob's content, by oid; rejects when git cannot read it. */
+export const blobContent = (oid: string, dir?: string): Promise<string> =>
+  gitText(inDir(dir, ["cat-file", "blob", oid]));
 
 /** A blob's content, by oid, or null when git cannot read it. */
-export const blobContentOrNull = (oid: string, dir?: string): string | null =>
+export const blobContentOrNull = (oid: string, dir?: string): Promise<string | null> =>
   gitOrNull(...inDir(dir, ["cat-file", "blob", oid]));
 
 // Fields are joined with \x1f (a byte that never appears in commit metadata)
@@ -1411,9 +1396,9 @@ export const blobContentOrNull = (oid: string, dir?: string): string | null =>
 // a newline-joined format would make the body unrecoverable by splitting.
 const COMMIT_META_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%P%x1f%s%x1f%b";
 
-export const commitMeta = (sha: string, dir?: string): CommitMeta => {
-  const [oid, short, author, date, parents, subject, body] = git(
-    ...inDir(dir, ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`, sha]),
+export const commitMeta = async (sha: string, dir?: string): Promise<CommitMeta> => {
+  const [oid, short, author, date, parents, subject, body] = (
+    await git(...inDir(dir, ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`, sha]))
   ).split("\x1f");
   if (oid === undefined || short === undefined || author === undefined || date === undefined) {
     throw new Error(`malformed git show output for ${sha}`);
@@ -1429,8 +1414,8 @@ export const commitMeta = (sha: string, dir?: string): CommitMeta => {
   };
 };
 
-export const commitParents = (sha: string, dir?: string): string[] => {
-  const raw = gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", sha]))?.trim();
+export const commitParents = async (sha: string, dir?: string): Promise<string[]> => {
+  const raw = (await gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", sha])))?.trim();
   return raw ? raw.split(/\s+/).filter(Boolean) : [];
 };
 
@@ -1469,9 +1454,11 @@ const parseNameStatus = (raw: string): FileChange[] => {
 };
 
 /** Files touched by a single commit, with rename tracking. */
-export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
+export const filesInCommit = async (sha: string, dir?: string): Promise<FileChange[]> =>
   parseNameStatus(
-    git(...inDir(dir, ["show", "--first-parent", "--format=", "--name-status", "-z", "-M", sha])),
+    await git(
+      ...inDir(dir, ["show", "--first-parent", "--format=", "--name-status", "-z", "-M", sha]),
+    ),
   );
 
 /**
@@ -1482,27 +1469,25 @@ export const filesInCommit = (sha: string, dir?: string): FileChange[] =>
  * commit whose delta is non-empty, so a commit with no changes is absent.
  * Throws when git fails (the caller's build is then not cached).
  */
-export const firstParentDeltas = (
+export const firstParentDeltas = async (
   pairs: readonly { oid: string; parent: string | null }[],
   dir?: string,
-): Map<string, FileChange[]> => {
+): Promise<Map<string, FileChange[]>> => {
   const result = new Map<string, FileChange[]>();
   if (pairs.length === 0) return result;
   const input = pairs
     .map((p) => (p.parent !== null ? `${p.oid} ${p.parent}\n` : `${p.oid}\n`))
     .join("");
-  const run = spawnSync(
-    "git",
+  const run = await runGit(
     inDir(dir, ["diff-tree", "--stdin", "-r", "-M", "-z", "--name-status", "--root"]),
-    { ...gitSpawnOptions(), input },
+    input,
   );
-  if (run.error) throw run.error;
   if (run.status !== 0) {
     throw new Error(
-      run.stderr ? run.stderr.trim() : `git diff-tree failed with status ${run.status}`,
+      run.stderr ? run.stderr.trim() : `git diff-tree failed with status ${String(run.status)}`,
     );
   }
-  const tokens = (run.stdout ?? "").split("\0").filter((token) => token !== "");
+  const tokens = run.stdout.split("\0").filter((token) => token !== "");
   let currentFiles: FileChange[] | undefined;
   let index = 0;
   while (index < tokens.length) {
@@ -1528,16 +1513,20 @@ export const firstParentDeltas = (
 };
 
 /** Files in the cumulative base..head range. */
-export const filesInRange = (base: string, head: string, dir?: string): FileChange[] =>
-  parseNameStatus(git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
+export const filesInRange = async (
+  base: string,
+  head: string,
+  dir?: string,
+): Promise<FileChange[]> =>
+  parseNameStatus(await git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
 
 /** The files `a..b` changes, renames followed. Null when git fails or its output is malformed. */
-export const nameStatusAsync = async (
+export const nameStatus = async (
   a: string,
   b: string,
   dir?: string,
 ): Promise<FileChange[] | null> => {
-  const out = await gitOrNullAsync(...inDir(dir, ["diff", "--name-status", "-z", "-M", a, b]));
+  const out = await gitOrNull(...inDir(dir, ["diff", "--name-status", "-z", "-M", a, b]));
   if (out === null) return null;
   try {
     return parseNameStatus(out);
@@ -1586,8 +1575,12 @@ const parseNumstat = (raw: string): FileNumstat[] => {
 };
 
 /** Per-file line churn for the cumulative base..head range. */
-export const numstatInRange = (base: string, head: string, dir?: string): FileNumstat[] =>
-  parseNumstat(git(...inDir(dir, ["diff", "--numstat", "-z", "-M", base, head])));
+export const numstatInRange = async (
+  base: string,
+  head: string,
+  dir?: string,
+): Promise<FileNumstat[]> =>
+  parseNumstat(await git(...inDir(dir, ["diff", "--numstat", "-z", "-M", base, head])));
 
 /**
  * `git check-attr`'s value for a boolean attribute: `set` (bare attribute
@@ -1609,28 +1602,14 @@ const attrBoolean = (value: string | undefined): boolean | undefined => {
  * bare clone too). `true`/`false` when the attribute is set explicitly;
  * `undefined` when unspecified, leaving it to the built-in pattern fallback.
  */
-export const checkAttrGenerated = (
-  rev: string,
-  paths: string[],
-  dir?: string,
-): Record<string, boolean | undefined> => {
-  if (paths.length === 0) return {};
-  const result = spawnSync("git", inDir(dir, checkAttrArgs(rev)), {
-    ...gitSpawnOptions(),
-    input: checkAttrInput(paths),
-  });
-  return parseGeneratedAttrs(result.stdout ?? "");
-};
-
-/** `checkAttrGenerated`, without blocking the event loop. */
-export const checkAttrGeneratedAsync = async (
+export const checkAttrGenerated = async (
   rev: string,
   paths: string[],
   dir?: string,
 ): Promise<Record<string, boolean | undefined>> =>
   paths.length === 0
     ? {}
-    : parseGeneratedAttrs(await gitAsync(inDir(dir, checkAttrArgs(rev)), checkAttrInput(paths)));
+    : parseGeneratedAttrs(await gitText(inDir(dir, checkAttrArgs(rev)), checkAttrInput(paths)));
 
 const checkAttrArgs = (rev: string): string[] => [
   "check-attr",
@@ -1695,43 +1674,25 @@ const rawDiffArgs = ({
   };
 };
 
-export const rawDiff = (options: RawDiffOptions): string => rawDiffOrNull(options) ?? "";
-
 /** `rawDiff`, or null when git failed (as opposed to succeeding with no changes). */
-export const rawDiffOrNull = (options: RawDiffOptions): string | null => {
+export const rawDiffOrNull = async (options: RawDiffOptions): Promise<string | null> => {
   const { dir, commit } = options;
   const { args, rootArgs } = rawDiffArgs(options);
-  const diffOutput = gitOrNull(...inDir(dir, args));
-  if (diffOutput !== null) {
-    return diffOutput;
-  }
-  // Lazy fallback for root commit: only if diffing against `${commit}^` failed,
-  // check if `commit` is a valid root commit (has no parents).
-  if (commit && rootArgs && hasCommit(commit, dir) && commitParents(commit, dir).length === 0) {
-    return gitOrNull(...inDir(dir, rootArgs));
-  }
-  return null;
-};
-
-/** `rawDiffOrNull`, without blocking the event loop. */
-export const rawDiffOrNullAsync = async (options: RawDiffOptions): Promise<string | null> => {
-  const { dir, commit } = options;
-  const { args, rootArgs } = rawDiffArgs(options);
-  const diffOutput = await gitOrNullAsync(...inDir(dir, args));
+  const diffOutput = await gitOrNull(...inDir(dir, args));
   if (diffOutput !== null) return diffOutput;
   if (commit && rootArgs) {
-    // The same root-commit fallback: `commit` exists and has no parents.
-    const parents = await gitOrNullAsync(...inDir(dir, ["show", "-s", "--format=%P", commit]));
+    // Lazy fallback for a root commit: only if diffing against `${commit}^`
+    // failed, and `commit` exists with no parents.
+    const parents = await gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", commit]));
     if (parents !== null && parents.trim() === "") {
-      return gitOrNullAsync(...inDir(dir, rootArgs));
+      return gitOrNull(...inDir(dir, rootArgs));
     }
   }
   return null;
 };
 
-/** `rawDiff`, without blocking the event loop (the diff routes). */
-export const rawDiffAsync = async (options: RawDiffOptions): Promise<string> =>
-  (await rawDiffOrNullAsync(options)) ?? "";
+export const rawDiff = async (options: RawDiffOptions): Promise<string> =>
+  (await rawDiffOrNull(options)) ?? "";
 
 /**
  * The changed regions of a unified diff, from its hunk headers alone. With
@@ -1819,28 +1780,30 @@ const lineMapFromBlobDiff = (text: string, forcedText: boolean): LineMapPayload 
  * How lines between two blobs correspond to each other: identical blobs
  * (`same`), a side with no such file (`absent`), or `-U0` changed regions (`mapped`).
  */
-export const lineMapBlobs = (
+export const lineMapBlobs = async (
   fromBlob: string,
   toBlob: string,
   dir?: string,
   forcedText = false,
-): LineMapPayload => {
+): Promise<LineMapPayload> => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text = gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText))) ?? "";
+  const text =
+    (await gitOrNull(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
   return lineMapFromBlobDiff(text, forcedText);
 };
 
-export const lineMap = (
+export const lineMap = async (
   fromRev: string,
   fromPath: string,
   toRev: string,
   toPath: string,
   dir?: string,
-): LineMapPayload => {
-  const fromBlob = blobAt(fromRev, fromPath, dir);
-  const toBlob = blobAt(toRev, toPath, dir);
-  const forcedText = diffAttrForcesText(fromPath, dir) || diffAttrForcesText(toPath, dir);
+): Promise<LineMapPayload> => {
+  const fromBlob = await blobAt(fromRev, fromPath, dir);
+  const toBlob = await blobAt(toRev, toPath, dir);
+  const forcedText =
+    (await diffAttrForcesText(fromPath, dir)) || (await diffAttrForcesText(toPath, dir));
   return lineMapBlobs(fromBlob, toBlob, dir, forcedText);
 };
 
@@ -1851,28 +1814,8 @@ export const lineMap = (
  * the clone's working tree/index; a bare auto-clone has neither, so this
  * answers false there and a NUL-bearing blob stays `absent` — failing closed.
  */
-export const diffAttrForcesText = (path: string, dir?: string): boolean =>
-  gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path]))
-    ?.trim()
-    .endsWith(": diff: set") ?? false;
-
-/** `lineMapBlobs`, without blocking the event loop. */
-export const lineMapBlobsAsync = async (
-  fromBlob: string,
-  toBlob: string,
-  dir?: string,
-  forcedText = false,
-): Promise<LineMapPayload> => {
-  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
-  if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const text =
-    (await gitOrNullAsync(...inDir(dir, lineMapDiffArgs(fromBlob, toBlob, forcedText)))) ?? "";
-  return lineMapFromBlobDiff(text, forcedText);
-};
-
-/** `diffAttrForcesText`, without blocking the event loop. */
-export const diffAttrForcesTextAsync = async (path: string, dir?: string): Promise<boolean> =>
-  (await gitOrNullAsync(...inDir(dir, ["check-attr", "diff", "--", path])))
+export const diffAttrForcesText = async (path: string, dir?: string): Promise<boolean> =>
+  (await gitOrNull(...inDir(dir, ["check-attr", "diff", "--", path])))
     ?.trim()
     .endsWith(": diff: set") ?? false;
 
@@ -1897,7 +1840,7 @@ export const fetchOidOutcome = (oid: string, dir: string): Promise<FetchOidOutco
       runGit(inDir(dir, ["fetch", "--quiet", "--no-tags", ...extra, "origin", oid]));
     let r = await fetch(["--no-write-fetch-head"]);
     if (r.status !== 0 && r.stderr.includes("no-write-fetch-head")) r = await fetch([]);
-    if (r.status === 0 && (await hasCommitAsync(oid, dir))) return "fetched";
+    if (r.status === 0 && (await hasCommit(oid, dir))) return "fetched";
     return r.status !== 0 && isNetworkErrorText(r.stderr) ? "unreachable" : "failed";
   });
 
@@ -1905,8 +1848,8 @@ export const fetchOidOutcome = (oid: string, dir: string): Promise<FetchOidOutco
 export const fetchOid = async (oid: string, dir: string): Promise<boolean> =>
   (await fetchOidOutcome(oid, dir)) === "fetched";
 
-export const fileContentAt = (rev: string, path: string, dir?: string): string =>
-  gitOrNull(...inDir(dir, ["show", `${rev}:${path}`])) ?? "";
+export const fileContentAt = async (rev: string, path: string, dir?: string): Promise<string> =>
+  (await gitOrNull(...inDir(dir, ["show", `${rev}:${path}`]))) ?? "";
 
 /**
  * A blob's content as the line array the diff's numbering uses: split on
@@ -1932,10 +1875,14 @@ export interface FileBlobResult {
   size: number;
 }
 
-export const fileBlobAt = (rev: string, path: string, dir?: string): FileBlobResult | null => {
-  const oid = blobAt(rev, path, dir);
+export const fileBlobAt = async (
+  rev: string,
+  path: string,
+  dir?: string,
+): Promise<FileBlobResult | null> => {
+  const oid = await blobAt(rev, path, dir);
   if (oid === ABSENT_BLOB) return null;
-  const content = fileContentAt(rev, path, dir);
+  const content = await fileContentAt(rev, path, dir);
   const binary = content.slice(0, 8000).includes("\0");
   const lines = binary ? [] : blobLineArray(content);
   return {
@@ -1966,19 +1913,19 @@ export class GrepSpawnError extends Error {}
  * Exit 1 means "no matches" (not failure); the caller distinguishes that from
  * a genuine error (e.g. an invalid `-E` pattern, exit 128).
  *
- * `spawnSync` reports two OTHER failure shapes that are neither: `error` set
- * (the process never ran at all — missing binary, EACCES) and `signal` set
- * with `status` null (killed — most likely `SIGTERM` from exceeding
- * `maxBuffer`, i.e. an enormous match set). Naively defaulting a null status
- * to 1 would silently report these as "no matches", which is worse than
- * throwing — a search that quietly finds nothing is indistinguishable from a
- * search that's actually broken. Both throw `GrepSpawnError` instead.
+ * Two OTHER failure shapes are neither: the process never ran at all
+ * (missing binary, EACCES) or it was killed (most likely for exceeding
+ * `MAX_BUFFER`, i.e. an enormous match set), which leaves no exit status.
+ * Naively defaulting those to 1 would silently report "no matches", which is
+ * worse than throwing — a search that quietly finds nothing is
+ * indistinguishable from a search that's actually broken. Both throw
+ * `GrepSpawnError` instead.
  */
-export const grepAtRev = (
+export const grepAtRev = async (
   rev: string,
   pattern: string,
   { regex = false, dir }: { regex?: boolean; dir?: string } = {},
-): GrepResult => {
+): Promise<GrepResult> => {
   const args = inDir(dir, [
     "grep",
     "-n",
@@ -1990,18 +1937,20 @@ export const grepAtRev = (
     pattern,
     rev,
   ]);
-  const result = spawnSync("git", args, gitSpawnOptions());
-  if (result.error) {
-    throw new GrepSpawnError(`git grep failed to run: ${result.error.message}`);
-  }
-  if (result.signal !== null) {
+  let result: Awaited<ReturnType<typeof gitRaw>>;
+  try {
+    result = await gitRaw(args);
+  } catch (error) {
     throw new GrepSpawnError(
-      `git grep was killed by signal ${result.signal} (its output may have exceeded the ${MAX_BUFFER}-byte cap)`,
+      `git grep failed to run: ${error instanceof Error ? error.message : String(error)}`,
     );
   }
-  // Defensive only: with `error` and `signal` both ruled out above, `status`
-  // should always be a real exit code here.
-  return { status: result.status ?? 1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
+  if (result.status === null) {
+    throw new GrepSpawnError(
+      `git grep was killed (its output may have exceeded the ${MAX_BUFFER}-byte cap)`,
+    );
+  }
+  return { status: result.status, stdout: result.stdout.toString("utf8"), stderr: result.stderr };
 };
 
 /** One `git blame --line-porcelain` line, resolved against the requested rev. */
@@ -2148,23 +2097,22 @@ export const parseBlamePorcelain = (
  * range further and caches the result). Works against a bare clone: `rev` is
  * always passed explicitly, never left to default to a worktree's HEAD.
  */
-export const blameLines = (
+export const blameLines = async (
   rev: string,
   path: string,
   from: number,
   to: number,
   dir?: string,
-): BlameLine[] => {
-  const result = spawnSync(
-    "git",
+): Promise<BlameLine[]> => {
+  const result = await runGit(
     inDir(dir, ["blame", "--line-porcelain", "-L", `${from},${to}`, rev, "--", path]),
-    gitSpawnOptions(),
   );
   if (result.status !== 0) {
-    const detail = (result.stderr || "").trim();
+    if (REPO_MISSING_PATTERN.test(result.stderr)) throw new RepoMissingError(result.stderr.trim());
+    const detail = result.stderr.trim();
     throw new BlameError(detail || `git blame failed for ${path} at ${rev} (lines ${from}-${to})`);
   }
-  return parseBlamePorcelain(result.stdout ?? "", path, shallowRoots(dir));
+  return parseBlamePorcelain(result.stdout, path, await shallowRoots(dir));
 };
 
 /** One commit in a file's rename-aware history, from `git log --follow`. */
@@ -2321,10 +2269,13 @@ const parseHistoryPaths = (
  * see `HISTORY_META_FORMAT`'s and `parseHistoryPaths`'s docs for why this
  * split exists instead of one combined call.
  */
-export const fileHistory = (rev: string, path: string, dir?: string): HistoryResult => {
+export const fileHistory = async (
+  rev: string,
+  path: string,
+  dir?: string,
+): Promise<HistoryResult> => {
   const limit = `-n${MAX_HISTORY_COMMITS + 1}`;
-  const metaResult = spawnSync(
-    "git",
+  const metaResult = await runGit(
     inDir(dir, [
       "log",
       "--follow",
@@ -2335,14 +2286,15 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
       "--",
       path,
     ]),
-    gitSpawnOptions(),
   );
   if (metaResult.status !== 0) {
-    const detail = (metaResult.stderr || "").trim();
+    if (REPO_MISSING_PATTERN.test(metaResult.stderr)) {
+      throw new RepoMissingError(metaResult.stderr.trim());
+    }
+    const detail = metaResult.stderr.trim();
     throw new HistoryError(detail || `git log --follow failed for ${path} at ${rev}`);
   }
-  const pathResult = spawnSync(
-    "git",
+  const pathResult = await runGit(
     inDir(dir, [
       "log",
       "--follow",
@@ -2354,16 +2306,15 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
       "--",
       path,
     ]),
-    gitSpawnOptions(),
   );
   if (pathResult.status !== 0) {
-    const detail = (pathResult.stderr || "").trim();
+    const detail = pathResult.stderr.trim();
     throw new HistoryError(
       detail || `git log --follow (rename tracking) failed for ${path} at ${rev}`,
     );
   }
-  const metas = parseHistoryMeta(metaResult.stdout ?? "");
-  const paths = parseHistoryPaths(pathResult.stdout ?? "", path);
+  const metas = parseHistoryMeta(metaResult.stdout);
+  const paths = parseHistoryPaths(pathResult.stdout, path);
   const commits = metas.map((meta) => ({ ...meta, ...(paths.get(meta.oid) ?? { path }) }));
   const truncated = commits.length > MAX_HISTORY_COMMITS;
   const returned = truncated ? commits.slice(0, MAX_HISTORY_COMMITS) : commits;
@@ -2371,7 +2322,7 @@ export const fileHistory = (rev: string, path: string, dir?: string): HistoryRes
   return {
     commits: returned,
     truncated,
-    history: oldest && shallowRoots(dir).has(oldest.oid) ? "shallow" : "full",
+    history: oldest && (await shallowRoots(dir)).has(oldest.oid) ? "shallow" : "full",
   };
 };
 
@@ -2384,15 +2335,10 @@ type DiffFileDraft = Omit<DiffFile, "displayPath" | "additions" | "deletions">;
 /**
  * Reads a git blob's raw bytes at `rev:path`. Returns null if missing or not a blob.
  */
-export const rawBlob = (rev: string, path: string, dir?: string): Buffer | null => {
+export const rawBlob = async (rev: string, path: string, dir?: string): Promise<Buffer | null> => {
   try {
-    const result = spawnSync("git", inDir(dir, ["cat-file", "-p", `${rev}:${path}`]), {
-      ...gitSpawnOptions(),
-      encoding: "buffer",
-      maxBuffer: 50 * 1024 * 1024,
-    });
-    if (result.status !== 0 || !result.stdout) return null;
-    return result.stdout;
+    const result = await gitRaw(inDir(dir, ["cat-file", "-p", `${rev}:${path}`]));
+    return result.status === 0 ? result.stdout : null;
   } catch {
     return null;
   }

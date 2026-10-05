@@ -62,8 +62,8 @@ export interface SessionCacheDeps {
   renameSync: (oldPath: string, newPath: string) => void;
   unlinkSync: (path: string) => void;
   mkdirSync: (path: string, options: { recursive: boolean }) => void;
-  remoteRepoOf: (dir: string) => string | null;
-  hasCommit: (oid: string, dir: string) => boolean;
+  remoteRepoOf: (dir: string) => string | null | Promise<string | null>;
+  hasCommit: (oid: string, dir: string) => boolean | Promise<boolean>;
   loadReviewState: (repo: store.RepoIdentity, pr: number) => ReviewState;
 }
 
@@ -145,19 +145,19 @@ const writeCacheFileAtomic = (
  * Validates that the local clone directory still exists, origin matches, and
  * both base and head commits are resolvable in the local repository.
  */
-export const loadSession = (
+export const loadSession = async (
   ref: PrRef,
   deps: SessionCacheDeps = defaultDeps,
-): RestoredSessionEntry | null => {
+): Promise<RestoredSessionEntry | null> => {
   const data = readCacheFileRaw(ref, deps);
   if (!data) return null;
 
   const { dir, head, base, repo } = data;
   if (!deps.existsSync(dir)) return null;
-  if (!sameRepo(deps.remoteRepoOf(dir), repo)) return null;
+  if (!sameRepo(await deps.remoteRepoOf(dir), repo)) return null;
 
   // Validate that local git clone actually has the base and head commits
-  if (!deps.hasCommit(head, dir) || !deps.hasCommit(base, dir)) {
+  if (!(await deps.hasCommit(head, dir)) || !(await deps.hasCommit(base, dir))) {
     return null;
   }
 

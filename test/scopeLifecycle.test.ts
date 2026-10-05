@@ -9,6 +9,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import * as git from "../src/git.ts";
+import { advanceHistoryGeneration, historyGeneration } from "../src/historyGeneration.ts";
 import { parentEntryOf } from "../src/parentMap.ts";
 import {
   defaultScopeDeps,
@@ -33,7 +34,7 @@ void test("a shallow completion re-resolves one scope of each kind and publishes
   await ensureScope(session, { kind: "range", from: p2.change2, to: p2.change3 });
   await ensureScope(session, { kind: "since", oid: p2.change1 });
   for (const raw of [p2.merge, `${p2.change2}..${p2.change3}`, `since:${p2.change1}`]) {
-    assert.equal(resolvedScope(session, raw).reason, "shallow", raw);
+    assert.equal((await resolvedScope(session, raw)).reason, "shallow", raw);
   }
 
   sh(clone, "git fetch -q --unshallow origin");
@@ -46,25 +47,40 @@ void test("a shallow completion re-resolves one scope of each kind and publishes
     [p2.merge, `${p2.change2}..${p2.change3}`, `since:${p2.change1}`].toSorted(),
   );
   for (const event of events) {
-    assert.equal(event.from, resolvedScope(session, event.scope).left, event.scope);
-    assert.notEqual(resolvedScope(session, event.scope).reason, "shallow", event.scope);
+    assert.equal(event.from, (await resolvedScope(session, event.scope)).left, event.scope);
+    assert.notEqual((await resolvedScope(session, event.scope)).reason, "shallow", event.scope);
   }
-  assert.equal(commitShapes(session).find((c) => c.oid === p2.merge)?.baseline, "replayed");
+  assert.equal((await commitShapes(session)).find((c) => c.oid === p2.merge)?.baseline, "replayed");
 });
 
 void test("reresolveScopes re-reads the parent map", async (t) => {
   const { clone, p2, session } = shallowP2(t);
   // change2 is the shallow boundary: its parent change1 is not in the clone.
   sh(clone, `git fetch -q --depth=1 origin ${p2.change2}`);
-  assert.equal(parentEntryOf(session, p2.change2).shallow, true);
+  assert.equal((await parentEntryOf(session, p2.change2)).shallow, true);
   await ensureScope(session, { kind: "range", from: p2.change2, to: p2.change3 });
 
   sh(clone, "git fetch -q --unshallow origin");
   await reresolveScopes(session, (r) => r.reason === "shallow");
 
-  assert.deepEqual(parentEntryOf(session, p2.change2).parents, [p2.change1]);
-  const range = resolvedScope(session, `${p2.change2}..${p2.change3}`);
+  assert.deepEqual((await parentEntryOf(session, p2.change2)).parents, [p2.change1]);
+  const range = await resolvedScope(session, `${p2.change2}..${p2.change3}`);
   assert.notEqual(range.reason, "shallow");
+});
+
+void test("reresolveScopes advances the history only once per change", async (t) => {
+  const { clone, p2, session } = shallowP2(t);
+  sh(clone, `git fetch -q --depth=1 origin ${p2.change2}`);
+  await parentEntryOf(session, p2.change2);
+  await ensureScope(session, { kind: "range", from: p2.change2, to: p2.change3 });
+  sh(clone, "git fetch -q --unshallow origin");
+  // The history completing already advanced the generation…
+  advanceHistoryGeneration(session);
+  const completed = historyGeneration(session);
+  await reresolveScopes(session, (r) => r.reason === "shallow");
+  // …so re-resolving reads the parents again without dropping every cache twice.
+  assert.equal(historyGeneration(session), completed);
+  assert.deepEqual((await parentEntryOf(session, p2.change2)).parents, [p2.change1]);
 });
 
 void test("a request mid-swap reads the provisional result", async (t) => {
@@ -84,13 +100,13 @@ void test("a request mid-swap reads the provisional result", async (t) => {
   const running = reresolveScopes(session, (r) => r.reason === "shallow", deps);
   await new Promise((resolve) => setImmediate(resolve));
 
-  assert.equal(resolvedScope(session, p2.merge).left, provisional.left);
-  assert.doesNotThrow(() => commitShapes(session));
+  assert.equal((await resolvedScope(session, p2.merge)).left, provisional.left);
+  await assert.doesNotReject(() => commitShapes(session));
 
   release();
   const moved = await running;
   assert.equal(moved.length, 1);
-  assert.equal(resolvedScope(session, p2.merge).baseline, "replayed");
+  assert.equal((await resolvedScope(session, p2.merge)).baseline, "replayed");
 });
 
 void test("the reconcile step spawns nothing when no resolution is provisional", async (t) => {
@@ -128,9 +144,9 @@ void test("an unresolved merge commit throws in commitShapes", async (t) => {
   const commits = [p2.change1, p2.change2, p2.merge, p2.change3];
   const session = sessionFor(dir, { base: p2.base, head: p2.change3 }, commits);
   session.pr = { ...session.pr, commits: commits.map((oid) => ({ oid })) };
-  assert.throws(() => commitShapes(session), ScopeNotResolvedError);
+  await assert.rejects(() => commitShapes(session), ScopeNotResolvedError);
   await warmMergeCommits(session);
-  assert.equal(commitShapes(session).find((c) => c.oid === p2.merge)?.baseline, "replayed");
+  assert.equal((await commitShapes(session)).find((c) => c.oid === p2.merge)?.baseline, "replayed");
 });
 
 const ignoreEvent = (): void => {};
@@ -152,7 +168,7 @@ void test("reconcileScopes reports a moved baseline once, so the caller drops it
 void test("a shallow result that falls back for another reason once history lands still counts as moved", async (t) => {
   const { clone, p2, session } = shallowP2(t);
   await ensureScope(session, { kind: "commit", oid: p2.merge });
-  const before = resolvedScope(session, { kind: "commit", oid: p2.merge });
+  const before = await resolvedScope(session, { kind: "commit", oid: p2.merge });
   assert.equal(before.reason, "shallow");
 
   sh(clone, "git fetch -q --unshallow origin");
@@ -172,27 +188,30 @@ void test("a shallow result that falls back for another reason once history land
     ),
     true,
   );
-  const after = resolvedScope(session, { kind: "commit", oid: p2.merge });
+  const after = await resolvedScope(session, { kind: "commit", oid: p2.merge });
   assert.equal(after.reason, "conflict");
   assert.equal(after.left, before.left, "the left side did not move");
   assert.equal(events.length, 1);
-  assert.equal(commitShapes(session).find((c) => c.oid === p2.merge)?.baselineReason, "conflict");
+  assert.equal(
+    (await commitShapes(session)).find((c) => c.oid === p2.merge)?.baselineReason,
+    "conflict",
+  );
 });
 
 void test("a PR commit at the shallow boundary is provisional, never an exact root", async (t) => {
   const { clone, p2, session } = shallowP2(t);
   sh(clone, `git fetch -q --depth=1 origin ${p2.change2}`);
-  assert.deepEqual(parentEntryOf(session, p2.change2).parents, []);
+  assert.deepEqual((await parentEntryOf(session, p2.change2)).parents, []);
   await warmMergeCommits(session);
-  const provisional = resolvedScope(session, { kind: "commit", oid: p2.change2 });
+  const provisional = await resolvedScope(session, { kind: "commit", oid: p2.change2 });
   // Its parent is only missing: diffing from the empty tree as "exact" would
   // show the whole tree as the commit's own change.
   assert.equal(provisional.reason, "shallow");
-  assert.ok(commitShapes(session).length > 0, "the commit list still builds");
+  assert.ok((await commitShapes(session)).length > 0, "the commit list still builds");
 
   sh(clone, "git fetch -q --unshallow origin");
   await reconcileScopes(session, () => true, ignoreEvent);
-  const settled = resolvedScope(session, { kind: "commit", oid: p2.change2 });
+  const settled = await resolvedScope(session, { kind: "commit", oid: p2.change2 });
   assert.equal(settled.baseline, "exact");
   assert.equal(settled.left, p2.change1);
 });
@@ -209,10 +228,10 @@ void test("a since R re-resolved after history completes can still be retried af
     fetchOid: async () => false,
   };
   await ensureScope(session, { kind: "since", oid: missing }, deps);
-  assert.equal(resolvedScope(session, `since:${missing}`).reason, "shallow");
+  assert.equal((await resolvedScope(session, `since:${missing}`)).reason, "shallow");
   sh(clone, "git fetch -q --unshallow origin");
   await reresolveScopes(session, (r) => r.reason === "shallow", deps);
-  assert.equal(resolvedScope(session, `since:${missing}`).reason, "fetch");
+  assert.equal((await resolvedScope(session, `since:${missing}`)).reason, "fetch");
   clock += 10 * 60 * 1000;
   assert.equal(isSettledScope(session, { kind: "since", oid: missing }, deps), false, "due again");
   void p2;
@@ -231,7 +250,7 @@ void test("a baseline-changed event carries the moved scope's resolution token",
   assert.equal(events.length, 1);
   assert.equal(
     events[0]?.resolution,
-    resolutionOf(resolvedScope(session, { kind: "commit", oid: p2.merge })),
+    resolutionOf(await resolvedScope(session, { kind: "commit", oid: p2.merge })),
   );
 });
 
@@ -290,7 +309,7 @@ void test("a re-resolution that throws settles the provisional results as git, o
     ),
     true,
   );
-  const merge = resolvedScope(session, { kind: "commit", oid: p2.merge });
+  const merge = await resolvedScope(session, { kind: "commit", oid: p2.merge });
   assert.equal(merge.baseline, "approximate");
   assert.equal(merge.reason, "git");
   assert.equal(events.length, 1, "the client is told the note won't update");
@@ -327,6 +346,6 @@ void test("a result that lands shallow after history completed is re-resolved by
     () => true,
     (event) => events.push(event),
   );
-  assert.notEqual(resolvedScope(session, merge).reason, "shallow");
+  assert.notEqual((await resolvedScope(session, merge)).reason, "shallow");
   assert.ok(events.length <= 1);
 });

@@ -38,7 +38,7 @@ void test("parseHunkRanges: reads -U0 hunk headers, defaulting omitted counts to
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
 
-void test("lineMap: same blob, absent blob, and the -U0 regions between two revisions of a file", (t) => {
+void test("lineMap: same blob, absent blob, and the -U0 regions between two revisions of a file", async (t) => {
   const dir = tmpDir(t, "purr-linemap-");
   execFileSync("git", ["init", "-q", dir]);
   git(dir, "config", "user.email", "s@s");
@@ -63,15 +63,15 @@ void test("lineMap: same blob, absent blob, and the -U0 regions between two revi
   git(dir, "commit", "-qm", "three");
   const three = git(dir, "rev-parse", "HEAD");
 
-  assert.deepEqual(lineMap(one, "untouched.txt", two, "untouched.txt", dir), {
+  assert.deepEqual(await lineMap(one, "untouched.txt", two, "untouched.txt", dir), {
     status: "same",
     hunks: [],
   });
-  assert.deepEqual(lineMap(one, "src/app.ts", two, "nope.ts", dir), {
+  assert.deepEqual(await lineMap(one, "src/app.ts", two, "nope.ts", dir), {
     status: "absent",
     hunks: [],
   });
-  assert.deepEqual(lineMap(one, "src/app.ts", two, "src/app.ts", dir), {
+  assert.deepEqual(await lineMap(one, "src/app.ts", two, "src/app.ts", dir), {
     status: "mapped",
     hunks: [
       { fromStart: 3, fromCount: 2, toStart: 2, toCount: 0 },
@@ -80,9 +80,9 @@ void test("lineMap: same blob, absent blob, and the -U0 regions between two revi
     ],
   });
   // Rename-proof: the renamed blob at `three` is `two`'s blob.
-  assert.deepEqual(lineMap(two, "src/app.ts", three, "src/renamed.ts", dir), {
+  assert.deepEqual(await lineMap(two, "src/app.ts", three, "src/renamed.ts", dir), {
     status: "same",
     hunks: [],
   });
-  assert.equal(lineMap(one, "src/app.ts", three, "src/renamed.ts", dir).status, "mapped");
+  assert.equal((await lineMap(one, "src/app.ts", three, "src/renamed.ts", dir)).status, "mapped");
 });

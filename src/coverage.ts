@@ -67,22 +67,22 @@ export const ackRelates = (inc: Incarnations, ack: FileAck, target: RelationTarg
  * false when the scope diff behind it was not cached (a failed lookup), so
  * the answer is recomputed rather than kept.
  */
-const recordCoverage = (
+const recordCoverage = async (
   session: Session,
   scope: ScopeArg,
   signal: ChangedSinceReview | null,
-): { result: Map<string, FileCoverage>; cacheable: boolean } => {
+  markList: store.ReviewState["marks"],
+  acks: store.ReviewState["acks"],
+): Promise<{ result: Map<string, FileCoverage>; cacheable: boolean }> => {
   const out = new Map<string, FileCoverage>();
-  const markList = session.state.marks;
-  const acks = session.state.acks;
   // No record covers anything: skip the scope diff entirely (callers read a
   // missing file as uncovered), so opening an unreviewed PR spawns nothing here.
   if (markList.length === 0 && acks.length === 0) return { result: out, cacheable: true };
 
-  const revs = marks.scopeRevs(session, scope);
-  const { files, cached } = marks.scopeDiffLoad(session, revs);
+  const revs = await marks.scopeRevs(session, scope);
+  const { files, cached } = await marks.scopeDiffLoad(session, revs);
   const claimed = claimedPaths(files);
-  const projected = markList.length > 0 ? marks.projectMarks(session, scope) : null;
+  const projected = markList.length > 0 ? await marks.projectMarks(session, scope) : null;
   let inc: Incarnations | null = null;
 
   for (const file of files) {
@@ -97,7 +97,7 @@ const recordCoverage = (
         outstanding,
         reviewed:
           outstanding === 0 &&
-          acked(session, file, revs, (inc ??= sessionIncarnations(session)), claimed),
+          acked(session, file, revs, (inc ??= await sessionIncarnations(session)), claimed),
         ...(renamed ? { renamed: true } : {}),
       });
       continue;
@@ -161,7 +161,10 @@ const cache = new WeakMap<
  * only half gave is a new object on every call, so the coverage built on it
  * is recomputed until git answers in full.
  */
-export const scopeCoverage = (session: Session, scope?: ScopeArg): Map<string, FileCoverage> => {
+export const scopeCoverage = async (
+  session: Session,
+  scope?: ScopeArg,
+): Promise<Map<string, FileCoverage>> => {
   let perSession = cache.get(session);
   if (!perSession) {
     perSession = new Map();
@@ -169,36 +172,38 @@ export const scopeCoverage = (session: Session, scope?: ScopeArg): Map<string, F
   }
   const gen = historyGeneration(session);
   const name = marks.scopeKeyOf(scope);
-  const key = marks.revsKeyOf(scope, marks.scopeRevs(session, scope));
-  const signal = name === HEAD_SCOPE ? changedSinceReview(session) : null;
+  const key = marks.revsKeyOf(scope, await marks.scopeRevs(session, scope));
+  // The records this answer is computed from, captured before any await: a
+  // write that lands meanwhile replaces the arrays, so the entry kept below
+  // is keyed by what was actually read and simply misses afterwards.
+  const marksRef = session.state.marks;
+  const acksRef = session.state.acks;
+  const signal = name === HEAD_SCOPE ? await changedSinceReview(session) : null;
   const entry = perSession.get(key);
   if (
     entry &&
-    entry.marksRef === session.state.marks &&
-    entry.acksRef === session.state.acks &&
+    entry.marksRef === marksRef &&
+    entry.acksRef === acksRef &&
     entry.generation === gen &&
     entry.signal === signal
   ) {
     return entry.result;
   }
-  const { result, cacheable } = recordCoverage(session, scope, signal);
-  if (cacheable) {
-    perSession.set(key, {
-      marksRef: session.state.marks,
-      acksRef: session.state.acks,
-      generation: gen,
-      signal,
-      result,
-    });
-  } else {
+  const { result, cacheable } = await recordCoverage(session, scope, signal, marksRef, acksRef);
+  if (cacheable && historyGeneration(session) === gen) {
+    perSession.set(key, { marksRef, acksRef, generation: gen, signal, result });
+  } else if (!cacheable) {
     perSession.delete(key);
   }
   return result;
 };
 
 /** Whether `path` is reviewed in `scope` (see `scopeCoverage`). */
-export const fileReviewedAt = (session: Session, scope: ScopeArg, path: string): boolean =>
-  scopeCoverage(session, scope).get(path)?.reviewed ?? false;
+export const fileReviewedAt = async (
+  session: Session,
+  scope: ScopeArg,
+  path: string,
+): Promise<boolean> => (await scopeCoverage(session, scope)).get(path)?.reviewed ?? false;
 
 /**
  * A file's coverage as a payload carries it. A file without an entry has

@@ -239,7 +239,7 @@ export const pushViewedChanges = async (
   key: string,
   pullRequestId: string,
   changes: ViewedChange[],
-  push: ViewedPusher = github.setViewedAsync,
+  push: ViewedPusher = github.setViewed,
 ): Promise<void> => {
   const state = stateFor(key);
   const changedPaths = new Set(changes.map((change) => change.path));
@@ -397,7 +397,7 @@ export const hasPendingUnmark = (key: string, path: string): boolean => {
 };
 
 /**
- * Runs `reconcile` (the server passes `review.syncViewedAsync` against the
+ * Runs `reconcile` (the server passes `review.syncViewed` against the
  * just-rebuilt session) if — and only if — this PR owes one: a batch was
  * stale-dropped and no reconciliation has converged GitHub since. Success
  * marks reconciled only up to the epoch observed when the run STARTED — a

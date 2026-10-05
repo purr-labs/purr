@@ -9,7 +9,7 @@ import type { HighlightPayload } from "@purr/api-types";
 import { languageFor } from "@purr/highlight";
 
 import { isGeneratedFile } from "./generated.ts";
-import { blobContentAsync, blobsAtAsync, checkAttrGeneratedAsync } from "./git.ts";
+import { blobContent, blobsAt, checkAttrGenerated } from "./git.ts";
 import { ABSENT_BLOB } from "./state.ts";
 
 /** Resolutions kept (oldest out): a big PR's files at each of its revs. */
@@ -24,15 +24,15 @@ export interface HighlightSide {
 }
 
 export interface HighlightSidesDeps {
-  blobsAt: typeof blobsAtAsync;
-  generatedAttrs: typeof checkAttrGeneratedAsync;
-  blobContent: typeof blobContentAsync;
+  blobsAt: typeof blobsAt;
+  generatedAttrs: typeof checkAttrGenerated;
+  blobContent: typeof blobContent;
 }
 
 const defaultDeps: HighlightSidesDeps = {
-  blobsAt: blobsAtAsync,
-  generatedAttrs: checkAttrGeneratedAsync,
-  blobContent: blobContentAsync,
+  blobsAt: blobsAt,
+  generatedAttrs: checkAttrGenerated,
+  blobContent: blobContent,
 };
 
 const keyOf = (dir: string, side: HighlightSide): string => `${dir}\0${side.rev}\0${side.path}`;

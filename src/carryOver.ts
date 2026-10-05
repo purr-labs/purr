@@ -121,14 +121,14 @@ export const rangeDiffEligible = (oldCount: number, newCount: number): boolean =
   oldCount > 0 && newCount > 0 && oldCount <= RANGE_DIFF_CAP && newCount <= RANGE_DIFF_CAP;
 
 /** The revisions review records were made at that the session's chain no longer resolves, sorted. */
-export const strandedRevisions = (session: Session): string[] => {
+export const strandedRevisions = async (session: Session): Promise<string[]> => {
   const made = [
     ...session.state.marks.map((m) => m.markedAt),
     ...session.state.acks.map((a) => a.markedAt),
   ].filter((rev): rev is string => rev !== undefined && OID.test(rev));
   // An unreviewed PR, the common case, never builds the chain index.
   if (made.length === 0) return [];
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
   return [...new Set(made.filter((rev) => !inc.hasRev(rev)))].toSorted();
 };
 
@@ -139,8 +139,11 @@ export const strandedRevisions = (session: Session): string[] => {
  * clone, does not count once that no longer holds: the retry can read the
  * old commits. A failed fetch is not retried at the same head.
  */
-export const needsCarryOver = (session: Session, env: CarryOverEnv): string[] | null => {
-  const revisions = strandedRevisions(session);
+export const needsCarryOver = async (
+  session: Session,
+  env: CarryOverEnv,
+): Promise<string[] | null> => {
+  const revisions = await strandedRevisions(session);
   if (revisions.length === 0) return null;
   const settled = (session.state.carryOvers ?? []).some((e) => {
     if (e.head !== session.head) return false;
@@ -244,7 +247,7 @@ export const planCarryOver = async (
 ): Promise<CarryOverPlan | null> => {
   const { dir, base, head } = session;
   if (!dir) return null;
-  const revisions = needsCarryOver(session, env);
+  const revisions = await needsCarryOver(session, env);
   if (revisions === null) return null;
   // The records as they are now; the write re-reads each one by id.
   const stranded = new Set(revisions);
@@ -256,7 +259,7 @@ export const planCarryOver = async (
 
   // A record made in a commit view names only that commit; the heads review
   // writes were made under say where its chain ended (spec §3.1).
-  const inc = sessionIncarnations(session);
+  const inc = await sessionIncarnations(session);
   const oldHeads = (session.state.heads ?? []).filter(
     (h) => OID.test(h) && !inc.hasRev(h) && !stranded.has(h),
   );
@@ -265,7 +268,7 @@ export const planCarryOver = async (
   // for a while, so a clone that lost them asks for each one, in turn (the
   // clone's fetch lock runs them one at a time anyway): the first that cannot
   // reach GitHub says the rest would not either.
-  const absent = await git.missingObjectsAsync([...revisions, ...oldHeads], dir);
+  const absent = await git.missingObjects([...revisions, ...oldHeads], dir);
   let unreachable = false;
   if (absent.size > 0 && env.online && !env.shallow) {
     for (const oid of absent) {
@@ -315,7 +318,7 @@ export const planCarryOver = async (
   let matched = 0;
   let unmatched = 0;
   for (const tip of tips) {
-    const oldBase = await git.mergeBaseOfAsync(tip, base, dir);
+    const oldBase = await git.mergeBaseOf(tip, base, dir);
     if (oldBase === null) continue;
     const log = await git.chainLog(oldBase, tip, dir);
     if (log === null) continue;
@@ -443,7 +446,7 @@ export const planCarryOver = async (
     const key = `${a}\x1f${b}`;
     let changes = nameStatus.get(key);
     if (!changes) {
-      changes = git.nameStatusAsync(a, b, dir);
+      changes = git.nameStatus(a, b, dir);
       nameStatus.set(key, changes);
     }
     const list = await changes;
@@ -479,7 +482,7 @@ export const planCarryOver = async (
     if (missing.has(a.markedAt)) contentBlobs.add(a.change.oldBlob).add(a.change.newBlob);
   }
   contentBlobs.delete(ABSENT_BLOB);
-  const blobsMissing = await git.missingObjectsAsync([...contentBlobs], dir);
+  const blobsMissing = await git.missingObjects([...contentBlobs], dir);
 
   /** Whether git failed placing a record; see `CarryOverPlan.incomplete`. */
   let incomplete = false;
@@ -573,7 +576,7 @@ export const planCarryOver = async (
         carried.push(mapped);
         kept.push(`${tag}:${from}:${line}`);
       };
-      const lineMap = await marks.getBlobLineMapAsync(session, from, to, path);
+      const lineMap = await marks.getBlobLineMap(session, from, to, path);
       if (lineMap.status === "same") {
         for (let line = range[0]; line <= range[1]; line++) keep(line, line);
       } else if (lineMap.status === "mapped") {
@@ -749,7 +752,7 @@ export const planCarryOver = async (
         if (p === null) {
           return { id: obs.id, destination: "keep" };
         }
-        const blobs = await git.blobsAtCheckedAsync(head, [p], dir);
+        const blobs = await git.blobsAtChecked(head, [p], dir);
         if (blobs === null) {
           incomplete = true;
           return { id: obs.id, destination: "keep" };
@@ -770,7 +773,7 @@ export const planCarryOver = async (
         if (p === null) {
           return { id: obs.id, destination: "keep" };
         }
-        const blobs = await git.blobsAtCheckedAsync(base, [p], dir);
+        const blobs = await git.blobsAtChecked(base, [p], dir);
         if (blobs === null) {
           incomplete = true;
           return { id: obs.id, destination: "keep" };
@@ -803,7 +806,7 @@ export const planCarryOver = async (
       want(p.oldBlob, h.oldBlob ?? ABSENT_BLOB, h.oldPath ?? pathOf(h));
     }
     await mapBounded([...pairs.values()], GIT_CONCURRENCY, (pair) =>
-      marks.getBlobLineMapAsync(session, ...pair),
+      marks.getBlobLineMap(session, ...pair),
     );
   }
 

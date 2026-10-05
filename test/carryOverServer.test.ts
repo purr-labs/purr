@@ -5,6 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
 
 for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete process.env[k];
@@ -68,11 +69,14 @@ void test(
     const events = await openEvents(s.events());
     t.after(events.close);
 
-    // Building the session schedules the carry-over; this payload is computed
-    // before it starts (the route answers synchronously, the carry-over waits
-    // for `setImmediate`).
+    // Building the session schedules the carry-over. Its patch-id read is held
+    // until this payload is in hand, so a payload that waited for the
+    // carry-over would never arrive.
+    const held = installGitBarrier(t, '*"patch-id --stable"*');
     const first = await s.session();
     assert.equal(first.summary.carryOver, null);
+    await held.captured();
+    held.release();
 
     assert.deepEqual(await events.next("review-records-updated"), {
       owner: "octo",

@@ -492,7 +492,7 @@ const buildFixture = (t: TestContext) => {
   return { root, base, first, head };
 };
 
-void test("filesInCommit on a merge commit lists files modified relative to the first parent", (t) => {
+void test("filesInCommit on a merge commit lists files modified relative to the first parent", async (t) => {
   const root = tmpDir(t, "purr-merge-");
   const commit = (message: string) =>
     shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
@@ -513,23 +513,23 @@ void test("filesInCommit on a merge commit lists files modified relative to the 
   shell(root, "git -c user.email=t@t -c user.name=t merge -q --no-ff main -m 'merge main'");
   const mergeSha = shell(root, "git rev-parse HEAD").trim();
 
-  const changed = filesInCommit(mergeSha, root);
+  const changed = await filesInCommit(mergeSha, root);
   assert.deepEqual(
     changed.map((f) => f.path),
     ["other.txt"],
   );
 });
 
-void test("blobsAt reports missing paths rather than throwing", (t) => {
+void test("blobsAt reports missing paths rather than throwing", async (t) => {
   const { root, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  assert.equal(blobsAt(head, ["src/nope.ts"])["src/nope.ts"], ABSENT_BLOB);
+  assert.equal((await blobsAt(head, ["src/nope.ts"]))["src/nope.ts"], ABSENT_BLOB);
 });
 
-void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
+void test("commitMeta tolerates an empty subject rather than throwing", async (t) => {
   const { root, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
@@ -538,17 +538,17 @@ void test("commitMeta tolerates an empty subject rather than throwing", (t) => {
   shell(root, "git -c core.editor=true commit -q --allow-empty --allow-empty-message");
   const emptySubject = shell(root, "git rev-parse HEAD").trim();
 
-  const meta = commitMeta(emptySubject);
+  const meta = await commitMeta(emptySubject);
   assert.equal(meta.subject, "");
   assert.equal(meta.oid, emptySubject);
   assert.equal(meta.body, "");
 
-  const normal = commitMeta(head);
+  const normal = await commitMeta(head);
   assert.equal(normal.subject, "second");
   assert.equal(normal.body, "");
 });
 
-void test("commitMeta captures a multi-line body separately from the subject", (t) => {
+void test("commitMeta captures a multi-line body separately from the subject", async (t) => {
   const { root } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
@@ -563,7 +563,7 @@ with a blank line inside it'`,
   );
   const oid = shell(root, "git rev-parse HEAD").trim();
 
-  const meta = commitMeta(oid);
+  const meta = await commitMeta(oid);
   assert.equal(meta.subject, "subject line");
   assert.equal(
     meta.body,
@@ -571,13 +571,13 @@ with a blank line inside it'`,
   );
 });
 
-void test("rawDiff scopes to a single commit", (t) => {
+void test("rawDiff scopes to a single commit", async (t) => {
   const { root, base, head, first } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  const single = parseDiff(rawDiff({ base, head, commit: first }));
+  const single = parseDiff(await rawDiff({ base, head, commit: first }));
   assert.deepEqual(
     single
       .map((file) => file.displayPath)
@@ -585,7 +585,7 @@ void test("rawDiff scopes to a single commit", (t) => {
     ["src/churn.ts", "src/stable.ts"],
   );
 
-  const scoped = parseDiff(rawDiff({ base, head, commit: first, path: "src/churn.ts" }));
+  const scoped = parseDiff(await rawDiff({ base, head, commit: first, path: "src/churn.ts" }));
   assert.deepEqual(
     scoped.map((file) => file.displayPath),
     ["src/churn.ts"],
@@ -594,23 +594,23 @@ void test("rawDiff scopes to a single commit", (t) => {
 
 /* ------------------------------------------------------------------ grepAtRev */
 
-void test("grepAtRev finds a fixed-string match at a rev", (t) => {
+void test("grepAtRev finds a fixed-string match at a rev", async (t) => {
   const { root, head } = buildFixture(t);
-  const result = grepAtRev(head, "churn", { dir: root });
+  const result = await grepAtRev(head, "churn", { dir: root });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /churn\.ts/);
 });
 
-void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", (t) => {
+void test("grepAtRev reports a clean no-match as status 1, with empty output — not an error", async (t) => {
   const { root, head } = buildFixture(t);
-  const result = grepAtRev(head, "zzz_definitely_absent_zzz", { dir: root });
+  const result = await grepAtRev(head, "zzz_definitely_absent_zzz", { dir: root });
   assert.equal(result.status, 1);
   assert.equal(result.stdout, "");
 });
 
-void test("grepAtRev supports -E regex mode", (t) => {
+void test("grepAtRev supports -E regex mode", async (t) => {
   const { root, head } = buildFixture(t);
-  const result = grepAtRev(head, "chur[nm]", { regex: true, dir: root });
+  const result = await grepAtRev(head, "chur[nm]", { regex: true, dir: root });
   assert.equal(result.status, 0);
   assert.match(result.stdout, /churn\.ts/);
 });
@@ -658,56 +658,64 @@ const buildWhitespaceFixture = (t: TestContext) => {
   return { root, base, head };
 };
 
-void test("rawDiff -w drops a whitespace-only change entirely", (t) => {
+void test("rawDiff -w drops a whitespace-only change entirely", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  const withWhitespace = parseDiff(rawDiff({ base, head, path: "a.ts" }));
+  const withWhitespace = parseDiff(await rawDiff({ base, head, path: "a.ts" }));
   assert.equal(withWhitespace.length, 1, "the reindent shows up as a normal change");
 
   const ignoringWhitespace = parseDiff(
-    rawDiff({ base, head, path: "a.ts", ignoreWhitespace: true }),
+    await rawDiff({ base, head, path: "a.ts", ignoreWhitespace: true }),
   );
   assert.deepEqual(ignoringWhitespace, [], "-w hides the file entirely: no textual diff remains");
 });
 
-void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", (t) => {
+void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts" })), []);
-  assert.deepEqual(parseDiff(rawDiff({ base, head, path: "b.ts", ignoreWhitespace: true })), []);
+  assert.deepEqual(parseDiff(await rawDiff({ base, head, path: "b.ts" })), []);
+  assert.deepEqual(
+    parseDiff(await rawDiff({ base, head, path: "b.ts", ignoreWhitespace: true })),
+    [],
+  );
 });
 
 /* --------------------------------------------- gitOrNull: gone vs. empty */
 
-void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", (t) => {
+void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found nothing'", async (t) => {
   const { root, base, first, head } = buildFixture(t);
 
   // A real, ordinary "nothing here" answer against a HEALTHY repo — an
   // unknown revision is exactly the kind of failure gitOrNull must keep
   // folding into null, never RepoMissingError.
-  assert.equal(gitOrNull("-C", root, "rev-parse", "not-a-real-rev"), null);
+  assert.equal(await gitOrNull("-C", root, "rev-parse", "not-a-real-rev"), null);
   // And a real command that legitimately diffs to nothing.
-  const realChange = parseDiff(rawDiff({ base, head: first, path: "src/stable.ts", dir: root }));
+  const realChange = parseDiff(
+    await rawDiff({ base, head: first, path: "src/stable.ts", dir: root }),
+  );
   assert.deepEqual(
     realChange.map((file) => file.displayPath),
     ["src/stable.ts"],
   );
   assert.ok(realChange[0] && realChange[0].hunks.length > 0, "a real change has real hunks");
-  assert.deepEqual(fileContentAt(base, "does/not/exist.ts", root), "");
+  assert.deepEqual(await fileContentAt(base, "does/not/exist.ts", root), "");
 
   // Now the repo directory itself is gone — a stand-in for a clone
   // evicted out from under a live session mid-request (design's storage
   // lifecycle; server.ts's route dispatch is what actually catches this).
   shell("/", `rm -rf '${root}'`);
-  assert.throws(() => gitOrNull("-C", root, "rev-parse", "HEAD"), RepoMissingError);
-  assert.throws(() => rawDiff({ base, head, path: "src/stable.ts", dir: root }), RepoMissingError);
-  assert.throws(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);
+  await assert.rejects(() => gitOrNull("-C", root, "rev-parse", "HEAD"), RepoMissingError);
+  await assert.rejects(
+    () => rawDiff({ base, head, path: "src/stable.ts", dir: root }),
+    RepoMissingError,
+  );
+  await assert.rejects(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);
 });
 
 void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async (t) => {
@@ -726,7 +734,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
   } as import("../src/review.ts").Session;
 
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  const scope = resolvedScope(fakeSession, null);
+  const scope = await resolvedScope(fakeSession, null);
 
   const hidden = await diffFor(fakeSession, { scope, path: "a.ts", ignoreWhitespace: true });
   assert.deepEqual(hidden.files, []);
@@ -770,7 +778,7 @@ void test("shapeFor names each file's change regions and counts its changed line
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  const scope = resolvedScope(fakeSession, null);
+  const scope = await resolvedScope(fakeSession, null);
   const shape = await shapeFor(fakeSession, { scope, ignoreWhitespace: false });
   const file = shape.files.find((entry) => entry.path === "a.ts");
   assert.ok(file, "a.ts has a shape");
@@ -813,7 +821,7 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  const scope = resolvedScope(fakeSession, null);
+  const scope = await resolvedScope(fakeSession, null);
   for (const run of [
     () => diffFor(fakeSession, { scope, path: "a.ts" }),
     () => diffsFor(fakeSession, { scope, paths: ["a.ts", "b.ts"] }),
@@ -841,7 +849,7 @@ void test("diffsFor answers each path exactly as diffFor does for that path alon
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  const scope = resolvedScope(fakeSession, null);
+  const scope = await resolvedScope(fakeSession, null);
   for (const ignoreWhitespace of [true, false]) {
     for (const context of [3, 100000]) {
       const paths = ["a.ts", "b.ts"];
@@ -893,7 +901,7 @@ void test("diffFor detects renames without changes and with changes when queried
   } as import("../src/review.ts").Session;
 
   const { resolvedScope } = await import("../src/scopeResolver.ts");
-  const scope = resolvedScope(fakeSession, null);
+  const scope = await resolvedScope(fakeSession, null);
 
   const pureDiff = await diffFor(fakeSession, { scope, path: "pure-renamed.ts" });
   assert.equal(pureDiff.files.length, 1);
@@ -914,13 +922,13 @@ void test("diffFor detects renames without changes and with changes when queried
   assert.equal(modDiff.files[0]!.deletions, 1);
 });
 
-void test("commitMeta lists the commit's parents, first parent first", (t) => {
+void test("commitMeta lists the commit's parents, first parent first", async (t) => {
   const { root, head } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
   const parent = shell(root, `git rev-parse ${head}^`).trim();
-  assert.deepEqual(commitMeta(head).parents, [parent]);
+  assert.deepEqual((await commitMeta(head)).parents, [parent]);
 });
 
 void test("parseDiff decodes git-quoted paths (non-ASCII, spaces, renames) instead of keeping the quoting", () => {

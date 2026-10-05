@@ -85,7 +85,7 @@ void test("a second merge warm-up on a resolved session spawns nothing", async (
 
 void test("a one-parent commit and the head scope never spawn for their left side", async (t) => {
   const { p2, session } = p2Session(t);
-  parentEntryOf(session, p2.change3); // the per-session map read, counted above
+  await parentEntryOf(session, p2.change3); // the per-session map read, counted above
   assert.deepEqual(
     await spawnsOf(() =>
       ensureScopesForRequest(session, url(`commit=${p2.change3}`), undefined, ALL_SCOPE_PARAMS),
@@ -116,8 +116,8 @@ void test("a repeat request spawns nothing for exact scopes and one batched chec
     assert.equal(repeat.length, budget, `${label}: ${repeat.join(" | ")}`);
     if (budget === 1) assert.match(repeat[0] ?? "", /cat-file --batch-check/);
   }
-  assert.equal(resolvedScope(session, `${p2.change1}..${p2.change2}`).baseline, "exact");
-  assert.equal(resolvedScope(session, `${p2.change1}..${p2.change3}`).baseline, "replayed");
+  assert.equal((await resolvedScope(session, `${p2.change1}..${p2.change2}`)).baseline, "exact");
+  assert.equal((await resolvedScope(session, `${p2.change1}..${p2.change3}`)).baseline, "replayed");
 });
 
 void test("the commit list reads each commit's parents once, with its metadata", async (t) => {
@@ -126,8 +126,10 @@ void test("the commit list reads each commit's parents once, with its metadata",
   const spawns = await spawnsOf(() => commitShapes(session));
   const parentReads = spawns.filter((args) => args.includes("--format=%P"));
   assert.deepEqual(parentReads, [], "commitMeta already carries the parents");
+  const parentCounts: number[] = [];
+  for (const oid of commits) parentCounts.push((await parentEntryOf(session, oid)).parents.length);
   assert.deepEqual(
-    commitShapes(session).map((shape) => shape.parents?.length),
-    commits.map((oid) => parentEntryOf(session, oid).parents.length),
+    (await commitShapes(session)).map((shape) => shape.parents?.length),
+    parentCounts,
   );
 });

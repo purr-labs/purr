@@ -14,6 +14,7 @@ import {
   defaultScopeDeps,
   type ScopeDeps,
   resolvedScope,
+  resolvedHeadScope,
   type ResolvedScope,
 } from "./scopeResolver.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -206,7 +207,10 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
-const sendJson = (res: ServerResponse, status: number, payload: unknown): void => {
+/** A payload that is not a promise: a promise would serialize as `{}`. */
+type Settled<T> = T extends PromiseLike<unknown> ? never : T;
+
+const sendJson = <T>(res: ServerResponse, status: number, payload: Settled<T>): void => {
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -592,26 +596,32 @@ export const requireLineRange = (
 /** The PR's commits with their parents, built once per parent map (a re-read makes a new one). */
 const prCommitRefs = new WeakMap<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>();
 
-const prCommitRefsOf = (session: Session): PrCommitRef[] => {
-  const map = parentMapOf(session);
+/** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
+const resolveRev = async (dir: string, rev: string): Promise<string | null> =>
+  (await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`])))?.trim() ??
+  (await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev])))?.trim() ??
+  null;
+
+const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
+  const map = await parentMapOf(session);
   let refs = prCommitRefs.get(map);
   if (!refs) {
-    refs = session.pr.commits.map((commit) => ({
-      oid: commit.oid,
-      parents: parentEntryOf(session, commit.oid).parents,
-    }));
+    refs = [];
+    for (const commit of session.pr.commits) {
+      refs.push({ oid: commit.oid, parents: (await parentEntryOf(session, commit.oid)).parents });
+    }
     prCommitRefs.set(map, refs);
   }
   return refs;
 };
 
-export const requireKnownRev = (session: Session, raw: string | null): string => {
+export const requireKnownRev = async (session: Session, raw: string | null): Promise<string> => {
   if (raw === null || raw === "head") return session.head;
   if (raw === "base") return session.base;
   // The same rule the client's placement asks of the session (@purr/scope).
   if (
     isPrRev(
-      { base: session.base, head: session.head, commits: prCommitRefsOf(session) },
+      { base: session.base, head: session.head, commits: await prCommitRefsOf(session) },
       raw,
       knownScopeRevs(session),
     )
@@ -628,17 +638,23 @@ export const requireKnownRev = (session: Session, raw: string | null): string =>
  * parents; null when that is the head itself (an ordinary comment). The PR's
  * base is not a PR commit: GitHub anchors comments at the PR's own commits.
  */
-export const resolveAnchorCommit = (session: Session, raw: string): string | null => {
-  const oid = prCommitOf(review.commitShapes(session), raw);
+export const resolveAnchorCommit = async (
+  session: Session,
+  raw: string,
+): Promise<string | null> => {
+  const oid = prCommitOf(await review.commitShapes(session), raw);
   if (oid === null) throw new BadRequest("commit must be one of this pull request's own commits");
   return oid === session.head ? null : oid;
 };
 
 /** The `path` query param on GET .../blame and GET .../history: must name a
  * file this PR actually touched (see `review.isKnownPath`). */
-export const requireKnownPath = (entry: SessionEntry, raw: string | null): string => {
+export const requireKnownPath = async (
+  entry: SessionEntry,
+  raw: string | null,
+): Promise<string> => {
   const path = requireString(raw, "path");
-  if (!review.isKnownPath(entry.session, entry.commitViews(), path)) {
+  if (!(await review.isKnownPath(entry.session, await entry.commitViews(), path))) {
     throw new BadRequest(`path is not part of this pull request: ${path}`);
   }
   return path;
@@ -1326,7 +1342,7 @@ export const isSubjectMissingError = (error: unknown): boolean => {
   return SUBJECT_MISSING_PATTERNS.some((pattern) => text.includes(pattern));
 };
 
-/** `execFileSync` failures carry `stderr` as a string or Buffer; other shapes aren't stringified. */
+/** A failed child's error carries `stderr` as a string or Buffer; other shapes aren't stringified. */
 const stringifyStderr = (value: unknown): string | undefined => {
   if (typeof value === "string") return value;
   if (value instanceof Buffer) return value.toString();
@@ -1441,15 +1457,15 @@ const prInfo = (session: Session): PrInfo => ({
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
-const sessionPayload = ({ session, commitViews }: SessionEntry): SessionPayload => ({
+const sessionPayload = async ({ session, commitViews }: SessionEntry): Promise<SessionPayload> => ({
   repo: session.repo,
   base: session.base,
   head: session.head,
   pr: prInfo(session),
-  commits: commitViews(),
-  headFiles: review.headView(session),
-  summary: review.summary(session),
-  churn: review.churnBreakdown(session),
+  commits: await commitViews(),
+  headFiles: await review.headView(session),
+  summary: await review.summary(session),
+  churn: await review.churnBreakdown(session),
   sinceRevs: [...knownScopeRevs(session)],
   // `undefined` (never successfully looked up) reads the same to the client as
   // "no prior review": the scope simply isn't offered.
@@ -2060,11 +2076,11 @@ export const isKnownAttachmentRepo = (
  * exec would stall every other request for its duration.
  */
 const recentPrs = async (): Promise<RecentPr[]> => {
-  const cwdRepo = await github.currentRepoOrNullAsync();
+  const cwdRepo = await github.currentRepoOrNull();
   let openPrs: github.PullRequestListItem[] = [];
   if (cwdRepo) {
     try {
-      openPrs = await github.listPullRequestsAsync();
+      openPrs = await github.listPullRequests();
     } catch {
       // degrade to saved sessions
     }
@@ -2290,18 +2306,18 @@ export interface RequestScopes {
  * Resolves the declared parameters present in this request. A parameter that
  * doesn't name a scope of this PR is a 400 here, with the resolver's message.
  */
-export const requestScopes = (
+export const requestScopes = async (
   session: Session,
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
-): RequestScopes => {
+): Promise<RequestScopes> => {
   const scopes: RequestScopes = { declared: params, resolved: {}, raw: {} };
   for (const param of params) {
     const value = rawScopeOf(param, url, body);
     if (!value) continue;
     scopes.raw[param] = value;
-    scopes.resolved[param] = resolvedScope(session, value);
+    scopes.resolved[param] = await resolvedScope(session, value);
   }
   return scopes;
 };
@@ -2319,7 +2335,7 @@ export const scopeFor = (
   if (!scopes.declared.includes(param)) {
     throw new Error(`scope parameter ${param} was not declared for this route`);
   }
-  return scopes.resolved[param] ?? resolvedScope(session, null);
+  return scopes.resolved[param] ?? resolvedHeadScope(session);
 };
 
 /**
@@ -2401,8 +2417,8 @@ const pageOlderReviews = (session: Session, before: string): Promise<boolean> =>
 
 /**
  * Resolves every since baseline a request names BEFORE its handler runs, so
- * the sync scope code downstream (`requireSince` with a lookup) only ever
- * reads the cache. An oid that isn't a valid candidate is skipped here and
+ * the scope code downstream (`requireSince` with a lookup) only ever reads
+ * the cache. An oid that isn't a valid candidate is skipped here and
  * 400s in the handler, with the handler's own message.
  *
  * A miss pages older reviews (design 2026-09-24 §7) one page at a time,
@@ -2497,7 +2513,7 @@ const historyCompletedSessions = new WeakSet<Session>();
  * session's served views (the commit rows carry merge-commit baselines). */
 export const reconcileScopes = (
   session: Session,
-  historyComplete: (dir: string) => boolean,
+  historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: ScopeBaselineChangedEvent) => void,
   deps: ScopeDeps = defaultScopeDeps,
 ): Promise<boolean> => {
@@ -2515,16 +2531,20 @@ export const reconcileScopes = (
 
 const reconcileOnce = async (
   session: Session,
-  historyComplete: (dir: string) => boolean,
+  historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: ScopeBaselineChangedEvent) => void,
   deps: ScopeDeps,
 ): Promise<boolean> => {
-  if (session.dir && !historyCompletedSessions.has(session) && historyComplete(session.dir)) {
+  if (
+    session.dir &&
+    !historyCompletedSessions.has(session) &&
+    (await historyComplete(session.dir))
+  ) {
     historyCompletedSessions.add(session);
     advanceHistoryGeneration(session);
   }
   let moved: ResolvedScope[] = [];
-  if (hasProvisionalScopes(session) && historyComplete(session.dir)) {
+  if (hasProvisionalScopes(session) && (await historyComplete(session.dir))) {
     try {
       moved = await reresolveScopes(session, (r) => r.reason === "shallow", deps);
     } catch (error) {
@@ -2540,7 +2560,7 @@ const reconcileOnce = async (
   // A since R that couldn't load and is due again (back online, or past the
   // fetch cooldown), whoever's review it is: retried, and the client told.
   for (const scope of dueScopes(session, deps)) {
-    const before = resolvedScope(session, scope);
+    const before = await resolvedScope(session, scope);
     const after = await ensureScope(session, scope, deps);
     if (resolutionOf(after) !== resolutionOf(before)) {
       moved.push(after);
@@ -2562,7 +2582,8 @@ const reconcileOnce = async (
   session.lastReview = rebuilt;
   const changed =
     rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
-  if (changed && !refreshed) publish(scopeChangedEvent(session, resolvedScope(session, since)));
+  if (changed && !refreshed)
+    publish(scopeChangedEvent(session, await resolvedScope(session, since)));
   return moved.length > 0;
 };
 
@@ -2652,13 +2673,13 @@ export const startServer = async ({
   // request reconcile a session the notification missed (one still opening
   // when it fired) without asking git on every request.
   const completedHistories = new Set<string>();
-  const historyComplete = (dir: string): boolean =>
-    completedHistories.has(dir) && !git.depthLimited(dir);
+  const historyComplete = async (dir: string): Promise<boolean> =>
+    completedHistories.has(dir) && !(await git.depthLimited(dir));
   const publishScopeChanged = (event: ScopeBaselineChangedEvent): void =>
     eventBroker.publishScopeBaselineChanged(event);
   /**
    * What every PR request needs from the since resolver before its handler
-   * reads it synchronously: the session reconciled with its clone, every
+   * reads it from the cache: the session reconciled with its clone, every
    * since scope the request names resolved, and every since R/T it names
    * directly present again (regenerated or re-fetched after a gc).
    */
@@ -2682,7 +2703,7 @@ export const startServer = async ({
     await ensureScopesForRequest(session, url, body, params);
     await ensureScopeRevs(session, revParamsOf(url));
     // The changed-since signal maps each group into its since view, which
-    // must be resolved before a handler reads the signal synchronously.
+    // must be resolved before a handler reads the signal.
     await ensureSignalScopes(session);
     return requestScopes(session, url, body, params);
   };
@@ -2745,11 +2766,11 @@ export const startServer = async ({
     if (!session.dir || !isLiveSession(ref, session)) return;
     const env = {
       online: connectivity.isOnline(),
-      shallow: await git.isShallowRepositoryAsync(session.dir),
+      shallow: await git.isShallowRepository(session.dir),
     };
     const plan = await planCarryOver(session, env);
     if (plan === null || !isLiveSession(ref, session)) return;
-    const result = applyCarryOver(session, plan);
+    const result = await applyCarryOver(session, plan);
     if (!result.changed) return;
     sessions.invalidateViews(ref);
     pushImplicitViewed(session, ref, result.headChanges);
@@ -2770,10 +2791,14 @@ export const startServer = async ({
     if (carryOverSeen.has(session)) return;
     carryOverSeen.add(session);
     const dir = session.dir;
-    if (!dir || strandedRevisions(session).length === 0) return;
+    if (!dir) return;
     const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
-      .then(() => runCarryOver(ref, session))
+      .then(async () => {
+        // Nothing stranded (the common case): no carry-over to plan.
+        if ((await strandedRevisions(session)).length === 0) return;
+        await runCarryOver(ref, session);
+      })
       .catch((error: unknown) => {
         console.error(`purr: carrying review across the rewrite of ${refKey(ref)} failed`, error);
       });
@@ -3389,7 +3414,7 @@ export const startServer = async ({
       pendingReview: true,
     }).review;
     if (refusal !== null) throw new BadRequest(refusal);
-    const at = review.commitDiffPosition(session, commit, path, side, line);
+    const at = await review.commitDiffPosition(session, commit, path, side, line);
     if (!at) {
       throw new BadRequest(
         `line ${line} is not part of this pull request's diff at ${commit.slice(0, 7)}`,
@@ -3464,7 +3489,11 @@ export const startServer = async ({
   const ensureHistoryOnDemand = (session: Session): void => {
     if (!deepen || !session.clone?.managed || session.clone.history !== "shallow") return;
     if (effectiveHistoryPolicy() !== "on-demand") return;
-    deepen.ensure(session.dir, session.repo);
+    deepen.ensure(session.dir, session.repo).catch((error: unknown) => {
+      console.error(
+        `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   };
 
   const updateReviewPayload = async (
@@ -3490,13 +3519,12 @@ export const startServer = async ({
     ref: PrRef,
     write: ReviewWrite,
   ): Promise<MarkBatchResponse> => {
-    // Everything awaited comes first, so from applyReviewWrite on the write
-    // runs to its end without yielding and two writes never interleave their
-    // read-modify-write; applyReviewWrite does its own staleness check. The
-    // state is the one every session of the PR shares, so a write a Refresh
-    // overtook is in the session it swapped in.
+    // The prefetch warms what the write reads; applyReviewWrite runs one write
+    // of the PR at a time and does its own staleness check once it holds its
+    // turn. The state is the one every session of the PR shares, so a write a
+    // Refresh overtook is in the session it swapped in.
     await marks.prepareUntilStable(entry.session, () => prefetchWriteDiffs(entry.session, write));
-    const { response, headChanges } = applyReviewWrite(entry.session, write);
+    const { response, headChanges } = await applyReviewWrite(entry.session, write);
     sessions.invalidateViews(ref);
     if (headChanges.length > 0) pushImplicitViewed(entry.session, ref, headChanges);
     return response;
@@ -3518,12 +3546,11 @@ export const startServer = async ({
 
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry): Promise<SessionPayload> => {
+      const shapes = await review.commitShapes(entry.session);
       await marks.prepareUntilStable(entry.session, () =>
         marks.prefetchLineMaps(entry.session, [
           undefined,
-          ...review
-            .commitShapes(entry.session)
-            .map((s) => ({ kind: "commit" as const, oid: s.oid })),
+          ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
         ]),
       );
       return sessionPayload(entry);
@@ -3553,7 +3580,7 @@ export const startServer = async ({
       if (paths.length > MAX_DIFF_BULK_PATHS) {
         throw new BadRequest(`at most ${MAX_DIFF_BULK_PATHS} paths per request`);
       }
-      for (const path of paths) requireKnownPath(entry, path);
+      for (const path of paths) await requireKnownPath(entry, path);
       if (body.context !== undefined && typeof body.context !== "number") {
         throw new BadRequest("context must be a non-negative integer");
       }
@@ -3606,9 +3633,8 @@ export const startServer = async ({
       });
     },
 
-    "GET moves/since-review": ({ session }): MovedSinceReviewPayload => {
-      return movedSinceReview(session, moveService);
-    },
+    "GET moves/since-review": ({ session }): Promise<MovedSinceReviewPayload> =>
+      movedSinceReview(session, moveService),
 
     "GET moves/since-review/compare": async (
       { session },
@@ -3619,12 +3645,12 @@ export const startServer = async ({
       if (!id) {
         throw new BadRequest("id query parameter is required");
       }
-      const payload = movedSinceReview(session, moveService);
+      const payload = await movedSinceReview(session, moveService);
       const witness = payload.moves.find((m) => m.id === id);
       if (!witness) {
         throw new NotFound(`witness not found: ${id}`);
       }
-      const cached = moveService.peek({
+      const cached = await moveService.peek({
         repoDir: session.dir,
         baseRev: witness.reviewedAt,
         headRev: witness.comparison.head,
@@ -3669,15 +3695,15 @@ export const startServer = async ({
       return review.rangeView(session, resolved);
     },
 
-    "GET blame": (entry, ref, url): BlamePayload => {
-      const path = requireKnownPath(entry, url.searchParams.get("path"));
+    "GET blame": async (entry, ref, url): Promise<BlamePayload> => {
+      const path = await requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
-      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
       const isAll = url.searchParams.get("all") === "true";
       let from: number;
       let to: number;
       if (isAll) {
-        const fileLines = git.blobLineArray(git.fileContentAt(rev, path, entry.session.dir));
+        const fileLines = git.blobLineArray(await git.fileContentAt(rev, path, entry.session.dir));
         from = 1;
         to = Math.max(1, fileLines.length);
       } else {
@@ -3686,7 +3712,7 @@ export const startServer = async ({
         to = range.to;
       }
       try {
-        return review.blameFor(entry.session, { path, rev, from, to });
+        return await review.blameFor(entry.session, { path, rev, from, to });
       } catch (error) {
         if (error instanceof git.BlameError) throw new BadRequest(error.message);
         throw error;
@@ -3700,21 +3726,21 @@ export const startServer = async ({
     // blame's: a thread's `originalCommit` that a force-push removed from the
     // PR is rejected here, and the client treats that thread as unplaceable
     // rather than guessing.
-    "GET linemap": (entry, ref, url): LineMapPayload =>
+    "GET linemap": async (entry, ref, url): Promise<LineMapPayload> =>
       review.lineMapFor(entry.session, {
-        fromRev: requireKnownRev(entry.session, url.searchParams.get("from")),
-        fromPath: requireKnownPath(entry, url.searchParams.get("fromPath")),
-        toRev: requireKnownRev(entry.session, url.searchParams.get("to")),
-        toPath: requireKnownPath(entry, url.searchParams.get("toPath")),
+        fromRev: await requireKnownRev(entry.session, url.searchParams.get("from")),
+        fromPath: await requireKnownPath(entry, url.searchParams.get("fromPath")),
+        toRev: await requireKnownRev(entry.session, url.searchParams.get("to")),
+        toPath: await requireKnownPath(entry, url.searchParams.get("toPath")),
       }),
 
     // A slice of one blob's lines — the synthetic context rows the diff pane
     // splices in around a review thread whose placed line the context setting
     // (or `-w`) left out of the rendered hunks. Same validation as blame's:
     // a PR rev (or `<oid>^`), a PR path, a bounded 1-based range.
-    "GET lines": (entry, ref, url): BlobLinesPayload => {
-      const path = requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+    "GET lines": async (entry, ref, url): Promise<BlobLinesPayload> => {
+      const path = await requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
       const { from, to } = requireLineRange(
         url.searchParams.get("from"),
         url.searchParams.get("to"),
@@ -3727,8 +3753,8 @@ export const startServer = async ({
     // path. Generated, binary, unsupported and oversized files answer
     // `lines: null`; the diff never waits for this.
     "GET highlight": async (entry, ref, url): Promise<HighlightPayload> => {
-      const path = requireKnownPath(entry, url.searchParams.get("path"));
-      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const path = await requireKnownPath(entry, url.searchParams.get("path"));
+      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
       const [side] = await highlightSides.highlight(entry.session.dir, [{ rev, path }]);
       if (!side) throw new NotFound(`file not found: ${path} at ${rev}`);
       return side;
@@ -3743,38 +3769,35 @@ export const startServer = async ({
       if (body.sides.length > MAX_HIGHLIGHT_BULK_SIDES) {
         throw new BadRequest(`at most ${MAX_HIGHLIGHT_BULK_SIDES} sides per request`);
       }
-      const sides = body.sides.map((side: unknown) => {
+      const sides: { rev: string; path: string }[] = [];
+      for (const side of body.sides as unknown[]) {
         if (!isRecord(side)) throw new BadRequest("each side must be { rev, path }");
-        return {
-          rev: requireKnownRev(entry.session, requireString(side.rev, "rev")),
-          path: requireKnownPath(entry, requireString(side.path, "path")),
-        };
-      });
+        sides.push({
+          rev: await requireKnownRev(entry.session, requireString(side.rev, "rev")),
+          path: await requireKnownPath(entry, requireString(side.path, "path")),
+        });
+      }
       return { sides: await highlightSides.highlight(entry.session.dir, sides) };
     },
 
-    "GET history": (entry, ref, url): HistoryPayload => {
-      const path = requireKnownPath(entry, url.searchParams.get("path"));
+    "GET history": async (entry, ref, url): Promise<HistoryPayload> => {
+      const path = await requireKnownPath(entry, url.searchParams.get("path"));
       ensureHistoryOnDemand(entry.session);
-      const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
+      const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
       try {
-        return review.historyFor(entry.session, path, rev);
+        return await review.historyFor(entry.session, path, rev);
       } catch (error) {
         if (error instanceof git.HistoryError) throw new BadRequest(error.message);
         throw error;
       }
     },
 
-    "GET blob": (entry, ref, url): BlobPayload => {
+    "GET blob": async (entry, ref, url): Promise<BlobPayload> => {
       const path = requireString(url.searchParams.get("path"), "path");
       const rev = requireString(url.searchParams.get("rev"), "rev");
-      const resolved =
-        git
-          .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
-          ?.trim() ??
-        git.gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", rev]))?.trim();
+      const resolved = await resolveRev(entry.session.dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-      const blob = git.fileBlobAt(resolved, path, entry.session.dir);
+      const blob = await git.fileBlobAt(resolved, path, entry.session.dir);
       if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
       return {
         owner: ref.owner,
@@ -3790,11 +3813,13 @@ export const startServer = async ({
       };
     },
 
-    "GET commit": (entry, ref, url): CommitDetailPayload => {
+    "GET commit": async (entry, ref, url): Promise<CommitDetailPayload> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
-      const resolved = git
-        .gitOrNull(...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-        ?.trim();
+      const resolved = (
+        await git.gitOrNull(
+          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
+        )
+      )?.trim();
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
       return review.commitDetailFor(entry.session.dir, resolved, ref.owner, ref.repo);
     },
@@ -3802,7 +3827,7 @@ export const startServer = async ({
     "GET commit/diff": async (entry, _ref, url): Promise<DiffResponse> => {
       const oid = requireString(url.searchParams.get("oid"), "oid");
       const resolved = (
-        await git.gitOrNullAsync(
+        await git.gitOrNull(
           ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
         )
       )?.trim();
@@ -3813,7 +3838,7 @@ export const startServer = async ({
       return review.commitDiffFor(entry.session.dir, resolved, { path, context, ignoreWhitespace });
     },
 
-    "GET search": ({ session }, ref, url): SearchResponse =>
+    "GET search": ({ session }, ref, url): Promise<SearchResponse> =>
       diffSearch.runSearch(
         { base: session.base, head: session.head, dir: session.dir },
         {
@@ -3859,14 +3884,14 @@ export const startServer = async ({
       };
     },
 
-    "POST review/undo": (entry, ref, url, body): UndoResult => {
+    "POST review/undo": async (entry, ref, url, body): Promise<UndoResult> => {
       const { transactionId } = asUndoBody(body);
-      const { headChanges, ...outcome } = undoReviewWrite(entry.session, transactionId);
+      const { headChanges, ...outcome } = await undoReviewWrite(entry.session, transactionId);
       if (outcome.undone) {
         sessions.invalidateViews(ref);
         pushImplicitViewed(entry.session, ref, headChanges);
       }
-      return { ...outcome, summary: review.summary(entry.session) };
+      return { ...outcome, summary: await review.summary(entry.session) };
     },
 
     "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
@@ -3895,7 +3920,7 @@ export const startServer = async ({
       // PR commit that has it (src/commitAnchor.ts); null means head.
       const anchorCommit =
         comment.subjectType === "LINE" && comment.commit !== undefined
-          ? resolveAnchorCommit(session, comment.commit)
+          ? await resolveAnchorCommit(session, comment.commit)
           : null;
       // A single comment's REST replay needs a commit sha GraphQL's
       // line-anchored addReviewThread never did — captured now, at the
@@ -4292,14 +4317,13 @@ export const startServer = async ({
       // the flag, so the next refresh owes it again). Refreshes with no
       // stale-skip owed skip this entirely — it is not a per-refresh sync.
       void viewedSync.reconcileAfterRefresh(refKey(ref), async () => {
-        await review.syncViewedAsync(refreshed.session);
+        await review.syncViewed(refreshed.session);
       });
+      const refreshedShapes = await review.commitShapes(refreshed.session);
       await marks.prepareUntilStable(refreshed.session, () =>
         marks.prefetchLineMaps(refreshed.session, [
           undefined,
-          ...review
-            .commitShapes(refreshed.session)
-            .map((s) => ({ kind: "commit" as const, oid: s.oid })),
+          ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
         ]),
       );
       return sessionPayload(refreshed);
@@ -4701,20 +4725,20 @@ export const startServer = async ({
     "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
       mentionable(session, url.searchParams.get("q") ?? ""),
 
-    "GET notes": (entry): NotesPayload => ({
-      notes: review.resolveNotes(entry.session, entry.commitViews()),
+    "GET notes": async (entry): Promise<NotesPayload> => ({
+      notes: await review.resolveNotes(entry.session, await entry.commitViews()),
     }),
 
-    "POST notes": (entry, ref, url, body): NotesPayload => {
+    "POST notes": async (entry, ref, url, body): Promise<NotesPayload> => {
       store.addNote(entry.session.state, asNoteCreateBody(body));
       review.persist(entry.session);
-      return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
+      return { notes: await review.resolveNotes(entry.session, await entry.commitViews()) };
     },
 
     "GET marks": async ({ session }, ref, url, body, scopes): Promise<MarksPayload> => {
       const resolved = scopeFor(session, scopes, "query.scope");
       await marks.prepareUntilStable(session, () => marks.prefetchLineMaps(session, [resolved]));
-      const projected = marks.projectMarks(session, resolved);
+      const projected = await marks.projectMarks(session, resolved);
       return {
         base: resolved.left,
         head: resolved.right,
@@ -4765,13 +4789,13 @@ export const startServer = async ({
         : store.removeNote(entry.session.state, id);
     if (!found) throw new BadRequest(`no note with id ${id}`);
     review.persist(entry.session);
-    return { notes: review.resolveNotes(entry.session, entry.commitViews()) };
+    return { notes: await review.resolveNotes(entry.session, await entry.commitViews()) };
   };
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => ({
       initialPr: initial,
-      currentRepo: await github.currentRepoOrNullAsync(),
+      currentRepo: await github.currentRepoOrNull(),
       viewer: await viewerLogin(),
       // No background downloads wired in ⇒ every clone really is eager, which
       // is what the opening view's copy should say.
@@ -4949,7 +4973,7 @@ export const startServer = async ({
     "POST /api/pr/open": async (url, body): Promise<OpenPrResult> => {
       const { ref: text } = asOpenBody(body);
       // Bare numbers scope to gh's resolved base repo (upstream in a fork).
-      const ref = parsePrRef(text, github.currentRepoOrNull());
+      const ref = parsePrRef(text, await github.currentRepoOrNull());
       if (!ref) {
         // A bare number parses fine — it just has nothing to scope to here.
         // "cannot parse: 42" sent users chasing the wrong problem.
@@ -4985,7 +5009,7 @@ export const startServer = async ({
     },
   };
 
-  const server = createServer(async (req, res) => {
+  const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
     if (!isSameOrigin(req.headers.origin, req.headers.host)) {
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
@@ -5094,13 +5118,13 @@ export const startServer = async ({
             code: "clone_unmanaged",
           });
         }
-        if (action === "cancel") return sendJson(res, 200, deepen.cancel(dir, repo));
+        if (action === "cancel") return sendJson(res, 200, await deepen.cancel(dir, repo));
         return sendJson(
           res,
           200,
           action === "deepen"
-            ? deepen.ensure(dir, repo, { consented: true })
-            : deepen.state(dir, repo),
+            ? await deepen.ensure(dir, repo, { consented: true })
+            : await deepen.state(dir, repo),
         );
       }
       const uiStatePrMatch = req.method === "PUT" ? UI_STATE_PR_PATH.exec(url.pathname) : null;
@@ -5143,7 +5167,10 @@ export const startServer = async ({
             dir = cacheDir;
           } else {
             const cwd = process.cwd();
-            if (git.insideRepo() && git.remoteRepoOf(cwd)?.toLowerCase() === `${owner}/${repo}`) {
+            if (
+              (await git.insideRepo()) &&
+              (await git.remoteRepoOf(cwd))?.toLowerCase() === `${owner}/${repo}`
+            ) {
               dir = cwd;
             } else {
               for (const saved of store.listSessions()) {
@@ -5166,12 +5193,9 @@ export const startServer = async ({
         if (tail === "blob") {
           const path = requireString(url.searchParams.get("path"), "path");
           const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved =
-            git
-              .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
-              ?.trim() ?? git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev]))?.trim();
+          const resolved = await resolveRev(dir, rev);
           if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
-          const blob = git.fileBlobAt(resolved, path, dir);
+          const blob = await git.fileBlobAt(resolved, path, dir);
           if (!blob) throw new NotFound(`file not found: ${path} at ${rev}`);
           return sendJson(res, 200, {
             owner,
@@ -5190,16 +5214,13 @@ export const startServer = async ({
         if (tail === "blame") {
           const path = requireString(url.searchParams.get("path"), "path");
           const rev = requireString(url.searchParams.get("rev"), "rev");
-          const resolved =
-            git
-              .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
-              ?.trim() ?? git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev]))?.trim();
+          const resolved = await resolveRev(dir, rev);
           if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
           const isAll = url.searchParams.get("all") === "true";
           let from = 1;
           let to = 1;
           if (isAll) {
-            const fileLines = git.blobLineArray(git.fileContentAt(resolved, path, dir));
+            const fileLines = git.blobLineArray(await git.fileContentAt(resolved, path, dir));
             to = Math.max(1, fileLines.length);
           } else {
             const range = requireLineRange(
@@ -5209,8 +5230,8 @@ export const startServer = async ({
             from = range.from;
             to = range.to;
           }
-          const lines = git.blameLines(resolved, path, from, to, dir);
-          const historyScope = git.cloneHistoryOf(dir);
+          const lines = await git.blameLines(resolved, path, from, to, dir);
+          const historyScope = await git.cloneHistoryOf(dir);
           return sendJson(res, 200, {
             path,
             rev: resolved,
@@ -5225,9 +5246,7 @@ export const startServer = async ({
         if (commitDiffMatch?.[1]) {
           const oid = commitDiffMatch[1];
           const resolved = (
-            await git.gitOrNullAsync(
-              ...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
-            )
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
           )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
           const path = url.searchParams.get("path") || undefined;
@@ -5243,11 +5262,11 @@ export const startServer = async ({
         const commitMatch = /^commits\/([0-9a-f]{7,64})$/.exec(tail);
         if (commitMatch?.[1]) {
           const oid = commitMatch[1];
-          const resolved = git
-            .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-            ?.trim();
+          const resolved = (
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+          )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          return sendJson(res, 200, review.commitDetailFor(dir, resolved, owner, repo));
+          return sendJson(res, 200, await review.commitDetailFor(dir, resolved, owner, repo));
         }
 
         return sendJson(res, 404, { error: `unknown route: ${tail}` });
@@ -5325,8 +5344,8 @@ export const startServer = async ({
         }
         try {
           await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
-          const rev = requireKnownRev(entry.session, url.searchParams.get("rev"));
-          const buf = git.rawBlob(rev, path, entry.session.dir);
+          const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+          const buf = await git.rawBlob(rev, path, entry.session.dir);
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }
@@ -5451,6 +5470,9 @@ export const startServer = async ({
       }
       sendJson(res, 500, { error: message, detail });
     }
+  };
+  const server = createServer((req, res) => {
+    void handleRequest(req, res);
   });
 
   // The reconnect replay: the moment any gh call flips the tracker back

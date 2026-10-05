@@ -180,6 +180,10 @@ const get = async <T>(url: string): Promise<T> => {
   return json<T>(response);
 };
 
+/** Announcements in a fixed order, for comparing them as a set. */
+const byScope = (a: { scope: string }, b: { scope: string }): number =>
+  a.scope.localeCompare(b.scope);
+
 void test("a session the completion notification could not fix reconciles on its next request", async (t) => {
   const f = await restoredServer(t, { shallowMarker: true });
   const before = await get<RangeViewPayload>(`${f.api}/range?since=${f.reviewed}`);
@@ -204,10 +208,15 @@ void test("a session the completion notification could not fix reconciles on its
   assert.ok(merge);
   assert.equal(merge.baseline, "replayed", "the merge commit follows the clone too");
   const pr = { owner: f.fixture.owner, repo: f.fixture.repo, number: f.fixture.number };
-  assert.deepEqual(f.published, [
-    { ...pr, scope: merge.oid, from: merge.left, resolution: merge.resolution },
-    { ...pr, scope: `since:${f.reviewed}`, from: after.from, resolution: after.resolution },
-  ]);
+  // Two independent announcements: their order is whichever scope the open
+  // happened to resolve first, so they are compared as a set.
+  assert.deepEqual(
+    f.published.toSorted(byScope),
+    [
+      { ...pr, scope: merge.oid, from: merge.left, resolution: merge.resolution },
+      { ...pr, scope: `since:${f.reviewed}`, from: after.from, resolution: after.resolution },
+    ].toSorted(byScope),
+  );
 });
 
 void test("a restored session rebuilds its since entry from the resolver, not the disk snapshot", async (t) => {

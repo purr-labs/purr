@@ -473,7 +473,7 @@ void test("ensureScope is single-flight per session and R, and cached for sync r
   ]);
   assert.equal(merged, 1);
   assert.equal(a, b);
-  assert.equal(resolvedScope(session, `since:${s2.reviewed}`), a);
+  assert.equal(await resolvedScope(session, `since:${s2.reviewed}`), a);
   assert.ok(knownScopeRevs(session).has(a.left) && knownScopeRevs(session).has(s2.reviewed));
 });
 
@@ -491,7 +491,7 @@ void test("a pruned baseline tree is regenerated on the next ensure", async (t) 
   const first = await ensureScope(session, { kind: "since", oid: s2.reviewed }, deps);
   rmSync(join(root, ".git", "objects", first.left.slice(0, 2), first.left.slice(2)));
   await ensureScopes(session, [{ kind: "since", oid: s2.reviewed }], deps);
-  const second = resolvedScope(session, `since:${s2.reviewed}`);
+  const second = await resolvedScope(session, `since:${s2.reviewed}`);
   assert.equal(merged, 2);
   assert.equal(second.left, first.left, "the replay is deterministic");
 });
@@ -505,7 +505,7 @@ void test("a depth-limited clone missing R never fetches it: unavailable/shallow
   const clone = join(clones, "c");
   // s3.reviewed is on the s3 branch, which is not in the shallow clone (only s2 branch)
   assert.equal(
-    git.hasCommit(s3.reviewed, clone),
+    await git.hasCommit(s3.reviewed, clone),
     false,
     "s3.reviewed must not be in shallow clone of s2",
   );
@@ -559,7 +559,7 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
   // The rebase left R on no branch, so gc may prune it once it expires.
   rmSync(join(root, ".git", "objects", s4.reviewed.slice(0, 2), s4.reviewed.slice(2)));
   await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
-  const second = resolvedScope(session, `since:${s4.reviewed}`);
+  const second = await resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1, "R is fetched again once");
   assert.equal(second.baseline, "replayed", "T is still readable, so the replay stands");
   assert.equal(second.left, first.left);
@@ -570,9 +570,9 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
     false,
     "R can no longer back blame or commit anchors",
   );
-  assert.equal(resolvedScope(session, `since:${s4.reviewed}`), second);
+  assert.equal(await resolvedScope(session, `since:${s4.reviewed}`), second);
   await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
-  const third = resolvedScope(session, `since:${s4.reviewed}`);
+  const third = await resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1, "a failed re-fetch is not retried on every request");
   assert.equal(third, second);
 });
@@ -595,7 +595,7 @@ void test("a pruned R that re-fetches keeps the replay and its provenance", asyn
   const first = await ensureScope(session, { kind: "since", oid: s4.reviewed }, deps);
   rmSync(objectPath);
   await ensureScopes(session, [{ kind: "since", oid: s4.reviewed }], deps);
-  const second = resolvedScope(session, `since:${s4.reviewed}`);
+  const second = await resolvedScope(session, `since:${s4.reviewed}`);
   assert.equal(fetched, 1);
   assert.equal(second.baseline, "replayed");
   assert.equal(second.left, first.left);
@@ -619,5 +619,5 @@ void test("ensureScopeRevs regenerates the resolution a revision-only read names
   assert.equal(merged, 1, "an unrelated rev re-ensures nothing");
   await ensureScopeRevs(session, [resolved.left], deps);
   assert.equal(merged, 2);
-  assert.ok(git.hasObject(resolved.left, root), "T is back");
+  assert.ok(await git.hasObject(resolved.left, root), "T is back");
 });

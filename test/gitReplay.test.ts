@@ -36,14 +36,14 @@ const repo = (t: Parameters<typeof tmpDir>[0]) => {
   return { root, base };
 };
 
-void test("hasObject and isAncestor answer from the local object store", (t) => {
+void test("hasObject and isAncestor answer from the local object store", async (t) => {
   const { root, base } = repo(t);
   writeFileSync(join(root, "a.txt"), "1\n2\n3\n4\n");
   const next = commitAll(root, "next");
-  assert.equal(hasObject(next, root), true);
-  assert.equal(hasObject("0".repeat(40), root), false);
-  assert.equal(isAncestor(base, next, root), true);
-  assert.equal(isAncestor(next, base, root), false);
+  assert.equal(await hasObject(next, root), true);
+  assert.equal(await hasObject("0".repeat(40), root), false);
+  assert.equal(await isAncestor(base, next, root), true);
+  assert.equal(await isAncestor(next, base, root), false);
 });
 
 void test("mergeTreeWriteTree returns the merged tree for a clean merge", async (t) => {
@@ -89,10 +89,10 @@ void test("fetchOid fetches a commit by oid from origin, and is false when origi
   mkdirSync(join(clones, "c"));
   sh(clones, `git init -q c && git -C c remote add origin ${root}`);
   const clone = join(clones, "c");
-  assert.equal(hasObject(onlyOrigin, clone), false);
+  assert.equal(await hasObject(onlyOrigin, clone), false);
   sh(root, "git config uploadpack.allowAnySHA1InWant true");
   assert.equal(await fetchOid(onlyOrigin, clone), true);
-  assert.equal(hasObject(onlyOrigin, clone), true);
+  assert.equal(await hasObject(onlyOrigin, clone), true);
   assert.equal(await fetchOid("e".repeat(40), clone), false);
 });
 
@@ -138,11 +138,11 @@ void test("favorOurs still reports a structural (modify/delete) conflict as conf
   assert.deepEqual(result.kind === "conflict" ? result.conflicted : null, ["b.txt"]);
 });
 
-void test("mergeBasesAll lists every best common ancestor", (t) => {
+void test("mergeBasesAll lists every best common ancestor", async (t) => {
   const { root, base } = repo(t);
   writeFileSync(join(root, "x.txt"), "x\n");
   const x = commitAll(root, "x");
-  assert.deepEqual(mergeBasesAll(x, base, root), [base]);
+  assert.deepEqual(await mergeBasesAll(x, base, root), [base]);
   // criss-cross: two merges of each other's tips give two best ancestors
   sh(root, `git checkout -q -b y ${base}`);
   writeFileSync(join(root, "y.txt"), "y\n");
@@ -157,7 +157,7 @@ void test("mergeBasesAll lists every best common ancestor", (t) => {
     `git checkout -q -b m2 ${y} && git -c user.email=t@t -c user.name=t merge -q --no-edit ${x}`,
   );
   const m2 = sh(root, "git rev-parse HEAD");
-  assert.deepEqual(mergeBasesAll(m1, m2, root).toSorted(), [x, y].toSorted());
+  assert.deepEqual((await mergeBasesAll(m1, m2, root)).toSorted(), [x, y].toSorted());
 });
 
 void test("an unknown -X option reports unsupported, and later calls skip -X", async (t) => {

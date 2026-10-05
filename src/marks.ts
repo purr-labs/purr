@@ -234,54 +234,8 @@ const diffAttrForcesTextCache = new WeakMap<Session, Map<string, boolean>>();
 /** `check-attr` lookups git is still answering, per path. */
 const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean>>>();
 
-const checkAttrForcesText = (session: Session, path: string): boolean => {
-  if (!session.dir) return false;
-  let cache = diffAttrForcesTextCache.get(session);
-  if (!cache) {
-    cache = new Map<string, boolean>();
-    diffAttrForcesTextCache.set(session, cache);
-  }
-  let forced = cache.get(path);
-  if (forced === undefined) {
-    forced = git.diffAttrForcesText(path, session.dir);
-    cache.set(path, forced);
-  }
-  return forced;
-};
-
-export const getBlobLineMap = (
-  session: Session,
-  fromBlob: string,
-  toBlob: string,
-  path?: string,
-  customLineMap?: (from: string, to: string) => LineMapPayload,
-): LineMapPayload => {
-  if (customLineMap) return customLineMap(fromBlob, toBlob);
-  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
-  if (fromBlob === toBlob) return { status: "same", hunks: [] };
-
-  const gen = historyGeneration(session);
-  let cache = blobLineMapCache.get(session);
-  if (!cache) {
-    cache = new Map<string, { result: LineMapPayload; generation: number }>();
-    blobLineMapCache.set(session, cache);
-  }
-  const key = `${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`;
-  const existing = cache.get(key);
-  if (existing) {
-    if (existing.result.status !== "absent" || existing.generation === gen) {
-      return existing.result;
-    }
-  }
-
-  const forcedText = path ? checkAttrForcesText(session, path) : false;
-  const result = git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
-  cache.set(key, { result, generation: gen });
-  return result;
-};
-
-/** `checkAttrForcesText`, without blocking the event loop; the same cache. */
-const checkAttrForcesTextAsync = async (session: Session, path: string): Promise<boolean> => {
+/** Whether a `diff` attribute forces `path` to be diffed as text; cached per session, shared in flight. */
+const checkAttrForcesText = async (session: Session, path: string): Promise<boolean> => {
   if (!session.dir) return false;
   let cache = diffAttrForcesTextCache.get(session);
   if (!cache) {
@@ -298,7 +252,7 @@ const checkAttrForcesTextAsync = async (session: Session, path: string): Promise
   const pending = inFlight.get(path);
   if (pending) return pending;
   const promise = (async () => {
-    const value = await git.diffAttrForcesTextAsync(path, session.dir);
+    const value = await git.diffAttrForcesText(path, session.dir);
     cache.set(path, value);
     return value;
   })().finally(() => {
@@ -308,16 +262,41 @@ const checkAttrForcesTextAsync = async (session: Session, path: string): Promise
   return promise;
 };
 
+/** A blob's line map to itself. */
+const SAME_LINE_MAP: LineMapPayload = { status: "same", hunks: [] };
+
 /**
- * `getBlobLineMap`, without blocking the event loop: the same cache and key,
- * so a later synchronous lookup of the pair is a cache hit.
+ * The line map between two blobs when it needs no git: trivial pairs and the
+ * session's cached answers. Hot loops read this first, so a cache hit costs no
+ * promise; undefined means `getBlobLineMap` must ask git.
  */
-export const getBlobLineMapAsync = async (
+export const peekBlobLineMap = (
   session: Session,
   fromBlob: string,
   toBlob: string,
   path?: string,
+): LineMapPayload | undefined => {
+  if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
+  if (fromBlob === toBlob) return { status: "same", hunks: [] };
+  const existing = blobLineMapCache.get(session)?.get(`${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`);
+  if (!existing) return undefined;
+  return existing.result.status !== "absent" || existing.generation === historyGeneration(session)
+    ? existing.result
+    : undefined;
+};
+
+/**
+ * The line map between two blobs, cached per session and shared in flight. An
+ * `absent` answer is kept only for the history generation it was read at.
+ */
+export const getBlobLineMap = async (
+  session: Session,
+  fromBlob: string,
+  toBlob: string,
+  path?: string,
+  customLineMap?: (from: string, to: string) => LineMapPayload,
 ): Promise<LineMapPayload> => {
+  if (customLineMap) return customLineMap(fromBlob, toBlob);
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
 
@@ -346,8 +325,8 @@ export const getBlobLineMapAsync = async (
 
   let promise: Promise<LineMapPayload>;
   promise = (async () => {
-    const forcedText = path ? await checkAttrForcesTextAsync(session, path) : false;
-    const result = await git.lineMapBlobsAsync(fromBlob, toBlob, session.dir, forcedText);
+    const forcedText = path ? await checkAttrForcesText(session, path) : false;
+    const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
     const currentGen = historyGeneration(session);
     if (currentGen === gen || result.status !== "absent") {
       cache.set(key, { result, generation: currentGen });
@@ -411,7 +390,7 @@ const cutOld = (m: Mark, pieces: readonly LineInterval[]): Mark[] =>
     ? [m]
     : pieces.map((r) => ({ ...m, id: randomUUID(), oldRange: [r[0], r[1]] }));
 
-export const updateMarksForBlobPair = (
+const updateMarksSync = (
   state: ReviewState,
   {
     oldBlob,
@@ -434,11 +413,10 @@ export const updateMarksForBlobPair = (
     identityAt?: string | null;
     nameId?: string | null;
   },
-  session?: Session,
+  inc: Incarnations,
+  lineMapOf: ((from: string, to: string) => LineMapPayload) | null,
 ): void => {
   state.marks ??= [];
-
-  const inc = session ? sessionIncarnations(session) : SESSIONLESS;
 
   // Match only marks belonging to THIS file target AND this view context.
   // A mark from a different context is a different owner's coverage record;
@@ -490,8 +468,8 @@ export const updateMarksForBlobPair = (
       if (m.newBlob === newBlob) {
         const remaining = subtractInterval([m.newRange], range);
         return cutNew(m, remaining);
-      } else if (session && m.newBlob !== ABSENT_BLOB && newBlob !== ABSENT_BLOB) {
-        const lm = getBlobLineMap(session, m.newBlob, newBlob, path);
+      } else if (lineMapOf && m.newBlob !== ABSENT_BLOB && newBlob !== ABSENT_BLOB) {
+        const lm = lineMapOf(m.newBlob, newBlob);
         if (lm.status === "same") {
           const remaining = subtractInterval([m.newRange], range);
           return cutNew(m, remaining);
@@ -516,8 +494,8 @@ export const updateMarksForBlobPair = (
       if (m.oldBlob === oldBlob) {
         const remaining = subtractInterval([m.oldRange], range);
         return cutOld(m, remaining);
-      } else if (session && m.oldBlob !== ABSENT_BLOB && oldBlob !== ABSENT_BLOB) {
-        const lm = getBlobLineMap(session, m.oldBlob, oldBlob, path);
+      } else if (lineMapOf && m.oldBlob !== ABSENT_BLOB && oldBlob !== ABSENT_BLOB) {
+        const lm = lineMapOf(m.oldBlob, oldBlob);
         if (lm.status === "same") {
           const remaining = subtractInterval([m.oldRange], range);
           return cutOld(m, remaining);
@@ -642,6 +620,41 @@ export const updateMarksForBlobPair = (
   }
 };
 
+/**
+ * Applies `changes` to the marks of one blob pair. Every git read it needs
+ * (the session's incarnations, the line maps between each related mark's
+ * blobs and this pair's) happens first; the state is then rewritten in one
+ * synchronous pass, so no reader ever sees it half-updated.
+ */
+/** A line map's key in a write's prefetched set. */
+const pairKey = (from: string, to: string): string => `${from}\x1f${to}`;
+
+export const updateMarksForBlobPair = async (
+  state: ReviewState,
+  args: Parameters<typeof updateMarksSync>[1],
+  session?: Session,
+): Promise<void> => {
+  const inc = session ? await sessionIncarnations(session) : SESSIONLESS;
+  let lineMapOf: ((from: string, to: string) => LineMapPayload) | null = null;
+  if (session) {
+    const maps = new Map<string, LineMapPayload>();
+    const want = async (from: string, to: string): Promise<void> => {
+      if (from === ABSENT_BLOB || to === ABSENT_BLOB || from === to || maps.has(pairKey(from, to)))
+        return;
+      maps.set(pairKey(from, to), await getBlobLineMap(session, from, to, args.path));
+    };
+    for (const m of state.marks ?? []) {
+      if (!recordRelates(inc, m, args.target)) continue;
+      if (m.newRange !== null) await want(m.newBlob, args.newBlob);
+      if (m.oldRange !== null) await want(m.oldBlob, args.oldBlob);
+    }
+    lineMapOf = (from, to) =>
+      maps.get(pairKey(from, to)) ??
+      (from === to ? { status: "same", hunks: [] } : { status: "absent", hunks: [] });
+  }
+  updateMarksSync(state, args, inc, lineMapOf);
+};
+
 /* ----------------------------------------------------------------- projection */
 
 /** A diff file, optionally carrying its head-side blob under `blob` (tests pass it directly). */
@@ -683,8 +696,8 @@ export const scopeKeyOf = (scope: ScopeArg): string => {
  * settles, a replay is redone), so nothing here memoises it: a cache over a
  * scope keys on these revisions too (`revsKeyOf`).
  */
-export const scopeRevs = (session: Session, scope: ScopeArg): ResolvedScopeOids => {
-  const resolved = isResolved(scope) ? scope : resolvedScope(session, scope);
+export const scopeRevs = async (session: Session, scope: ScopeArg): Promise<ResolvedScopeOids> => {
+  const resolved = isResolved(scope) ? scope : await resolvedScope(session, scope);
   return { base: resolved.left, head: resolved.right };
 };
 
@@ -782,51 +795,7 @@ const mergeFileModes = (
  * and `git.modesAt`), so a caller caching the result can skip it. Prefetched
  * by `prefetchScopeDiff` before writes and coverage reads.
  */
-const withBlobs = (
-  session: Session,
-  revs: ResolvedScopeOids,
-  files: DiffFileInput[],
-): { files: DiffFileInput[]; complete: boolean } => {
-  const { headPaths, basePaths } = pendingBlobLookups(files);
-  let headBlobMap: Record<string, string> = {};
-  let baseBlobMap: Record<string, string> = {};
-  let complete = true;
-  if (session.dir) {
-    if (headPaths.length > 0) {
-      const head = git.blobsAtChecked(revs.head, headPaths, session.dir);
-      if (head) headBlobMap = head;
-      else complete = false;
-    }
-    if (basePaths.length > 0) {
-      const base = git.blobsAtChecked(revs.base, basePaths, session.dir);
-      if (base) baseBlobMap = base;
-      else complete = false;
-    }
-  }
-  const filesWithBlobs = mergeFileBlobs(files, headBlobMap, baseBlobMap);
-
-  const { headModePaths, baseModePaths } = pendingModeLookups(filesWithBlobs);
-  let headModeMap: Record<string, string> = {};
-  let baseModeMap: Record<string, string> = {};
-  if (session.dir) {
-    if (headModePaths.length > 0) {
-      const head = git.modesAt(revs.head, headModePaths, session.dir);
-      if (head && headModePaths.every((p) => p in head)) headModeMap = head;
-      else complete = false;
-    }
-    if (baseModePaths.length > 0) {
-      const base = git.modesAt(revs.base, baseModePaths, session.dir);
-      if (base && baseModePaths.every((p) => p in base)) baseModeMap = base;
-      else complete = false;
-    }
-  }
-  return {
-    files: mergeFileModes(filesWithBlobs, headModeMap, baseModeMap),
-    complete,
-  };
-};
-
-const withBlobsAsync = async (
+const withBlobs = async (
   session: Session,
   revs: ResolvedScopeOids,
   files: DiffFileInput[],
@@ -838,10 +807,10 @@ const withBlobsAsync = async (
   if (session.dir) {
     const [head, base] = await Promise.all([
       headPaths.length > 0
-        ? git.blobsAtCheckedAsync(revs.head, headPaths, session.dir)
+        ? git.blobsAtChecked(revs.head, headPaths, session.dir)
         : Promise.resolve({}),
       basePaths.length > 0
-        ? git.blobsAtCheckedAsync(revs.base, basePaths, session.dir)
+        ? git.blobsAtChecked(revs.base, basePaths, session.dir)
         : Promise.resolve({}),
     ]);
     if (head) headBlobMap = head;
@@ -857,10 +826,10 @@ const withBlobsAsync = async (
   if (session.dir) {
     const [headModes, baseModes] = await Promise.all([
       headModePaths.length > 0
-        ? git.modesAtAsync(revs.head, headModePaths, session.dir)
+        ? git.modesAt(revs.head, headModePaths, session.dir)
         : Promise.resolve({}),
       baseModePaths.length > 0
-        ? git.modesAtAsync(revs.base, baseModePaths, session.dir)
+        ? git.modesAt(revs.base, baseModePaths, session.dir)
         : Promise.resolve({}),
     ]);
     if (headModes && headModePaths.every((p) => p in headModes)) headModeMap = headModes;
@@ -878,9 +847,8 @@ const scopeDiffCache = new WeakMap<Session, Map<string, DiffFileInput[]>>();
 const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
 
 /**
- * Prefetches and caches a scope's `-U0` diff with all blobs asynchronously,
- * warming the same `scopeDiffCache` entry that synchronous `scopeDiffLoad`
- * reads.
+ * Prefetches and caches a scope's `-U0` diff with all blobs, warming the same
+ * `scopeDiffCache` entry `scopeDiffLoad` reads; concurrent prefetches share one load.
  */
 export const prefetchScopeDiff = async (
   session: Session,
@@ -903,14 +871,14 @@ export const prefetchScopeDiff = async (
   if (existing) return existing;
 
   const promise = (async () => {
-    const raw = await git.rawDiffOrNullAsync({
+    const raw = await git.rawDiffOrNull({
       base: revs.base,
       head: revs.head,
       context: 0,
       dir: session.dir,
       ignoreWhitespace: false,
     });
-    const { files, complete } = await withBlobsAsync(session, revs, git.parseDiff(raw ?? ""));
+    const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
     const cached = raw !== null && complete;
     if (cached) cache.set(key, files);
   })().finally(() => {
@@ -928,13 +896,13 @@ export const prefetchScopeDiff = async (
  * invalidates it. A failed diff or blob lookup is not cached (a successful
  * empty diff is), so a transient git failure does not stick; `cached` says which it was, so
  * anything derived from an uncached load is not cached either. Callers must
- * not mutate the files. Prefetched asynchronously by `prefetchScopeDiff` before
- * critical sections so this hits the cache without blocking the event loop.
+ * not mutate the files. `prefetchScopeDiff` warms the same entry ahead of
+ * critical sections.
  */
-export const scopeDiffLoad = (
+export const scopeDiffLoad = async (
   session: Session,
   revs: ResolvedScopeOids,
-): { files: DiffFileInput[]; cached: boolean } => {
+): Promise<{ files: DiffFileInput[]; cached: boolean }> => {
   let cache = scopeDiffCache.get(session);
   if (!cache) {
     cache = new Map();
@@ -943,22 +911,24 @@ export const scopeDiffLoad = (
   const key = `${revs.base}\x1f${revs.head}`;
   const hit = cache.get(key);
   if (hit) return { files: hit, cached: true };
-  const raw = git.rawDiffOrNull({
+  const raw = await git.rawDiffOrNull({
     base: revs.base,
     head: revs.head,
     context: 0,
     dir: session.dir,
     ignoreWhitespace: false,
   });
-  const { files, complete } = withBlobs(session, revs, git.parseDiff(raw ?? ""));
+  const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
   const cached = raw !== null && complete;
   if (cached) cache.set(key, files);
   return { files, cached };
 };
 
 /** The files of `scopeDiffLoad`. */
-export const scopeDiffFiles = (session: Session, revs: ResolvedScopeOids): DiffFileInput[] =>
-  scopeDiffLoad(session, revs).files;
+export const scopeDiffFiles = async (
+  session: Session,
+  revs: ResolvedScopeOids,
+): Promise<DiffFileInput[]> => (await scopeDiffLoad(session, revs)).files;
 
 /** The scope diff `prefetchScopeDiff` cached for `revs`, or null when it has none. */
 export const cachedScopeDiff = (
@@ -1036,15 +1006,13 @@ export interface RelatedRecordSide {
 }
 
 function* walkRelatedRecordSides(
-  session: Session,
   revs: ResolvedScopeOids,
   diffFiles: readonly DiffFileInput[],
   records: readonly Mark[],
-  incarnations?: Incarnations,
+  inc: Incarnations,
 ): Generator<RelatedRecordSide> {
   if (records.length === 0 || diffFiles.length === 0) return;
   const claimed = claimedPaths(diffFiles);
-  const inc = incarnations ?? sessionIncarnations(session);
   const index = markIndex(inc, records);
 
   for (const file of diffFiles) {
@@ -1094,17 +1062,18 @@ function* walkRelatedRecordSides(
  * (from blob, to blob, path) pairs whose blobs differ and are both present.
  * Reads the scope diff from the cache `prefetchScopeDiff` warms.
  */
-export const lineMapPairsFor = (
+export const lineMapPairsFor = async (
   session: Session,
   scope: ScopeArg,
   records: readonly Mark[],
-): { from: string; to: string; path: string }[] => {
+): Promise<{ from: string; to: string; path: string }[]> => {
   if (records.length === 0) return [];
-  const revs = scopeRevs(session, scope);
-  const diffFiles = scopeDiffLoad(session, revs).files;
+  const revs = await scopeRevs(session, scope);
+  const diffFiles = (await scopeDiffLoad(session, revs)).files;
+  const inc = await sessionIncarnations(session);
   const seen = new Set<string>();
   const pairs: { from: string; to: string; path: string }[] = [];
-  for (const item of walkRelatedRecordSides(session, revs, diffFiles, records)) {
+  for (const item of walkRelatedRecordSides(revs, diffFiles, records, inc)) {
     if (
       item.markBlob !== item.targetBlob &&
       item.markBlob !== ABSENT_BLOB &&
@@ -1138,11 +1107,11 @@ export const prefetchLineMaps = async (
 
   for (const scope of scopes) {
     try {
-      await prefetchScopeDiff(session, scopeRevs(session, scope));
+      await prefetchScopeDiff(session, await scopeRevs(session, scope));
     } catch {
       // Errors are swallowed
     }
-    const pairs = lineMapPairsFor(session, scope, allRecords);
+    const pairs = await lineMapPairsFor(session, scope, allRecords);
     for (const pair of pairs) {
       const key = `${pair.from}\x1f${pair.to}\x1f${pair.path}`;
       if (!pairMap.has(key)) {
@@ -1153,7 +1122,7 @@ export const prefetchLineMaps = async (
 
   const pool = new Set<Promise<unknown>>();
   for (const pair of pairMap.values()) {
-    const promise = getBlobLineMapAsync(session, pair.from, pair.to, pair.path)
+    const promise = getBlobLineMap(session, pair.from, pair.to, pair.path)
       .catch(() => {})
       .finally(() => {
         pool.delete(promise);
@@ -1206,18 +1175,19 @@ export const prepareUntilStable = async (
  * del by oldNumber), and each covered line records the contexts of the marks
  * covering it.
  */
-export const projectMarks = (
+export const projectMarks = async (
   session: Session,
   commitOrRange?: ScopeArg,
   options?: ProjectMarksOptions,
-): Map<string, ProjectedFile> => {
-  const marks = session.state.marks ?? [];
+): Promise<Map<string, ProjectedFile>> => {
+  const marksRef = session.state.marks;
+  const marks = marksRef ?? [];
   if (marks.length === 0) {
     return new Map();
   }
 
   const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
-  const revs = scopeRevs(session, commitOrRange);
+  const revs = await scopeRevs(session, commitOrRange);
   const scopeKey = revsKeyOf(commitOrRange, revs);
   const gen = historyGeneration(session);
 
@@ -1234,20 +1204,37 @@ export const projectMarks = (
   }
 
   const load = options?.diffFiles
-    ? { files: withBlobs(session, revs, options.diffFiles).files, cached: false }
-    : scopeDiffLoad(session, revs);
+    ? { files: (await withBlobs(session, revs, options.diffFiles)).files, cached: false }
+    : await scopeDiffLoad(session, revs);
   const diffFiles = load.files;
 
-  const inc = options?.incarnations ?? sessionIncarnations(session);
+  const inc = options?.incarnations ?? (await sessionIncarnations(session));
 
   const result = new Map<string, ProjectedFile>();
+
+  /**
+   * The line map from a record's blob to the target's: none needed for the
+   * same blob or an absent side, and read from the session's cache without
+   * waiting when it is already there.
+   */
+  const lineMapOf = (
+    markBlob: string,
+    targetBlob: string,
+    path: string,
+  ): LineMapPayload | Promise<LineMapPayload> | null => {
+    if (markBlob === targetBlob) return SAME_LINE_MAP;
+    if (markBlob === ABSENT_BLOB || targetBlob === ABSENT_BLOB) return null;
+    if (options?.lineMapFn) return options.lineMapFn(markBlob, targetBlob);
+    return (
+      peekBlobLineMap(session, markBlob, targetBlob, path) ??
+      getBlobLineMap(session, markBlob, targetBlob, path)
+    );
+  };
 
   /** Adds `range`'s lines that land on `changed` in the target blob, owned by `owner`. */
   const cover = (
     range: readonly [number, number],
-    markBlob: string,
-    targetBlob: string,
-    path: string,
+    lm: LineMapPayload | null,
     changed: ReadonlySet<number>,
     covered: Set<number>,
     owners: Map<number, Set<ViewContext>>,
@@ -1260,12 +1247,7 @@ export const projectMarks = (
       if (set) set.add(owner);
       else owners.set(line, new Set([owner]));
     };
-    if (markBlob === targetBlob) {
-      for (let l = range[0]; l <= range[1]; l++) add(l);
-      return;
-    }
-    if (markBlob === ABSENT_BLOB || targetBlob === ABSENT_BLOB) return;
-    const lm = getBlobLineMap(session, markBlob, targetBlob, path, options?.lineMapFn);
+    if (lm === null) return;
     if (lm.status === "same") {
       for (let l = range[0]; l <= range[1]; l++) add(l);
     } else if (lm.status === "mapped") {
@@ -1296,43 +1278,25 @@ export const projectMarks = (
     });
   }
 
-  for (const item of walkRelatedRecordSides(session, revs, diffFiles, marks, inc)) {
+  for (const item of walkRelatedRecordSides(revs, diffFiles, marks, inc)) {
     const projected = result.get(item.targetPath);
     if (!projected) continue;
     const lines = fileLines.get(item.file)!;
+    const pending = lineMapOf(item.markBlob, item.targetBlob, item.path);
+    const lm = pending instanceof Promise ? await pending : pending;
     if (item.side === "new") {
-      cover(
-        item.range,
-        item.markBlob,
-        item.targetBlob,
-        item.path,
-        lines.addLines,
-        projected.newLines,
-        projected.newOwners,
-        item.owner,
-      );
+      cover(item.range, lm, lines.addLines, projected.newLines, projected.newOwners, item.owner);
     } else {
-      cover(
-        item.range,
-        item.markBlob,
-        item.targetBlob,
-        item.path,
-        lines.delLines,
-        projected.oldLines,
-        projected.oldOwners,
-        item.owner,
-      );
+      cover(item.range, lm, lines.delLines, projected.oldLines, projected.oldOwners, item.owner);
     }
   }
 
   // A projection over a load that was not cached (a failed lookup) is not
-  // cached either, so the next read retries instead of keeping its gaps.
-  if (cacheable && load.cached && sessionCache) {
-    sessionCache.set(scopeKey, {
-      marksRef: session.state.marks,
-      generation: gen,
-      result,
-    });
+  // cached either, so the next read retries instead of keeping its gaps. It
+  // is keyed by the marks it read: a write that landed while it ran makes
+  // the entry miss rather than serve a stale projection as current.
+  if (cacheable && load.cached && sessionCache && historyGeneration(session) === gen) {
+    sessionCache.set(scopeKey, { marksRef, generation: gen, result });
   }
 
   return result;
@@ -1375,7 +1339,7 @@ const knownBlobsCache = new WeakMap<Session, Set<string>>();
  * blobs are neither at head, nor in any commit, nor at base for a file
  * removed at head — typically reviews made before a force-push.
  */
-export const unplacedReviewCount = (session: Session): number => {
+export const unplacedReviewCount = async (session: Session): Promise<number> => {
   const marks = session.state.marks;
   if (!marks || marks.length === 0) return 0;
 
@@ -1384,20 +1348,20 @@ export const unplacedReviewCount = (session: Session): number => {
     knownBlobs = new Set<string>();
     try {
       if (session.dir) {
-        const hFiles = review.headShape(session).files;
+        const hFiles = (await review.headShape(session)).files;
         const removedHeadPaths: string[] = [];
         for (const f of hFiles) {
           if (f.blob && f.blob !== ABSENT_BLOB) knownBlobs.add(f.blob);
           if (f.status === "removed") removedHeadPaths.push(f.oldPath || f.path);
         }
         if (removedHeadPaths.length > 0) {
-          const baseBlobs = git.blobsAt(session.base, removedHeadPaths, session.dir);
+          const baseBlobs = await git.blobsAt(session.base, removedHeadPaths, session.dir);
           for (const b of Object.values(baseBlobs)) {
             if (b && b !== ABSENT_BLOB) knownBlobs.add(b);
           }
         }
 
-        const cShapes = review.commitShapes(session);
+        const cShapes = await review.commitShapes(session);
         for (const cs of cShapes) {
           for (const f of cs.files) {
             if (f.blob && f.blob !== ABSENT_BLOB) knownBlobs.add(f.blob);

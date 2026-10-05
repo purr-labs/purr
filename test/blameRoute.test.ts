@@ -50,7 +50,7 @@ void test("requireLineRange: rejects exponential-notation garbage before it reac
   assert.throws(() => requireLineRange("1", "1e21"), /10000000 or less/);
 });
 
-void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", () => {
+void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", async () => {
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -60,14 +60,17 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
-  assert.equal(requireKnownRev(session, null), "head-oid");
-  assert.equal(requireKnownRev(session, "head"), "head-oid");
-  assert.equal(requireKnownRev(session, "base-oid"), "base-oid");
-  assert.equal(requireKnownRev(session, "commit-oid"), "commit-oid");
-  assert.throws(() => requireKnownRev(session, "some-other-oid"), /commit of this pull request/);
+  assert.equal(await requireKnownRev(session, null), "head-oid");
+  assert.equal(await requireKnownRev(session, "head"), "head-oid");
+  assert.equal(await requireKnownRev(session, "base-oid"), "base-oid");
+  assert.equal(await requireKnownRev(session, "commit-oid"), "commit-oid");
+  await assert.rejects(
+    () => requireKnownRev(session, "some-other-oid"),
+    /commit of this pull request/,
+  );
 });
 
-void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", () => {
+void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", async () => {
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -77,8 +80,11 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
-  assert.equal(requireKnownRev(session, "commit-oid^"), "commit-oid^");
-  assert.throws(() => requireKnownRev(session, "unknown-oid^"), /commit of this pull request/);
+  assert.equal(await requireKnownRev(session, "commit-oid^"), "commit-oid^");
+  await assert.rejects(
+    () => requireKnownRev(session, "unknown-oid^"),
+    /commit of this pull request/,
+  );
 });
 
 void test("requireKnownRev accepts the session's since baselines (R and T) and rejects an unrelated tree", async (t) => {
@@ -86,10 +92,10 @@ void test("requireKnownRev accepts the session's since baselines (R and T) and r
   const s2 = buildSinceScenarios(root)[1]!;
   const session = sessionFor(root, s2, [s2.reviewed]);
   const resolved = await ensureScope(session, { kind: "since", oid: s2.reviewed });
-  assert.equal(requireKnownRev(session, resolved.left), resolved.left);
-  assert.equal(requireKnownRev(session, s2.reviewed), s2.reviewed);
+  assert.equal(await requireKnownRev(session, resolved.left), resolved.left);
+  assert.equal(await requireKnownRev(session, s2.reviewed), s2.reviewed);
   const unrelated = execFileSync("git", ["-C", root, "write-tree"], { encoding: "utf8" }).trim();
-  assert.throws(
+  await assert.rejects(
     () => requireKnownRev(session, unrelated),
     /rev must be a commit of this pull request/,
   );
@@ -112,13 +118,13 @@ void test("isKnownPath accepts a path that exists only in a since view", async (
   rmSync(join(root, "obsolete.ts"));
   const head = commit("drop obsolete");
   const session = sessionFor(root, { base: init, head }, [reviewed]);
-  assert.equal(isKnownPath(session, [], "obsolete.ts"), false, "unknown before resolution");
+  assert.equal(await isKnownPath(session, [], "obsolete.ts"), false, "unknown before resolution");
   await ensureScope(session, { kind: "since", oid: reviewed });
-  assert.equal(isKnownPath(session, [], "obsolete.ts"), true);
-  assert.equal(isKnownPath(session, [], "never-existed.ts"), false);
+  assert.equal(await isKnownPath(session, [], "obsolete.ts"), true);
+  assert.equal(await isKnownPath(session, [], "never-existed.ts"), false);
 });
 
-void test("requireKnownPath: rejects a path this PR never touched", () => {
+void test("requireKnownPath: rejects a path this PR never touched", async () => {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
   const session: Session = {
     repo: "o/r",
@@ -129,8 +135,8 @@ void test("requireKnownPath: rejects a path this PR never touched", () => {
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
-  const entry: SessionEntry = { session, commitViews: () => [] };
-  assert.throws(() => requireKnownPath(entry, "nowhere.ts"), /not part of this pull request/);
+  const entry: SessionEntry = { session, commitViews: async () => [] };
+  await assert.rejects(requireKnownPath(entry, "nowhere.ts"), /not part of this pull request/);
 });
 
 /* -------------------------------------------------------- the full route */
@@ -371,28 +377,28 @@ void test("every commit view names the commit holding each file's left side, and
   await warmMergeCommits(session);
   for (const oid of [orphan, edit]) await ensureScope(session, { kind: "commit", oid });
 
-  const views = commitViews(session);
+  const views = await commitViews(session);
   const fileAt = (oid: string) => views.find((view) => view.oid === oid)?.files[0];
   // An ordinary commit's modified file: its left side is the parent's blob.
   assert.equal(fileAt(edit)?.leftCommit, orphan);
   // A root commit's left side is the empty tree, which no commit holds: the
   // view says so, and nothing asks for blame there.
-  assert.equal(resolvedScope(session, orphan).left, EMPTY_TREE_SHA);
-  assert.equal(resolvedScope(session, orphan).leftCommit, null);
+  assert.equal((await resolvedScope(session, orphan)).left, EMPTY_TREE_SHA);
+  assert.equal((await resolvedScope(session, orphan)).leftCommit, null);
   assert.equal(fileAt(orphan)?.leftCommit, undefined);
   // The diff each scope's rows come from states the same, per file.
   const [editDiff] = await diffsFor(session, {
-    scope: resolvedScope(session, edit),
+    scope: await resolvedScope(session, edit),
     paths: ["o.txt"],
   });
   assert.equal(editDiff?.files[0]?.leftCommit, orphan);
   const [rootDiff] = await diffsFor(session, {
-    scope: resolvedScope(session, orphan),
+    scope: await resolvedScope(session, orphan),
     paths: ["o.txt"],
   });
   assert.equal(rootDiff?.files[0]?.leftCommit, undefined);
   // The blame route still takes only the PR's own revs.
-  assert.throws(
+  await assert.rejects(
     () => requireKnownRev(session, EMPTY_TREE_SHA),
     /rev must be a commit of this pull request/,
   );

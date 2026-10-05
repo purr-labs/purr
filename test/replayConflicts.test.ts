@@ -52,9 +52,9 @@ void test("a since view over a modify/delete replay labels only the conflicted f
     null,
     ALL_SCOPE_PARAMS,
   );
-  const resolved = resolvedScope(session, `since:${r.reviewed}`);
+  const resolved = await resolvedScope(session, `since:${r.reviewed}`);
   assert.equal(resolved.baseline, "replayed");
-  const view = rangeView(session, resolved);
+  const view = await rangeView(session, resolved);
   assert.deepEqual(
     view.files.map((file) => [file.path, file.replayConflict === true]),
     [
@@ -102,7 +102,7 @@ void test("a content conflict the author resolved to the base's lines is labeled
     null,
     ALL_SCOPE_PARAMS,
   );
-  const view = rangeView(session, resolvedScope(session, `since:${reviewed}`));
+  const view = await rangeView(session, await resolvedScope(session, `since:${reviewed}`));
   assert.equal(view.baseline, "replayed");
   assert.deepEqual(
     view.files.map((file) => [file.path, file.replayConflict === true]),

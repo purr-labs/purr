@@ -92,7 +92,7 @@ void test("merge-tree is called with the author's side FIRST: plain, then -X our
 
 void test("a range starting at the PR's first commit, after a later merge from base, is PR-relative", async (t) => {
   const s = buildShapes(tmpDir(t, "purr-prrel-first-"));
-  const { x } = endpointsOf(
+  const { x } = await endpointsOf(
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     { dir: s.root, pr: { commits: [{ oid: s.p2.change1 }] } } as any,
     {
@@ -346,7 +346,7 @@ void test("a genuine root commit's left endpoint is the empty tree, and exact", 
   const rootCommit = sh(root, "git rev-parse HEAD");
   assert.deepEqual(
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    endpointsOf({ dir: root, pr: { commits: [{ oid: rootCommit }] } } as any, {
+    await endpointsOf({ dir: root, pr: { commits: [{ oid: rootCommit }] } } as any, {
       kind: "commit",
       oid: rootCommit,
     }),
@@ -369,7 +369,7 @@ void test("a parent missing on a shallow clone is approximate/shallow, never a r
   const clone = join(clones, "c");
   const head = sh(clone, "git rev-parse HEAD");
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const endpoint = endpointsOf({ dir: clone, pr: { commits: [{ oid: head }] } } as any, {
+  const endpoint = await endpointsOf({ dir: clone, pr: { commits: [{ oid: head }] } } as any, {
     kind: "commit",
     oid: head,
   });

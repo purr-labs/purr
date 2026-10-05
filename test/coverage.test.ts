@@ -18,7 +18,7 @@ const empty = (): ReviewState => ({
   acks: [],
 });
 
-void test("checking in a commit view covers that commit's lines only, not inherited ones", (t) => {
+void test("checking in a commit view covers that commit's lines only, not inherited ones", async (t) => {
   const root = initRepo(t, "purr-cov-commit-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "0\n1\n2\n3\n4\n", "c1");
@@ -36,7 +36,7 @@ void test("checking in a commit view covers that commit's lines only, not inheri
     identityAt: c2.oid,
   });
   const session = sessionFor(root, [base.oid, c1.oid, c2.oid], state);
-  assert.deepEqual(scopeCoverage(session, "head").get("a.ts"), {
+  assert.deepEqual((await scopeCoverage(session, "head")).get("a.ts"), {
     path: "a.ts",
     covered: 1,
     total: 5,
@@ -45,7 +45,7 @@ void test("checking in a commit view covers that commit's lines only, not inheri
   });
 });
 
-void test("a line-less change is reviewed only by an ack with an equal ChangeIdentity", (t) => {
+void test("a line-less change is reviewed only by an ack with an equal ChangeIdentity", async (t) => {
   const root = initRepo(t, "purr-cov-ack-");
   const base = commitFile(root, "run.sh", "echo\n", "base");
   chmodSync(join(root, "run.sh"), 0o755);
@@ -69,15 +69,15 @@ void test("a line-less change is reviewed only by an ack with an equal ChangeIde
     markedAt: c1,
   });
   const session = sessionFor(root, [base.oid, c1], state);
-  assert.equal(scopeCoverage(session, "head").get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(session, "head")).get("run.sh")?.reviewed, true);
   state.acks = [{ ...state.acks[0]!, change: { ...change, oldMode: "100755", newMode: "100644" } }];
   assert.equal(
-    scopeCoverage(sessionFor(root, [base.oid, c1], state), "head").get("run.sh")?.reviewed,
+    (await scopeCoverage(sessionFor(root, [base.oid, c1], state), "head")).get("run.sh")?.reviewed,
     false,
   );
 });
 
-void test("an ack made on another incarnation of the path does not review the file", (t) => {
+void test("an ack made on another incarnation of the path does not review the file", async (t) => {
   const root = initRepo(t, "purr-cov-ack-inc-");
   const base = commitFile(root, "run.sh", "echo\n", "base");
   execFileSync("git", ["-C", root, "rm", "-q", "run.sh"]);
@@ -104,10 +104,10 @@ void test("an ack made on another incarnation of the path does not review the fi
     markedAt: base.oid,
   });
   const session = sessionFor(root, [base.oid, c1, c2.oid, c3], state);
-  assert.equal(scopeCoverage(session, "head").get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(session, "head")).get("run.sh")?.reviewed, false);
 });
 
-void test("a legacy blob approval covers nothing: approvals are retired", (t) => {
+void test("a legacy blob approval covers nothing: approvals are retired", async (t) => {
   const root = initRepo(t, "purr-cov-legacy-approved-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "0\n1\n2\n", "c1");
@@ -122,10 +122,10 @@ void test("a legacy blob approval covers nothing: approvals are retired", (t) =>
     JSON.stringify({ approved: { "a.ts": [c1.blob] }, collapsed: [], notes: [], marks: [] }),
   );
   const session = sessionFor(root, [base.oid, c1.oid], load("octo/smoke", 1));
-  assert.equal(scopeCoverage(session, "head").get("a.ts")?.reviewed ?? false, false);
+  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed ?? false, false);
 });
 
-void test("projectMarks reports every owner of a covered line", () => {
+void test("projectMarks reports every owner of a covered line", async () => {
   const state = empty();
   const mark = { oldBlob: "o", newBlob: "n", oldRange: null, markedAt: "h", path: "a.ts" };
   state.marks.push(
@@ -155,7 +155,7 @@ void test("projectMarks reports every owner of a covered line", () => {
     ],
   };
   const session = sessionFor("", ["b", "h"], state);
-  const cov = projectMarks(session, undefined, {
+  const cov = await projectMarks(session, undefined, {
     diffFiles: [{ ...file, blob: "n", oldBlob: "o" }],
   });
   assert.deepEqual(cov.get("a.ts")?.newOwners.get(2), new Set(["all", "pair:x..y"]));
@@ -173,21 +173,21 @@ void test("mapRange walks hunks once and matches mapLine per line", () => {
   assert.deepEqual(mapRange(hunks, [1, 8]), expected);
 });
 
-void test("scopeCoverage is cached until a record array is replaced", (t) => {
+void test("scopeCoverage is cached until a record array is replaced", async (t) => {
   const root = initRepo(t, "purr-cov-cache-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "1\n", "c1");
   const session = sessionFor(root, [base.oid, c1.oid], empty());
-  const first = scopeCoverage(session, "head");
-  assert.equal(scopeCoverage(session, "head"), first);
+  const first = await scopeCoverage(session, "head");
+  assert.equal(await scopeCoverage(session, "head"), first);
   session.state.marks = [];
-  assert.notEqual(scopeCoverage(session, "head"), first);
-  const again = scopeCoverage(session, "head");
+  assert.notEqual(await scopeCoverage(session, "head"), first);
+  const again = await scopeCoverage(session, "head");
   session.state.acks = [];
-  assert.notEqual(scopeCoverage(session, "head"), again);
+  assert.notEqual(await scopeCoverage(session, "head"), again);
 });
 
-void test("a commit scope named as a string and as { commit } shares one projection", (t) => {
+void test("a commit scope named as a string and as { commit } shares one projection", async (t) => {
   // The re-review list reads a context by its scope string (`<oid>`); the
   // commit rail reads the same commit as `{ commit }`. One projection serves both.
   const root = initRepo(t, "purr-cov-scopekey-");
@@ -209,27 +209,27 @@ void test("a commit scope named as a string and as { commit } shares one project
   const session = sessionFor(root, [base.oid, c1.oid, c2.oid], state);
   assert.equal(scopeKeyOf(c1.oid), scopeKeyOf({ kind: "commit", oid: c1.oid }));
   assert.equal(scopeKeyOf(undefined), scopeKeyOf("head"));
-  const projected = projectMarks(session, { kind: "commit", oid: c1.oid });
-  assert.equal(projectMarks(session, c1.oid), projected, "one projection for both names");
-  const coverage = scopeCoverage(session, { kind: "commit", oid: c1.oid });
+  const projected = await projectMarks(session, { kind: "commit", oid: c1.oid });
+  assert.equal(await projectMarks(session, c1.oid), projected, "one projection for both names");
+  const coverage = await scopeCoverage(session, { kind: "commit", oid: c1.oid });
   assert.equal(coverage.get("a.ts")?.covered, 1);
-  assert.equal(scopeCoverage(session, c1.oid), coverage, "one coverage read for both names");
+  assert.equal(await scopeCoverage(session, c1.oid), coverage, "one coverage read for both names");
 });
 
-void test("a scope's diff files are read once per session, whatever the records do", (t) => {
+void test("a scope's diff files are read once per session, whatever the records do", async (t) => {
   const root = initRepo(t, "purr-cov-diffcache-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "1\n", "c1");
   const session = sessionFor(root, [base.oid, c1.oid], empty());
   const revs = { base: base.oid, head: c1.oid };
-  const files = scopeDiffFiles(session, revs);
+  const files = await scopeDiffFiles(session, revs);
   assert.equal(files[0]?.blob, c1.blob);
   assert.equal(files[0]?.oldBlob, base.blob);
   session.state.marks = [];
-  assert.equal(scopeDiffFiles(session, revs), files);
+  assert.equal(await scopeDiffFiles(session, revs), files);
 });
 
-void test("a replaced marks array shows up in cached coverage", (t) => {
+void test("a replaced marks array shows up in cached coverage", async (t) => {
   const root = initRepo(t, "purr-cov-materialize-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "0\n1\n2\n", "c1");
@@ -245,16 +245,16 @@ void test("a replaced marks array shows up in cached coverage", (t) => {
     context: "all",
   });
   const session = sessionFor(root, [base.oid, c1.oid], state);
-  assert.equal(scopeCoverage(session, "head").get("a.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, false);
   // Every writer assigns a new array (never pushes): that is what the cache keys on.
   session.state.marks = [
     ...session.state.marks,
     { ...session.state.marks[0]!, id: "m2", newRange: [3, 3] },
   ];
-  assert.equal(scopeCoverage(session, "head").get("a.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, true);
 });
 
-void test("a failed blob lookup is neither cached nor baked into cached coverage", (t) => {
+void test("a failed blob lookup is neither cached nor baked into cached coverage", async (t) => {
   const root = initRepo(t, "purr-cov-blobfail-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   execFileSync("git", ["-C", root, "mv", "a.ts", "b.ts"]);
@@ -279,12 +279,12 @@ void test("a failed blob lookup is neither cached nor baked into cached coverage
   const git = flakyCatFile(t);
 
   git.fail();
-  assert.equal(scopeDiffFiles(session, revs)[0]?.blob, "absent");
-  assert.equal(scopeCoverage(session, "head").get("b.ts")?.reviewed, false);
+  assert.equal((await scopeDiffFiles(session, revs))[0]?.blob, "absent");
+  assert.equal((await scopeCoverage(session, "head")).get("b.ts")?.reviewed, false);
 
   git.heal();
-  assert.equal(scopeDiffFiles(session, revs)[0]?.blob, base.blob);
-  assert.deepEqual(scopeCoverage(session, "head").get("b.ts"), {
+  assert.equal((await scopeDiffFiles(session, revs))[0]?.blob, base.blob);
+  assert.deepEqual((await scopeCoverage(session, "head")).get("b.ts"), {
     path: "b.ts",
     covered: 0,
     total: 0,
@@ -293,7 +293,7 @@ void test("a failed blob lookup is neither cached nor baked into cached coverage
   });
 });
 
-void test("a successful empty scope diff is cached like any other", (t) => {
+void test("a successful empty scope diff is cached like any other", async (t) => {
   const root = initRepo(t, "purr-cov-empty-scope-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "0\n1\n", "c1");
@@ -311,9 +311,9 @@ void test("a successful empty scope diff is cached like any other", (t) => {
     context: "all",
   });
   const session = sessionFor(root, [base.oid, c1.oid, c2], state);
-  const first = scopeCoverage(session, { kind: "commit", oid: c2 });
+  const first = await scopeCoverage(session, { kind: "commit", oid: c2 });
   assert.equal(first.size, 0);
-  assert.equal(scopeCoverage(session, { kind: "commit", oid: c2 }), first);
+  assert.equal(await scopeCoverage(session, { kind: "commit", oid: c2 }), first);
 });
 
 const cov = (covered: number, total: number, outstanding: number): FileCoverage => ({

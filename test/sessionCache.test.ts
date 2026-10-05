@@ -156,7 +156,7 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
   assert.equal(file, join(cache, "sessions", "octocat__myrepo__42.json"));
 });
 
-void test("saveSession and loadSession round-trip session data and review payload", (t) => {
+void test("saveSession and loadSession round-trip session data and review payload", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
@@ -211,7 +211,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
 
   sessionCache.saveSession(ref, session, fakeReview, deps);
 
-  const restored = sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, deps);
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.session.head, session.head);
@@ -227,7 +227,7 @@ void test("saveSession and loadSession round-trip session data and review payloa
   assert.deepEqual(restored.reviewPayload, fakeReview);
 });
 
-void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", (t) => {
+void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a missing one (a cache written before this field existed) as unknown, may page", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
@@ -246,7 +246,7 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
 
   const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
   sessionCache.saveSession(ref, session, undefined, deps);
-  assert.equal(sessionCache.loadSession(ref, deps)?.session.reviewCommitsBefore, null);
+  assert.equal((await sessionCache.loadSession(ref, deps))?.session.reviewCommitsBefore, null);
 
   // Simulate a cache file written before `reviewCommitsBefore` existed: the
   // key is simply absent from the JSON, not present-and-null.
@@ -254,10 +254,10 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
   const raw: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
   delete raw.reviewCommitsBefore;
   writeFileSync(file, JSON.stringify(raw));
-  assert.equal(sessionCache.loadSession(ref, deps)?.session.reviewCommitsBefore, undefined);
+  assert.equal((await sessionCache.loadSession(ref, deps))?.session.reviewCommitsBefore, undefined);
 });
 
-void test("loadSession returns null when clone directory does not exist", (t) => {
+void test("loadSession returns null when clone directory does not exist", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
   const session = makeFakeSession("octo/widget", 7, "/nonexistent/repo/dir");
@@ -276,11 +276,11 @@ void test("loadSession returns null when clone directory does not exist", (t) =>
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, deps);
   assert.equal(restored, null);
 });
 
-void test("loadSession returns null when local git repository is missing head or base commits", (t) => {
+void test("loadSession returns null when local git repository is missing head or base commits", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
@@ -301,11 +301,11 @@ void test("loadSession returns null when local git repository is missing head or
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, deps);
   assert.equal(restored, null);
 });
 
-void test("loadSession returns null for corrupt JSON or mismatched version", (t) => {
+void test("loadSession returns null for corrupt JSON or mismatched version", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
   const deps: SessionCacheDeps = {
@@ -324,24 +324,24 @@ void test("loadSession returns null for corrupt JSON or mismatched version", (t)
   const file = sessionCache.sessionCacheFile(ref, deps);
 
   // 1. Missing file returns null
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
 
   // 2. Corrupt JSON returns null
   mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
   writeFileSync(file, "{ bad json");
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
 
   // 3. Version mismatch returns null
   writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
 
   // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
   assert.equal(sessionCache.CACHE_VERSION, 2);
   writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
 });
 
-void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", (t) => {
+void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
@@ -379,17 +379,17 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Session itself still loads
-  const restored = sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, deps);
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.reviewPayload, undefined);
 
   // Delete session removes file completely
   sessionCache.deleteSession(ref, deps);
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
 });
 
-void test("loadSession restores review state saved before or after disk cache creation", (t) => {
+void test("loadSession restores review state saved before or after disk cache creation", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const stateHome = tmpDir(t, "purr-state-");
@@ -421,7 +421,7 @@ void test("loadSession restores review state saved before or after disk cache cr
   };
 
   // Case A: No cache file exists yet (PR opened for the first time in new version)
-  assert.equal(sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, deps), null);
   // store.load directly loads the pre-existing state
   assert.deepEqual(store.load(ref, 7), preDiskCacheState);
 
@@ -429,7 +429,7 @@ void test("loadSession restores review state saved before or after disk cache cr
   const session = makeFakeSession("octo/widget", 7, cloneDir);
   sessionCache.saveSession(ref, session, undefined, deps);
 
-  const restored = sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, deps);
   assert.ok(restored);
   assert.deepEqual(restored.session.state, preDiskCacheState);
   assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);

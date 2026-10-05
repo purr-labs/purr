@@ -11,7 +11,7 @@ import { endpointsOf, type ScopeSession } from "./scopeResolver.ts";
  * the range's from^..to — never the side the resolver diffs from, which can
  * be a replayed or virtual commit no checklist should be named after.
  */
-export const viewContextOf = (session: ScopeSession, scope: Scope): ViewContext => {
+export const viewContextOf = async (session: ScopeSession, scope: Scope): Promise<ViewContext> => {
   switch (scope.kind) {
     case "head":
       return ALL_CONTEXT;
@@ -27,7 +27,7 @@ export const viewContextOf = (session: ScopeSession, scope: Scope): ViewContext 
     }
     case "commit":
     case "range": {
-      const { x, y } = endpointsOf(session, scope);
+      const { x, y } = await endpointsOf(session, scope);
       return formatContext({ kind: "pair", before: x, after: y });
     }
     default:

@@ -40,7 +40,7 @@ void test("a clean merge commit's view has no files and baseline replayed; its n
   ];
 
   await warmMergeCommits(session);
-  const views = commitViews(session);
+  const views = await commitViews(session);
   const merge = views.find((v) => v.oid === s.p2.merge)!;
   assert.equal(merge.baseline, "replayed");
   assert.deepEqual(merge.files, []);
@@ -58,7 +58,7 @@ void test("a conflict-resolving merge commit's view shows only the resolution (P
   session8.pr.commits = [{ oid: s.p8.c1 }, { oid: s.p8.merge }, { oid: s.p8.c2 }];
 
   await warmMergeCommits(session8);
-  const merge = commitViews(session8).find((v) => v.oid === s.p8.merge)!;
+  const merge = (await commitViews(session8)).find((v) => v.oid === s.p8.merge)!;
   assert.deepEqual(
     merge.files.map((f) => f.path),
     ["conf.txt"],
@@ -154,7 +154,7 @@ void test("at most 4 merge-commit replays run at once", async (t) => {
 const replayKey = (...args: Parameters<typeof defaultPrRelativeDeps.mergeTree>): string =>
   JSON.stringify(args);
 
-void test("merge-commit replays leave the event loop a turn between them", async (t) => {
+void test("merge-commit replays leave the event loop turns while they run", async (t) => {
   const root = tmpDir(t, "purr-commit-yield-");
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const session = mergeChain(root, 8);
@@ -194,10 +194,13 @@ void test("merge-commit replays leave the event loop a turn between them", async
   });
   warming = false;
   assert.equal(seen.length, replays.size);
-  // Another request got a turn before every replay but the first.
-  for (let index = 1; index < seen.length; index++) {
-    assert.ok(seen[index]! > seen[index - 1]!, `no turn between replays: ${seen.join(",")}`);
-  }
+  // Other requests ran while the replays did: at least a turn per replay. Up
+  // to four warm-ups run at once, and their git reads are async, so two of
+  // them may reach their replay in the same turn.
+  assert.ok(
+    seen.at(-1)! - seen[0]! >= seen.length - 1,
+    `the warm-up held the event loop: ${seen.join(",")}`,
+  );
 });
 
 void test("a ?commit=<merge> request on a restored session (empty cache) resolves before the handler", async (t) => {
@@ -218,7 +221,7 @@ void test("a ?commit=<merge> request on a restored session (empty cache) resolve
     null,
     ALL_SCOPE_PARAMS,
   );
-  const oids = resolvedScope(freshSession, s.p2.merge);
+  const oids = await resolvedScope(freshSession, s.p2.merge);
   assert.equal(
     oids.left,
     prRelativeResolutionsOf(freshSession).find((r) => r.x === s.p2.change2 && r.y === s.p2.merge)!
@@ -239,11 +242,11 @@ void test("diffFor on a replayed merge commit diffs from T", async (t) => {
   ];
 
   await warmMergeCommits(session);
-  const parsed = resolvedScope(session, s.p2.merge);
+  const parsed = await resolvedScope(session, s.p2.merge);
   assert.equal((await diffFor(session, { scope: parsed })).files.length, 0);
   assert.notEqual(
     parsed.left,
-    endpointsOf(session, { kind: "commit", oid: s.p2.merge }).x,
+    (await endpointsOf(session, { kind: "commit", oid: s.p2.merge })).x,
     "rename lookup starts at T, not first parent",
   );
 });
@@ -407,13 +410,13 @@ void test("a replayed merge commit's files name the commit holding their left bl
   session.pr.commits = [{ oid: s.p8.c1 }, { oid: s.p8.merge }, { oid: s.p8.c2 }];
 
   await warmMergeCommits(session);
-  const merge = commitViews(session).find((v) => v.oid === s.p8.merge)!;
+  const merge = (await commitViews(session)).find((v) => v.oid === s.p8.merge)!;
   assert.equal(merge.baseline, "replayed");
   const conf = merge.files.find((f) => f.path === "conf.txt");
   // The replay resolves conf.txt to the author's side: c1's blob exactly.
   assert.equal(conf?.leftCommit, s.p8.c1);
   assert.equal(
-    resolvedScope(session, s.p8.merge).leftCommits.get("conf.txt"),
+    (await resolvedScope(session, s.p8.merge)).leftCommits.get("conf.txt"),
     s.p8.c1,
     "the payload carries the server's own answer",
   );

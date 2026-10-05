@@ -6,7 +6,7 @@ import { prefetchScopeDiff, scopeDiffLoad } from "../src/marks.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { countGitAll, countGitCatFileBatchCheck, countGitDiff } from "./helpers/gitSpy.ts";
 
-void test("a modified file's blobs come from its diff's index line, with no blob lookup", (t) => {
+void test("a modified file's blobs come from its diff's index line, with no blob lookup", async (t) => {
   const root = initRepo(t, "purr-a1-");
   const base = commitFile(root, "file.txt", "line1\n", "base");
   const head = commitFile(root, "file.txt", "line1\nline2\n", "head");
@@ -19,7 +19,7 @@ void test("a modified file's blobs come from its diff's index line, with no blob
   const revs = { base: base.oid, head: head.oid };
 
   // Baseline from parseDiff directly
-  const raw = git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
+  const raw = await git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
   const [parsed] = git.parseDiff(raw);
   assert.ok(parsed);
   assert.ok(parsed.oldBlob, "parseDiff should populate oldBlob from index line");
@@ -28,7 +28,7 @@ void test("a modified file's blobs come from its diff's index line, with no blob
   // Spy to count git cat-file --batch-check
   const spy = countGitCatFileBatchCheck(t);
 
-  const { files, cached } = scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs);
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.oldBlob, parsed.oldBlob);
@@ -40,7 +40,7 @@ void test("a modified file's blobs come from its diff's index line, with no blob
   );
 });
 
-void test("a pure rename, which has no index line, gets its blobs from a lookup", (t) => {
+void test("a pure rename, which has no index line, gets its blobs from a lookup", async (t) => {
   const root = initRepo(t, "purr-a2-");
   const base = commitFile(root, "old.txt", "exact content unchanged\n", "base");
   execFileSync("git", ["-C", root, "mv", "old.txt", "new.txt"]);
@@ -57,13 +57,13 @@ void test("a pure rename, which has no index line, gets its blobs from a lookup"
   const revs = { base: base.oid, head: headOid };
 
   // Verify that parseDiff has NO oldBlob/newBlob for pure rename
-  const raw = git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
+  const raw = await git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
   const [parsed] = git.parseDiff(raw);
   assert.ok(parsed);
   assert.equal(parsed.oldBlob, null);
   assert.equal(parsed.newBlob, null);
 
-  const { files, cached } = scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs);
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.status, "renamed");
@@ -77,14 +77,14 @@ void test("a pure rename, which has no index line, gets its blobs from a lookup"
 
 void test("the async diff and blob lookups answer null when git fails", async (t) => {
   const root = initRepo(t, "purr-b1-");
-  const res = await git.rawDiffOrNullAsync({
+  const res = await git.rawDiffOrNull({
     base: "0000000000000000000000000000000000000001",
     head: "0000000000000000000000000000000000000002",
     dir: root,
   });
   assert.equal(res, null);
 
-  const blobs = await git.blobsAtCheckedAsync("HEAD", ["a.ts"], "/nonexistent-purr-path");
+  const blobs = await git.blobsAtChecked("HEAD", ["a.ts"], "/nonexistent-purr-path");
   assert.equal(blobs, null);
 });
 
@@ -103,7 +103,7 @@ void test("a prefetched scope diff loads from the cache without running git", as
   await prefetchScopeDiff(session, revs);
 
   const gitSpy = countGitAll(t);
-  const { files, cached } = scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs);
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.path, "file.txt");
@@ -150,7 +150,7 @@ void test("a failed prefetch caches nothing", async (t) => {
 
   await prefetchScopeDiff(session, revs);
 
-  const { cached } = scopeDiffLoad(session, revs);
+  const { cached } = await scopeDiffLoad(session, revs);
   assert.equal(cached, false, "failed prefetch should not cache");
 });
 

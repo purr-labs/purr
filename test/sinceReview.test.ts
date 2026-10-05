@@ -937,7 +937,7 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "since", oid: c1 });
-  const view = rangeView(session, resolvedScope(session, `since:${c1}`));
+  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`));
 
   const expected = shell(root, `git diff --name-only ${c1}..${c3}`).trim().split("\n").toSorted();
   assert.deepEqual(view.files.map((file) => file.path).toSorted(), expected);
@@ -949,19 +949,21 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   );
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
   assert.deepEqual(
-    rangeView(session, resolvedScope(session, `${c2}..${c3}`)).files.map((file) => file.path),
+    (await rangeView(session, await resolvedScope(session, `${c2}..${c3}`))).files.map(
+      (file) => file.path,
+    ),
     ["b.ts", "c.ts"],
   );
   // The diff text agrees with the file list.
   const diff = await diffFor(session, {
-    scope: resolvedScope(session, `since:${c1}`),
+    scope: await resolvedScope(session, `since:${c1}`),
     path: "b.ts",
   });
   assert.equal(diff.files[0]?.path, "b.ts");
   assert.match(diff.files[0]?.hunks[0]?.lines.map((line) => line.text).join("\n") ?? "", /b = 3/);
   // The diff names the revs it was computed at, and each side's blob is the
   // one at that side's rev: a reader of a side by rev takes both from here.
-  const scope = resolvedScope(session, `since:${c1}`);
+  const scope = await resolvedScope(session, `since:${c1}`);
   assert.deepEqual(diff.revs, { left: scope.left, right: scope.right });
   assert.equal(shell(root, `git rev-parse ${diff.revs.left}:b.ts`).trim(), diff.files[0]?.oldBlob);
   assert.equal(shell(root, `git rev-parse ${diff.revs.right}:b.ts`).trim(), diff.files[0]?.newBlob);
@@ -976,13 +978,13 @@ void test("since-scope blobs resolve at head, so files reviewed there stay revie
   await ensureScope(session, { kind: "since", oid: c1 });
   // Checking b.ts in All changes must show up in the since scope: the lines
   // it changed since c1 are among the lines it changed since base.
-  applyReviewWrite(session, {
+  await applyReviewWrite(session, {
     scope: "head",
     expectedHead: c3,
     changes: [],
     files: [{ path: "b.ts", reviewed: true }],
   });
-  const view = rangeView(session, resolvedScope(session, `since:${c1}`));
+  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`));
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   assert.equal(view.files.find((file) => file.path === "c.ts")?.reviewed, false);
   assert.equal(view.to, c3);

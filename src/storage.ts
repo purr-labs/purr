@@ -962,7 +962,7 @@ export interface StorageJanitor {
    */
   attachDeepen: (activeDirs: () => ReadonlySet<string>) => void;
   /** A per-repo clone state for the inventory rows — set by whoever owns the `Deepener`. */
-  attachCloneState: (state: (dir: string, repo: string) => ClonePayload) => void;
+  attachCloneState: (state: (dir: string, repo: string) => Promise<ClonePayload>) => void;
   payload: () => Promise<StoragePayload>;
   /**
    * Drops the cached inventory, so the next `payload()` re-walks the tree. The
@@ -1001,7 +1001,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   let cached: { at: number; promise: Promise<CachedPayload> } | null = null;
   let sessions: SessionManager | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
-  let cloneState: ((dir: string, repo: string) => ClonePayload) | null = null;
+  let cloneState: ((dir: string, repo: string) => Promise<ClonePayload>) | null = null;
 
   const getProtectedDirs = (): ReadonlySet<string> =>
     sessions ? protectedCacheDirs(sessions, activeDeepenDirs?.() ?? new Set()) : new Set();
@@ -1055,17 +1055,18 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
    * poll cheap — so a burst of reads costs one `is-shallow-repository` per clone,
    * not one per request. The tree walk stays on the cached side.
    */
-  const withCloneState = ({ base, rows }: CachedPayload): StoragePayload => ({
-    ...base,
-    repos: rows.map(({ dir, row }) => {
-      const clone = cloneState?.(dir, row.repo) ?? null;
-      return {
+  const withCloneState = async ({ base, rows }: CachedPayload): Promise<StoragePayload> => {
+    const repos: StoragePayload["repos"] = [];
+    for (const { dir, row } of rows) {
+      const clone = cloneState ? await cloneState(dir, row.repo) : null;
+      repos.push({
         ...row,
         history: clone?.state ?? row.history,
         deepenPercent: clone?.progress?.percent ?? null,
-      };
-    }),
-  });
+      });
+    }
+    return { ...base, repos };
+  };
 
   const invalidate = (): void => {
     cached = null;

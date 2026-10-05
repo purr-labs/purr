@@ -44,7 +44,7 @@ void test("completing a clone's history re-resolves its shallow baselines and pu
   const events: ScopeBaselineChangedEvent[] = [];
   await resolveShallowScopes([session], clone, (event) => events.push(event));
 
-  const after = resolvedScope(session, `since:${s2.reviewed}`);
+  const after = await resolvedScope(session, `since:${s2.reviewed}`);
   assert.equal(after?.baseline, "replayed");
   assert.deepEqual(events, [
     {
@@ -76,16 +76,16 @@ void test("completing a clone's history re-resolves its shallow PR-relative base
   assert.equal(beforeRange.reason, "shallow");
 
   await warmMergeCommits(session);
-  const mergeShapeBefore = commitShapes(session).find((c) => c.oid === p2.merge);
+  const mergeShapeBefore = (await commitShapes(session)).find((c) => c.oid === p2.merge);
   assert.equal(mergeShapeBefore?.baseline, "approximate"); // from "shallow" baseline
 
   sh(clone, "git fetch -q --unshallow origin");
   const events: ScopeBaselineChangedEvent[] = [];
   await resolveShallowScopes([session], clone, (event) => events.push(event));
 
-  const afterMerge = resolvedScope(session, p2.merge);
+  const afterMerge = await resolvedScope(session, p2.merge);
   assert.equal(afterMerge?.baseline, "replayed");
-  const afterRange = resolvedScope(session, `${p2.change2}..${p2.change3}`);
+  const afterRange = await resolvedScope(session, `${p2.change2}..${p2.change3}`);
   assert.equal(afterRange?.baseline, "replayed");
 
   assert.equal(events.length, 2);
@@ -97,7 +97,7 @@ void test("completing a clone's history re-resolves its shallow PR-relative base
   assert.ok(mergeEvent);
   assert.equal(mergeEvent.from, afterMerge.left);
 
-  const mergeShapeAfter = commitShapes(session).find((c) => c.oid === p2.merge);
+  const mergeShapeAfter = (await commitShapes(session)).find((c) => c.oid === p2.merge);
   assert.equal(mergeShapeAfter?.baseline, "replayed"); // because it's replayed cleanly
 });
 

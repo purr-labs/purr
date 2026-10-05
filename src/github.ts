@@ -1,4 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -249,36 +249,27 @@ const tracked = async <T>(promise: Promise<T>): Promise<T> => {
     reportGhSuccess();
     return value;
   } catch (error) {
-    if (isRecord(error)) error.isGhError = true;
+    if (isRecord(error)) {
+      error.isGhError = true;
+      // `execFile` names the exit status `code`; readers expect `status`.
+      if (typeof error.code === "number" && error.status === undefined) error.status = error.code;
+    }
     reportGhFailure(error);
     throw error;
   }
 };
 
-const gh = (...args: string[]): string => {
-  try {
-    const stdout = execFileSync("gh", args, { encoding: "utf8", maxBuffer: MAX_BUFFER });
-    reportGhSuccess();
-    return stdout;
-  } catch (error) {
-    if (isRecord(error)) error.isGhError = true;
-    reportGhFailure(error);
-    throw error;
-  }
-};
+/** `gh <args>`; its stdout, rejecting on a non-zero exit. */
+const gh = async (...args: string[]): Promise<string> =>
+  (await tracked(execFileAsync("gh", args, { maxBuffer: MAX_BUFFER }))).stdout;
 
-// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- single trust boundary for `gh` CLI JSON output; T is a parse-time assertion of trusted input, callers rely on it only in return position
-const ghJson = <T>(...args: string[]): T => JSON.parse(gh(...args)) as T;
-
-/** `ghJson`, but async — for request paths that must not block the event loop. */
-const ghJsonAsync = async <T>(...args: string[]): Promise<T> => {
-  const { stdout } = await tracked(execFileAsync("gh", args, { maxBuffer: MAX_BUFFER }));
-  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
-  return JSON.parse(stdout) as T;
-};
+// oxlint-disable-next-line no-unnecessary-type-parameters -- single trust boundary for `gh` CLI JSON output; T is a parse-time assertion of trusted input, callers rely on it only in return position
+const ghJson = async <T>(...args: string[]): Promise<T> =>
+  // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary
+  JSON.parse(await gh(...args)) as T;
 
 /**
- * `ghJsonAsync` with a JSON request body on stdin (`--input -`) — for REST
+ * `ghJson` with a JSON request body on stdin (`--input -`) — for REST
  * bodies gh's flat `-f`/`-F` flags cannot spell, like an array of objects.
  */
 // oxlint-disable-next-line no-unnecessary-type-parameters -- same trust boundary as `ghJson`
@@ -290,26 +281,18 @@ const ghJsonInputAsync = async <T>(args: string[], body: unknown): Promise<T> =>
   return JSON.parse(stdout) as T;
 };
 
-export const currentRepo = (): string =>
-  ghJson<{ nameWithOwner: string }>("repo", "view", "--json", "nameWithOwner").nameWithOwner;
+export const currentRepo = async (): Promise<string> =>
+  (await ghJson<{ nameWithOwner: string }>("repo", "view", "--json", "nameWithOwner"))
+    .nameWithOwner;
 
 /**
  * Like `currentRepo`, but null outside a repo (or when gh cannot resolve one).
  * This is gh's own base-repo resolution, which prefers `upstream` over
  * `origin` — in a fork clone, bare PR numbers must scope to the base repo.
  */
-export const currentRepoOrNull = (): string | null => {
+export const currentRepoOrNull = async (): Promise<string | null> => {
   try {
-    return currentRepo();
-  } catch {
-    return null;
-  }
-};
-
-/** Async `currentRepoOrNull`, for the server's request paths. */
-export const currentRepoOrNullAsync = async (): Promise<string | null> => {
-  try {
-    const { nameWithOwner } = await ghJsonAsync<{ nameWithOwner: string }>(
+    const { nameWithOwner } = await ghJson<{ nameWithOwner: string }>(
       "repo",
       "view",
       "--json",
@@ -540,17 +523,17 @@ const normalizePullRequestStatus = ({
   mergeable: orNull(raw.mergeable),
 });
 
-export const pullRequest = (target?: string): PullRequest =>
+export const pullRequest = async (target?: string): Promise<PullRequest> =>
   normalizePullRequest(
     target
-      ? ghJson<WithRawReviews<PullRequest>>("pr", "view", target, "--json", PR_FIELDS)
-      : ghJson<WithRawReviews<PullRequest>>("pr", "view", "--json", PR_FIELDS),
+      ? await ghJson<WithRawReviews<PullRequest>>("pr", "view", target, "--json", PR_FIELDS)
+      : await ghJson<WithRawReviews<PullRequest>>("pr", "view", "--json", PR_FIELDS),
   );
 
 /** A PR by explicit repo and number — works from any cwd, unlike `pullRequest`. */
-export const pullRequestFor = (repo: string, number: number): PullRequest =>
+export const pullRequestFor = async (repo: string, number: number): Promise<PullRequest> =>
   normalizePullRequest(
-    ghJson<WithRawReviews<PullRequest>>(
+    await ghJson<WithRawReviews<PullRequest>>(
       "pr",
       "view",
       String(number),
@@ -573,7 +556,7 @@ export const pullRequestStatusFor = async (
   number: number,
 ): Promise<PullRequestStatus> =>
   normalizePullRequestStatus(
-    await ghJsonAsync<WithRawReviews<PullRequestStatus>>(
+    await ghJson<WithRawReviews<PullRequestStatus>>(
       "pr",
       "view",
       String(number),
@@ -1377,40 +1360,14 @@ export const searchPrs = (request: PrSearchRequest): Promise<PrSearchResult> => 
 const PR_LIST_FIELDS =
   "number,title,author,updatedAt,isDraft,headRefName,additions,deletions,changedFiles";
 
-export const listPullRequests = (limit = 30): PullRequestListItem[] =>
+export const listPullRequests = (limit = 30): Promise<PullRequestListItem[]> =>
   ghJson<PullRequestListItem[]>("pr", "list", "--limit", String(limit), "--json", PR_LIST_FIELDS);
 
-/** Async `listPullRequests`, for the server's request paths. */
-export const listPullRequestsAsync = (limit = 30): Promise<PullRequestListItem[]> =>
-  ghJsonAsync<PullRequestListItem[]>(
-    "pr",
-    "list",
-    "--limit",
-    String(limit),
-    "--json",
-    PR_LIST_FIELDS,
-  );
-
-export const setViewed = (pullRequestId: string, path: string, viewed: boolean): void => {
-  const mutation = viewed ? "markFileAsViewed" : "unmarkFileAsViewed";
-  const input = viewed ? "MarkFileAsViewedInput" : "UnmarkFileAsViewedInput";
-  gh(
-    "api",
-    "graphql",
-    "-f",
-    `query=mutation($input: ${input}!) { ${mutation}(input: $input) { clientMutationId } }`,
-    "-F",
-    `input[pullRequestId]=${pullRequestId}`,
-    "-F",
-    `input[path]=${path}`,
-  );
-};
-
 /**
- * Async `setViewed`, for the implicit per-path pushes fired off a reviewed
- * toggle's request path — those must never block on a `gh` round-trip.
+ * Marks or unmarks `path` as viewed on GitHub. The implicit per-path pushes
+ * fired off a reviewed toggle's request path never block on this round-trip.
  */
-export const setViewedAsync = async (
+export const setViewed = async (
   pullRequestId: string,
   path: string,
   viewed: boolean,
@@ -1498,17 +1455,11 @@ const flattenViewedStates = (
   );
 };
 
-export const viewedStates = (repo: string, number: number): ViewedStatesMap =>
+export const viewedStates = async (repo: string, number: number): Promise<ViewedStatesMap> =>
   flattenViewedStates(
-    ghJson<ViewedStatesPage | ViewedStatesPage[]>(...viewedStatesArgs(repo, number)),
-  );
-
-/** Async `viewedStates`, for the post-refresh reconciliation fired off the refresh route. */
-export const viewedStatesAsync = async (repo: string, number: number): Promise<ViewedStatesMap> =>
-  flattenViewedStates(
-    await ghJsonAsync<ViewedStatesPage | ViewedStatesPage[]>(
-      ...viewedStatesArgs(repo, number),
-    ).catch(reportGraphqlFailure),
+    await ghJson<ViewedStatesPage | ViewedStatesPage[]>(...viewedStatesArgs(repo, number)).catch(
+      reportGraphqlFailure,
+    ),
   );
 
 /* --------------------------------------------------- native review support
@@ -1615,7 +1566,7 @@ const ghGraphqlAsync = async <T>(
     if (value === undefined) continue;
     args.push(typeof value === "string" ? "-f" : "-F", `${key}=${value}`);
   }
-  const payload = await ghJsonAsync<T>(...args).catch(reportGraphqlFailure);
+  const payload = await ghJson<T>(...args).catch(reportGraphqlFailure);
   reportRateLimit(payload);
   return payload;
 };
@@ -1737,8 +1688,8 @@ export const mergeBaseFor = async (
   const { owner, name } = splitRepo(repo);
   try {
     // The envelope, not `--jq`: `gh api --jq` prints a bare unquoted string
-    // for a scalar, which is not JSON and would throw in `ghJsonAsync`.
-    const page = await ghJsonAsync<{ merge_base_commit?: { sha?: string } }>(
+    // for a scalar, which is not JSON and would throw in `ghJson`.
+    const page = await ghJson<{ merge_base_commit?: { sha?: string } }>(
       "api",
       `repos/${owner}/${name}/compare/${encodeURIComponent(baseRef)}...${headSha}?per_page=1&page=2`,
     );
@@ -3329,7 +3280,7 @@ export const createSingleComment = async (
       args.push("-F", `start_line=${startLine}`, "-f", `start_side=${startSide ?? side}`);
     }
   }
-  const result = await ghJsonAsync<RestReviewComment>(...args).catch((error: unknown) => {
+  const result = await ghJson<RestReviewComment>(...args).catch((error: unknown) => {
     if (input.subjectType === "LINE") refusingOutsideDiff(input)(error);
     throw error;
   });
@@ -4022,9 +3973,7 @@ const repositoryIdAsync = async (repo: string): Promise<number> => {
   const cached = repositoryIds.get(repo);
   if (cached) return cached;
   const { owner, name } = splitRepo(repo);
-  const pending = ghJsonAsync<{ id: number }>("api", `repos/${owner}/${name}`).then(
-    (info) => info.id,
-  );
+  const pending = ghJson<{ id: number }>("api", `repos/${owner}/${name}`).then((info) => info.id);
   repositoryIds.set(repo, pending);
   try {
     return await pending;
@@ -4062,7 +4011,7 @@ export const uploadUserAttachmentAsync = async (upload: UserAttachmentUpload): P
   try {
     const file = join(dir, upload.name);
     await writeFile(file, upload.bytes);
-    const asset = await ghJsonAsync<{ url?: string }>(
+    const asset = await ghJson<{ url?: string }>(
       "api",
       "--method",
       "POST",

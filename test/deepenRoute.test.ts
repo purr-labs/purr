@@ -252,7 +252,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
   });
   t.after(() => deepen.stopAll());
-  deepen.ensure(dir, `${fixture.owner}/${fixture.repo}`);
+  await deepen.ensure(dir, `${fixture.owner}/${fixture.repo}`);
   const active = deepen.activeDirs();
   assert.deepEqual(active, new Set([dir]));
 

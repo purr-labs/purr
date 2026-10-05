@@ -94,7 +94,7 @@ export const isManagedCloneDir = (dir: string): boolean => {
 /** Everything `resolveRepoDir` touches, injectable so tests need no git or gh. */
 export interface ResolveDeps {
   cwd: () => string;
-  remoteRepoOf: (dir: string) => string | null;
+  remoteRepoOf: (dir: string) => string | null | Promise<string | null>;
   savedSessions: () => SessionSummary[];
   exists: (dir: string) => boolean;
   clone: (repo: string, dir: string) => void | Promise<void>;
@@ -141,38 +141,55 @@ export const resolveRepoDir = async (
 ): Promise<string> => {
   const repo = `${ref.owner}/${ref.repo}`;
   const cwd = deps.cwd();
-  if (sameRepo(deps.remoteRepoOf(cwd), repo)) return cwd;
+  if (sameRepo(await deps.remoteRepoOf(cwd), repo)) return cwd;
   for (const saved of deps.savedSessions()) {
     if (!sameRepo(saved.repo, repo) || !saved.repoPath) continue;
-    if (deps.exists(saved.repoPath) && sameRepo(deps.remoteRepoOf(saved.repoPath), repo)) {
+    if (deps.exists(saved.repoPath) && sameRepo(await deps.remoteRepoOf(saved.repoPath), repo)) {
       return saved.repoPath;
     }
   }
   const dir = cloneCachePath(ref);
-  if (deps.exists(dir)) {
-    if (sameRepo(deps.remoteRepoOf(dir), repo)) return dir;
-    // A partial or interrupted clone would otherwise poison this repo's
-    // cache forever; validate like the saved-session branch and rebuild.
-    deps.remove(dir);
-  }
-  await deps.clone(repo, dir);
-  try {
-    await deps.onCloneComplete?.(dir);
-  } catch (error) {
-    // The open must succeed regardless (see the field's own doc): a
-    // failing cap-only sweep is never allowed to fail the PR whose clone
-    // just landed. Best-effort logging only.
-    console.error(
-      `purr: post-clone sweep failed: ${error instanceof Error ? error.message : String(error)}`,
-    );
-  }
+  await cacheCloneAt(dir, repo, deps);
   return dir;
+};
+
+/**
+ * The cache clones being checked or made, by directory. Two PRs of one repo
+ * share a clone, and a clone being made has no remote yet: a second open
+ * that looked then would take it for a broken one and delete it.
+ */
+const cacheClones = new Map<string, Promise<void>>();
+
+const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<void> => {
+  const running = cacheClones.get(dir);
+  if (running) return running;
+  const work = (async () => {
+    if (deps.exists(dir)) {
+      if (sameRepo(await deps.remoteRepoOf(dir), repo)) return;
+      // A partial or interrupted clone would otherwise poison this repo's
+      // cache forever; validate like the saved-session branch and rebuild.
+      deps.remove(dir);
+    }
+    await deps.clone(repo, dir);
+    try {
+      await deps.onCloneComplete?.(dir);
+    } catch (error) {
+      // The open must succeed regardless (see the field's own doc): a
+      // failing cap-only sweep is never allowed to fail the PR whose clone
+      // just landed. Best-effort logging only.
+      console.error(
+        `purr: post-clone sweep failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  })().finally(() => cacheClones.delete(dir));
+  cacheClones.set(dir, work);
+  return work;
 };
 
 /** One open PR: the session plus its memoized (git-spawn-heavy) commit views. */
 export interface SessionEntry {
   session: Session;
-  commitViews: () => CommitView[];
+  commitViews: () => Promise<CommitView[]>;
   reviewPayload?: ReviewPayload;
 }
 
@@ -227,7 +244,7 @@ export interface OpenFnOptions {
    * imports `src/storage.ts`, which imports this module.
    */
   deepen?: {
-    ensure: (dir: string, repo: string) => unknown;
+    ensure: (dir: string, repo: string) => Promise<unknown>;
     /**
      * Whether that clone's job is in its finishing `--unshallow` — the one wait
      * a foreground fetch must not sit through unbounded (design §3.4.3, and
@@ -314,15 +331,21 @@ export const createOpenFn =
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first
     // step's lock never delays the open and its network use starts only once
-    // the first paint's data is out. `ensure` is synchronous and idempotent:
-    // it returns the already-running job on the second PR of the same repo.
+    // the first paint's data is out. `ensure` is idempotent: it returns the
+    // already-running job on the second PR of the same repo. Not awaited — the
+    // open never waits on the download — but a failure to start is logged,
+    // never an unhandled rejection.
     if (
       deepen &&
       policy === "after-open" &&
       session.clone?.managed &&
       session.clone.history === "shallow"
     ) {
-      deepen.ensure(session.dir, repo);
+      deepen.ensure(session.dir, repo).catch((error: unknown) => {
+        console.error(
+          `purr: starting the history download failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
     }
     return session;
   };
@@ -342,11 +365,20 @@ interface OpenRecord {
 }
 
 const build = (session: Session, reviewPayload?: ReviewPayload): ManagedEntry => {
-  let commits: CommitView[] | null = null;
+  let commits: Promise<CommitView[]> | null = null;
   return {
     entry: {
       session,
-      commitViews: () => (commits ??= review.commitViews(session)),
+      commitViews: () => {
+        if (commits) return commits;
+        const pending = review.commitViews(session);
+        commits = pending;
+        // A failed build is not the answer: the next reader tries again.
+        pending.catch(() => {
+          if (commits === pending) commits = null;
+        });
+        return pending;
+      },
       ...(reviewPayload ? { reviewPayload } : {}),
     },
     resetViews: () => {

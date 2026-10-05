@@ -34,7 +34,7 @@ import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
-import { applyReviewWrite, reviewKey } from "./reviewWrites.ts";
+import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
@@ -156,7 +156,7 @@ const buildSession = async (
   // depth-limited clone whatever it fetches, and the field that looked like
   // the answer (`baseRefOid`) is the base branch's TIP, which on a PR whose
   // base has moved is not even an ancestor of head.
-  const needsRemoteMergeBase = managed && git.depthLimited(dir);
+  const needsRemoteMergeBase = managed && (await git.depthLimited(dir));
   const mergeBase = needsRemoteMergeBase
     ? await github.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
     : null;
@@ -208,14 +208,14 @@ const buildSession = async (
 
 /** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
 export const openSession = async (target?: string): Promise<Session> => {
-  const pr = github.pullRequest(target);
-  const repo = github.currentRepo();
+  const pr = await github.pullRequest(target);
+  const repo = await github.currentRepo();
   // Record the clone's toplevel, not a possibly-transient subdirectory.
-  const dir = git.gitOrNull("rev-parse", "--show-toplevel")?.trim() || process.cwd();
+  const dir = (await git.gitOrNull("rev-parse", "--show-toplevel"))?.trim() || process.cwd();
   // The cwd is the user's own clone by construction — never purr's cache, so
   // never a directory purr will run a fetch job in.
   const session = await buildSession(repo, pr, dir, false);
-  // `commitViews` reads every merge commit's resolved scope synchronously.
+  // `commitViews` reads every merge commit's resolved scope from the cache.
   // `sessions.ts` warms beside its GitHub calls; this caller has none.
   await warmMergeCommits(session);
   return session;
@@ -244,14 +244,14 @@ export interface OpenSessionForOptions {
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
-export const openSessionFor = ({
+export const openSessionFor = async ({
   repo,
   number,
   dir,
   managed = false,
   laneBusyWhen,
 }: OpenSessionForOptions): Promise<Session> =>
-  buildSession(repo, github.pullRequestFor(repo, number), dir, managed, laneBusyWhen);
+  buildSession(repo, await github.pullRequestFor(repo, number), dir, managed, laneBusyWhen);
 
 /**
  * Persists a session's state AND stamps `lastInteractionAt` — the explicit
@@ -285,12 +285,12 @@ interface FileChurnInfo {
  * per-file `FileView` enrichment can share one `numstat` + `check-attr` pair
  * of git spawns instead of each recomputing it.
  */
-const churnInfoByPath = (
+const churnInfoByPath = async (
   numstats: git.FileNumstat[],
   rev: string,
   dir?: string,
-): Record<string, FileChurnInfo> => {
-  const attrs = git.checkAttrGenerated(
+): Promise<Record<string, FileChurnInfo>> => {
+  const attrs = await git.checkAttrGenerated(
     rev,
     numstats.map((file) => file.path),
     dir,
@@ -396,44 +396,58 @@ type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
   files: FileShape[];
 };
 
-export const commitShapeCache = new WeakMap<Session, CommitShape[]>();
+export const commitShapeCache = new WeakMap<Session, Promise<CommitShape[]>>();
 
 export const invalidateCommitShapes = (session: Session): void => {
   commitShapeCache.delete(session);
   advanceHistoryGeneration(session);
 };
 
-export const commitShapes = (session: Session): CommitShape[] => {
+/**
+ * Every PR commit's shape, built once per session; concurrent callers share
+ * the build, and `invalidateCommitShapes` drops it (a build already running
+ * then finishes for the callers that awaited it, without being kept).
+ */
+export const commitShapes = (session: Session): Promise<CommitShape[]> => {
   const cached = commitShapeCache.get(session);
   if (cached) return cached;
+  const pending = buildCommitShapes(session);
+  commitShapeCache.set(session, pending);
+  pending.catch(() => {
+    if (commitShapeCache.get(session) === pending) commitShapeCache.delete(session);
+  });
+  return pending;
+};
 
+const buildCommitShapes = async (session: Session): Promise<CommitShape[]> => {
   const { pr, dir } = session;
-  const shapes = (pr.commits ?? []).map((commit) => {
-    const meta = git.commitMeta(commit.oid, dir);
+  const shapes: CommitShape[] = [];
+  for (const commit of pr.commits ?? []) {
+    const meta = await git.commitMeta(commit.oid, dir);
 
-    const { parents } = parentEntryOf(session, commit.oid);
-    const resolved = resolvedScope(session, { kind: "commit", oid: commit.oid });
+    const { parents } = await parentEntryOf(session, commit.oid);
+    const resolved = await resolvedScope(session, { kind: "commit", oid: commit.oid });
     const left = resolved.left;
     const baseline = resolved.baseline;
     const baselineReason = resolved.reason;
 
-    const changed = git.filesInRange(left, commit.oid, dir);
-    const blobs = git.blobsAt(
+    const changed = await git.filesInRange(left, commit.oid, dir);
+    const blobs = await git.blobsAt(
       commit.oid,
       changed.map((file) => file.path),
       dir,
     );
     let numstats: git.FileNumstat[];
     try {
-      numstats = git.numstatInRange(left, commit.oid, dir);
+      numstats = await git.numstatInRange(left, commit.oid, dir);
     } catch (err) {
-      if (git.hasCommit(commit.oid, dir) && parents.length === 0) {
-        numstats = git.numstatInRange(git.EMPTY_TREE_SHA, commit.oid, dir);
+      if ((await git.hasCommit(commit.oid, dir)) && parents.length === 0) {
+        numstats = await git.numstatInRange(git.EMPTY_TREE_SHA, commit.oid, dir);
       } else {
         throw err;
       }
     }
-    const churnInfo = churnInfoByPath(numstats, commit.oid, dir);
+    const churnInfo = await churnInfoByPath(numstats, commit.oid, dir);
     const files: FileShape[] = changed.map((file) => {
       const blob = blobs[file.path] ?? store.ABSENT_BLOB;
       const info = churnInfo[file.path] ?? ZERO_CHURN;
@@ -450,7 +464,7 @@ export const commitShapes = (session: Session): CommitShape[] => {
         ...(replayConflictOf(resolved, file) ? { replayConflict: true as const } : {}),
       };
     });
-    return {
+    shapes.push({
       ...meta,
       files,
       churn: buildChurnPayload(numstats, churnInfo),
@@ -458,15 +472,14 @@ export const commitShapes = (session: Session): CommitShape[] => {
       baseline,
       baselineReason,
       resolution: resolutionOf(resolved),
-    };
-  });
-  commitShapeCache.set(session, shapes);
+    });
+  }
   return shapes;
 };
 
-export const commitViews = (session: Session): CommitView[] => {
-  const shapes = commitShapes(session);
-  const headFiles = headShape(session).files;
+export const commitViews = async (session: Session): Promise<CommitView[]> => {
+  const shapes = await commitShapes(session);
+  const headFiles = (await headShape(session)).files;
   const headPaths = new Set<string>();
 
   const parent = new Map<string, string>();
@@ -491,20 +504,21 @@ export const commitViews = (session: Session): CommitView[] => {
     headPaths.add(find(f.path));
   }
 
-  const views = shapes.map((shape) => {
-    const coverage = scopeCoverage(session, { kind: "commit", oid: shape.oid });
+  const views: CommitView[] = [];
+  for (const shape of shapes) {
+    const coverage = await scopeCoverage(session, { kind: "commit", oid: shape.oid });
     const files = shape.files.map((file) => ({
       ...file,
       ...reviewedFields(file, coverage.get(file.path)),
       survivesToHead: headPaths.has(find(file.path)),
     }));
-    return {
+    views.push({
       ...shape,
       files,
       reviewedCount: files.filter((file) => file.reviewed).length,
       checks: commitChecksFor(session.commitChecks, shape.oid),
-    };
-  });
+    });
+  }
   return views;
 };
 
@@ -517,19 +531,19 @@ export const commitViews = (session: Session): CommitView[] => {
  * (base..head) and `rangeView` (from^..to) both build on it, but only
  * `headView`'s result is cached (see `headShapeCache`).
  */
-const viewShapeBetween = (
+const viewShapeBetween = async (
   dir: string | undefined,
   base: string,
   rev: string,
-): { files: FileShape[]; churn: ChurnPayload } => {
-  const changed = git.filesInRange(base, rev, dir);
-  const blobs = git.blobsAt(
+): Promise<{ files: FileShape[]; churn: ChurnPayload }> => {
+  const changed = await git.filesInRange(base, rev, dir);
+  const blobs = await git.blobsAt(
     rev,
     changed.map((file) => file.path),
     dir,
   );
-  const numstats = git.numstatInRange(base, rev, dir);
-  const churnInfo = churnInfoByPath(numstats, rev, dir);
+  const numstats = await git.numstatInRange(base, rev, dir);
+  const churnInfo = await churnInfoByPath(numstats, rev, dir);
   const files = changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
     const info = churnInfo[file.path] ?? ZERO_CHURN;
@@ -562,14 +576,20 @@ const viewShapeBetween = (
  */
 const headShapeCache = new WeakMap<
   Session,
-  { base: string; head: string; files: FileShape[]; churn: ChurnPayload }
+  { base: string; head: string; shape: Promise<{ files: FileShape[]; churn: ChurnPayload }> }
 >();
 
-export const headShape = (session: Session): { files: FileShape[]; churn: ChurnPayload } => {
+export const headShape = (
+  session: Session,
+): Promise<{ files: FileShape[]; churn: ChurnPayload }> => {
   const cached = headShapeCache.get(session);
-  if (cached && cached.base === session.base && cached.head === session.head) return cached;
+  if (cached && cached.base === session.base && cached.head === session.head) return cached.shape;
   const shape = viewShapeBetween(session.dir, session.base, session.head);
-  headShapeCache.set(session, { base: session.base, head: session.head, ...shape });
+  const entry = { base: session.base, head: session.head, shape };
+  headShapeCache.set(session, entry);
+  shape.catch(() => {
+    if (headShapeCache.get(session) === entry) headShapeCache.delete(session);
+  });
   return shape;
 };
 
@@ -589,15 +609,15 @@ const reviewedFields = (
  * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
  * spawns involved. */
 import type { Scope } from "@purr/scope";
-const applyReviewed = (
+const applyReviewed = async (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
   scope?: Scope,
-): {
+): Promise<{
   files: FileView[];
   churn: ChurnPayload;
-} => {
-  const headFiles = headShape(session).files;
+}> => {
+  const headFiles = (await headShape(session)).files;
   const headPaths = new Set<string>();
 
   const parent = new Map<string, string>();
@@ -620,7 +640,7 @@ const applyReviewed = (
     headPaths.add(find(f.path));
   }
 
-  const coverage = scopeCoverage(session, scope);
+  const coverage = await scopeCoverage(session, scope);
 
   return {
     files: shape.files.map((file) => ({
@@ -639,24 +659,24 @@ const applyReviewed = (
  * always rebuilds — those aren't hit on every reviewed toggle, so caching
  * them isn't worth the extra invalidation surface.
  */
-const viewBetween = (
+const viewBetween = async (
   session: Session,
   base: string,
   rev: string,
   options?: { scope?: Scope },
-): { files: FileView[]; churn: ChurnPayload } => {
+): Promise<{ files: FileView[]; churn: ChurnPayload }> => {
   const shape =
     base === session.base && rev === session.head
-      ? headShape(session)
-      : viewShapeBetween(session.dir, base, rev);
+      ? await headShape(session)
+      : await viewShapeBetween(session.dir, base, rev);
   return applyReviewed(session, shape, options?.scope);
 };
 
 /** The cumulative diff's files, reviewed against the blob each has at head,
  * each carrying its own churn and generated status (same source as
  * `churnBreakdown`, computed once and shared). */
-export const headView = (session: Session): FileView[] =>
-  viewBetween(session, session.base, session.head).files;
+export const headView = async (session: Session): Promise<FileView[]> =>
+  (await viewBetween(session, session.base, session.head)).files;
 
 /**
  * The combined view of a contiguous commit span, GitHub's "Files changed for
@@ -675,8 +695,11 @@ export const headView = (session: Session): FileView[] =>
  * replayed tree (which has no commit of its own). A since range without its
  * resolution is a server bug, never an implicit cache read.
  */
-export const rangeView = (session: Session, resolved: ResolvedScope): RangeViewPayload => {
-  const view = viewBetween(session, resolved.left, resolved.right, { scope: resolved.scope });
+export const rangeView = async (
+  session: Session,
+  resolved: ResolvedScope,
+): Promise<RangeViewPayload> => {
+  const view = await viewBetween(session, resolved.left, resolved.right, { scope: resolved.scope });
   return {
     from: resolved.scope.kind === "range" ? resolved.scope.from : resolved.left,
     to: resolved.right,
@@ -712,7 +735,8 @@ export const lastReviewPayloadFor = async (
   return {
     anchor: lastReviewAnchor(resolved.reviewed!, review.submittedAt),
     reviewedOid: resolved.reviewed!,
-    reviewedShort: git.shortOid(resolved.reviewed!, session.dir) ?? resolved.reviewed!.slice(0, 7),
+    reviewedShort:
+      (await git.shortOid(resolved.reviewed!, session.dir)) ?? resolved.reviewed!.slice(0, 7),
     submittedAt: review.submittedAt,
     state: review.state,
     status: resolved.status!,
@@ -912,8 +936,11 @@ export const attachCommitChecks = async (
  * gives RIGHT-side notes for free. This mirrors reviewed-state's existing
  * blob-keyed model and is an accepted trade-off, not a bug to fix here.
  */
-export const resolveNotes = (session: Session, commits: CommitView[]): NotePayload[] => {
-  const head = headView(session);
+export const resolveNotes = async (
+  session: Session,
+  commits: CommitView[],
+): Promise<NotePayload[]> => {
+  const head = await headView(session);
   return session.state.notes.map((note) => {
     const atHead = head.find((file) => file.blob === note.blobSha);
     if (atHead) return { ...note, resolved: { scope: "head", path: atHead.path } };
@@ -935,7 +962,8 @@ export const resolveNotes = (session: Session, commits: CommitView[]): NotePaylo
  * carries the uncapped count so the client's "+N more" stays accurate); the
  * client further caps how many of those it displays in the tooltip itself.
  */
-export const churnBreakdown = (session: Session): ChurnPayload => headShape(session).churn;
+export const churnBreakdown = async (session: Session): Promise<ChurnPayload> =>
+  (await headShape(session)).churn;
 
 /**
  * Whether `path` is a file purr actually knows about for this session — the
@@ -946,9 +974,15 @@ export const churnBreakdown = (session: Session): ChurnPayload => headShape(sess
  * `resolveNotes`. Used by the blame/history routes to reject a path that
  * never appeared anywhere in this PR before spawning any git command on it.
  */
-export const isKnownPath = (session: Session, commits: CommitView[], path: string): boolean => {
+export const isKnownPath = async (
+  session: Session,
+  commits: CommitView[],
+  path: string,
+): Promise<boolean> => {
   if (prRelativeResolutionsOf(session).some((r) => r.paths.has(path))) return true;
-  const inHead = headView(session).some((file) => file.path === path || file.oldPath === path);
+  const inHead = (await headView(session)).some(
+    (file) => file.path === path || file.oldPath === path,
+  );
   if (inHead) return true;
   if (
     commits.some((commit) =>
@@ -1030,17 +1064,23 @@ const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
 const blameKey = ({ path, rev, from, to }: BlameOptions, history: git.CloneHistory): string =>
   `${history}\x1f${rev}\x1f${path}\x1f${from}-${to}`;
 
-export const blameFor = (session: Session, options: BlameOptions): BlameResult => {
+export const blameFor = async (session: Session, options: BlameOptions): Promise<BlameResult> => {
   const cache = blameCache.get(session) ?? new Map<string, BlameResult>();
   blameCache.set(session, cache);
   // Read BEFORE the lookup: it is what decides whether an entry is still an
   // answer to this question. One `rev-parse --is-shallow-repository` — no object
   // access — against the `git blame` a miss costs.
-  const history = git.cloneHistoryOf(session.dir);
+  const history = await git.cloneHistoryOf(session.dir);
   const key = blameKey(options, history);
   const cached = cache.get(key);
   if (cached) return cached;
-  const lines = git.blameLines(options.rev, options.path, options.from, options.to, session.dir);
+  const lines = await git.blameLines(
+    options.rev,
+    options.path,
+    options.from,
+    options.to,
+    session.dir,
+  );
   const result: BlameResult = { ...options, lines, history };
   capInsert(cache, key, result, MAX_CACHED_BLAMES);
   return result;
@@ -1066,13 +1106,16 @@ const lineMapKey = ({ fromRev, fromPath, toRev, toPath }: LineMapOptions): strin
   `${fromRev}\x1f${fromPath}\x1f${toRev}\x1f${toPath}`;
 
 /** The GET .../linemap route: see `git.lineMap`. */
-export const lineMapFor = (session: Session, options: LineMapOptions): LineMapPayload => {
+export const lineMapFor = async (
+  session: Session,
+  options: LineMapOptions,
+): Promise<LineMapPayload> => {
   const cache = lineMapCache.get(session) ?? new Map<string, LineMapPayload>();
   lineMapCache.set(session, cache);
   const key = lineMapKey(options);
   const cached = cache.get(key);
   if (cached) return cached;
-  const result = git.lineMap(
+  const result = await git.lineMap(
     options.fromRev,
     options.fromPath,
     options.toRev,
@@ -1083,15 +1126,17 @@ export const lineMapFor = (session: Session, options: LineMapOptions): LineMapPa
   // baseline, design 2026-09-24 §9) is a missing object, not a missing file:
   // never cached, so the next request — after the resolver regenerates it —
   // gets the real map.
-  if (result.status !== "absent" || revsPresent(session, options.fromRev, options.toRev)) {
+  if (result.status !== "absent" || (await revsPresent(session, options.fromRev, options.toRev))) {
     capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
   }
   return result;
 };
 
 /** Whether every one of `revs` names an object this session's clone holds. */
-const revsPresent = (session: Session, ...revs: string[]): boolean =>
-  revs.every((rev) => git.hasObject(rev, session.dir));
+const revsPresent = async (session: Session, ...revs: string[]): Promise<boolean> => {
+  for (const rev of revs) if (!(await git.hasObject(rev, session.dir))) return false;
+  return true;
+};
 
 /** Options for `blobLinesFor`: an inclusive, already-bounded 1-based line range of one blob. */
 export interface BlobLinesOptions {
@@ -1116,16 +1161,19 @@ const blobContentCache = new WeakMap<Session, Map<string, string[]>>();
  * The GET .../lines route: lines `from..to` of `path` at `rev`, `to` clipped
  * to the file's last line (empty past the end, or for a file absent there).
  */
-export const blobLinesFor = (session: Session, options: BlobLinesOptions): BlobLinesPayload => {
+export const blobLinesFor = async (
+  session: Session,
+  options: BlobLinesOptions,
+): Promise<BlobLinesPayload> => {
   const cache = blobContentCache.get(session) ?? new Map<string, string[]>();
   blobContentCache.set(session, cache);
   const key = `${options.rev}\x1f${options.path}`;
   let all = cache.get(key);
   if (!all) {
-    all = git.blobLineArray(git.fileContentAt(options.rev, options.path, session.dir));
+    all = git.blobLineArray(await git.fileContentAt(options.rev, options.path, session.dir));
     // Empty from a revision whose object is gone (a pruned since baseline) is
     // not "absent file": left uncached, like `lineMapFor`'s absent.
-    if (all.length > 0 || revsPresent(session, options.rev)) {
+    if (all.length > 0 || (await revsPresent(session, options.rev))) {
       capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
     }
   }
@@ -1166,13 +1214,17 @@ const MAX_CACHED_HISTORIES = 100;
  * `full` for plenty of files on a shallow clone). */
 const historyCache = new WeakMap<Session, Map<string, HistoryResult>>();
 
-export const historyFor = (session: Session, path: string, rev: string): HistoryResult => {
+export const historyFor = async (
+  session: Session,
+  path: string,
+  rev: string,
+): Promise<HistoryResult> => {
   const cache = historyCache.get(session) ?? new Map<string, HistoryResult>();
   historyCache.set(session, cache);
-  const key = `${git.cloneHistoryOf(session.dir)}\x1f${rev}\x1f${path}`;
+  const key = `${await git.cloneHistoryOf(session.dir)}\x1f${rev}\x1f${path}`;
   const cached = cache.get(key);
   if (cached) return cached;
-  const { commits, truncated, history } = git.fileHistory(rev, path, session.dir);
+  const { commits, truncated, history } = await git.fileHistory(rev, path, session.dir);
   const result: HistoryResult = { path, commits, truncated, history };
   capInsert(cache, key, result, MAX_CACHED_HISTORIES);
   return result;
@@ -1184,7 +1236,10 @@ const unlistedGeneratedCache = new WeakMap<Session, Map<string, boolean>>();
  * Whether each of `paths` is generated by head's `.gitattributes` (else the
  * built-in patterns), each path read once per session and head.
  */
-const unlistedGenerated = (session: Session, paths: string[]): ReadonlyMap<string, boolean> => {
+const unlistedGenerated = async (
+  session: Session,
+  paths: string[],
+): Promise<ReadonlyMap<string, boolean>> => {
   let cache = unlistedGeneratedCache.get(session);
   if (!cache) {
     cache = new Map();
@@ -1193,7 +1248,7 @@ const unlistedGenerated = (session: Session, paths: string[]): ReadonlyMap<strin
   const key = (path: string): string => `${session.head}\0${path}`;
   const unread = [...new Set(paths)].filter((path) => !cache.has(key(path)));
   if (unread.length > 0) {
-    const attrs = git.checkAttrGenerated(session.head, unread, session.dir);
+    const attrs = await git.checkAttrGenerated(session.head, unread, session.dir);
     for (const path of unread) cache.set(key(path), isGeneratedFile(path, attrs[path]));
   }
   return new Map(paths.map((path) => [path, cache.get(key(path)) ?? false]));
@@ -1236,9 +1291,9 @@ const currentCarryOver = (session: Session): CarryOverEntry | null => {
   return null;
 };
 
-export const summary = (session: Session): ReviewSummary => {
-  const { files } = headShape(session);
-  const coverage = scopeCoverage(session, undefined);
+export const summary = async (session: Session): Promise<ReviewSummary> => {
+  const { files } = await headShape(session);
+  const coverage = await scopeCoverage(session, undefined);
   let reviewed = 0;
   const size = { total: 0, reviewed: 0 };
   const sizeExcludingGenerated = { total: 0, reviewed: 0 };
@@ -1254,7 +1309,7 @@ export const summary = (session: Session): ReviewSummary => {
       sizeExcludingGenerated.reviewed += covered;
     }
   }
-  const signal = changedSinceReview(session);
+  const signal = await changedSinceReview(session);
   let pending = 0;
   if (signal.entries.length > 0) {
     // Keyed the way the signal names a head path: a removal by its old path.
@@ -1269,7 +1324,7 @@ export const summary = (session: Session): ReviewSummary => {
     );
     // A file All changes does not list still has head's attributes: they
     // match on the path, whether or not head holds the file.
-    const unlisted = unlistedGenerated(
+    const unlisted = await unlistedGenerated(
       session,
       signal.entries.filter((entry) => entry.headPath === null).map((entry) => entry.path),
     );
@@ -1291,7 +1346,7 @@ export const summary = (session: Session): ReviewSummary => {
     size,
     sizeExcludingGenerated,
     changedSinceReview: signal.entries,
-    unplacedReviews: unplacedReviewCount(session),
+    unplacedReviews: await unplacedReviewCount(session),
     carryOver: currentCarryOver(session),
   };
 };
@@ -1343,17 +1398,17 @@ export const buildRenameLookup = (
  */
 const renameLookupCache = new WeakMap<Session, Map<string, ReadonlyMap<string, RenameEntry>>>();
 
-const renameLookupFor = (
+const renameLookupFor = async (
   session: Session,
   span: [string, string],
-): ReadonlyMap<string, RenameEntry> => {
+): Promise<ReadonlyMap<string, RenameEntry>> => {
   const isHeadSpan = span[0] === session.base && span[1] === session.head;
   const key = isHeadSpan ? "head" : `${span[0]}..${span[1]}`;
   const cached = renameLookupCache.get(session)?.get(key);
   if (cached) return cached;
   const files = isHeadSpan
-    ? headShape(session).files
-    : git.filesInRange(span[0], span[1], session.dir);
+    ? (await headShape(session)).files
+    : await git.filesInRange(span[0], span[1], session.dir);
   const lookup = buildRenameLookup(files);
   let perSession = renameLookupCache.get(session);
   if (!perSession) {
@@ -1373,14 +1428,14 @@ const renameLookupFor = (
  * the new path there leaves it nothing to pair against, so it reports the
  * whole file as added (which is the bug this resolution exists to prevent).
  */
-export const resolveDiffPaths = (
+export const resolveDiffPaths = async (
   session: Session,
   span: [string, string],
   path?: string,
-): string[] | undefined => {
+): Promise<string[] | undefined> => {
   if (!path) return undefined;
   try {
-    const match = renameLookupFor(session, span).get(path);
+    const match = (await renameLookupFor(session, span)).get(path);
     if (match?.oldPath && match.oldPath !== match.path) {
       return [match.oldPath, match.path];
     }
@@ -1412,11 +1467,12 @@ const crossingRenames = (files: Iterable<RenameEntry>): string[][] => {
 };
 
 /** The scope's renames between the two whitespace sides; only asked for while hiding whitespace. */
-const crossingIn = (
+const crossingIn = async (
   session: Session,
   span: [string, string],
   hide: boolean | undefined,
-): string[][] => (hide === true ? crossingRenames(renameLookupFor(session, span).values()) : []);
+): Promise<string[][]> =>
+  hide === true ? crossingRenames((await renameLookupFor(session, span)).values()) : [];
 
 /**
  * A diff's parsed files, with the whitespace toggle applied per file
@@ -1442,7 +1498,7 @@ const diffFiles = async (
     ignoreWhitespace: boolean | "eol",
   ): Promise<DiffFile[]> =>
     git.parseDiff(
-      await git.rawDiffAsync({
+      await git.rawDiff({
         ...options,
         paths: paths ? [...new Set(paths)] : undefined,
         ignoreWhitespace,
@@ -1493,7 +1549,7 @@ export const diffFor = async (
       { base: span[0], head: span[1], context, dir: session.dir },
       undefined,
       ignoreWhitespace,
-      crossingIn(session, span, ignoreWhitespace),
+      await crossingIn(session, span, ignoreWhitespace),
     ),
     span,
     session.dir,
@@ -1547,12 +1603,16 @@ export const shapeFor = (
   }
   const cached = perSession.get(key);
   if (cached) return cached;
-  const shape = diffFiles(
-    { base: span[0], head: span[1], context: 0, dir: session.dir },
-    undefined,
-    ignoreWhitespace,
-    crossingIn(session, span, ignoreWhitespace),
-  ).then((files) => ({ files: files.map(shapeOf) }));
+  const shape = crossingIn(session, span, ignoreWhitespace)
+    .then((crossing) =>
+      diffFiles(
+        { base: span[0], head: span[1], context: 0, dir: session.dir },
+        undefined,
+        ignoreWhitespace,
+        crossing,
+      ),
+    )
+    .then((files) => ({ files: files.map(shapeOf) }));
   perSession.set(key, shape);
   // A failure is not the answer: the next request tries again.
   shape.catch(() => perSession.delete(key));
@@ -1607,7 +1667,8 @@ export const diffsFor = async (
 ): Promise<DiffResponse[]> => {
   if (paths.length === 0) return [];
   const span = spanOf(scope);
-  const spans = paths.map((path) => resolveDiffPaths(session, span, path) ?? [path]);
+  const spans: string[][] = [];
+  for (const path of paths) spans.push((await resolveDiffPaths(session, span, path)) ?? [path]);
   const parse = (groups: string[][], hide: boolean | undefined): Promise<DiffFile[]> =>
     diffFiles({ base: span[0], head: span[1], context, dir: session.dir }, groups, hide);
   const files = await withSideBlobs(await parse(spans, ignoreWhitespace), span, session.dir);
@@ -1648,12 +1709,12 @@ const withSideBlobs = async (
   const needOld = files.filter((file) => file.oldBlob === null && file.oldPath !== null);
   const needNew = files.filter((file) => file.newBlob === null && file.path !== null);
   if (needOld.length === 0 && needNew.length === 0) return files;
-  const oldBlobs = await git.blobsAtAsync(
+  const oldBlobs = await git.blobsAt(
     from,
     needOld.map((file) => file.oldPath ?? ""),
     dir,
   );
-  const newBlobs = await git.blobsAtAsync(
+  const newBlobs = await git.blobsAt(
     to,
     needNew.map((file) => file.path ?? ""),
     dir,
@@ -1665,29 +1726,29 @@ const withSideBlobs = async (
   }));
 };
 
-export const commitDetailFor = (
+export const commitDetailFor = async (
   dir: string,
   oid: string,
   owner: string,
   repo: string,
-): CommitDetailPayload => {
-  const resolved = git
-    .gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
-    ?.trim();
+): Promise<CommitDetailPayload> => {
+  const resolved = (
+    await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
+  )?.trim();
   if (!resolved) {
     throw new Error(`unknown commit: ${oid}`);
   }
-  const meta = git.commitMeta(resolved, dir);
-  const parents = git.commitParents(resolved, dir);
+  const meta = await git.commitMeta(resolved, dir);
+  const parents = await git.commitParents(resolved, dir);
   const parentSha = parents[0] ? `${resolved}^` : git.EMPTY_TREE_SHA;
-  const changed = git.filesInCommit(resolved, dir);
-  const blobs = git.blobsAt(
+  const changed = await git.filesInCommit(resolved, dir);
+  const blobs = await git.blobsAt(
     resolved,
     changed.map((f) => f.path),
     dir,
   );
-  const numstats = git.numstatInRange(parentSha, resolved, dir);
-  const churnInfo = churnInfoByPath(numstats, resolved, dir);
+  const numstats = await git.numstatInRange(parentSha, resolved, dir);
+  const churnInfo = await churnInfoByPath(numstats, resolved, dir);
   const files: FileView[] = changed.map((file) => {
     const blob = blobs[file.path] ?? store.ABSENT_BLOB;
     const info = churnInfo[file.path] ?? ZERO_CHURN;
@@ -1728,24 +1789,24 @@ export const commitDetailFor = (
  * of `session.base`...commit, and the own-merge-base position landed on a
  * different line).
  */
-export const commitDiffPosition = (
+export const commitDiffPosition = async (
   session: Session,
   commit: string,
   path: string,
   side: Side,
   line: number,
-): { position: number; row: DiffLine } | null =>
+): Promise<{ position: number; row: DiffLine } | null> =>
   diffPosition(
-    git.parseDiff(git.rawDiff({ base: session.base, head: commit, dir: session.dir })),
+    git.parseDiff(await git.rawDiff({ base: session.base, head: commit, dir: session.dir })),
     path,
     side,
     line,
   );
 
 /** A commit's renames between the two whitespace sides (see `crossingIn`). */
-const crossingInCommit = (oid: string, dir: string): string[][] => {
+const crossingInCommit = async (oid: string, dir: string): Promise<string[][]> => {
   try {
-    return crossingRenames(git.filesInCommit(oid, dir));
+    return crossingRenames(await git.filesInCommit(oid, dir));
   } catch {
     // test doubles or bare shas may fail git show
     return [];
@@ -1761,13 +1822,13 @@ export const commitDiffFor = async (
     ignoreWhitespace,
   }: { path?: string; context?: number; ignoreWhitespace?: boolean } = {},
 ): Promise<DiffResponse> => {
-  const parents = git.commitParents(oid, dir);
+  const parents = await git.commitParents(oid, dir);
   // The parent's oid, not `<oid>^`: the response names its revs as identities.
   const base = parents[0] ?? git.EMPTY_TREE_SHA;
   let paths: string[] | undefined = path ? [path] : undefined;
   if (path) {
     try {
-      const changed = git.filesInCommit(oid, dir);
+      const changed = await git.filesInCommit(oid, dir);
       const match = changed.find((f) => f.path === path || f.oldPath === path);
       if (match?.oldPath && match.oldPath !== match.path) {
         paths = [match.oldPath, match.path];
@@ -1781,7 +1842,7 @@ export const commitDiffFor = async (
       { base, head: oid, context, dir },
       paths ? [paths] : undefined,
       ignoreWhitespace,
-      paths === undefined && ignoreWhitespace === true ? crossingInCommit(oid, dir) : [],
+      paths === undefined && ignoreWhitespace === true ? await crossingInCommit(oid, dir) : [],
     ),
     [base, oid],
     dir,
@@ -1791,7 +1852,7 @@ export const commitDiffFor = async (
     files.length === 0 &&
     path !== undefined &&
     git.parseDiff(
-      await git.rawDiffAsync({
+      await git.rawDiff({
         base,
         head: oid,
         paths,
@@ -1804,29 +1865,15 @@ export const commitDiffFor = async (
 
 /**
  * Pushes the head-blob verdict onto GitHub's native Viewed checkboxes. Only
- * files whose remote state disagrees are touched, so a re-sync is nearly free.
+ * files whose remote state disagrees are touched, so a re-sync is nearly
+ * free. Pushes sequentially — gentleness on gh's rate limit beats latency.
  */
-export const syncViewed = (session: Session): SyncViewedResult => {
-  const files = headView(session);
-  const remote = github.viewedStates(session.repo, session.pr.number);
-  const changes = files.filter((file) => (remote[file.path] === "VIEWED") !== file.reviewed);
-  for (const file of changes) github.setViewed(session.pr.id, file.path, file.reviewed);
-  return { pushed: changes.length, total: files.length };
-};
-
-/**
- * Async `syncViewed`, for the server's post-refresh reconciliation after a
- * stale-skipped Viewed push (see `viewedSync.reconcileAfterRefresh`): the
- * refresh route fires it off unawaited, so the `gh` round-trips must not run
- * through `execFileSync` on the event loop. Pushes sequentially — the whole
- * call is background work, and gentleness on gh's rate limit beats latency.
- */
-export const syncViewedAsync = async (session: Session): Promise<SyncViewedResult> => {
-  const files = headView(session);
-  const remote = await github.viewedStatesAsync(session.repo, session.pr.number);
+export const syncViewed = async (session: Session): Promise<SyncViewedResult> => {
+  const files = await headView(session);
+  const remote = await github.viewedStates(session.repo, session.pr.number);
   const changes = files.filter((file) => (remote[file.path] === "VIEWED") !== file.reviewed);
   for (const file of changes) {
-    await github.setViewedAsync(session.pr.id, file.path, file.reviewed);
+    await github.setViewed(session.pr.id, file.path, file.reviewed);
   }
   return { pushed: changes.length, total: files.length };
 };
@@ -1844,17 +1891,22 @@ const recordIdsOn = (state: store.ReviewState, path: string): string =>
     .join(",");
 
 /** The head files VIEWED on GitHub that `session` does not count reviewed in All changes. */
-const viewedToImport = (
+const viewedToImport = async (
   session: Session,
-  remote: Awaited<ReturnType<typeof github.viewedStatesAsync>>,
-): { path: string }[] => {
+  remote: Awaited<ReturnType<typeof github.viewedStates>>,
+): Promise<{ path: string }[]> => {
   const sessionKey = reviewKey(session);
-  return headShape(session).files.filter(
-    (file) =>
+  const files: { path: string }[] = [];
+  for (const file of (await headShape(session)).files) {
+    if (
       remote[file.path] === "VIEWED" &&
-      !fileReviewedAt(session, undefined, file.path) &&
-      !viewedSync.hasPendingUnmark(sessionKey, file.path),
-  );
+      !(await fileReviewedAt(session, undefined, file.path)) &&
+      !viewedSync.hasPendingUnmark(sessionKey, file.path)
+    ) {
+      files.push(file);
+    }
+  }
+  return files;
 };
 
 /**
@@ -1878,7 +1930,7 @@ export const importViewedStates = async (session: Session): Promise<void> => {
       acks: session.state.acks,
       names: session.state.names,
     };
-    const remote = await github.viewedStatesAsync(session.repo, session.pr.number);
+    const remote = await github.viewedStates(session.repo, session.pr.number);
     if (!Object.values(remote).some((status) => status === "VIEWED")) return;
 
     const untouched = (path: string): boolean =>
@@ -1886,15 +1938,21 @@ export const importViewedStates = async (session: Session): Promise<void> => {
         before.acks === session.state.acks &&
         before.names === session.state.names) ||
       recordIdsOn({ ...session.state, ...before }, path) === recordIdsOn(session.state, path);
-    const files = viewedToImport(session, remote).filter((file) => untouched(file.path));
-    if (files.length === 0) return;
+    const candidates = await viewedToImport(session, remote);
+    if (candidates.length === 0) return;
 
-    applyReviewWrite(session, {
-      scope: HEAD_SCOPE,
-      expectedHead: session.head,
-      changes: [],
-      files: files.map((file) => ({ path: file.path, reviewed: true })),
-      undoable: false,
+    // Decided once the write holds its turn: a check or uncheck queued ahead
+    // of it lands first and is the reviewer's.
+    await applyDecidedReviewWrite(session, () => {
+      const files = candidates.filter((file) => untouched(file.path));
+      if (files.length === 0) return null;
+      return {
+        scope: HEAD_SCOPE,
+        expectedHead: session.head,
+        changes: [],
+        files: files.map((file) => ({ path: file.path, reviewed: true })),
+        undoable: false,
+      };
     });
   } catch {
     // Non-blocking and failure-tolerant: errors must never fail session open/refresh.
@@ -1970,9 +2028,10 @@ export const warmMergeCommits = async (
   limit = 4,
 ): Promise<void> => {
   // Merge commits, and any commit at a shallow boundary (`endpointsOf`).
-  const merges = session.pr.commits.filter(
-    (c) => endpointsOf(session, { kind: "commit", oid: c.oid }).cached,
-  );
+  const merges: typeof session.pr.commits = [];
+  for (const c of session.pr.commits) {
+    if ((await endpointsOf(session, { kind: "commit", oid: c.oid })).cached) merges.push(c);
+  }
   const pool = new Set<Promise<unknown>>();
   // Every warm-up settles before the first failure is thrown: stopping at it
   // would leave the others' rejections unhandled.

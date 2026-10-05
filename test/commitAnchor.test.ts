@@ -171,7 +171,7 @@ void test("hunkEndsAt: the hunk's own numbering must end on the intended line, n
   assert.equal(hunkEndsAt("", "RIGHT", 1, "+x"), false);
 });
 
-void test("commitDiffPosition numbers against the PR's CURRENT merge base, even for a commit before a base merge", (t) => {
+void test("commitDiffPosition numbers against the PR's CURRENT merge base, even for a commit before a base merge", async (t) => {
   // main moves on (m1 inserts "top") and the branch merges it AFTER c1, so
   // head's merge base is m1. GitHub still numbers a comment at c1 in
   // m1...c1, not in c1's own base0...c1 (verified live on a throwaway PR:
@@ -198,7 +198,7 @@ void test("commitDiffPosition numbers against the PR's CURRENT merge base, even 
   // oxlint-disable-next-line no-unsafe-type-assertion -- the two Session fields commitDiffPosition reads
   const session = { base: m1, dir } as unknown as Session;
   // m1...c1: "@@ -1,6 +1,6 @@" → "-top"=1, " a".." e"=2-6, "+X"=7.
-  const at = commitDiffPosition(session, c1, "f.txt", "RIGHT", 6);
+  const at = await commitDiffPosition(session, c1, "f.txt", "RIGHT", 6);
   assert.equal(at?.position, 7);
   assert.equal(at?.row.text, "X");
 });
