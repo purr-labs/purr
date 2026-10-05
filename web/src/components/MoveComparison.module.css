@@ -218,8 +218,10 @@
 
 .headerActions {
   display: flex;
+  flex: none;
   align-items: center;
   gap: var(--space-3);
+  white-space: nowrap;
 }
 
 .endpointColumn {
@@ -274,6 +276,7 @@
 }
 
 .titlePath {
+  min-width: 0;
   font-family: var(--mono);
   font-weight: var(--w-semibold, 600);
   color: var(--text-muted);
