@@ -1148,7 +1148,7 @@ export const App = (): ReactNode => {
   const content: ReactNode =
     activeCommit !== null ? (
       <CommitViewer
-        key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}`}
+        key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
         commit={activeCommit}
       />
     ) : pr === null ? (

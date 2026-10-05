@@ -209,6 +209,7 @@ import {
   dismissToast,
   type ToastAction,
   useUi,
+  type CommitTab,
   type UiState,
 } from "./store.ts";
 
@@ -650,22 +651,39 @@ export const viewFileAtCommit = (path: string, rev: string, line?: number | null
   openBlobPanel(path, rev, line);
 };
 
-/** Opens a dedicated commit inspection session. */
+/** The same view: one commit compared with one parent. */
+const sameCommitView = (a: CommitRefPayload, b: CommitRefPayload): boolean =>
+  a.owner === b.owner && a.repo === b.repo && a.oid === b.oid && a.parent === b.parent;
+
+let tabsMade = 0;
+const newTabId = (): string => `commit-tab-${Date.now().toString(36)}-${++tabsMade}`;
+
+/**
+ * Opens a dedicated commit inspection session, optionally compared with a
+ * given parent, focused on a line, and placed in a line's history (`nav`).
+ */
 export const openCommitSession = (
   owner: string,
   repo: string,
   oid: string,
   path?: string,
+  extra: Pick<CommitRefPayload, "parent" | "focus" | "nav"> = {},
 ): void => {
   const currentPr = useUi.getState().pr;
-  const targetPath = path ?? useUi.getState().path ?? undefined;
-  const commitRef: CommitRefPayload = { owner, repo, oid, path: targetPath };
+  const targetPath = extra.focus?.path ?? path ?? useUi.getState().path ?? undefined;
   const currentCommits = useUi.getState().commitTabs ?? [];
-  const exists = currentCommits.some((c) => c.owner === owner && c.repo === repo && c.oid === oid);
-  const nextCommits = exists
-    ? currentCommits.map((c) =>
-        c.owner === owner && c.repo === repo && c.oid === oid ? commitRef : c,
-      )
+  // A tab already showing this view takes it again, in place.
+  const existing = currentCommits.find((c) => sameCommitView(c, { owner, repo, oid, ...extra }));
+  const commitRef: CommitTab = {
+    owner,
+    repo,
+    oid,
+    path: targetPath,
+    ...extra,
+    tab: existing ? existing.tab : newTabId(),
+  };
+  const nextCommits = existing
+    ? currentCommits.map((c) => (c === existing ? commitRef : c))
     : [...currentCommits, commitRef];
   useUi.setState((state) => ({
     activeCommit: commitRef,
@@ -675,11 +693,72 @@ export const openCommitSession = (
   }));
 };
 
-/** Closes a commit inspection tab. */
-export const closeCommitSession = (oid: string): void => {
+/**
+ * Shows `next` in the active commit tab, in place (a step through a line's
+ * history). Only that tab changes, whatever the other tabs show.
+ */
+const replaceActiveCommit = (next: CommitRefPayload): void => {
   useUi.setState((state) => {
-    const nextCommits = (state.commitTabs ?? []).filter((c) => c.oid !== oid);
-    const wasActive = state.activeCommit?.oid === oid;
+    const current = state.activeCommit;
+    const tabs = state.commitTabs ?? [];
+    const tab = current ? current.tab : newTabId();
+    const shown: CommitTab = { ...next, tab };
+    return {
+      activeCommit: shown,
+      commitTabs: current
+        ? tabs.map((other) => (other.tab === tab ? shown : other))
+        : [...tabs, shown],
+    };
+  });
+};
+
+/** Returns to a commit tab exactly as it was left: its parent, line and history. */
+export const activateCommitTab = (tab: CommitTab): void => {
+  const currentPr = useUi.getState().pr;
+  useUi.setState((state) => ({
+    activeCommit: tab,
+    lastReviewRef: currentPr ?? state.lastReviewRef,
+    blamePanelOpen: false,
+  }));
+};
+
+/** `Earlier change to this line`: opens the step before, remembering this one for Later. */
+export const stepToEarlierCommit = (earlier: Omit<CommitRefPayload, "later">): void => {
+  const current = useUi.getState().activeCommit;
+  if (!current) return;
+  const { later = [], tab: _tab, ...here } = current;
+  replaceActiveCommit({ ...earlier, later: [here, ...later] });
+};
+
+/**
+ * `Previous commit` / `Next commit`: shows a neighbouring commit in the
+ * active tab, on the same file. A plain commit view: the line history the
+ * tab was following stays behind.
+ */
+export const stepToCommit = (oid: string, path: string | undefined): void => {
+  const current = useUi.getState().activeCommit;
+  if (!current) return;
+  replaceActiveCommit({
+    owner: current.owner,
+    repo: current.repo,
+    oid,
+    ...(path === undefined ? {} : { path }),
+  });
+};
+
+/** `Later change`: returns to the step Earlier left. */
+export const stepToLaterCommit = (): void => {
+  const current = useUi.getState().activeCommit;
+  const [next, ...rest] = current?.later ?? [];
+  if (!next) return;
+  replaceActiveCommit({ ...next, later: rest });
+};
+
+/** Closes one commit tab. */
+export const closeCommitSession = (tab: CommitTab): void => {
+  useUi.setState((state) => {
+    const nextCommits = (state.commitTabs ?? []).filter((c) => c.tab !== tab.tab);
+    const wasActive = state.activeCommit?.tab === tab.tab;
     return {
       commitTabs: nextCommits,
       activeCommit: wasActive ? (nextCommits[0] ?? null) : state.activeCommit,

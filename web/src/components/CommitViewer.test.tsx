@@ -1,8 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type { CommitDetailPayload, DiffResponse } from "@purr/api-types";
 
 import { makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { CommitViewer } from "./CommitViewer.tsx";
 
@@ -28,6 +29,7 @@ const commitDetail: CommitDetailPayload = {
   author: "Alice Developer",
   authorTime: "2026-09-10T12:00:00Z",
   parents: ["1234567"],
+  parent: null,
   files: [
     {
       path: "src/blame.ts",
@@ -168,7 +170,7 @@ describe("CommitViewer", () => {
     renderWithData(<CommitViewer commit={commitRef} />, { session });
 
     await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
-    const snapshotBtn = screen.getByRole("button", { name: "View file at commit" });
+    const snapshotBtn = screen.getByRole("button", { name: "File after" });
     expect(snapshotBtn).toBeTruthy();
     fireEvent.click(snapshotBtn);
 
@@ -182,7 +184,7 @@ describe("CommitViewer", () => {
   it("allows switching files when opened from a specific file (e.g. from blame)", async () => {
     resetUi({
       pr: { owner: "octo", repo: "purr", number: 1 },
-      activeCommit: { ...commitRef, path: "src/blame.ts" },
+      activeCommit: { ...commitRef, path: "src/blame.ts", tab: "tab-1" },
     });
 
     const viewerDiff: DiffResponse = {
@@ -345,5 +347,499 @@ describe("CommitViewer", () => {
 
     leftCell.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
     expect(table.dataset.selectingSide).toBe("LEFT");
+  });
+});
+
+const ndjson = (records: unknown[]) =>
+  new Response(records.map((r) => JSON.stringify(r)).join("\n") + "\n", { status: 200 });
+
+describe("CommitViewer previous and next commit", () => {
+  // Next commits are kept in the shared cache: each test asks afresh.
+  afterEach(() => queryClient.clear());
+
+  /** The routes: the next commit is asked of its own route, and only then. */
+  const routedNext = (requests: string[], next: string | null) =>
+    vi.fn().mockImplementation(async (url: string) => {
+      requests.push(url);
+      return {
+        status: 200,
+        ok: true,
+        json: async () =>
+          url.includes("/commit/next")
+            ? { next }
+            : url.includes("/diff")
+              ? commitDiff
+              : { ...commitDetail, parent: "p".repeat(40) },
+      };
+    });
+
+  it("are there without a line history, and change what the tab shows", async () => {
+    const tab = { ...commitRef, path: "src/blame.ts", tab: "tab-1" };
+    resetUi({
+      pr: { owner: "octo", repo: "purr", number: 1 },
+      activeCommit: tab,
+      commitTabs: [tab],
+    });
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", routedNext(requests, "n".repeat(40)));
+    renderWithData(<CommitViewer commit={tab} />, { session });
+    const previous = await screen.findByRole("button", { name: /Previous commit/ });
+    expect(
+      requests.some((url) => url.includes("/commit/next")),
+      "nothing asked yet",
+    ).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: /Next commit/ }));
+    await waitFor(() => expect(useUi.getState().activeCommit?.oid).toBe("n".repeat(40)));
+    expect(useUi.getState().activeCommit?.tab).toBe("tab-1");
+    expect(useUi.getState().commitTabs).toHaveLength(1);
+    useUi.setState({ activeCommit: tab, commitTabs: [tab] });
+    fireEvent.click(previous);
+    expect(useUi.getState().activeCommit).toMatchObject({ oid: "p".repeat(40), tab: "tab-1" });
+  });
+
+  it("previous is disabled at a root; next disables once the tip says there is none", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => ({
+        status: 200,
+        ok: true,
+        json: async () =>
+          url.includes("/commit/next")
+            ? { next: null }
+            : url.includes("/diff")
+              ? commitDiff
+              : commitDetail,
+      })),
+    );
+    renderWithData(<CommitViewer commit={commitRef} />, { session });
+    expect(
+      (await screen.findByRole("button", { name: /Previous commit/ })).hasAttribute("disabled"),
+    ).toBe(true);
+    const next = screen.getByRole("button", { name: /Next commit/ });
+    fireEvent.click(next);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: /Next commit/ }).hasAttribute("disabled")).toBe(
+        true,
+      ),
+    );
+    fireEvent.focus(screen.getByRole("button", { name: /Next commit/ }).parentElement!);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/latest commit/);
+  });
+});
+
+describe("CommitViewer stepping through a line's history", () => {
+  const twoHunks: DiffResponse = {
+    ...commitDiff,
+    files: [
+      {
+        ...commitDiff.files[0]!,
+        hunks: [
+          {
+            header: "first",
+            oldStart: 1,
+            newStart: 1,
+            lines: [{ type: "add", text: "one", oldNumber: null, newNumber: 1 }],
+          },
+          {
+            header: "second",
+            oldStart: 40,
+            newStart: 41,
+            lines: [{ type: "add", text: "forty-one", oldNumber: null, newNumber: 41 }],
+          },
+        ],
+      },
+    ],
+  };
+
+  const earlierEntry = {
+    index: 3,
+    commit: {
+      oid: "e".repeat(40),
+      short: "eeeeeee",
+      author: "Earlier Author",
+      authorTime: "2025-01-01T00:00:00Z",
+      summary: "an earlier change",
+      inPr: false,
+    },
+    kind: "change",
+    parent: "f".repeat(40),
+    before: null,
+    after: { oid: "e".repeat(40), path: "src/blame.ts", exists: true, focusLine: 7 },
+    predecessor: null,
+    confidence: "likely",
+    shape: "line",
+    whitespaceOnly: false,
+    ignoredByBlame: false,
+    rows: [],
+    trackedRow: 0,
+    truncated: false,
+  };
+
+  const navRef = {
+    ...commitRef,
+    tab: "tab-1",
+    parent: "p".repeat(40),
+    focus: { path: "src/blame.ts", line: 41 },
+    nav: {
+      walk: {
+        id: "walk-1",
+        start: { rev: "head-sha", path: "src/blame.ts", line: 9, side: "RIGHT" as const },
+        deep: false,
+        scope: "head",
+      },
+      index: 2,
+      label: "Likely previous version",
+    },
+  };
+
+  const routed = (requests: string[], step: unknown[], detail = commitDetail) =>
+    vi.fn().mockImplementation(async (url: string) => {
+      requests.push(url);
+      if (url.includes("/line-history")) return ndjson(step);
+      if (url.includes("/diff")) return { status: 200, ok: true, json: async () => twoHunks };
+      return { status: 200, ok: true, json: async () => detail };
+    });
+
+  const walkRecord = {
+    kind: "walk",
+    id: "walk-1",
+    history: "full",
+    start: navRef.nav.walk.start,
+    deep: false,
+  };
+
+  it("asks for the parent it was opened with, and says so when it isn't the first", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      routed(requests, [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }], {
+        ...commitDetail,
+        parents: ["1".repeat(40), "p".repeat(40)],
+        parent: "p".repeat(40),
+      }),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    await waitFor(() => expect(screen.getByText("Compared with parent ppppppp")).toBeTruthy());
+    const commitRequests = requests.filter((url) => !url.includes("/line-history"));
+    expect(commitRequests.length).toBeGreaterThan(0);
+    for (const url of commitRequests) expect(url).toContain(`parent=${"p".repeat(40)}`);
+  });
+
+  it("interleaves each hunk's header with its own lines, and flashes the focused line", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    vi.stubGlobal(
+      "fetch",
+      routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
+    );
+    const { container } = renderWithData(<CommitViewer commit={navRef} />, { session });
+    await waitFor(() => expect(screen.getByText("forty-one")).toBeTruthy());
+    const texts = [...container.querySelectorAll("tbody tr")].map((row) => row.textContent ?? "");
+    expect(texts.findIndex((t) => t.includes("second"))).toBeGreaterThan(
+      texts.findIndex((t) => t.includes("one")),
+    );
+    const focused = container.querySelector('[data-new-line="41"]');
+    await waitFor(() => expect(focused?.className).toMatch(/flash/));
+    expect(scrolled.mock.contexts).toContain(focused);
+  });
+
+  it("offers Show whitespace when hiding it hides the focused line's change", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, hideWhitespace: true });
+    vi.stubGlobal(
+      "fetch",
+      routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
+    );
+    renderWithData(
+      <CommitViewer commit={{ ...navRef, focus: { path: "src/blame.ts", line: 99 } }} />,
+      {
+        session,
+      },
+    );
+    const button = await screen.findByRole("button", { name: "Show whitespace" });
+    fireEvent.click(button);
+    expect(useUi.getState().hideWhitespace).toBe(false);
+  });
+
+  it("Earlier opens the step before at its line and parent; Later comes back", async () => {
+    resetUi({
+      pr: { owner: "octo", repo: "purr", number: 1 },
+      activeCommit: navRef,
+      commitTabs: [navRef],
+    });
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      routed(requests, [
+        walkRecord,
+        { kind: "entry", entry: earlierEntry },
+        { kind: "end", reason: "more", nextIndex: 4 },
+      ]),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    expect(await screen.findByText("Likely previous version")).toBeTruthy();
+    const earlier = await screen.findByRole("button", { name: /Earlier change to this line/ });
+    await waitFor(() => expect(earlier.hasAttribute("disabled")).toBe(false));
+    const step = requests.find((url) => url.includes("/line-history"))!;
+    const params = new URL(step, "http://x").searchParams;
+    expect([
+      params.get("from"),
+      params.get("visible"),
+      params.get("ws"),
+      params.get("ignored"),
+      params.get("walk"),
+    ]).toEqual(["3", "1", "show", "show", "walk-1"]);
+    fireEvent.click(earlier);
+    const moved = useUi.getState().activeCommit!;
+    expect(moved.oid).toBe("e".repeat(40));
+    expect(moved.parent).toBe("f".repeat(40));
+    expect(moved.focus).toEqual({ path: "src/blame.ts", line: 7 });
+    expect(moved.nav?.index).toBe(3);
+    expect(moved.later?.[0]?.oid).toBe(commitRef.oid);
+    expect(useUi.getState().commitTabs).toHaveLength(1);
+    // Later returns to where Earlier left.
+    const { stepToLaterCommit } = await import("../actions.ts");
+    stepToLaterCommit();
+    expect(useUi.getState().activeCommit?.oid).toBe(commitRef.oid);
+    expect(useUi.getState().activeCommit?.later ?? []).toEqual([]);
+  });
+
+  it("at the end of the line's history, Earlier is disabled", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    const earlier = await screen.findByRole("button", { name: /Earlier change to this line/ });
+    await waitFor(() => expect(earlier.hasAttribute("disabled")).toBe(true));
+    expect(screen.getByRole("button", { name: /Later change/ }).hasAttribute("disabled")).toBe(
+      true,
+    );
+    // It says why: the history's own ending, read ahead.
+    fireEvent.focus(screen.getByRole("button", { name: /Earlier change/ }).parentElement!);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(/First seen in/);
+  });
+
+  it("without navigation there are no Earlier and Later", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal("fetch", routed([], []));
+    renderWithData(<CommitViewer commit={{ ...commitRef, parent: "p".repeat(40) }} />, { session });
+    await waitFor(() => expect(screen.getByText("feat: add super blame feature")).toBeTruthy());
+    expect(screen.queryByRole("button", { name: /Earlier change/ })).toBeNull();
+  });
+  it("offers Show whitespace when hiding it hides the whole commit's change", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, hideWhitespace: true });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/line-history")) {
+          return ndjson([walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]);
+        }
+        return {
+          status: 200,
+          ok: true,
+          json: async () =>
+            url.includes("/diff") ? { ...twoHunks, files: [], whitespaceOnly: true } : commitDetail,
+        };
+      }),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    expect(await screen.findByRole("button", { name: "Show whitespace" })).toBeTruthy();
+  });
+
+  it("scrolls to the focused line when the diff lands before the commit's details", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const scrolled = vi.fn();
+    Element.prototype.scrollIntoView = scrolled;
+    const details: { release: () => void } = { release: () => {} };
+    const detailsHeld = new Promise<void>((resolve) => {
+      details.release = resolve;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        if (url.includes("/line-history")) {
+          return ndjson([walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]);
+        }
+        if (url.includes("/diff")) return { status: 200, ok: true, json: async () => twoHunks };
+        await detailsHeld;
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+    const { container } = renderWithData(<CommitViewer commit={navRef} />, { session });
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    details.release();
+    await screen.findByText("forty-one");
+    await waitFor(() =>
+      expect(scrolled.mock.contexts).toContain(container.querySelector('[data-new-line="41"]')),
+    );
+  });
+
+  it("a newly focused line selects its file again, whatever was picked meanwhile", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    vi.stubGlobal(
+      "fetch",
+      routed([], [walkRecord, { kind: "end", reason: "first-seen", nextIndex: 3 }]),
+    );
+    const first = { ...navRef, focus: { path: "src/blame.ts", line: 41 } };
+    const { rerender } = renderWithData(<CommitViewer commit={first} />, { session });
+    const other = (await screen.findByText("src/viewer.ts")).closest("li")!;
+    fireEvent.click(other);
+    await waitFor(() => expect(other.className).toMatch(/selected/));
+    rerender(<CommitViewer commit={{ ...first, focus: { path: "src/blame.ts", line: 1 } }} />);
+    await waitFor(() =>
+      expect(screen.getByText("src/blame.ts").closest("li")!.className).toMatch(/selected/),
+    );
+  });
+
+  it("a paused read-ahead says so and retries", async () => {
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
+    const requests: string[] = [];
+    let paused = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        requests.push(url);
+        if (url.includes("/line-history")) {
+          return ndjson(
+            paused
+              ? [walkRecord, { kind: "end", reason: "paused", nextIndex: 3 }]
+              : [
+                  walkRecord,
+                  { kind: "entry", entry: earlierEntry },
+                  { kind: "end", reason: "more", nextIndex: 4 },
+                ],
+          );
+        }
+        if (url.includes("/diff")) return { status: 200, ok: true, json: async () => twoHunks };
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    const retry = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.focus(screen.getByRole("button", { name: /Earlier change/ }).parentElement!);
+    expect((await screen.findByRole("tooltip")).textContent).toMatch(
+      /Couldn't load the earlier change yet/,
+    );
+    paused = false;
+    fireEvent.click(retry);
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: /Earlier change to this line/ })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+  });
+
+  it("when a deepen replaced the walk, Earlier follows the new one from this entry", async () => {
+    resetUi({
+      pr: { owner: "octo", repo: "purr", number: 1 },
+      activeCommit: navRef,
+      commitTabs: [navRef],
+    });
+    const here = { ...earlierEntry, index: 2, commit: { ...earlierEntry.commit, oid: navRef.oid } };
+    const requests: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string) => {
+        requests.push(url);
+        if (url.includes("/line-history")) {
+          return ndjson(
+            new URL(url, "http://x").searchParams.has("walk")
+              ? [walkRecord, { kind: "end", reason: "stale", nextIndex: 3 }]
+              : [
+                  { ...walkRecord, id: "walk-2" },
+                  { kind: "entry", entry: here },
+                  { kind: "entry", entry: earlierEntry },
+                  { kind: "end", reason: "more", nextIndex: 4 },
+                ],
+          );
+        }
+        if (url.includes("/diff")) return { status: 200, ok: true, json: async () => twoHunks };
+        return { status: 200, ok: true, json: async () => commitDetail };
+      }),
+    );
+    renderWithData(<CommitViewer commit={navRef} />, { session });
+    await screen.findByRole("button", { name: /Earlier change to this line/ });
+    await waitFor(() =>
+      expect(
+        screen
+          .getByRole("button", { name: /Earlier change to this line/ })
+          .hasAttribute("disabled"),
+      ).toBe(false),
+    );
+    const again = new URL(requests.filter((u) => u.includes("/line-history"))[1]!, "http://x");
+    expect(again.searchParams.get("from")).toBe("2");
+    fireEvent.click(screen.getByRole("button", { name: /Earlier change to this line/ }));
+    const moved = useUi.getState().activeCommit!;
+    expect(moved.oid).toBe("e".repeat(40));
+    expect(moved.nav?.walk.id).toBe("walk-2");
+    expect(moved.nav?.index).toBe(3);
+  });
+});
+
+/** A commit tab opened from a line's history. */
+const tabOf = (oid: string, parent: string) => ({
+  owner: "octo",
+  repo: "purr",
+  oid,
+  parent,
+  nav: {
+    walk: {
+      id: `walk-${oid}`,
+      start: { rev: "head-sha", path: "f.ts", line: 1, side: "RIGHT" as const },
+      deep: false,
+      scope: "head",
+    },
+    index: 1,
+    label: null,
+  },
+});
+
+describe("commit tabs", () => {
+  it("returning to a tab from the sessions menu keeps its parent and history", async () => {
+    const { activateCommitTab, openCommitSession } = await import("../actions.ts");
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    const tab = tabOf("a".repeat(40), "p".repeat(40));
+    openCommitSession(tab.owner, tab.repo, tab.oid, undefined, {
+      parent: tab.parent,
+      nav: tab.nav,
+    });
+    const stored = useUi.getState().commitTabs[0]!;
+    useUi.setState({ activeCommit: null });
+    activateCommitTab(stored);
+    expect(useUi.getState().activeCommit).toEqual(stored);
+  });
+
+  it("closing one parent's view of a commit leaves the other's", async () => {
+    const { closeCommitSession, openCommitSession } = await import("../actions.ts");
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    const oid = "a".repeat(40);
+    openCommitSession("octo", "purr", oid, undefined, { parent: "p".repeat(40) });
+    openCommitSession("octo", "purr", oid, undefined, { parent: "q".repeat(40) });
+    const [first, second] = useUi.getState().commitTabs;
+    closeCommitSession(first!);
+    expect(useUi.getState().commitTabs).toEqual([second]);
+  });
+
+  it("stepping into a commit another tab shows changes only the active tab", async () => {
+    const { openCommitSession, stepToEarlierCommit, stepToLaterCommit } =
+      await import("../actions.ts");
+    resetUi({ pr: { owner: "octo", repo: "purr", number: 1 }, commitTabs: [], activeCommit: null });
+    const a = tabOf("a".repeat(40), "p".repeat(40));
+    const b = tabOf("b".repeat(40), "q".repeat(40));
+    openCommitSession(b.owner, b.repo, b.oid, undefined, { parent: b.parent, nav: b.nav });
+    openCommitSession(a.owner, a.repo, a.oid, undefined, { parent: a.parent, nav: a.nav });
+    const before = useUi.getState().commitTabs[0];
+    stepToEarlierCommit({ owner: b.owner, repo: b.repo, oid: b.oid, parent: b.parent, nav: b.nav });
+    stepToLaterCommit();
+    const tabs = useUi.getState().commitTabs;
+    expect(tabs).toHaveLength(2);
+    expect(tabs[0]).toEqual(before);
+    expect(tabs[1]?.oid).toBe(a.oid);
   });
 });

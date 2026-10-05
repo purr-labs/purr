@@ -127,7 +127,6 @@ export const offersDeepSearch = (
   return last?.parent !== null && last?.parent !== undefined;
 };
 
-/** How the history ended, in the popover's words (spec §2.1); null while it goes on. */
 /**
  * Endings that say nothing about the history itself — it took too long, an
  * object is missing here, git failed — so asking again may answer. Every
@@ -143,11 +142,8 @@ export const retryText = (reason: LineHistoryEndReason, message?: string): strin
   return `Couldn't load more history — ${message ?? "git failed"}`;
 };
 
-export const endingText = (
-  reason: LineHistoryEndReason,
-  last: LineHistoryEntry | undefined,
-): string | null => {
-  const sha = last?.commit.short ?? "";
+/** How the history ended, in the popover's words (spec §2.1); null while it goes on. */
+export const endingText = (reason: LineHistoryEndReason, sha: string): string | null => {
   switch (reason) {
     case "first-seen":
       return `First seen in ${sha}`;

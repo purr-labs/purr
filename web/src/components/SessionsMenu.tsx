@@ -22,7 +22,7 @@ import {
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 import { useQueryClient } from "@tanstack/react-query";
 
-import { closeCommitSession, openCommitSession, openPr } from "../actions.ts";
+import { activateCommitTab, closeCommitSession, openPr } from "../actions.ts";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { cx } from "../lib/cx.ts";
@@ -1449,10 +1449,10 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                   </Fragment>
                 ))}
                 {commitTabs.map((c) => {
-                  const isActive = activeCommit?.oid === c.oid;
+                  const isActive = activeCommit?.tab === c.tab;
                   return (
                     <li
-                      key={`commit-${c.oid}`}
+                      key={c.tab}
                       className={cx(styles["session-row"], isActive && styles["active"])}
                       style={{
                         display: "flex",
@@ -1462,7 +1462,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                         cursor: "pointer",
                       }}
                       onClick={() => {
-                        openCommitSession(c.owner, c.repo, c.oid, c.path);
+                        activateCommitTab(c);
                         setSessionsMenuOpen(false);
                       }}
                       role="button"
@@ -1489,7 +1489,7 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                         aria-label={`Close commit ${c.oid.slice(0, 7)}`}
                         onClick={(e) => {
                           e.stopPropagation();
-                          closeCommitSession(c.oid);
+                          closeCommitSession(c);
                         }}
                       >
                         ×

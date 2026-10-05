@@ -127,6 +127,7 @@ import type {
   CheckStatusPayload,
   CommentMode,
   CommitDetailPayload,
+  NextCommitPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
   DiffResponse,
@@ -3838,7 +3839,25 @@ export const startServer = async ({
         )
       )?.trim();
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      return review.commitDetailFor(entry.session.dir, resolved, ref.owner, ref.repo);
+      return review.commitDetailFor(
+        entry.session.dir,
+        resolved,
+        ref.owner,
+        ref.repo,
+        url.searchParams.get("parent"),
+      );
+    },
+
+    "GET commit/next": async (entry, _ref, url): Promise<NextCommitPayload> => {
+      const oid = requireString(url.searchParams.get("oid"), "oid");
+      const resolved = (
+        await git.gitOrNull(
+          ...git.inDir(entry.session.dir, ["rev-parse", "--verify", `${oid}^{commit}`]),
+        )
+      )?.trim();
+      if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
+      // Toward the PR's head.
+      return { next: await review.commitAfter(entry.session.dir, resolved, entry.session.head) };
     },
 
     "GET commit/diff": async (entry, _ref, url): Promise<DiffResponse> => {
@@ -3852,7 +3871,12 @@ export const startServer = async ({
       const path = url.searchParams.get("path") || undefined;
       const context = requireContext(url.searchParams.get("context"));
       const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
-      return review.commitDiffFor(entry.session.dir, resolved, { path, context, ignoreWhitespace });
+      return review.commitDiffFor(entry.session.dir, resolved, {
+        path,
+        context,
+        ignoreWhitespace,
+        parent: url.searchParams.get("parent"),
+      });
     },
 
     "GET search": ({ session }, ref, url): Promise<SearchResponse> =>
@@ -5280,8 +5304,27 @@ export const startServer = async ({
           return sendJson(
             res,
             200,
-            await review.commitDiffFor(dir, resolved, { path, context, ignoreWhitespace }),
+            await review.commitDiffFor(dir, resolved, {
+              path,
+              context,
+              ignoreWhitespace,
+              parent: url.searchParams.get("parent"),
+            }),
           );
+        }
+
+        const nextMatch = /^commits\/([0-9a-f]{7,64})\/next$/.exec(tail);
+        if (nextMatch?.[1]) {
+          const resolved = (
+            await git.gitOrNull(
+              ...git.inDir(dir, ["rev-parse", "--verify", `${nextMatch[1]}^{commit}`]),
+            )
+          )?.trim();
+          if (!resolved) throw new BadRequest(`unknown commit: ${nextMatch[1]}`);
+          const payload: NextCommitPayload = {
+            next: await review.commitAfter(dir, resolved, "HEAD"),
+          };
+          return sendJson(res, 200, payload);
         }
 
         const commitMatch = /^commits\/([0-9a-f]{7,64})$/.exec(tail);
@@ -5291,7 +5334,17 @@ export const startServer = async ({
             await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
           )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          return sendJson(res, 200, await review.commitDetailFor(dir, resolved, owner, repo));
+          return sendJson(
+            res,
+            200,
+            await review.commitDetailFor(
+              dir,
+              resolved,
+              owner,
+              repo,
+              url.searchParams.get("parent"),
+            ),
+          );
         }
 
         return sendJson(res, 404, { error: `unknown route: ${tail}` });
@@ -5455,6 +5508,7 @@ export const startServer = async ({
       // the client's 400, never an offline 503.
       if (
         error instanceof BadRequest ||
+        error instanceof review.UnknownParentError ||
         error instanceof github.LineOutsideDiffError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||

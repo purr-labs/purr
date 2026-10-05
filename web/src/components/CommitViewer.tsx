@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { CommitRefPayload, DiffFile, DiffLine } from "@purr/api-types";
-import { ArrowUpDown, FileCode, GitCommit, Split } from "lucide-react";
+import { ArrowUpDown, ChevronLeft, ChevronRight, FileCode, GitCommit, Split } from "lucide-react";
 
-import { viewFileAtCommit } from "../actions.ts";
+import {
+  stepToCommit,
+  stepToEarlierCommit,
+  stepToLaterCommit,
+  viewFileAtCommit,
+} from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
-import { useCommitDetail, useCommitDiff } from "../queries.ts";
-import { useUi } from "../store.ts";
+import { fetchNextCommit, useCommitDetail, useCommitDiff, useLineHistoryStep } from "../queries.ts";
+import { setHideWhitespace, useUi } from "../store.ts";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./CommitViewer.module.css";
@@ -16,24 +22,117 @@ export interface CommitViewerProps {
   commit: CommitRefPayload;
 }
 
+/**
+ * `◀ Earlier change to this line` and `Later change to this line ▶`, for a commit opened
+ * from a line's history: the next step is read ahead, so Earlier knows
+ * whether there is one, and says why not when the history ended here.
+ */
+const LineSteps = ({ commit }: { commit: CommitRefPayload }): ReactNode => {
+  const step = useLineHistoryStep(commit);
+  if (!commit.nav) return null;
+  const nav = commit.nav;
+  const next = step.data?.page.entries[0];
+  const end = step.data?.page.end ?? null;
+  const retryable = step.isError || (end !== null && !next && isRetryable(end.reason));
+  const why = step.isError
+    ? `Couldn't load the earlier change — ${step.error.message}`
+    : end && !next
+      ? retryable
+        ? `Couldn't load the earlier change yet${end.message ? ` — ${end.message}` : ""}`
+        : (endingText(end.reason, commit.oid.slice(0, 7)) ??
+          (end.message ? `Couldn't load the earlier change — ${end.message}` : null))
+      : null;
+  const earlier = (): void => {
+    if (!next || !step.data) return;
+    const focusLine = next.after.focusLine;
+    stepToEarlierCommit({
+      owner: commit.owner,
+      repo: commit.repo,
+      oid: next.commit.oid,
+      path: next.after.path,
+      ...(next.parent ? { parent: next.parent } : {}),
+      ...(focusLine === null ? {} : { focus: { path: next.after.path, line: focusLine } }),
+      nav: {
+        walk: { ...step.data.walk, id: step.data.page.walk?.id ?? step.data.walk.id },
+        index: next.index,
+        label: entryLabel(next),
+      },
+    });
+  };
+  return (
+    <div className={styles.lineSteps}>
+      <Tooltip content={why ?? "The previous change to this line"}>
+        <button
+          type="button"
+          className="btn btn-sm btn-ghost btn-labelled"
+          disabled={!next}
+          onClick={earlier}
+        >
+          <ChevronLeft size={14} />
+          <span>Earlier change to this line</span>
+        </button>
+      </Tooltip>
+      {retryable && (
+        <button type="button" className="btn btn-sm btn-ghost" onClick={() => void step.refetch()}>
+          Retry
+        </button>
+      )}
+      <button
+        type="button"
+        className="btn btn-sm btn-ghost btn-labelled"
+        disabled={(commit.later?.length ?? 0) === 0}
+        onClick={stepToLaterCommit}
+      >
+        <span>Later change to this line</span>
+        <ChevronRight size={14} />
+      </button>
+      {nav.label && <span className={styles.lineStepLabel}>{nav.label}</span>}
+    </div>
+  );
+};
+
 export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const view = useUi((state) => state.view);
-  const detailQuery = useCommitDetail(commit.owner, commit.repo, commit.oid);
-  const [selectedPath, setSelectedPath] = useState<string | null>(commit.path ?? null);
+  const wrap = useUi((state) => state.wrap);
+  const detailQuery = useCommitDetail(commit.owner, commit.repo, commit.oid, true, commit.parent);
+  const [selectedPath, setSelectedPath] = useState<string | null>(
+    commit.focus?.path ?? commit.path ?? null,
+  );
   const [filterQuery, setFilterQuery] = useState("");
+  // Next commit is found when asked: what the last ask said, for this commit.
+  const [nextAsked, setNextAsked] = useState<{ oid: string; why: string | null } | null>(null);
+  const nextWhy = nextAsked?.oid === commit.oid ? nextAsked.why : null;
+  const goToNext = async (): Promise<void> => {
+    const from = commit.oid;
+    try {
+      const next = await fetchNextCommit(commit.owner, commit.repo, from);
+      if (next) stepToCommit(next, selectedPath ?? undefined);
+      else setNextAsked({ oid: from, why: "This is the latest commit on this line" });
+    } catch (error) {
+      setNextAsked({
+        oid: from,
+        why: `Couldn't find the next commit — ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  };
   const [sortBy, setSortBy] = useState<"path" | "churn">("path");
 
   const prevCommitOidRef = useRef(commit.oid);
   const prevPropPathRef = useRef(commit.path);
+  // A newly focused line selects its file again, whatever was picked since.
+  const focusKey = commit.focus ? `${commit.focus.path}\u0000${commit.focus.line}` : null;
+  const prevFocusRef = useRef(focusKey);
 
   if (commit.oid !== prevCommitOidRef.current) {
     prevCommitOidRef.current = commit.oid;
     prevPropPathRef.current = commit.path;
-    setSelectedPath(commit.path ?? null);
-  } else if (commit.path !== prevPropPathRef.current) {
+    prevFocusRef.current = focusKey;
+    setSelectedPath(commit.focus?.path ?? commit.path ?? null);
+  } else if (commit.path !== prevPropPathRef.current || focusKey !== prevFocusRef.current) {
     prevPropPathRef.current = commit.path;
-    setSelectedPath(commit.path ?? null);
+    prevFocusRef.current = focusKey;
+    setSelectedPath(commit.focus?.path ?? commit.path ?? null);
   }
 
   const detail = detailQuery.data;
@@ -73,6 +172,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
     path: selectedPath ?? undefined,
     ws: hideWhitespace,
     enabled: Boolean(selectedPath),
+    ...(commit.parent ? { parent: commit.parent } : {}),
   });
 
   const currentFile =
@@ -82,6 +182,33 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
 
   const splitTableRef = useRef<HTMLTableElement | null>(null);
   useSplitSelectionIsolation(splitTableRef, Boolean(currentFile && view === "split"));
+
+  // The focused line: selected file, scrolled to and flashed once its diff is in.
+  const focus = commit.focus && commit.focus.path === selectedPath ? commit.focus : null;
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [flashing, setFlashing] = useState<number | null>(null);
+  const focusShown =
+    focus !== null &&
+    (currentFile?.hunks.some((hunk) =>
+      hunk.lines.some((line) => line.type !== "del" && line.newNumber === focus.line),
+    ) ??
+      false);
+  useEffect(() => {
+    if (!focus || !focusShown) return () => {};
+    const row = scrollRef.current?.querySelector(`[data-new-line="${focus.line}"]`);
+    row?.scrollIntoView({ block: "center" });
+    setFlashing(focus.line);
+    const timer = setTimeout(() => setFlashing(null), 1600);
+    return () => clearTimeout(timer);
+    // The table mounts with the commit's details, which can land after the diff.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- once per focused line and diff
+  }, [focus?.line, focus?.path, focusShown, view, detail !== undefined]);
+  const flashClass = (line: DiffLine | null): string =>
+    line && line.type !== "del" && line.newNumber === flashing ? ` ${styles.flash}` : "";
+  const parentShort =
+    detail?.parent && detail.parents[0] && detail.parent !== detail.parents[0]
+      ? detail.parent.slice(0, 7)
+      : null;
 
   const splitHunks = useMemo(() => {
     if (!currentFile) return [];
@@ -155,7 +282,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
             onClick={() => setSortBy((s) => (s === "path" ? "churn" : "path"))}
             title={`Sort by ${sortBy === "path" ? "churn size" : "file path"}`}
           >
-            <ArrowUpDown size={12} style={{ display: "inline", verticalAlign: "middle" }} />
+            <ArrowUpDown size={12} />
             <span>{sortBy === "path" ? "A-Z" : "Size"}</span>
           </button>
         </div>
@@ -196,31 +323,80 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
           {detail.body && <div className={styles.commitBody}>{detail.body}</div>}
           <div className={styles.commitMeta}>
             <span className={styles.shaBadge}>
-              <GitCommit
-                size={12}
-                style={{ display: "inline", verticalAlign: "middle", marginRight: 4 }}
-              />
+              <GitCommit size={12} />
               {detail.short}
             </span>
             <span>{detail.author}</span>
             <span>{relativeTimeLong(detail.authorTime)}</span>
+            {parentShort && <span>Compared with parent {parentShort}</span>}
             {selectedPath && (
-              <Tooltip content="Open this historical file in a split panel">
+              <Tooltip
+                content={`All of ${selectedPath} just after ${detail.short}, in a panel beside this one`}
+              >
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
+                  className="btn btn-sm btn-ghost btn-labelled"
                   onClick={() => viewFileAtCommit(selectedPath, detail.oid)}
                   style={{ marginLeft: "auto" }}
                 >
                   <Split size={14} />
-                  <span>View file at commit</span>
+                  <span>File after</span>
                 </button>
               </Tooltip>
             )}
           </div>
+          <div className={styles.commitSteps}>
+            <Tooltip
+              content={
+                detail.parent
+                  ? `The commit before this one (${detail.parent.slice(0, 7)})`
+                  : "This is the first commit"
+              }
+            >
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-labelled"
+                disabled={!detail.parent}
+                onClick={() =>
+                  detail.parent && stepToCommit(detail.parent, selectedPath ?? undefined)
+                }
+              >
+                <ChevronLeft size={14} />
+                <span>Previous commit</span>
+              </button>
+            </Tooltip>
+            <Tooltip content={nextWhy ?? "The commit after this one"}>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost btn-labelled"
+                disabled={nextWhy !== null}
+                onClick={() => void goToNext()}
+              >
+                <span>Next commit</span>
+                <ChevronRight size={14} />
+              </button>
+            </Tooltip>
+          </div>
+          <LineSteps commit={commit} />
         </div>
 
-        <div className={styles.diffScroll}>
+        <div className={styles.diffScroll} ref={scrollRef}>
+          {focus &&
+            hideWhitespace &&
+            diffQuery.data !== undefined &&
+            (currentFile !== undefined || diffQuery.data.whitespaceOnly) &&
+            !focusShown && (
+              <div className={styles.notice}>
+                Hiding whitespace hides this line's change.{" "}
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => setHideWhitespace(false)}
+                >
+                  Show whitespace
+                </button>
+              </div>
+            )}
           {diffQuery.isPending && (
             <div className={styles.emptyState}>
               <KrakenLoadingLine text="Loading file diff…" />
@@ -230,7 +406,14 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
             <div className={styles.emptyState}>Failed to load diff: {diffQuery.error.message}</div>
           )}
           {currentFile && view === "split" && (
-            <table ref={splitTableRef} className={styles.diffTable}>
+            <table ref={splitTableRef} className={styles.diffTable} data-wrap={wrap}>
+              {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
+              <colgroup>
+                <col className={styles.linenoCol} />
+                <col />
+                <col className={styles.linenoCol} />
+                <col />
+              </colgroup>
               <tbody>
                 {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
                   <tr key={`hunk-${hIdx}`}>
@@ -242,7 +425,11 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                     const leftDel = pair.left?.type === "del";
                     const rightAdd = pair.right?.type === "add";
                     return (
-                      <tr key={`pair-${hIdx}-${pIdx}`}>
+                      <tr
+                        key={`pair-${hIdx}-${pIdx}`}
+                        data-new-line={pair.right?.newNumber ?? undefined}
+                        className={flashClass(pair.right).trim() || undefined}
+                      >
                         <td
                           className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
                           data-side="LEFT"
@@ -277,24 +464,31 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
             </table>
           )}
           {currentFile && view !== "split" && (
-            <table className={styles.diffTable}>
+            <table className={styles.diffTable} data-wrap={wrap}>
+              <colgroup>
+                <col className={styles.linenoCol} />
+                <col className={styles.linenoCol} />
+                <col />
+              </colgroup>
               <tbody>
-                {currentFile.hunks.map((hunk, hIdx) => (
+                {currentFile.hunks.flatMap((hunk, hIdx) => [
                   <tr key={`hunk-${hIdx}`}>
                     <td colSpan={3} className={styles.hunkHeader}>
                       @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
                     </td>
-                  </tr>
-                ))}
-                {currentFile.hunks.flatMap((hunk, hIdx) =>
-                  hunk.lines.map((line, lIdx) => {
+                  </tr>,
+                  ...hunk.lines.map((line, lIdx) => {
                     const isAdd = line.type === "add";
                     const isDel = line.type === "del";
                     const rowClass = isAdd ? styles.rowAdd : isDel ? styles.rowDel : "";
                     const oldNum = line.oldNumber ?? "";
                     const newNum = line.newNumber ?? "";
                     return (
-                      <tr key={`line-${hIdx}-${lIdx}`} className={rowClass}>
+                      <tr
+                        key={`line-${hIdx}-${lIdx}`}
+                        className={`${rowClass}${flashClass(line)}`.trim() || undefined}
+                        data-new-line={isDel ? undefined : (line.newNumber ?? undefined)}
+                      >
                         <td className={styles.lineno}>{oldNum}</td>
                         <td className={styles.lineno}>{newNum}</td>
                         <td
@@ -306,7 +500,7 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                       </tr>
                     );
                   }),
-                )}
+                ])}
               </tbody>
             </table>
           )}

@@ -143,20 +143,20 @@ describe("labels", () => {
 
   it("states every ending, and offers deep search where an older version may exist", () => {
     const last = entry(4);
-    expect(endingText("first-seen", last)).toBe("First seen in 0000004");
-    expect(endingText("unclear-rewritten", last)).toBe(
+    expect(endingText("first-seen", last.commit.short)).toBe("First seen in 0000004");
+    expect(endingText("unclear-rewritten", last.commit.short)).toBe(
       "Earlier history unclear: rewritten in 0000004",
     );
-    expect(endingText("unclear-ambiguous", last)).toBe(
+    expect(endingText("unclear-ambiguous", last.commit.short)).toBe(
       "Earlier history unclear: several identical lines in 0000004",
     );
-    expect(endingText("unclear-too-large", last)).toBe(
+    expect(endingText("unclear-too-large", last.commit.short)).toBe(
       "Earlier history unclear: change too large in 0000004",
     );
-    expect(endingText("shallow", last)).toBe("≤ 0000004");
-    expect(endingText("unavailable", last)).toBe("History not available here");
-    expect(endingText("budget", last)).toBe("Stopped: history too long");
-    expect(endingText("more", last)).toBeNull();
+    expect(endingText("shallow", last.commit.short)).toBe("≤ 0000004");
+    expect(endingText("unavailable", last.commit.short)).toBe("History not available here");
+    expect(endingText("budget", last.commit.short)).toBe("Stopped: history too long");
+    expect(endingText("more", last.commit.short)).toBeNull();
     expect(offersDeepSearch("first-seen", last, false)).toBe(true);
     expect(offersDeepSearch("first-seen", entry(4, { parent: null }), false)).toBe(false);
     expect(offersDeepSearch("first-seen", last, true)).toBe(false);

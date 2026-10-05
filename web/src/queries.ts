@@ -12,6 +12,9 @@ import type {
   BlamePayload,
   BlobLinesPayload,
   LineHistoryRecord,
+  CommitRefPayload,
+  NextCommitPayload,
+  LineNavigation,
   LineHistoryStart,
   BlobPayload,
   BootPayload,
@@ -2320,6 +2323,88 @@ export const invalidateHistoryDependentQueries = async (ref: PrRefPayload): Prom
   ]);
 };
 
+/** The step after a commit view's entry, read ahead for `Earlier`. */
+export interface LineHistoryStep {
+  page: PageState;
+  /** The walk the page is from: the view's own, or the one that replaced it. */
+  walk: LineNavigation["walk"];
+}
+
+/**
+ * The step after a commit view's entry in its line's history (Part 3's
+ * `Earlier`): one raw entry, nothing collapsed, so every step is a stop.
+ *
+ * A `stale` answer means the clone's history changed (a deepen) under the
+ * walk. A deepen only adds history past the walk's old boundary, so this
+ * view's entry keeps its index: the new walk is read from there, and used
+ * only when that entry is still this view's commit.
+ */
+export const useLineHistoryStep = (commit: CommitRefPayload): UseQueryResult<LineHistoryStep> => {
+  const pr = useUi((state) => state.pr);
+  const nav = commit.nav;
+  return useQuery({
+    queryKey:
+      pr && nav
+        ? ["lineHistory", prKey(pr), "step", nav.walk.id, nav.walk.deep, nav.index, commit.oid]
+        : ["lineHistory", "none"],
+    enabled: pr !== null && nav !== undefined,
+    staleTime: Number.POSITIVE_INFINITY,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const read = async (
+        walk: string | null,
+        from: number,
+        visible: 1 | 3,
+      ): Promise<PageState> => {
+        const { start, deep, scope } = nav!.walk;
+        const params = new URLSearchParams({
+          rev: start.rev,
+          path: start.path,
+          line: String(start.line),
+          side: start.side,
+          deep: deep ? "1" : "0",
+          ws: "show",
+          ignored: "show",
+          from: String(from),
+          visible: String(visible),
+          scope,
+          ...(walk === null ? {} : { walk }),
+        });
+        let state = emptyPage();
+        for await (const record of apiNdjson<LineHistoryRecord>(
+          `${prPath(pr!)}/line-history?${params}`,
+          signal,
+        )) {
+          state = reducePage(state, record);
+        }
+        return state;
+      };
+      const index = nav!.index;
+      const first = await read(nav!.walk.id, index + 1, 1);
+      if (first.end?.reason !== "stale") return { page: first, walk: nav!.walk };
+      const again = await read(null, index, 3);
+      const here = again.entries.find((entry) => entry.index === index);
+      if (here?.commit.oid !== commit.oid) {
+        return {
+          page: {
+            ...emptyPage(),
+            end: {
+              reason: "stale",
+              nextIndex: index,
+              message: "this line's history changed — open it again from its blame",
+            },
+          },
+          walk: nav!.walk,
+        };
+      }
+      return {
+        page: { ...again, entries: again.entries.filter((entry) => entry.index > index) },
+        walk: { ...nav!.walk, id: again.walk?.id ?? nav!.walk.id },
+      };
+    },
+  });
+};
+
 /** How a line's history is projected: which entries collapse, and how far it searches. */
 export interface LineHistoryOptions {
   deep: boolean;
@@ -2523,26 +2608,58 @@ export const commitDetailKey = (
   repo: string,
   oid: string,
   pr: PrRefPayload | null,
-) => ["commitDetail", owner, repo, oid, pr ? prKey(pr) : "none"] as const;
+  parent?: string,
+) => ["commitDetail", owner, repo, oid, pr ? prKey(pr) : "none", parent ?? "first"] as const;
+
+/**
+ * The commit after `oid` (design 2026-10-03 Part 3): asked only when Next
+ * commit is clicked, and kept, since a commit's place in history doesn't
+ * change. Through the PR route when the commit is in the open PR's repo, so
+ * the server walks toward the PR's head.
+ */
+export const fetchNextCommit = (
+  owner: string,
+  repo: string,
+  oid: string,
+): Promise<string | null> => {
+  const pr = useUi.getState().pr;
+  const inPr = pr !== null && pr.owner === owner && pr.repo === repo;
+  return queryClient
+    .fetchQuery({
+      queryKey: ["nextCommit", owner, repo, oid, inPr ? prKey(pr) : "repo"],
+      staleTime: Number.POSITIVE_INFINITY,
+      queryFn: () =>
+        api<NextCommitPayload>(
+          inPr
+            ? `${prPath(pr)}/commit/next?oid=${encodeURIComponent(oid)}`
+            : `/api/repos/${owner}/${repo}/commits/${encodeURIComponent(oid)}/next`,
+        ),
+    })
+    .then((payload) => payload.next);
+};
 
 export const useCommitDetail = (
   owner: string,
   repo: string,
   oid: string | null,
   enabled: boolean = true,
+  parent?: string,
 ): UseQueryResult<CommitDetailPayload> => {
   const pr = useUi((state) => state.pr);
   const ready = enabled && oid !== null && owner !== "" && repo !== "";
   return useQuery({
-    queryKey: ready ? commitDetailKey(owner, repo, oid, pr) : ["commitDetail", "none"],
+    queryKey: ready ? commitDetailKey(owner, repo, oid, pr, parent) : ["commitDetail", "none"],
     enabled: ready,
     staleTime: 5 * 60_000,
     queryFn: () => {
+      const withParent = parent ? `parent=${encodeURIComponent(parent)}` : "";
       if (pr && pr.owner === owner && pr.repo === repo) {
-        return api<CommitDetailPayload>(`${prPath(pr)}/commit?oid=${encodeURIComponent(oid!)}`);
+        return api<CommitDetailPayload>(
+          `${prPath(pr)}/commit?oid=${encodeURIComponent(oid!)}${withParent ? `&${withParent}` : ""}`,
+        );
       }
       return api<CommitDetailPayload>(
-        `/api/repos/${owner}/${repo}/commits/${encodeURIComponent(oid!)}`,
+        `/api/repos/${owner}/${repo}/commits/${encodeURIComponent(oid!)}${withParent ? `?${withParent}` : ""}`,
       );
     },
   });
@@ -2555,19 +2672,30 @@ export const commitDiffKey = (
   path: string | undefined,
   ws: boolean | undefined,
   pr: PrRefPayload | null,
-) => ["commitDiff", owner, repo, oid, path ?? "", ws ?? false, pr ? prKey(pr) : "none"] as const;
+  parent?: string,
+) =>
+  [
+    "commitDiff",
+    owner,
+    repo,
+    oid,
+    path ?? "",
+    ws ?? false,
+    pr ? prKey(pr) : "none",
+    parent ?? "first",
+  ] as const;
 
 export const useCommitDiff = (
   owner: string,
   repo: string,
   oid: string | null,
-  options: { path?: string; ws?: boolean; enabled?: boolean } = {},
+  options: { path?: string; ws?: boolean; enabled?: boolean; parent?: string } = {},
 ): UseQueryResult<DiffResponse> => {
   const pr = useUi((state) => state.pr);
   const enabled = (options.enabled ?? true) && oid !== null && owner !== "" && repo !== "";
   return useQuery({
     queryKey: enabled
-      ? commitDiffKey(owner, repo, oid, options.path, options.ws, pr)
+      ? commitDiffKey(owner, repo, oid, options.path, options.ws, pr, options.parent)
       : ["commitDiff", "none"],
     enabled,
     staleTime: 5 * 60_000,
@@ -2575,6 +2703,7 @@ export const useCommitDiff = (
       const params = new URLSearchParams();
       if (options.path) params.set("path", options.path);
       if (options.ws) params.set("ws", "hide");
+      if (options.parent) params.set("parent", options.parent);
       const qs = params.toString() ? `?${params.toString()}` : "";
       if (pr && pr.owner === owner && pr.repo === repo) {
         params.set("oid", oid!);

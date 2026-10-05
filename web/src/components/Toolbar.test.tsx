@@ -1376,9 +1376,15 @@ describe("Sessions dropdown in Toolbar", () => {
         owner: "octo",
         repo: "purr",
         oid: "abcdef1234567890abcdef1234567890abcdef12",
+        tab: "tab-1",
       },
       commitTabs: [
-        { owner: "octo", repo: "purr", oid: "abcdef1234567890abcdef1234567890abcdef12" },
+        {
+          owner: "octo",
+          repo: "purr",
+          oid: "abcdef1234567890abcdef1234567890abcdef12",
+          tab: "tab-1",
+        },
       ],
     });
 

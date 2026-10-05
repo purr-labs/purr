@@ -134,6 +134,44 @@ const setViewport = (width: number, height: number): void => {
   Object.defineProperty(window, "innerHeight", { value: height, configurable: true });
 };
 
+describe("SessionsMenu commit tabs", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    resetDismissStackForTests();
+  });
+
+  it("returns to a commit tab with its parent and history, and closes only that tab", async () => {
+    const oid = "a".repeat(40);
+    const nav = {
+      walk: {
+        id: "walk-1",
+        start: { rev: "head-sha", path: "f.ts", line: 1, side: "RIGHT" as const },
+        deep: false,
+        scope: "head",
+      },
+      index: 2,
+      label: null,
+    };
+    const second = { owner: "octo", repo: "purr", oid, parent: "p".repeat(40), nav, tab: "t2" };
+    const first = { owner: "octo", repo: "purr", oid, parent: "q".repeat(40), tab: "t1" };
+    resetUi({
+      pr: prA,
+      tabs: [prA],
+      sessionsMenuOpen: true,
+      commitTabs: [first, second],
+      activeCommit: null,
+    });
+    renderMenu("capsule", [prA]);
+    const rows = await screen.findAllByText(`octo/purr @ ${oid.slice(0, 7)}`);
+    fireEvent.click(rows[1]!);
+    expect(useUi.getState().activeCommit).toEqual(second);
+    // Choosing a tab closes the menu; open it again to close the other one.
+    act(() => useUi.setState({ sessionsMenuOpen: true }));
+    fireEvent.click(screen.getAllByRole("button", { name: `Close commit ${oid.slice(0, 7)}` })[0]!);
+    expect(useUi.getState().commitTabs).toEqual([second]);
+  });
+});
+
 describe("SessionsMenu", () => {
   beforeEach(() => {
     localStorage.clear();

@@ -8,7 +8,13 @@
 
 import { useContext, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
-import type { HistoryEntry, LineHistoryEntry, LineHistoryTop, Side } from "@purr/api-types";
+import type {
+  HistoryEntry,
+  LineHistoryEntry,
+  LineHistoryTop,
+  LineNavigation,
+  Side,
+} from "@purr/api-types";
 
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
 import { RowRevsContext } from "../lib/rowRevs.ts";
@@ -216,8 +222,20 @@ const EntryRows = ({ entry }: { entry: LineHistoryEntry }): ReactNode =>
     />
   );
 
-/** `Open commit` and `File before / after` for one entry. */
-const EntryActions = ({ entry, repo }: { entry: LineHistoryEntry; repo: string }): ReactNode => {
+/**
+ * `Open commit` and `File before / after` for one entry. `Open commit` opens
+ * the commit compared with the entry's parent, at the line; with `nav` (a
+ * history entry, not the top) it can step on through the line's history.
+ */
+const EntryActions = ({
+  entry,
+  repo,
+  nav,
+}: {
+  entry: LineHistoryEntry;
+  repo: string;
+  nav?: LineNavigation;
+}): ReactNode => {
   const [owner, name] = repo.split("/");
   const { before, after } = entry;
   return (
@@ -227,7 +245,13 @@ const EntryActions = ({ entry, repo }: { entry: LineHistoryEntry; repo: string }
           type="button"
           className="btn btn-sm btn-ghost"
           onClick={() => {
-            openCommitSession(owner, name, entry.commit.oid, after.path);
+            openCommitSession(owner, name, entry.commit.oid, after.path, {
+              ...(entry.parent ? { parent: entry.parent } : {}),
+              ...(after.focusLine === null
+                ? {}
+                : { focus: { path: after.path, line: after.focusLine } }),
+              ...(nav ? { nav } : {}),
+            });
             closeBlame();
           }}
           title="Inspect all files changed by this commit"
@@ -315,8 +339,19 @@ const BlameTop = ({
   );
 };
 
+/** The walk a history entry belongs to, for its commit view's Earlier and Later. */
+type WalkRef = LineNavigation["walk"];
+
 /** One step of the line's history. */
-const HistoryEntryRow = ({ entry, repo }: { entry: LineHistoryEntry; repo: string }): ReactNode => {
+const HistoryEntryRow = ({
+  entry,
+  repo,
+  walk,
+}: {
+  entry: LineHistoryEntry;
+  repo: string;
+  walk: WalkRef | null;
+}): ReactNode => {
   const label = entryLabel(entry);
   return (
     <li className="blame-history-row">
@@ -326,7 +361,11 @@ const HistoryEntryRow = ({ entry, repo }: { entry: LineHistoryEntry; repo: strin
       <span className="blame-history-subject">{entry.commit.summary}</span>
       {label && <span className="blame-history-label">{label}</span>}
       <EntryRows entry={entry} />
-      <EntryActions entry={entry} repo={repo} />
+      <EntryActions
+        entry={entry}
+        repo={repo}
+        {...(walk ? { nav: { walk, index: entry.index, label } } : {})}
+      />
     </li>
   );
 };
@@ -335,9 +374,11 @@ const HistoryEntryRow = ({ entry, repo }: { entry: LineHistoryEntry; repo: strin
 const CollapsedRun = ({
   item,
   repo,
+  walk,
 }: {
   item: Extract<DisplayItem, { kind: "run" }>;
   repo: string;
+  walk: WalkRef | null;
 }): ReactNode => {
   const [open, setOpen] = useState(false);
   return (
@@ -353,7 +394,7 @@ const CollapsedRun = ({
       {open && (
         <ul className="blame-history-list">
           {item.entries.map((entry) => (
-            <HistoryEntryRow key={entry.index} entry={entry} repo={repo} />
+            <HistoryEntryRow key={entry.index} entry={entry} repo={repo} walk={walk} />
           ))}
         </ul>
       )}
@@ -402,7 +443,7 @@ const HistoryEnd = ({
       </button>
     );
   }
-  const text = endingText(end.reason, last);
+  const text = endingText(end.reason, last?.commit.short ?? "");
   return (
     <div className="blame-history-more blame-history-end">
       <span>{text}</span>
@@ -496,6 +537,9 @@ export const LineBlame = ({
     return <LoadingLine text="Loading…" className="empty" />;
   }
   const items = displayItems(history.pages);
+  const walkRecord = history.pages[0]?.walk ?? null;
+  const walk: WalkRef | null =
+    walkRecord && start ? { id: walkRecord.id, start, deep: walkRecord.deep, scope } : null;
   const lastEntry = history.pages.flatMap((page) => page.entries).at(-1);
   return (
     <>
@@ -509,9 +553,14 @@ export const LineBlame = ({
       <ul className="blame-history-list">
         {items.map((item) =>
           item.kind === "entry" ? (
-            <HistoryEntryRow key={item.entry.index} entry={item.entry} repo={repo} />
+            <HistoryEntryRow key={item.entry.index} entry={item.entry} repo={repo} walk={walk} />
           ) : (
-            <CollapsedRun key={`run-${item.entries[0]!.index}`} item={item} repo={repo} />
+            <CollapsedRun
+              key={`run-${item.entries[0]!.index}`}
+              item={item}
+              repo={repo}
+              walk={walk}
+            />
           ),
         )}
       </ul>
@@ -560,9 +609,9 @@ const HistoryRow = ({
             viewFileAtCommit(entry.path, entry.oid);
             closeBlame();
           }}
-          title="View this file at this commit"
+          title={`All of ${entry.path} just after ${entry.oid.slice(0, 7)}, in a panel beside the diff`}
         >
-          View file at commit
+          File after
         </button>
         {owner && name && (
           <button
@@ -572,9 +621,9 @@ const HistoryRow = ({
               openCommitSession(owner, name, entry.oid, entry.path);
               closeBlame();
             }}
-            title="Inspect this commit's changes"
+            title="This commit's changes, in a commit tab"
           >
-            View commit changes
+            Open commit
           </button>
         )}
       </div>

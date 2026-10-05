@@ -919,6 +919,17 @@ export interface BlobPayload {
   size: number;
 }
 
+/**
+ * Where a commit view sits in one line's history: the walk it came from and
+ * the raw index of its entry, so `Earlier` can ask for the next step.
+ */
+export interface LineNavigation {
+  walk: { id: string; start: LineHistoryStart; deep: boolean; scope: string };
+  index: number;
+  /** The entry's label, as the popover showed it. */
+  label: string | null;
+}
+
 /** An arbitrary commit reference for repository-level commit inspection. */
 export interface CommitRefPayload {
   owner: string;
@@ -926,6 +937,14 @@ export interface CommitRefPayload {
   oid: string;
   /** Optional file path being inspected in this commit. */
   path?: string;
+  /** The parent to compare against; the first parent when absent. */
+  parent?: string;
+  /** A line to select, scroll to and flash. */
+  focus?: { path: string; line: number };
+  /** Set when opened from a line's history: enables Earlier. */
+  nav?: LineNavigation;
+  /** The commits Earlier left, most recent first: what Later returns to. */
+  later?: CommitRefPayload[];
 }
 
 /** The GET .../commits/:oid response: commit metadata and touched file views. */
@@ -939,8 +958,21 @@ export interface CommitDetailPayload {
   author: string;
   authorTime: string;
   parents: string[];
+  /** The parent this detail compares against (null for a root commit). */
+  parent: string | null;
   files: CommitView["files"];
   churn: ChurnPayload;
+}
+
+/**
+ * GET .../commit/next (PR route) and .../commits/:oid/next (repository
+ * route): the commit after this one on the tip's first-parent line (the PR's
+ * head, or the clone's HEAD). Its own request, asked only when "Next commit"
+ * is clicked: finding a child means walking from the tip.
+ */
+export interface NextCommitPayload {
+  /** Null at the tip, or when this commit isn't on that line. */
+  next: string | null;
 }
 
 /** The GET .../blame response: one file's blame over an inclusive line range. */

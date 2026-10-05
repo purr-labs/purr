@@ -1739,11 +1739,74 @@ const withSideBlobs = async (
   }));
 };
 
+/** A `parent` a commit request names that isn't one of the commit's parents. */
+export class UnknownParentError extends Error {}
+
+/**
+ * The parent a commit is compared against: `requested` when it names exactly
+ * one of the commit's parents (a full or abbreviated oid), else the first
+ * parent; null for a root. A requested oid that names no parent, or more than
+ * one, is an `UnknownParentError`: parent order never picks for the caller.
+ */
+export const commitParentFor = async (
+  dir: string,
+  oid: string,
+  requested?: string | null,
+): Promise<{ parents: string[]; parent: string | null }> => {
+  const parents = await git.commitParents(oid, dir);
+  if (!requested) return { parents, parent: parents[0] ?? null };
+  const matches =
+    requested.length < 4 ? [] : parents.filter((p) => p.startsWith(requested.toLowerCase()));
+  if (matches.length > 1) {
+    throw new UnknownParentError(`${requested} names more than one parent of ${oid.slice(0, 7)}`);
+  }
+  const match = matches[0];
+  if (!match) throw new UnknownParentError(`${requested} is not a parent of ${oid.slice(0, 7)}`);
+  return { parents, parent: match };
+};
+
+/** A commit's changed files against `parent` (renames followed); the root's whole tree when null. */
+const changesAgainst = async (
+  dir: string,
+  oid: string,
+  parent: string | null,
+): Promise<git.FileChange[]> => {
+  if (parent === null) return git.filesInCommit(oid, dir);
+  const changes = await git.nameStatus(parent, oid, dir);
+  if (changes === null)
+    throw new Error(`could not compare ${oid.slice(0, 7)} with ${parent.slice(0, 7)}`);
+  return changes;
+};
+
+/**
+ * The commit after `oid` on `tip`'s first-parent line: what "Next commit"
+ * opens. Git keeps only parent links, so a child is found by walking from a
+ * tip. Null at the tip itself, or when `oid` isn't on that line.
+ */
+export const commitAfter = async (
+  dir: string,
+  oid: string,
+  tip: string,
+): Promise<string | null> => {
+  // Each line: a commit on the tip's first-parent line, then its parents.
+  const listed = await git.gitOrNull(
+    ...git.inDir(dir, ["rev-list", "--first-parent", "--parents", `${oid}..${tip}`]),
+  );
+  for (const line of listed?.split("\n") ?? []) {
+    const [commit, firstParent] = line.trim().split(" ");
+    // Only a commit whose FIRST parent is `oid` follows it: one merged in
+    // from another line descends from it too, but isn't next on this one.
+    if (commit && firstParent === oid) return commit;
+  }
+  return null;
+};
+
 export const commitDetailFor = async (
   dir: string,
   oid: string,
   owner: string,
   repo: string,
+  requestedParent?: string | null,
 ): Promise<CommitDetailPayload> => {
   const resolved = (
     await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
@@ -1752,9 +1815,9 @@ export const commitDetailFor = async (
     throw new Error(`unknown commit: ${oid}`);
   }
   const meta = await git.commitMeta(resolved, dir);
-  const parents = await git.commitParents(resolved, dir);
-  const parentSha = parents[0] ? `${resolved}^` : git.EMPTY_TREE_SHA;
-  const changed = await git.filesInCommit(resolved, dir);
+  const { parents, parent } = await commitParentFor(dir, resolved, requestedParent);
+  const parentSha = parent ?? git.EMPTY_TREE_SHA;
+  const changed = await changesAgainst(dir, resolved, parent);
   const blobs = await git.blobsAt(
     resolved,
     changed.map((f) => f.path),
@@ -1786,6 +1849,7 @@ export const commitDetailFor = async (
     author: meta.author,
     authorTime: meta.date,
     parents,
+    parent,
     files,
     churn: buildChurnPayload(numstats, churnInfo),
   };
@@ -1817,9 +1881,13 @@ export const commitDiffPosition = async (
   );
 
 /** A commit's renames between the two whitespace sides (see `crossingIn`). */
-const crossingInCommit = async (oid: string, dir: string): Promise<string[][]> => {
+const crossingInCommit = async (
+  oid: string,
+  dir: string,
+  parent: string | null,
+): Promise<string[][]> => {
   try {
-    return crossingRenames(await git.filesInCommit(oid, dir));
+    return crossingRenames(await changesAgainst(dir, oid, parent));
   } catch {
     // test doubles or bare shas may fail git show
     return [];
@@ -1833,15 +1901,22 @@ export const commitDiffFor = async (
     path,
     context = 3,
     ignoreWhitespace,
-  }: { path?: string; context?: number; ignoreWhitespace?: boolean } = {},
+    parent: requestedParent,
+  }: {
+    path?: string;
+    context?: number;
+    ignoreWhitespace?: boolean;
+    /** The parent to compare against; the first parent when absent. */
+    parent?: string | null;
+  } = {},
 ): Promise<DiffResponse> => {
-  const parents = await git.commitParents(oid, dir);
+  const { parent } = await commitParentFor(dir, oid, requestedParent);
   // The parent's oid, not `<oid>^`: the response names its revs as identities.
-  const base = parents[0] ?? git.EMPTY_TREE_SHA;
+  const base = parent ?? git.EMPTY_TREE_SHA;
   let paths: string[] | undefined = path ? [path] : undefined;
   if (path) {
     try {
-      const changed = await git.filesInCommit(oid, dir);
+      const changed = await changesAgainst(dir, oid, parent);
       const match = changed.find((f) => f.path === path || f.oldPath === path);
       if (match?.oldPath && match.oldPath !== match.path) {
         paths = [match.oldPath, match.path];
@@ -1855,7 +1930,9 @@ export const commitDiffFor = async (
       { base, head: oid, context, dir },
       paths ? [paths] : undefined,
       ignoreWhitespace,
-      paths === undefined && ignoreWhitespace === true ? await crossingInCommit(oid, dir) : [],
+      paths === undefined && ignoreWhitespace === true
+        ? await crossingInCommit(oid, dir, parent)
+        : [],
     ),
     [base, oid],
     dir,

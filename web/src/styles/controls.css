@@ -190,3 +190,12 @@ input[type="checkbox"]:disabled {
   font-size: var(--fs-small);
   color: var(--text-muted);
 }
+
+/* A button with an icon and a text label: the icon sits on the label's
+   centre line, a small gap apart, rather than on the text baseline. */
+.btn-labelled {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  white-space: nowrap;
+}

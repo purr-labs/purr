@@ -366,6 +366,13 @@ export interface ToastState {
   action?: ToastAction;
 }
 
+/**
+ * A commit tab: what it shows, and the tab's own id. Stepping Earlier or
+ * Later changes what a tab shows, so a tab is its id, never the commit it
+ * happens to show. Client state only: no route ever sees it.
+ */
+export type CommitTab = CommitRefPayload & { tab: string };
+
 export interface UiState extends PrSnapshot {
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrRefPayload | null;
@@ -385,10 +392,10 @@ export interface UiState extends PrSnapshot {
   autoGroupByBranch: boolean;
   /** Global preference: whether to auto-group PRs sharing a PR title. */
   autoGroupByTitle: boolean;
-  /** The commit currently being inspected in Commit mode, or null when viewing a PR. */
-  activeCommit: CommitRefPayload | null;
+  /** The commit tab currently shown in Commit mode, or null when viewing a PR. */
+  activeCommit: CommitTab | null;
   /** Open commit inspection tabs. */
-  commitTabs: readonly CommitRefPayload[];
+  commitTabs: readonly CommitTab[];
   /**
    * Transient target for "Return to review" in Browse mode. Remembers the last
    * foreground review session visited in memory. Cleared when that PR is closed

@@ -319,6 +319,20 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
     right: midOid,
   });
 
+  // Next commit: its own request, toward the PR's head.
+  const nextOf = async (url: string) => {
+    const response = await fetch(url);
+    assert.equal(response.status, 200, url);
+    return (await json<{ next: string | null }>(response)).next;
+  };
+  assert.equal(await nextOf(`${pr}/commit/next?oid=${midOid}`), headOid);
+  assert.equal(await nextOf(`${pr}/commit/next?oid=${headOid}`), null);
+  assert.equal(
+    await nextOf(`${base}/api/repos/octo/blamesmoke/commits/${headOid}/next`),
+    null,
+    "the repository route walks toward the clone's HEAD",
+  );
+
   // Repository-scoped routes
   const repoBlobRes = await fetch(
     `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts&rev=${headOid}`,
