@@ -207,6 +207,49 @@ describe("DiffPane marks shading & interactions", () => {
     expect(rightCell?.getAttribute("data-reviewed")).toBe("true");
   });
 
+  it("flags the unified row's LEFT gutter cell as reviewed, on add and del rows alike", () => {
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines: [2], oldLines: [2] } },
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "unified");
+
+    const gutter = (key: string, side: "LEFT" | "RIGHT") =>
+      rowBy(key)?.querySelector(`td.num[data-side="${side}"]`)?.getAttribute("data-reviewed");
+    expect(gutter('data-right-key="RIGHT:2"', "LEFT")).toBe("true");
+    expect(gutter('data-left-key="LEFT:2"', "LEFT")).toBe("true");
+    // One ✓ per row: the RIGHT cell never carries it.
+    expect(gutter('data-right-key="RIGHT:2"', "RIGHT")).toBeNull();
+    expect(gutter('data-right-key="RIGHT:3"', "LEFT")).toBeNull();
+  });
+
+  it("flags each split side's gutter cell as reviewed on its own", () => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "split",
+    });
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
+    };
+
+    renderWithMarks(SAMPLE_DIFF, marks, "split");
+
+    const row = document.querySelector('tr[data-left-key="LEFT:2"]');
+    expect(row?.querySelector('td.num[data-side="RIGHT"]')?.getAttribute("data-reviewed")).toBe(
+      "true",
+    );
+    expect(
+      row?.querySelector('td.num[data-side="LEFT"]')?.getAttribute("data-reviewed"),
+    ).toBeNull();
+  });
+
   it("a reviewed row's hover names every view that reviewed it; an unreviewed row has none", () => {
     const c0 = "0".repeat(40);
     const c1 = "1".repeat(40);

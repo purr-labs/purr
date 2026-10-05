@@ -3563,11 +3563,14 @@ const GutterCell = ({
   tone = "",
   className = "",
   action,
+  reviewed = false,
 }: {
   path: string;
   side: Side;
   /** The comment anchor this cell stands for. */
   line: number | null;
+  /** The line is marked reviewed: the cell carries the ✓ (diff.css). */
+  reviewed?: boolean;
   /** What the cell shows; defaults to the anchor line. */
   display?: number | null;
   /** Diff coloring for this cell: "add", "del", or "" (split view colors per cell). */
@@ -3620,6 +3623,7 @@ const GutterCell = ({
       // target's side+line — both unified's two per-row cells and split's
       // one-per-side cell expose the same key, so one selector covers both.
       data-line-key={`${side}:${line}`}
+      data-reviewed={reviewed ? "true" : undefined}
       {...actionHostProps(action)}
       {...gutterGestureProps(path, side, line, { panelId })}
     >
@@ -3945,6 +3949,8 @@ const UnifiedRow = memo(function UnifiedRow({
           className={`num ${tone} ${rowSelected ? "range-selected" : ""}`}
           data-side="LEFT"
           data-line-key={gutterLineKey ?? undefined}
+          // The row's one reviewed ✓ (diff.css) sits in this cell.
+          data-reviewed={isCovered ? "true" : undefined}
           onPointerDown={(e) => onUnifiedGutterPointerDown(e, "LEFT")}
           onMouseDown={(e) => onUnifiedGutterMouseDown(e, "LEFT")}
           onMouseEnter={onUnifiedGutterEnter}
@@ -4317,6 +4323,7 @@ const SplitCell = ({
         line={number}
         tone={tone}
         className={moveClass}
+        reviewed={isCovered}
         action={
           number !== null
             ? { side, line: number, changed: line.type === "add" || line.type === "del" }

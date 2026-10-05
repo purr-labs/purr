@@ -663,6 +663,22 @@ describe("WCAG AA/AA-large contrast — every family x color-vision pair", () =>
     }
   });
 
+  // A reviewed line's ✓ (`td.num[data-reviewed]::before`) is `--text` drawn
+  // over the gutter's add/del tint. It is a symbol, not text, so its floor is
+  // WCAG 1.4.11's 3:1 for graphical objects; `--text` is already each
+  // palette's strongest ink, and the lowest measured pair (dawn/colorblind
+  // --add-gutter) sits at ~4.18:1.
+  it.each(palettes)(
+    "$name: the reviewed ✓ (--text) on --add-gutter/--del-gutter clears 3:1",
+    ({ props }) => {
+      const text = resolveToken(props, "--text");
+      for (const token of ["--add-gutter", "--del-gutter"]) {
+        const ratio = contrastRatio(text, resolveToken(props, token));
+        expect(ratio, `--text on ${token}`).toBeGreaterThanOrEqual(WCAG_AA_LARGE);
+      }
+    },
+  );
+
   // The merge box's status strip colors its headline by tone
   // (`.merge-strip-success/-warning/-blocked/-neutral`) on top of the box's
   // `--bg-raised`. Resolution goes through the same cascade as every other
@@ -1989,6 +2005,67 @@ describe("jump bar at narrow widths", () => {
   it("drops the long half of the action labels below a 1200px bar", () => {
     expect(jumpBarCss).toMatch(
       /@container\s+jumpbar\s*\(\s*max-width:\s*1200px\s*\)\s*{\s*\.jb-long\s*{\s*display:\s*none;?\s*}\s*}/,
+    );
+  });
+});
+
+// A reviewed line (line-level marks) reads as "done" by two paint-only cues:
+// its code cell drops the add/del tint and its gutter cell carries a ✓.
+// Nothing about it may take room — marking a line must never reflow it — and
+// it may not fade the line either.
+describe("reviewed lines", () => {
+  const reviewedRules = [
+    ...css.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]*data-reviewed[^{}]*)\{([^}]*)\}/g),
+  ];
+
+  it("never fades a reviewed line, and never changes its box", () => {
+    expect(reviewedRules.length).toBeGreaterThan(0);
+    for (const [, selector, body] of reviewedRules) {
+      expect(body, selector).not.toMatch(
+        /opacity|padding|margin|width|height|font-size|line-height:/,
+      );
+    }
+  });
+
+  it("drops the add/del tint on a reviewed code cell, unified and split", () => {
+    for (const selector of [
+      'tr.add:where([data-reviewed="true"]) td.code',
+      'tr.del:where([data-reviewed="true"]) td.code',
+      'td.code.add:where([data-reviewed="true"])',
+      'td.code.del:where([data-reviewed="true"])',
+    ]) {
+      expect(css, selector).toContain(selector);
+    }
+    expect(ruleBody('td.code.del:where([data-reviewed="true"])')).toMatch(/background:\s*none/);
+  });
+
+  it("orders the untint after the base tints but before selection and moved-code shading", () => {
+    const untint = css.indexOf('td.code.del:where([data-reviewed="true"])');
+    expect(untint).toBeGreaterThan(css.indexOf("td.code.del {"));
+    expect(untint).toBeLessThan(css.indexOf("table.diff-table tr.range-selected td.code"));
+    expect(untint).toBeLessThan(css.indexOf("td.code.moved-code-source-line"));
+  });
+
+  it("keeps the changed-word emphasis on a reviewed line", () => {
+    for (const [, selector] of reviewedRules) expect(selector).not.toContain("intraline");
+  });
+
+  it("marks a reviewed gutter cell with an absolutely placed ✓ that names itself", () => {
+    const check = ruleBody('td.num[data-reviewed="true"]::before');
+    expect(check).toMatch(/content:\s*"✓"\s*\/\s*"Reviewed"/);
+    expect(check).toMatch(/position:\s*absolute/);
+    expect(check).toContain("var(--text)");
+  });
+
+  it("moves the ✓ clear of a blame stripe in the same cell", () => {
+    expect(ruleBody('td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before')).toMatch(
+      /left:\s*calc\(var\(--space-2\)/,
+    );
+  });
+
+  it("draws the ✓ in the system text color under forced colors", () => {
+    expect(css).toMatch(
+      /@media \(forced-colors: active\)\s*{\s*td\.num\[data-reviewed="true"\]::before\s*{\s*color:\s*CanvasText;?\s*}\s*}/,
     );
   });
 });

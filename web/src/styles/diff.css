@@ -271,6 +271,17 @@ td.code.del {
 td.num.del {
   background: var(--del-gutter);
 }
+/* A reviewed line (line-level marks) drops its code-cell tint; the gutter
+   keeps its add/del color and carries a ✓ (see "Line-level mark reviewed"
+   below), and intraline emphasis stays, so what changed still reads.
+   `:where()` adds no specificity, so this beats only the base tints above
+   and every later background — selection, moved code — still wins. */
+tr.add:where([data-reviewed="true"]) td.code,
+tr.del:where([data-reviewed="true"]) td.code,
+td.code.add:where([data-reviewed="true"]),
+td.code.del:where([data-reviewed="true"]) {
+  background: none;
+}
 /* Also a move marker's empty half over a side with no line, so it matches the
    placeholder cells beneath it. */
 .diff-table td.empty,
@@ -1352,15 +1363,30 @@ tr.moved-code-target-line td.num,
   text-align: left;
 }
 
-/* Line-level mark reviewed shading */
-tr[data-reviewed="true"] td.code,
-td.code[data-reviewed="true"] {
-  opacity: 0.65;
+/* Line-level mark reviewed: a ✓ in the line's gutter cell (unified: the LEFT
+   cell; split: each side's own). Paint only — absolutely placed in the cell
+   (`.diff-table td.num` is positioned), so marking never reflows the line —
+   and no opacity, which would make a paint layer per row (see td.num). The
+   alt text names it for screen readers. */
+td.num[data-reviewed="true"]::before {
+  content: "✓" / "Reviewed";
+  position: absolute;
+  left: 3px;
+  top: 0;
+  font: 700 var(--fs-code) / 20px var(--font);
+  color: var(--text);
+  pointer-events: none;
 }
 
-tr[data-reviewed="true"] td.num,
-td.num[data-reviewed="true"] {
-  opacity: 0.65;
+/* Split's RIGHT gutter hosts the blame stripe at its left edge. */
+td.num[data-reviewed="true"]:has(> .blame-gutter-stripe)::before {
+  left: calc(var(--space-2) + 3px);
+}
+
+@media (forced-colors: active) {
+  td.num[data-reviewed="true"]::before {
+    color: CanvasText;
+  }
 }
 
 .hunk-head input.hunk-check {
