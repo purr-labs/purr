@@ -136,3 +136,38 @@
   color: var(--text-muted);
   font-size: var(--fs-small);
 }
+
+/* A note under the header: how this revision was reached, or what blame ignored. */
+.notice {
+  padding: 6px 12px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  border-bottom: 1px solid var(--border-muted);
+}
+
+/* The blame gutter: each block's commit on its first line. */
+.blameCell {
+  width: 1%;
+  white-space: nowrap;
+  padding: 0 8px;
+  font-size: var(--fs-small);
+  color: var(--text-muted);
+  border-right: 1px solid var(--border-muted);
+  vertical-align: top;
+}
+
+.blameBlock {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.blameSha {
+  font-family: var(--font-mono);
+}
+
+.blameAuthor {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

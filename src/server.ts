@@ -29,6 +29,7 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
 import { correspondenceService } from "./correspondenceService.ts";
+import { lineBefore, LineBeforeInputError } from "./lineHistory.ts";
 import {
   LineHistoryParamError,
   parseLineHistoryParams,
@@ -120,6 +121,7 @@ import type {
   AttachmentPayload,
   AttachmentRequest,
   BlamePayload,
+  LineBeforePayload,
   BlobPayload,
   BootPayload,
   BrowsePayload,
@@ -2030,6 +2032,9 @@ const cloneAction = (tail: string | undefined): "deepen" | "cancel" | null => {
   if (tail === "/cancel") return "cancel";
   return null;
 };
+
+/** All of a "Blame before this change" lookup's git calls together. */
+const LINE_BEFORE_MS = 10_000;
 
 /** `/api/repos/:owner/:repo/<tail>` — repository-level inspection routes. */
 const REPOS_PATH = /^\/api\/repos\/([\w.-]+)\/([\w.-]+)\/(.+)$/;
@@ -5252,6 +5257,39 @@ export const startServer = async ({
           });
         }
 
+        if (tail === "line-before") {
+          const controller = new AbortController();
+          res.on("close", () => controller.abort(new Error("the request closed")));
+          const path = requireString(url.searchParams.get("path"), "path");
+          if (path.includes("\0") || path.startsWith("/") || path.split("/").includes("..")) {
+            throw new BadRequest(`invalid path: ${path}`);
+          }
+          const rev = requireString(url.searchParams.get("rev"), "rev");
+          const line = Number(url.searchParams.get("line"));
+          if (!Number.isSafeInteger(line) || line < 1) throw new BadRequest("line must be ≥ 1");
+          // Only a commit has a parent to look in.
+          const resolved = (
+            await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${rev}^{commit}`]))
+          )?.trim();
+          if (!resolved) throw new BadRequest(`not a commit: ${rev}`);
+          const payload: LineBeforePayload = await lineBefore(
+            {
+              dir,
+              deep: false,
+              prCommits: new Set(),
+              ignored: new Set(),
+              shallowRoots: await git.shallowRoots(dir),
+              signal: controller.signal,
+              deadline: Date.now() + LINE_BEFORE_MS,
+              correspond: correspondenceService(),
+            },
+            resolved,
+            path,
+            line,
+          );
+          return sendJson(res, 200, payload);
+        }
+
         if (tail === "blame") {
           const path = requireString(url.searchParams.get("path"), "path");
           const rev = requireString(url.searchParams.get("rev"), "rev");
@@ -5509,6 +5547,7 @@ export const startServer = async ({
       if (
         error instanceof BadRequest ||
         error instanceof review.UnknownParentError ||
+        error instanceof LineBeforeInputError ||
         error instanceof github.LineOutsideDiffError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||

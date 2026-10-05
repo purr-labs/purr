@@ -13,6 +13,7 @@
 
 import type {
   DiffLine,
+  LineBeforePayload,
   LineHistoryEnding,
   LineHistoryEntry,
   LineHistoryRelation,
@@ -27,6 +28,7 @@ import {
   diffArgs,
   gitRaw,
   inDir,
+  noEarlierVersion,
   parseBlamePorcelain,
   RepoMissingError,
   walkEnv,
@@ -406,7 +408,7 @@ const commitOf = (blame: BlameLine, ctx: StepContext): StepEntry["commit"] => ({
   inPr: ctx.prCommits.has(blame.oid),
 });
 
-/** The first parent of a commit, or null for a root. */
+/** A commit's parents, in order; empty for a root. */
 const firstParent = async (ctx: StepContext, oid: string): Promise<string | null> => {
   const result = await run(ctx, ["rev-list", "--parents", "-n", "1", oid]);
   check(result);
@@ -857,3 +859,96 @@ export const step = (state: WalkState, ctx: StepContext): Promise<StepResult> =>
 /** The popover's top: what standard blame's commit did to the line. */
 export const topEntry = (blame: BlameLine, ctx: StepContext): Promise<StepResult> =>
   outcome(ctx, () => entryFor(blame, ctx));
+
+/** A line-before request naming a file or line the commit doesn't have. */
+export class LineBeforeInputError extends Error {}
+
+/**
+ * The blamed record of one line, bounded to `commit` itself (`C^!`): a line
+ * the commit changed is the commit's, with blame's `previous`; a line it
+ * didn't is attributed to the parent blame went through, at its line there.
+ * Git's own rule for which parent, for merges too.
+ */
+const blameInCommit = async (
+  ctx: StepContext,
+  commit: string,
+  path: string,
+  line: number,
+): Promise<BlameLine | null> => {
+  const result = await run(
+    ctx,
+    blameArgs(["--ignore-revs-file", "", "-L", `${line},${line}`, `${commit}^!`, "--", path]),
+  );
+  check(result);
+  return parseBlamePorcelain(result.stdout.toString("utf8"), path, ctx.shallowRoots)[0] ?? null;
+};
+
+/**
+ * Where `line` of `path` at `commit` was in the commit's parent ("Blame
+ * before this change"): blame names the parent and the line's version there,
+ * and the walk's own step (`predecessorOf`) places it — no move probe, no
+ * further steps, so the walk and this never disagree about a line. Without
+ * an accepted mapping the answer is positional and says so (`nearest`).
+ * Running out of time, or a missing object, is a retry, never an answer.
+ */
+export const lineBefore = async (
+  ctx: StepContext,
+  commit: string,
+  path: string,
+  line: number,
+): Promise<LineBeforePayload> => {
+  try {
+    const after = await linesAt(ctx, commit, path);
+    if (after === null) throw new LineBeforeInputError(`${path} doesn't exist at ${commit}`);
+    if (line > after.length) {
+      throw new LineBeforeInputError(`${path} has ${after.length} lines at ${commit}, not ${line}`);
+    }
+    /** The one rule the blame gutter uses too, from this commit's own facts. */
+    const earliest = async (shallow: boolean) =>
+      noEarlierVersion({
+        shallow,
+        root: !shallow && (await firstParent(ctx, commit)) === null,
+        previous: false,
+      }) ?? "created";
+    if (ctx.shallowRoots.has(commit)) return { kind: "none", reason: await earliest(true) };
+    const blame = await blameInCommit(ctx, commit, path, line);
+    if (!blame) throw new Error(`git blame returned nothing for ${path}:${line}`);
+    // The commit didn't change this line: it is where blame found it.
+    if (blame.oid !== commit) {
+      return {
+        kind: "exact",
+        parent: blame.oid,
+        path: blame.pathAtCommit ?? path,
+        line: blame.originalLine ?? line,
+        confidence: "exact",
+      };
+    }
+    if (!blame.previous) return { kind: "none", reason: await earliest(false) };
+    const { oid: parent, path: parentPath } = blame.previous;
+    const found = await predecessorOf(ctx, blame.previous, commit, path, line, after);
+    if (found.kind === "missing") return { kind: "retry", reason: "unavailable" };
+    if (found.kind === "timeout") return { kind: "retry", reason: "paused" };
+    if (found.kind === "outside") {
+      // Changed, yet in no text hunk: git compared the versions as binary.
+      return { kind: "none", reason: "binary" };
+    }
+    const { answer, hunk, before } = found;
+    if (answer.kind === "matched") {
+      return {
+        kind: answer.confidence === "likely" ? "likely" : "exact",
+        parent,
+        path: parentPath,
+        line: found.oldFirst + answer.oldIndex + 1,
+        confidence: answer.confidence,
+        shape: answer.shape,
+      };
+    }
+    const nearest = Math.min(Math.max(1, hunk.oldStart), Math.max(1, before.length));
+    return { kind: "nearest", parent, path: parentPath, line: nearest };
+  } catch (error) {
+    if (ctx.signal.aborted) throw error;
+    if (error instanceof ObjectMissing) return { kind: "retry", reason: "unavailable" };
+    if (error instanceof StepTimeout) return { kind: "retry", reason: "paused" };
+    throw error;
+  }
+};

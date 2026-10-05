@@ -11,6 +11,7 @@ import {
 import type {
   BlamePayload,
   BlobLinesPayload,
+  LineBeforePayload,
   LineHistoryRecord,
   CommitRefPayload,
   NextCommitPayload,
@@ -2318,6 +2319,7 @@ export const cancelCloneDeepen = async (repo: string): Promise<void> => {
 export const invalidateHistoryDependentQueries = async (ref: PrRefPayload): Promise<void> => {
   await Promise.all([
     queryClient.invalidateQueries({ queryKey: ["fileBlame", prKey(ref)] }),
+    queryClient.invalidateQueries({ queryKey: ["fileBlame", `${ref.owner}/${ref.repo}`] }),
     queryClient.invalidateQueries({ queryKey: ["history", prKey(ref)] }),
     queryClient.invalidateQueries({ queryKey: ["lineHistory", prKey(ref)] }),
   ]);
@@ -2568,6 +2570,91 @@ export const useFileBlame = (
     },
   });
 };
+
+/**
+ * Standard blame of a whole file at ANY revision the clone holds, through the
+ * repository route (the PR route only accepts the PR's own revisions): the
+ * file-at-commit pane's gutter.
+ */
+export const useRepoFileBlame = (
+  owner: string,
+  repo: string,
+  path: string | null,
+  rev: string | null,
+  enabled: boolean,
+  ignoreRevs: boolean,
+): UseQueryResult<BlamePayload> => {
+  const ready = enabled && path !== null && rev !== null && owner !== "" && repo !== "";
+  return useQuery({
+    queryKey: ready
+      ? fileBlameKey(null, owner, repo, path, rev, ignoreRevs)
+      : ["fileBlame", "none"],
+    enabled: ready,
+    staleTime: 60_000,
+    queryFn: () =>
+      api<BlamePayload>(
+        `/api/repos/${owner}/${repo}/blame?path=${encodeURIComponent(path!)}&rev=${encodeURIComponent(rev!)}&all=true&ignoreRevs=${ignoreRevs ? "1" : "0"}`,
+      ),
+  });
+};
+
+/** Where a commit's line was in its parent ("Blame before this change"). */
+/** One "Blame before this change" lookup: a block's line at its commit, under the history its blame saw. */
+export interface LineBeforeAsk {
+  owner: string;
+  repo: string;
+  rev: string;
+  path: string;
+  line: number;
+  history: string;
+}
+
+const lineBeforeKey = (ask: LineBeforeAsk) =>
+  ["lineBefore", ask.owner, ask.repo, ask.rev, ask.path, ask.line, ask.history] as const;
+
+/**
+ * Where a block's line was before its commit (design 2026-10-03 Part 4),
+ * through the query cache: an answer about the history is kept, under the
+ * history it was found in; a retry is not, so asking again asks the server.
+ */
+export const fetchLineBefore = async (ask: LineBeforeAsk): Promise<LineBeforePayload> => {
+  const queryKey = lineBeforeKey(ask);
+  const answer = await queryClient.fetchQuery({
+    queryKey,
+    staleTime: Number.POSITIVE_INFINITY,
+    queryFn: () =>
+      api<LineBeforePayload>(
+        `/api/repos/${ask.owner}/${ask.repo}/line-before?${new URLSearchParams({
+          rev: ask.rev,
+          path: ask.path,
+          line: String(ask.line),
+        })}`,
+      ),
+  });
+  if (answer.kind === "retry") queryClient.removeQueries({ queryKey, exact: true });
+  return answer;
+};
+
+/** A lookup's kept answer, if it was asked before under the same history. */
+export const cachedLineBefore = (ask: LineBeforeAsk): LineBeforePayload | undefined =>
+  queryClient.getQueryData(lineBeforeKey(ask));
+
+let lineBeforeAnswers = 0;
+const subscribeLineBefore = (onChange: () => void): (() => void) =>
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryKey[0] !== "lineBefore") return;
+    if (event.type !== "added" && event.type !== "removed" && event.type !== "updated") return;
+    lineBeforeAnswers++;
+    onChange();
+  });
+
+/**
+ * Re-renders whenever a line-before answer is kept or dropped, wherever it
+ * was asked: a block one pane learns can't go back is disabled in every
+ * pane showing it.
+ */
+export const useLineBeforeAnswers = (): number =>
+  useSyncExternalStore(subscribeLineBefore, () => lineBeforeAnswers);
 
 export const blobKey = (
   owner: string,

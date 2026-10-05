@@ -903,6 +903,11 @@ export interface BlameLine {
    * never on a line the PR itself wrote.
    */
   shallow?: true;
+  /**
+   * Standard blame only: why this line has no earlier version to go back
+   * to. The server's call; a client never works it out from the fields above.
+   */
+  noEarlier?: "shallow" | "root" | "created";
 }
 
 /** The GET .../blob response: full file content at an arbitrary commit/rev. */
@@ -1108,6 +1113,33 @@ export type LineHistoryRecord =
   | { kind: "entry"; entry: LineHistoryEntry }
   | { kind: "collapsed"; from: number; to: number; reason: "whitespace" | "ignored" }
   | { kind: "end"; reason: LineHistoryEndReason; nextIndex: number; message?: string };
+
+/**
+ * GET /api/repos/:owner/:repo/line-before: where a line of commit `rev` was in
+ * that commit's parent ("Blame before this change", design 2026-10-03 Part 4).
+ * Always about the immediate parent: no move search, no further steps.
+ */
+export type LineBeforePayload =
+  | {
+      kind: "exact" | "likely";
+      parent: string;
+      path: string;
+      line: number;
+      confidence: "exact" | "whitespace" | "context" | "likely";
+      shape?: "line" | "split" | "joined";
+    }
+  /** No accepted mapping: the line's position, carried across the change. */
+  | { kind: "nearest"; parent: string; path: string; line: number }
+  /**
+   * Nothing before this change to go to: the file is new here, the commit is
+   * a root, its parents aren't downloaded, or the change is binary.
+   */
+  | { kind: "none"; reason: "created" | "root" | "shallow" | "binary" }
+  /**
+   * No answer yet, as a line history's retryable endings: the lookup ran out
+   * of time (`paused`), or an object isn't in the clone (`unavailable`).
+   */
+  | { kind: "retry"; reason: "paused" | "unavailable" };
 
 /** One commit in a file's rename-aware history (`git log --follow`). */
 export interface HistoryEntry {

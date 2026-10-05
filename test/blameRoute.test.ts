@@ -353,6 +353,24 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const repoCommitDiff = await json<DiffResponse>(repoCommitDiffRes);
   assert.equal(repoCommitDiff.files.length, 1);
 
+  // Blame before this change: a commit, a file it has, a line inside it.
+  const before = (query: string) => fetch(`${base}/api/repos/octo/blamesmoke/line-before?${query}`);
+  const lineBefore = await before(`rev=${headOid}&path=src%2Fapp.ts&line=2`);
+  assert.equal(lineBefore.status, 200);
+  assert.equal((await json<{ kind: string; parent: string }>(lineBefore)).parent, midOid);
+  const tree = git(cloneDir, "rev-parse", `${headOid}^{tree}`);
+  for (const query of [
+    `rev=${tree}&path=src%2Fapp.ts&line=2`,
+    `rev=${headOid}&path=src%2Fapp.ts&line=4`,
+    `rev=${headOid}&path=src%2Fapp.ts&line=1e21`,
+    `rev=${headOid}&path=src%2Fnope.ts&line=1`,
+    `rev=${headOid}&path=..%2Fapp.ts&line=1`,
+    `rev=${headOid}&path=src%2Fapp.ts%00x&line=1`,
+  ]) {
+    const refused = await before(query);
+    assert.equal(refused.status, 400, query);
+  }
+
   // A path this PR never touched: 400, not a git spawn on an untrusted path.
   const badPath = await fetch(`${pr}/blame?path=README.md&from=1&to=1`);
   assert.equal(badPath.status, 400);

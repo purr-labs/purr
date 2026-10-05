@@ -2015,6 +2015,11 @@ export interface BlameLine {
    * (verified), so `boundary` on its own is not a shallow signal.
    */
   shallow?: true;
+  /**
+   * Standard blame only (`standardBlame`): why this line has no earlier
+   * version to go back to (`noEarlierVersion`).
+   */
+  noEarlier?: "shallow" | "root" | "created";
   /** Git's `boundary` marker: blame did not walk past this commit (a root,
    * a shallow root, or the bottom of a `C^!` range). */
   boundary?: true;
@@ -2141,6 +2146,23 @@ export const walkEnv = (): NodeJS.ProcessEnv => ({
   GIT_CONFIG_GLOBAL: "/dev/null",
   GIT_NO_LAZY_FETCH: "1",
 });
+
+/**
+ * Why a blamed line has no earlier version to go back to, from blame's own
+ * facts: its commit is a shallow root (the older history isn't downloaded),
+ * the repository's root, or the commit that created the line's file. Null
+ * when blame names a `previous`. The one rule for both a blame gutter's
+ * "Blame before this change" and the line-before route.
+ */
+export const noEarlierVersion = (facts: {
+  shallow: boolean;
+  root: boolean;
+  previous: boolean;
+}): "shallow" | "root" | "created" | null => {
+  if (facts.shallow) return "shallow";
+  if (facts.previous) return null;
+  return facts.root ? "root" : "created";
+};
 
 /** `git blame` with the options every purr blame pins. */
 export const blameArgs = (extra: string[]): string[] => [
@@ -2294,7 +2316,16 @@ export const standardBlame = async (
       );
     }
     return {
-      lines: parseBlamePorcelain(result.stdout.toString("utf8"), path, await shallowRoots(dir)),
+      lines: parseBlamePorcelain(result.stdout.toString("utf8"), path, await shallowRoots(dir)).map(
+        (line) => {
+          const reason = noEarlierVersion({
+            shallow: line.shallow === true,
+            root: line.boundary === true && line.shallow !== true,
+            previous: line.previous !== undefined,
+          });
+          return reason ? { ...line, noEarlier: reason } : line;
+        },
+      ),
       ignoredRevs: list.revs.length,
       ignoredUnavailable: list.unavailable,
       ignoredInvalid: list.invalid,
