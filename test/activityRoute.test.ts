@@ -16,6 +16,7 @@ import type { Server } from "node:http";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
+import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { PrActivityPayload } from "@purr/api-types";
 
@@ -139,7 +140,14 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
   await withServer(t, async (base, gh, headOids) => {
     const queueNext = makeQueueNext(gh);
     // Opening each PR's session is what starts tracking it — the same
-    // `openTracked` every PR-scoped route goes through.
+    // `openTracked` every PR-scoped route goes through — and the poller's
+    // first-seen status check finds the PR unchanged.
+    for (const number of [1, 2]) {
+      gh.respondWhen(
+        `view ${number} --repo octo/smoke --json ${PR_STATUS_FIELDS}`,
+        prJson(number, headOids[number]!, "2026-01-01T00:00:00Z"),
+      );
+    }
     queueNext(prJson(1, headOids[1]!, "2026-01-01T00:00:00Z"));
     assert.equal((await fetch(`${base}/api/pr/octo/smoke/1/session`)).status, 200);
     queueNext(prJson(2, headOids[2]!, "2026-01-01T00:00:00Z"));

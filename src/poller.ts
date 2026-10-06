@@ -256,6 +256,8 @@ export interface PollerDeps {
    * Runs before diffStatus. Errors are caught and do not crash the poller.
    */
   onPoll?: (ref: PrRef, prev: PrStatus, next: PrStatus) => void | Promise<void>;
+  /** The longest `settled` waits for a first-seen check. Defaults to 5s. */
+  settleTimeoutMs?: number;
 }
 
 export interface Poller {
@@ -284,8 +286,21 @@ export interface Poller {
    * `baseline` (recomputed fresh off the session's own fields on every call)
    * happens to differ from what's currently tracked; see `track`'s doc for
    * why that difference must never trigger a reset here.
+   *
+   * A first-seen ref is also polled at once rather than an interval later:
+   * its baseline can be a snapshot from an earlier run (the session cache
+   * restores the session on open), so the PR may have moved since.
    */
   touch: (ref: PrRef, baseline: PrStatus) => void;
+  /**
+   * Resolves once a status fetch has finished since a first-seen `touch` —
+   * the immediate check, or a later tick if that one hangs; failed fetches
+   * count. Never waits on `onPoll`, and gives up after `settleTimeoutMs`.
+   * Resolves at once for an untracked ref or a `track` seed. Never rejects.
+   * `GET status` waits on it so the first answer after an open is GitHub's,
+   * not the restored snapshot's.
+   */
+  settled: (ref: PrRef) => Promise<void>;
   /**
    * Marks a purr-caused mutation as in flight for `ref`: from just before
    * the mutating `gh` call that changes the PR on GitHub, through
@@ -355,6 +370,8 @@ export interface Poller {
   stop: () => void;
 }
 
+const DEFAULT_SETTLE_TIMEOUT_MS = 5_000;
+
 /** Any PR untouched for 5 minutes is idle — cheap to check, avoids unbounded `gh` calls. */
 const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 
@@ -416,11 +433,15 @@ interface TrackedPr {
    * a change here even after `mutating` is back to 0.
    */
   mutationsBegun: number;
+  /** Resolves on the first status fetch to finish after a first-seen `touch`; already resolved for a `track` seed. */
+  fetched: Promise<void>;
+  markFetched: () => void;
 }
 
 export const createPoller = (deps: PollerDeps): Poller => {
   const intervalMs = deps.intervalMs ?? defaultIntervalMs();
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
+  const settleTimeoutMs = deps.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
   const log = deps.log ?? ((message: string) => console.error(message));
   const tracked = new Map<string, TrackedPr>();
   /** In-flight direct fetches for `currentHeadOid`, single-flighted per PR key. */
@@ -443,9 +464,22 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const busyAtStart = state.mutating > 0;
       const begunAtStart = state.mutationsBegun;
       const fetched = await deps.fetchStatus(ref);
-      state.latestAt = Date.now();
       state.errored = false;
-      state.latest = fetched;
+      // One of purr's OWN mutations overlapped this tick's fetch — in flight
+      // at its start, now, or begun and ended while it was out (an async `gh`
+      // lets a tick straddle a mutation's end; see `beginOwnMutation`'s doc).
+      // The observation is dropped, never diffed or kept: it may predate the
+      // mutation, and keeping it would undo what `acknowledgeOwnUpdate`
+      // recorded, then let the next tick log the user's own action as
+      // upstream drift. Diffing it instead could see the user's own
+      // `updatedAt`/reviewer-state change FIRST and toast them for it. The
+      // next tick reads GitHub afresh against the acknowledged state.
+      const overlapped = busyAtStart || state.mutating > 0 || state.mutationsBegun !== begunAtStart;
+      if (!overlapped) {
+        state.latestAt = Date.now();
+        state.latest = fetched;
+      }
+      state.markFetched();
       if (deps.onPoll) {
         try {
           await deps.onPoll(ref, previous, fetched);
@@ -453,19 +487,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
           // Poller hook errors must never crash the poller
         }
       }
-      const overlapped = busyAtStart || state.mutating > 0 || state.mutationsBegun !== begunAtStart;
-      if (overlapped) {
-        // One of purr's OWN mutations overlapped this tick's fetch — in
-        // flight at its start, now, or begun and ended while it was out (an
-        // async `gh` lets a tick straddle a mutation's end; see
-        // `beginOwnMutation`'s doc) — this tick's observation folds straight
-        // into `latest`, exactly like a fresh `track()` baseline: a reseed,
-        // never diffed. Otherwise this independent tick could see the user's
-        // own `updatedAt`/reviewer-state change FIRST (a race against
-        // `acknowledgeOwnUpdate`'s own fetch) and log it as upstream drift —
-        // toasting the user for their own action.
-        return;
-      }
+      if (overlapped) return;
       const at = new Date(state.latestAt).toISOString();
       const events = diffStatus(previous, state.latest, at);
       if (events.length > 0) {
@@ -473,6 +495,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       }
     } catch (error) {
       // `latest` is left as the last known-good value; `status()` reports that.
+      state.markFetched();
       if (!state.errored) {
         state.errored = true;
         const detail = error instanceof Error ? error.message : String(error);
@@ -493,6 +516,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     const timer = setInterval(() => {
       void pollOnce(ref, key);
     }, intervalMs);
+    const { promise: fetched, resolve: markFetched } = Promise.withResolvers<void>();
     tracked.set(key, {
       baseline,
       latest: baseline,
@@ -504,6 +528,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
       mutating: 0,
       mutationStartedAt: null,
       mutationsBegun: 0,
+      fetched,
+      markFetched,
     });
   };
 
@@ -520,6 +546,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
         return;
       }
       seed(ref, key, baseline, existing);
+      // Its baseline was just read from GitHub: nothing to wait for.
+      tracked.get(key)?.markFetched();
     },
 
     touch: (ref, baseline) => {
@@ -530,6 +558,20 @@ export const createPoller = (deps: PollerDeps): Poller => {
         return;
       }
       seed(ref, key, baseline, undefined);
+      void pollOnce(ref, key);
+    },
+
+    settled: (ref) => {
+      const state = tracked.get(refKey(ref));
+      if (!state) return Promise.resolve();
+      return new Promise((resolve) => {
+        const timer = setTimeout(resolve, settleTimeoutMs);
+        timer.unref();
+        void state.fetched.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     },
 
     beginOwnMutation: (ref) => {

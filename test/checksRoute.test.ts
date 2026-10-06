@@ -4,7 +4,9 @@
 // carries the checks rollup and reviewer strip computed off the PR's own
 // `gh pr view` fields, `GET .../checks` serves the poller's (here,
 // just-seeded) view of the same data, and `POST .../review/reviewers/request`
-// drives the real `requestReview` mutation shape and refreshes both.
+// drives the real `requestReview` mutation shape and refreshes both. Also
+// `GET .../status`'s first answer after an open, which waits on the poller's
+// first-seen check rather than answering from the session's snapshot.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -16,9 +18,10 @@ import type { Server } from "node:http";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
+import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { checkKeyOf } from "../src/checks.ts";
-import type { PrChecksPayload, SessionPayload } from "@purr/api-types";
+import type { PrChecksPayload, PrStatusPayload, SessionPayload } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -159,7 +162,9 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const pr = `${base}/api/pr/octo/smoke/1`;
 
   // 1. Open the session: one gh call (pr view) seeds checks/review/lifecycle,
-  //    plus the best-effort last-review lookup's two calls.
+  //    plus the best-effort last-review lookup's two calls. The poller's
+  //    first-seen status check finds the PR unchanged.
+  gh.respondWhen(`--json ${PR_STATUS_FIELDS}`, prJson(headOid));
   queueNext(prJson(headOid));
   const session = await fetch(`${pr}/session`);
   assert.equal(session.status, 200);
@@ -319,4 +324,55 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   assert.equal(requested.status, 503);
   // No NEW gh call happened — requestReview never ran.
   assert.equal(gh.calls().length, callsAfterOpen);
+});
+
+/**
+ * The session an open builds can be a snapshot (the session cache restores
+ * it from disk), so the poller checks GitHub at once, and the first
+ * `GET status` waits for that check: a PR that moved since the snapshot shows
+ * its refresh dot on open, not one poll interval later.
+ */
+void test("GET status after an open answers from the poller's first check, not the snapshot", async (t) => {
+  const root = tmpDir(t, "purr-status-first-check-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeFileSync(
+    join(stateDir, "octo__smoke__1.json"),
+    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
+  );
+  const gh = installFakeGh(t);
+  // GitHub has moved on since the session's view of the PR.
+  const moved = JSON.stringify({
+    ...JSON.parse(prJson(headOid)),
+    headRefOid: "f".repeat(40),
+    updatedAt: "2026-09-02T00:00:00Z",
+  });
+  const firstCheck = gh.respondWhenGated(`--json ${PR_STATUS_FIELDS}`, moved);
+  gh.respond(prJson(headOid), "{}", "{}");
+  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  await firstCheck.reached();
+  const status = fetch(`${pr}/status`);
+  firstCheck.release();
+  const response = await status;
+  assert.equal(response.status, 200);
+  assert.deepEqual(await json<PrStatusPayload>(response), {
+    changed: true,
+    headMoved: true,
+    baseMoved: false,
+    updatedAt: "2026-09-02T00:00:00Z",
+  });
 });

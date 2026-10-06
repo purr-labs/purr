@@ -268,9 +268,10 @@ void test("re-tracking with the SAME baseline never clears drift already detecte
 /* ------------------------------------------------------------------ touch */
 
 void test("touch() seeds an untracked ref exactly like track()", (t) => {
-  const { fetchStatus } = queuedFetch();
+  const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
+  push({ headOid: "aaa", updatedAt: "t0" }); // the first-seen check
   poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
   assert.deepEqual(poller.status(REF), {
     changed: false,
@@ -278,6 +279,153 @@ void test("touch() seeds an untracked ref exactly like track()", (t) => {
     baseMoved: false,
     updatedAt: "t0",
   });
+});
+
+/**
+ * A first-seen ref's baseline can be a snapshot from an earlier run (the
+ * session cache restores the session on open), so `touch` checks GitHub at
+ * once instead of a whole interval later, and `settled` lets the status
+ * route answer from that check rather than from the snapshot.
+ */
+/** A `fetchStatus` answer held until the test resolves (or rejects) it. */
+const heldFetch = (): PromiseWithResolvers<PrStatus> => Promise.withResolvers<PrStatus>();
+
+/** Whether `promise` has settled once the microtask queue has drained. */
+const isSettled = async (promise: Promise<unknown>): Promise<boolean> => {
+  let settled = false;
+  void promise.then(() => (settled = true));
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  return settled;
+};
+
+void test("touch() on a first-seen ref polls at once, and settled() waits for it", async (t) => {
+  enableTimers(t);
+  const first = heldFetch();
+  const calls: PrRef[] = [];
+  const poller = createPoller({
+    fetchStatus: (ref) => {
+      calls.push(ref);
+      return first.promise;
+    },
+    intervalMs: 60_000,
+  });
+  t.after(() => poller.stop());
+
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.equal(calls.length, 1, "no interval wait before the first check");
+  const settled = poller.settled(REF);
+  assert.equal(await isSettled(settled), false, "waits while the check is out");
+
+  first.resolve({ headOid: "bbb", updatedAt: "t1" });
+  await settled;
+  assert.deepEqual(poller.status(REF), {
+    changed: true,
+    headMoved: true,
+    baseMoved: false,
+    updatedAt: "t1",
+  });
+  assert.equal(poller.activity(REF).events[0]?.type, "commits");
+
+  // An already-tracked ref costs no extra check.
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.equal(calls.length, 1);
+});
+
+void test("settled() is released by a failed first check", async (t) => {
+  const first = heldFetch();
+  const poller = createPoller({ fetchStatus: () => first.promise, log: () => {} });
+  t.after(() => poller.stop());
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  first.reject(new Error("offline"));
+  await poller.settled(REF);
+  assert.equal(poller.status(REF).changed, false);
+});
+
+void test("settled() is released by a later tick when the first check hangs", async (t) => {
+  enableTimers(t);
+  const first = heldFetch();
+  let calls = 0;
+  const poller = createPoller({
+    fetchStatus: () => {
+      calls += 1;
+      return calls === 1 ? first.promise : Promise.resolve({ headOid: "bbb", updatedAt: "t1" });
+    },
+    intervalMs: 60_000,
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  const settled = poller.settled(REF);
+
+  t.mock.timers.tick(60_000);
+  assert.equal(await isSettled(settled), true);
+  assert.equal(poller.status(REF).headMoved, true);
+});
+
+void test("settled() does not wait on the onPoll hook", async (t) => {
+  const hook = heldFetch();
+  const poller = createPoller({
+    fetchStatus: async () => ({ headOid: "bbb", updatedAt: "t1" }),
+    onPoll: async () => {
+      await hook.promise;
+    },
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  assert.equal(await isSettled(poller.settled(REF)), true);
+  assert.equal(poller.status(REF).headMoved, true);
+  hook.resolve({ headOid: "bbb", updatedAt: "t1" });
+});
+
+void test("settled() gives up after settleTimeoutMs, leaving the snapshot", async (t) => {
+  const first = heldFetch();
+  const poller = createPoller({ fetchStatus: () => first.promise, settleTimeoutMs: 20 });
+  t.after(() => poller.stop());
+  poller.touch(REF, { headOid: "aaa", updatedAt: "t0" });
+  await poller.settled(REF);
+  assert.equal(poller.status(REF).changed, false);
+  first.resolve({ headOid: "aaa", updatedAt: "t0" });
+});
+
+void test("a first check that straddles an own mutation never undoes its acknowledgement", async (t) => {
+  enableTimers(t);
+  const first = heldFetch();
+  const before = { headOid: "aaa", updatedAt: "t0", prState: "OPEN" as const, isDraft: false };
+  const after = { ...before, updatedAt: "t1", prState: "MERGED" as const };
+  let calls = 0;
+  const poller = createPoller({
+    fetchStatus: () => {
+      calls += 1;
+      return calls === 1 ? first.promise : Promise.resolve(after);
+    },
+    intervalMs: 60_000,
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, before);
+
+  // purr's own merge lands while the first check (sent before it) is out.
+  poller.beginOwnMutation(REF);
+  poller.acknowledgeOwnUpdate(REF, "t1", { prState: "MERGED" });
+  poller.endOwnMutation(REF);
+  first.resolve(before);
+  await poller.settled(REF);
+  assert.equal(poller.checks(REF).prState, "MERGED");
+  assert.equal(poller.status(REF).updatedAt, "t1");
+
+  // Nor does the next tick report the user's own merge as upstream activity.
+  t.mock.timers.tick(60_000);
+  await isSettled(Promise.resolve());
+  assert.deepEqual(poller.activity(REF).events, []);
+});
+
+void test("settled() resolves at once for an untracked ref, and for a track() seed", async (t) => {
+  const { fetchStatus, calls } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 60_000 });
+  t.after(() => poller.stop());
+  await poller.settled(REF);
+  // `track` seeds off a session just built from GitHub: nothing to re-check.
+  poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
+  await poller.settled(REF);
+  assert.equal(calls.length, 0);
 });
 
 void test("touch() on an already-tracked ref NEVER resets, even when its baseline differs", async (t) => {
@@ -1182,7 +1330,7 @@ void test("activity() prunes events past the 24h TTL on READ too, not just on ap
 
 /* --------------------------------------- own-mutation vs. independent poll tick */
 
-void test("a scheduled poll tick during an own-mutation window is folded into a silent reseed, never diffed", async (t) => {
+void test("a scheduled poll tick during an own-mutation window is dropped, never diffed or kept", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
@@ -1205,11 +1353,12 @@ void test("a scheduled poll tick during an own-mutation window is folded into a 
   await Promise.resolve();
   await Promise.resolve();
 
-  // No event: this tick's observation was folded into `latest` as a silent
-  // reseed, not diffed — and `latest` itself IS updated (a real fetch still
-  // happened; only the diff/append step was skipped).
+  // No event, and `latest` keeps what it had: an observation that overlaps
+  // the window may predate the mutation, so it is dropped rather than kept —
+  // keeping it could undo `acknowledgeOwnUpdate` (see "a first check that
+  // straddles an own mutation never undoes its acknowledgement").
   assert.deepEqual(poller.activity(REF).events, []);
-  assert.equal(poller.activity(REF).updatedAt, "t1", "latest still reflects what THIS tick saw");
+  assert.equal(poller.activity(REF).updatedAt, "t0", "the overlapped observation is not kept");
 
   // acknowledgeOwnUpdate itself now runs (its own refetch resolved with the
   // same picture) and the window ends.

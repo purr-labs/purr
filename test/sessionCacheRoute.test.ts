@@ -16,6 +16,7 @@ import type { Server } from "node:http";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
+import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { reportGhFailure, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
@@ -235,12 +236,14 @@ void test("disk session cache allows instant restore on server reopen without ca
   const review2 = await json<ReviewPayload>(reviewRes2);
   assert.deepEqual(review2.threads, review1.threads);
 
-  // Assert that NO new gh calls were made for session or review!
+  // The session and review come from the disk cache; the one gh call is the
+  // poller's first-seen status check, which asks whether the PR moved since
+  // the cached snapshot.
   const callsAfterRun2 = fakeGh.calls().length;
-  assert.equal(
-    callsAfterRun2,
-    callsBeforeRun2,
-    "reopening purr must restore session and review from disk cache without spawning gh",
+  assert.deepEqual(
+    fakeGh.calls().slice(callsBeforeRun2),
+    [["pr", "view", "1", "--repo", "octo/diskcacheroute", "--json", PR_STATUS_FIELDS]],
+    "reopening purr must restore session and review from disk cache, spawning gh only for the status check",
   );
 
   // Now test POST /refresh on run2: user explicitly asks for refresh
@@ -261,8 +264,13 @@ void test("disk session cache allows instant restore on server reopen without ca
   await new Promise<void>((resolve) => run2.server.close(() => resolve()));
   resetViewedSync();
 
-  // Run 3: test offline restore from disk cache
+  // Run 3: test offline restore from disk cache. Offline, the poller's
+  // first-seen status check fails the way gh fails without a network.
   reportGhFailure(new Error("check your internet connection"));
+  fakeGh.respondWhen(
+    PR_STATUS_FIELDS,
+    "!error:error connecting to api.github.com\ncheck your internet connection",
+  );
   const run3 = await startTestServer();
   t.after(() => run3.server.close());
 

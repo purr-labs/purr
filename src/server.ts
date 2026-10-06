@@ -4384,7 +4384,12 @@ export const startServer = async ({
       return sessionPayload(refreshed);
     },
 
-    "GET status": (entry, ref): PrStatusPayload => poller.status(ref),
+    "GET status": async (entry, ref): Promise<PrStatusPayload> => {
+      // The first answer after an open waits on the poller's first check: the
+      // session (and so the baseline) may be a snapshot restored from disk.
+      await poller.settled(ref);
+      return poller.status(ref);
+    },
 
     /**
      * The header's CI-checks chip and reviewer strip, refreshed by the SAME
