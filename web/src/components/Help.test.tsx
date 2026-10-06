@@ -17,13 +17,15 @@ import { publishReviewModel } from "../lib/reviewModels.ts";
 import { NO_COVERAGE } from "../lib/reviewProgress.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type {
   BootPayload,
   BrowsePayload,
   BrowsePrRow,
   ChurnPayload,
   CommitView,
+  DiffResponse,
+  MarksPayload,
   RecentPr,
 } from "@purr/api-types";
 
@@ -40,9 +42,9 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffQueryOptions, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { prTabKey, useUi } from "../store.ts";
+import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
 import { CommitRail } from "./CommitRail.tsx";
 import { DiffPane } from "./DiffPane.tsx";
@@ -128,6 +130,8 @@ const renderApp = (
   session = makeSession({
     headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
   }),
+  /** Seeds extra cache entries into both clients (the render's and the actions' singleton). */
+  seed?: (client: QueryClient) => void,
 ): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -149,6 +153,8 @@ const renderApp = (
   // identical `beforeEach`).
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+  seed?.(client);
+  seed?.(queryClient);
   render(
     <QueryClientProvider client={client}>
       <App />
@@ -156,9 +162,12 @@ const renderApp = (
   );
 };
 
-const bootApp = async (session?: ReturnType<typeof makeSession>): Promise<void> => {
+const bootApp = async (
+  session?: ReturnType<typeof makeSession>,
+  seed?: (client: QueryClient) => void,
+): Promise<void> => {
   resetUi({ pr: null, booted: false });
-  renderApp({ initialPr: fixtureRef }, session);
+  renderApp({ initialPr: fixtureRef }, session, seed);
   await waitFor(() => expect(useUi.getState().pr).toEqual(fixtureRef));
 };
 
@@ -309,6 +318,15 @@ describe("Global bindings", () => {
   });
 });
 
+/** A file-start visit in the head view's main panel. */
+const fileStartAt = (path: string) => ({
+  kind: "file-start" as const,
+  scope: "head",
+  panelId: "main",
+  dir: null,
+  path,
+});
+
 describe("Navigation bindings", () => {
   beforeEach(() => resetUi({ pr: null, booted: false }));
 
@@ -323,6 +341,87 @@ describe("Navigation bindings", () => {
     expect(second).not.toBe(first);
     fireEvent.keyDown(document.body, { key: "k" });
     expect(useUi.getState().path).toBe(first);
+  });
+
+  it("n / p in the diff land on the next and previous unreviewed change", async () => {
+    covers("n / p in the diff");
+    // a.ts has no lines to mark, and is not reviewed: a file target.
+    await bootApp();
+    useUi.setState({ scope: "head" });
+    fireEvent.keyDown(document.body, { key: "n" });
+    await waitFor(() =>
+      expect(useUi.getState().navCursor).toMatchObject({ path: "a.ts", target: { kind: "file" } }),
+    );
+    fireEvent.keyDown(document.body, { key: "p" });
+    await waitFor(() =>
+      expect(useUi.getState().toast?.message).toBe("This is the only unreviewed change"),
+    );
+  });
+
+  it("g / ⇧G go back and forward through the places jumps took you", async () => {
+    covers("g / ⇧G");
+    await bootApp(makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] }));
+    useUi.setState({ scope: "head" });
+    act(() => {
+      setActivePanelPath("a.ts");
+      useUi.setState({ visits: { stack: [fileStartAt("b.ts"), fileStartAt("a.ts")], at: 1 } });
+    });
+    fireEvent.keyDown(document.body, { key: "g" });
+    await waitFor(() => expect(useUi.getState().visits.at).toBe(0));
+    expect(useUi.getState().path).toBe("b.ts");
+    fireEvent.keyDown(document.body, { key: "G", shiftKey: true });
+    await waitFor(() => expect(useUi.getState().visits.at).toBe(1));
+    expect(useUi.getState().path).toBe("a.ts");
+  });
+
+  it("N left in a hunk header jumps to its first unreviewed line", async () => {
+    covers("N left");
+    const diff: DiffResponse = {
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+      files: [
+        {
+          path: "a.ts",
+          oldPath: "a.ts",
+          oldBlob: null,
+          newBlob: null,
+          status: "modified",
+          binary: false,
+          displayPath: "a.ts",
+          additions: 2,
+          deletions: 0,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [
+                { type: "add", oldNumber: null, newNumber: 1, text: "one" },
+                { type: "add", oldNumber: null, newNumber: 2, text: "two" },
+              ],
+            },
+          ],
+        },
+      ],
+    };
+    const marks: MarksPayload = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "a.ts": { newLines: [1], oldLines: [] } },
+    };
+    await bootApp(makeSession({ headFiles: [makeFile("a.ts", { additions: 2 })] }), (client) => {
+      for (const ws of [true, false]) {
+        client.setQueryData(diffQueryOptions(fixtureRef, "head", "a.ts", 3, ws).queryKey, diff);
+      }
+      client.setQueryData(marksKey(fixtureRef, "head"), marks);
+    });
+    act(() => setActivePanelPath("a.ts"));
+    const slot = await screen.findByRole("button", {
+      name: "1 unreviewed lines in this hunk — jump to the first",
+    });
+    expect(slot.textContent).toBe("1 left");
+    fireEvent.click(slot);
+    await waitFor(() => expect(useUi.getState().focusLine).toBe("RIGHT:2"));
   });
 
   it("] / [ move between commits", async () => {

@@ -2090,3 +2090,28 @@ describe("toast layering", () => {
     expect(toast).toBeGreaterThan(layer(block, "--z-sheet"));
   });
 });
+
+// The hunk's "N left" slot (spec 2026-10-05 §2.8): a fixed box in every state,
+// so marking a line never moves the header; kept in view in nowrap.
+describe("hunk progress slot", () => {
+  it("is a fixed border-box of a token width and fixed height, with tabular figures", () => {
+    const slot = ruleBody(".hunk-progress");
+    expect(slot).toMatch(/box-sizing:\s*border-box/);
+    expect(slot).toMatch(/inline-size:\s*var\(--hunk-progress-width\)/);
+    expect(slot).toMatch(/block-size:\s*\d+px/);
+    expect(slot).toMatch(/font-variant-numeric:\s*tabular-nums/);
+    expect(slot).toMatch(/white-space:\s*nowrap/);
+    expect(tokenValues("--hunk-progress-width").length).toBe(2);
+  });
+
+  it("hides when done without giving up its box", () => {
+    expect(ruleBody(".hunk-progress.hidden-slot")).toMatch(/visibility:\s*hidden/);
+  });
+
+  it("stays in view while nowrap code scrolls sideways", () => {
+    const lead = ruleBody("table.diff-table.nowrap:not(.split) .hunk-lead");
+    expect(lead).toMatch(/position:\s*sticky/);
+    expect(lead).toMatch(/left:\s*0/);
+    expect(lead).toMatch(/background:/);
+  });
+});

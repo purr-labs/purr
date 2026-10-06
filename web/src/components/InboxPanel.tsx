@@ -515,7 +515,12 @@ export const InboxPanel = ({
 
   if (query.isError || !query.data) {
     return (
-      <div className={`inbox-panel${className ? ` ${className}` : ""}`} ref={rootRef} tabIndex={-1}>
+      <div
+        className={`inbox-panel${className ? ` ${className}` : ""}`}
+        data-inbox-panel=""
+        ref={rootRef}
+        tabIndex={-1}
+      >
         <header>
           <h3>Review inbox</h3>
           <button className="btn btn-ghost" onClick={handleClose}>
@@ -600,6 +605,7 @@ export const InboxPanel = ({
     // The keys are panel-scoped by focus, not global — see the design doc.
     <div
       className={`inbox-panel${className ? ` ${className}` : ""}`}
+      data-inbox-panel=""
       ref={rootRef}
       tabIndex={-1}
       onKeyDown={onKeyDown}

@@ -271,6 +271,19 @@ describe("windowed row chunks", () => {
     expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(3);
   }, 20000);
 
+  it("force-mounts the chunk a Back/Forward restore pins, in its own panel only", () => {
+    seed("big.ts", tallDiff("big.ts"));
+    queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    render(<DiffPane />, { wrapper });
+    const pin = { prTab: "t", path: "big.ts", key: "RIGHT:250", token: {} };
+    act(() => useUi.setState({ restorePin: { ...pin, panelId: "other-panel" } }));
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeNull();
+    act(() => useUi.setState({ restorePin: { ...pin, panelId: "main" } }));
+    expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeTruthy();
+  }, 20000);
+
   it("force-mounts the chunk holding the composer target", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());

@@ -305,3 +305,49 @@ describe("isPaneScrollKey", () => {
     }
   });
 });
+
+describe("restore phase", () => {
+  const restoring = (now = 0): PlaceState =>
+    step(placed, { kind: "restore-begin", windowMs: 1000 }, now).state;
+
+  it("begins by aligning, and owns the place: focus, scroll and settling never re-capture", () => {
+    expect(step(placed, { kind: "restore-begin", windowMs: 1000 }, 0).command).toBe("align");
+    const state = restoring();
+    expect(step(state, { kind: "focus" }, 10).command).toBe("none");
+    expect(step(state, { kind: "scroll", scrollTop: 5 }, 10).command).toBe("none");
+    expect(step(state, { kind: "settled" }, 10).command).toBe("none");
+    expect(step(state, { kind: "content-resized" }, 10).command).toBe("align");
+    expect(step(state, { kind: "tick" }, 10).command).toBe("align");
+  });
+
+  it("is done after enough frames with the anchor within half a pixel", () => {
+    const { commands, state } = run(
+      [
+        [{ kind: "restore-error", px: 12 }, 10],
+        [{ kind: "restore-error", px: 0.4 }, 20],
+        [{ kind: "restore-error", px: 3 }, 30],
+        [{ kind: "restore-error", px: 0.2 }, 40],
+        [{ kind: "restore-error", px: -0.1 }, 50],
+        [{ kind: "restore-error", px: 0 }, 60],
+      ],
+      restoring(),
+    );
+    expect(commands).toEqual(["align", "align", "align", "align", "align", "restored"]);
+    expect(state.restore).toBeNull();
+  });
+
+  it("fails once its window passes without settling", () => {
+    expect(step(restoring(), { kind: "restore-error", px: 9 }, 2000).command).toBe(
+      "restore-failed",
+    );
+    expect(step(restoring(), { kind: "tick" }, 2000).command).toBe("restore-failed");
+  });
+
+  it("is ended by a gesture or a cancel, which close the session too", () => {
+    for (const event of [{ kind: "gesture" }, { kind: "restore-cancel" }] as const) {
+      const next = step(restoring(), event, 10).state;
+      expect(next.restore).toBeNull();
+      expect(next.session).toBeNull();
+    }
+  });
+});

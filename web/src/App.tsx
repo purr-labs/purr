@@ -54,6 +54,8 @@ import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
+import { reviewNavKey } from "./lib/reviewNavKeys.ts";
+import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import {
   cachedSession,
@@ -620,6 +622,27 @@ const useKeyboard = (ready: boolean): void => {
       // the reported ctrl/alt flags are an artifact of how the layout types it.
       const altGraph = event.getModifierState?.("AltGraph") ?? false;
       if (!altGraph && (event.metaKey || event.ctrlKey || event.altKey)) return;
+
+      // Review navigation (n / p / g / Shift+G): its gates run before the key
+      // is claimed, so a key it leaves alone (the inbox's n / p, a dialog's
+      // own keys) is left untouched.
+      const ui = useUi.getState();
+      const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
+      const navCommand = reviewNavKey(event, target, {
+        activeModal: ui.activeModal,
+        searchPanelOpen: ui.searchPanelOpen,
+        hasPr: ui.pr !== null,
+        inCommitTab: ui.activeCommit !== null,
+        activePanelKind: activePanel ? (activePanel.kind ?? "diff") : undefined,
+      });
+      if (navCommand !== null) {
+        event.preventDefault();
+        if (navCommand === "next") void navigateUnreviewed(1, { repeat: event.repeat });
+        else if (navCommand === "prev") void navigateUnreviewed(-1, { repeat: event.repeat });
+        else if (navCommand === "back") void goBack();
+        else void goForward();
+        return;
+      }
 
       const actions: Record<string, () => void | Promise<void>> = {
         j: () => moveFile(1),

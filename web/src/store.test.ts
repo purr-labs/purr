@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
+import { EMPTY_VISITS } from "./lib/visitList.ts";
 
 import { resetUi } from "./test/fixtures.tsx";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
@@ -105,6 +106,29 @@ describe("PR tabs", () => {
 
     openTab(prA);
     expect(useUi.getState().loadedLargeDiffs.has("pnpm-lock.yaml")).toBe(true);
+  });
+
+  it("keeps each tab's own visit list, and drops the navigation cursor on a switch", () => {
+    openTab(prA);
+    const place = {
+      kind: "file-start" as const,
+      scope: "head",
+      panelId: "main",
+      dir: null,
+      path: "a.ts",
+    };
+    useUi.setState({
+      visits: { stack: [place], at: 0 },
+      navCursor: { scope: "head", panelId: "main", path: "a.ts", target: { kind: "file" } },
+    });
+
+    openTab(prB);
+    expect(useUi.getState().visits).toEqual(EMPTY_VISITS);
+    expect(useUi.getState().navCursor).toBeNull();
+
+    openTab(prA);
+    expect(useUi.getState().visits).toEqual({ stack: [place], at: 0 });
+    expect(useUi.getState().navCursor).toBeNull();
   });
 
   it("stashes and restores the Blame panel per tab", () => {

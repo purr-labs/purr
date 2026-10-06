@@ -8,7 +8,11 @@ import {
   hunkProgress,
   isLineCovered,
   isReviewLine,
+  lineTargets,
+  progressLabel,
   reviewWrite,
+  rowOrder,
+  targetKeys,
   toggleOn,
 } from "./reviewProgress.ts";
 
@@ -216,5 +220,74 @@ describe("rows outside review (DiffLine.outsideReview)", () => {
       { path: "a.ts", side: "RIGHT", start: 1, end: 1, on: true },
       { path: "a.ts", side: "RIGHT", start: 3, end: 3, on: true },
     ]);
+  });
+});
+
+describe("lineTargets", () => {
+  const file = { hunks: [hunk([del(1), del(2), add(1), add(2)])] };
+
+  it("unified: the displayed order, deletions before additions", () => {
+    expect(lineTargets(file, NO_COVERAGE, "unified")).toEqual([
+      { side: "LEFT", line: 1 },
+      { side: "LEFT", line: 2 },
+      { side: "RIGHT", line: 1 },
+      { side: "RIGHT", line: 2 },
+    ]);
+  });
+
+  it("split: row by row, LEFT before RIGHT", () => {
+    expect(lineTargets(file, NO_COVERAGE, "split")).toEqual([
+      { side: "LEFT", line: 1 },
+      { side: "RIGHT", line: 1 },
+      { side: "LEFT", line: 2 },
+      { side: "RIGHT", line: 2 },
+    ]);
+  });
+
+  it("skips a row outside review", () => {
+    const outside: DiffLine = { ...add(2), outsideReview: true };
+    expect(lineTargets({ hunks: [hunk([add(1), outside])] }, NO_COVERAGE, "unified")).toEqual([
+      { side: "RIGHT", line: 1 },
+    ]);
+  });
+
+  it("skips covered lines", () => {
+    expect(
+      lineTargets(file, { coveredNew: new Set([1, 2]), coveredOld: new Set([1]) }, "unified"),
+    ).toEqual([{ side: "LEFT", line: 2 }]);
+  });
+});
+
+describe("progressLabel", () => {
+  it("counts what is left, capped at 999+", () => {
+    expect(progressLabel(3)).toBe("3 left");
+    expect(progressLabel(999)).toBe("999 left");
+    expect(progressLabel(1000)).toBe("999+ left");
+  });
+});
+
+describe("rowOrder", () => {
+  const file = { hunks: [hunk([ctx(1, 1), del(2), add(2), ctx(3, 3)])] };
+
+  it("unified: every row in order, context rows by their new number", () => {
+    expect(rowOrder(file, "unified")).toEqual(["RIGHT:1", "LEFT:2", "RIGHT:2", "RIGHT:3"]);
+  });
+
+  it("split: each pair's LEFT row then its RIGHT row, context pairs included", () => {
+    expect(rowOrder(file, "split")).toEqual([
+      "LEFT:1",
+      "RIGHT:1",
+      "LEFT:2",
+      "RIGHT:2",
+      "LEFT:3",
+      "RIGHT:3",
+    ]);
+  });
+
+  it("holds every target key, in the same order", () => {
+    const rows = rowOrder(file, "split");
+    const targets = targetKeys(file, NO_COVERAGE, "split");
+    expect(targets).toEqual(["LEFT:2", "RIGHT:2"]);
+    expect(targets.map((k) => rows.indexOf(k))).toEqual([2, 3]);
   });
 });

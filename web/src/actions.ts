@@ -187,6 +187,20 @@ import { queryClient } from "./queryClient.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import { NO_COVERAGE, reviewWrite, type Coverage, type WriteBounds } from "./lib/reviewProgress.ts";
+import type { Place } from "./lib/visitList.ts";
+import { capturePlace, recordVisit } from "./navRegistry.ts";
+import {
+  beginNav,
+  currentNav,
+  endNav,
+  expectAck,
+  hasPendingAck,
+  isCurrent,
+  LANDING_DEADLINE_MS,
+  navMutate,
+  type AckOutcome,
+  type NavTx,
+} from "./navTransaction.ts";
 import { activePanelPath, panelAnchors } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
@@ -351,6 +365,9 @@ const getSession = (): SessionWithRanges | undefined => {
   const pr = useUi.getState().pr;
   return pr ? getSessionFor(pr) : undefined;
 };
+
+/** The open PR's composed session (payload plus loaded views), as read now. */
+export const getSessionNow = getSession;
 
 /**
  * A local patch of a composed session: the session is stored without its
@@ -552,6 +569,22 @@ const orderedVisible = (): FileView[] => {
     collapsedDirs,
     filter !== "",
   );
+};
+
+/**
+ * Review navigation's file order (spec §2.3): the sidebar's sort, grouping and
+ * filter, the same list j/k walk, but every file in it, so collapsed tree
+ * directories and hidden reviewed files are included (reviewed files have
+ * nothing to land on anyway, unless a queued write unmarks one), limited to
+ * the open folder's root.
+ */
+export const navOrderFiles = (): FileView[] => {
+  const { treeView, filter, fileSort, fileSortDirection, groupByDirectory, dir } = useUi.getState();
+  const files = visibleFiles(scopeFiles(), filter, false, fileSort, fileSortDirection);
+  const ordered = treeView
+    ? visibleFilesInTree(buildTree(files, fileSort, fileSortDirection), new Set(), filter !== "")
+    : flatFileOrder(files, groupByDirectory);
+  return dir === null ? ordered : filesUnderDir(ordered, dir);
 };
 
 /**
@@ -3493,13 +3526,94 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
 /** How long a jump's target-line highlight stays visible. */
 const JUMP_FLASH_MS = 1500;
 
+/** The landing acknowledgement a recorded jump's `focusAndFlash` registered. */
+const jumpAcks = new WeakMap<NavTx, Promise<AckOutcome>>();
+
+let jumpDepth = 0;
+
+/**
+ * Makes a jump a recorded navigation command (spec 2026-10-05 §2.7): it
+ * captures where the reader leaves from, runs the jump (which resolves its own
+ * destination), and once the pane acknowledges the landing records the visit
+ * for Back/Forward. A jump nested in another's body is part of that one.
+ */
+const recordedJump =
+  <A extends unknown[]>(impl: (...args: A) => void) =>
+  (...args: A): void => {
+    if (jumpDepth > 0) {
+      impl(...args);
+      return;
+    }
+    const departure = capturePlace();
+    const tx = beginNav("jump", { record: true, departure });
+    jumpDepth++;
+    try {
+      navMutate(() => impl(...args));
+    } finally {
+      jumpDepth--;
+    }
+    const landing = jumpAcks.get(tx) ?? fileLandingAck(tx, departure);
+    if (!landing) {
+      endNav(tx, "failed");
+      return;
+    }
+    void landing.then((outcome) => {
+      if (outcome === "ok" && isCurrent(tx)) recordVisit(tx);
+      if (outcome !== "cancelled") endNav(tx, outcome === "ok" ? "landed" : "failed");
+    });
+  };
+
+/**
+ * A jump that landed on a file without a line: a real file-start reveal, acknowledged by
+ * the pane or section that shows it. Null when the jump changed nothing (it did not land).
+ */
+const fileLandingAck = (tx: NavTx, departure: Place | null): Promise<AckOutcome> | null => {
+  const { pr, scope, path, panels } = useUi.getState();
+  if (!pr || !path) return null;
+  const moved =
+    !departure ||
+    departure.scope !== scope ||
+    departure.path !== path ||
+    departure.panelId !== panels.active;
+  if (!moved) return null;
+  const ack = expectAck(tx, { panelId: panels.active, path, target: "FILE" }, LANDING_DEADLINE_MS);
+  useUi.setState({
+    revealRequest: {
+      prTab: prTabKey(pr),
+      panelId: panels.active,
+      path,
+      scroll: "file-start",
+      token: tx.token,
+    },
+  });
+  return ack;
+};
+
 /**
  * Focuses a gutter line and briefly flashes it — the shared tail of every
  * "jump to a line" action (notes, pending comments, search results). Callers
  * are responsible for getting the right file/scope open FIRST; this only
  * handles the focus+flash, which `DiffPane`'s scroll-into-view effect reacts to.
  */
-const focusAndFlash = (side: Side, line: number): void => {
+export const focusAndFlash = (side: Side, line: number): void => {
+  // A recorded jump lands here, on the line it resolved: its acknowledgement
+  // and reveal request are published now, from the state the jump has just
+  // set, before the focus and flash (spec 2026-10-05 §2.7).
+  const tx = currentNav();
+  const { pr, path, panels } = useUi.getState();
+  if (tx?.kind === "jump" && !hasPendingAck(tx) && pr && path) {
+    const what = { panelId: panels.active, path, target: `${side}:${String(line)}` };
+    jumpAcks.set(tx, expectAck(tx, what, LANDING_DEADLINE_MS));
+    useUi.setState({
+      revealRequest: {
+        prTab: prTabKey(pr),
+        panelId: panels.active,
+        path,
+        scroll: "line",
+        token: tx.token,
+      },
+    });
+  }
   focusOn(side, line);
   const key = `${side}:${line}`;
   useUi.setState({ flashLine: key });
@@ -3517,7 +3631,7 @@ const focusAndFlash = (side: Side, line: number): void => {
  * the file: a scope whose view is still loading must not swap it for the
  * file that scope remembers. Only for the PR on screen.
  */
-const jumpToUndoLocation = (pr: PrRefPayload, location: UndoLocation): void => {
+const jumpToUndoLocation = recordedJump((pr: PrRefPayload, location: UndoLocation): void => {
   if (!isActive(pr)) return;
   switchScope(location.scope, { prefer: "current" });
   selectFile(location.path);
@@ -3526,7 +3640,7 @@ const jumpToUndoLocation = (pr: PrRefPayload, location: UndoLocation): void => {
   if (location.side !== undefined && location.line !== undefined) {
     focusAndFlash(location.side, location.line);
   }
-};
+});
 
 type SinceGroup = ChangedSinceReviewEntry["groups"][number];
 
@@ -3612,103 +3726,102 @@ export const openSinceSource = async (witness: MovedSinceReview): Promise<void> 
  * `openSplitPanel` also activates, so the flash/focus/scroll below land on
  * it — instead of repointing the active one.
  */
-export const jumpToNote = (note: NotePayload, options: { split?: boolean } = {}): void => {
-  if (!note.resolved) {
-    toast("This note's line no longer exists in any known commit — it may still be stale");
-    return;
-  }
-  const session = getSession();
-  const currentScope = useUi.getState().scope;
-  const inCurrentScope = session
-    ? filesInScope(session, currentScope).find((file) => file.blob === note.blobSha)
-    : undefined;
-  const { scope, path } = inCurrentScope
-    ? { scope: currentScope, path: inCurrentScope.path }
-    : note.resolved;
-  useUi.setState({ notesPanelOpen: false });
-  // Through `switchScope`, so the scope being left remembers where it was —
-  // the note's own file is then the explicit target below, which overrides
-  // whatever the scope being entered remembered.
-  switchScope(scope);
-  if (options.split) openSplitPanel(path);
-  else setActivePanelPath(path);
-  expandAncestors(path);
-  // The flash target must actually render: a collapsed-by-default
-  // large/generated diff is auto-loaded by the jump (no-op otherwise).
-  loadLargeDiff(path);
-  focusAndFlash(note.side, note.line);
-};
+export const jumpToNote = recordedJump(
+  (note: NotePayload, options: { split?: boolean } = {}): void => {
+    if (!note.resolved) {
+      toast("This note's line no longer exists in any known commit — it may still be stale");
+      return;
+    }
+    const session = getSession();
+    const currentScope = useUi.getState().scope;
+    const inCurrentScope = session
+      ? filesInScope(session, currentScope).find((file) => file.blob === note.blobSha)
+      : undefined;
+    const { scope, path } = inCurrentScope
+      ? { scope: currentScope, path: inCurrentScope.path }
+      : note.resolved;
+    useUi.setState({ notesPanelOpen: false });
+    // Through `switchScope`, so the scope being left remembers where it was —
+    // the note's own file is then the explicit target below, which overrides
+    // whatever the scope being entered remembered.
+    switchScope(scope);
+    if (options.split) openSplitPanel(path);
+    else setActivePanelPath(path);
+    expandAncestors(path);
+    // The flash target must actually render: a collapsed-by-default
+    // large/generated diff is auto-loaded by the jump (no-op otherwise).
+    loadLargeDiff(path);
+    focusAndFlash(note.side, note.line);
+  },
+);
 
 /**
  * Jumps to a moved code location (source or target) in the current review scope:
  * selects the file, expands ancestors, loads large diff if gated,
  * and focuses+flashes the line. Preserves current review scope.
  */
-export const jumpToMoveLocation = (
-  location: MoveLocation,
-  side: Side,
-  options: { split?: boolean } = {},
-): void => {
-  const session = getSession();
-  const currentScope = useUi.getState().scope;
-  const inScope = session
-    ? (() => {
-        const files = filesInScope(session, currentScope);
-        if (side === "LEFT") {
+export const jumpToMoveLocation = recordedJump(
+  (location: MoveLocation, side: Side, options: { split?: boolean } = {}): void => {
+    const session = getSession();
+    const currentScope = useUi.getState().scope;
+    const inScope = session
+      ? (() => {
+          const files = filesInScope(session, currentScope);
+          if (side === "LEFT") {
+            return (
+              files.find((f) => f.status === "renamed" && f.oldPath === location.path) ??
+              files.find(
+                (f) =>
+                  f.status !== "added" && (f.oldPath === location.path || f.path === location.path),
+              ) ??
+              files.find((f) => f.path === location.path)
+            );
+          }
           return (
-            files.find((f) => f.status === "renamed" && f.oldPath === location.path) ??
-            files.find(
-              (f) =>
-                f.status !== "added" && (f.oldPath === location.path || f.path === location.path),
-            ) ??
+            files.find((f) => f.status !== "removed" && f.path === location.path) ??
             files.find((f) => f.path === location.path)
           );
-        }
-        return (
-          files.find((f) => f.status !== "removed" && f.path === location.path) ??
-          files.find((f) => f.path === location.path)
-        );
-      })()
-    : undefined;
-  const targetPath = inScope?.path ?? location.path;
-  if (options.split) openSplitPanel(targetPath);
-  else selectFile(targetPath);
-  expandAncestors(targetPath);
-  loadLargeDiff(targetPath);
-  focusAndFlash(side, location.startLine);
-};
+        })()
+      : undefined;
+    const targetPath = inScope?.path ?? location.path;
+    if (options.split) openSplitPanel(targetPath);
+    else selectFile(targetPath);
+    expandAncestors(targetPath);
+    loadLargeDiff(targetPath);
+    focusAndFlash(side, location.startLine);
+  },
+);
 
 /**
  * Jumps to a CI check annotation: selects the file, expands ancestors,
  * loads large diff if gated, and focuses+flashes the line (on the RIGHT side).
  */
-export const jumpToAnnotation = (
-  annotation: CheckAnnotationPayload,
-  options: { split?: boolean } = {},
-): void => {
-  const session = getSession();
-  const currentScope = useUi.getState().scope;
-  const targetPath = session
-    ? pathAtScope(session, currentScope, annotation.path)
-    : annotation.path;
-  if (options.split) openSplitPanel(targetPath);
-  else selectFile(targetPath);
-  expandAncestors(targetPath);
-  loadLargeDiff(targetPath);
-  // The annotation's lines are the PR head's. Only a view whose right side IS
-  // the head can flash that row directly; any other scope numbers the file
-  // differently (the line map decides where, if anywhere, it lands), so there
-  // the file opens and its band/card — or its not-in-view entry — says where.
-  // Whether this view's right side is the head is the server's answer (the
-  // scope's payload names both), not something to re-resolve here.
-  const { pr } = useUi.getState();
-  const view = pr
-    ? queryClient.getQueryData<CheckAnnotationsPayload>(checkAnnotationsKey(pr, currentScope))
-    : undefined;
-  if (view && view.view === view.head) {
-    focusAndFlash("RIGHT", annotation.endLine);
-  }
-};
+export const jumpToAnnotation = recordedJump(
+  (annotation: CheckAnnotationPayload, options: { split?: boolean } = {}): void => {
+    const session = getSession();
+    const currentScope = useUi.getState().scope;
+    const targetPath = session
+      ? pathAtScope(session, currentScope, annotation.path)
+      : annotation.path;
+    if (options.split) openSplitPanel(targetPath);
+    else selectFile(targetPath);
+    expandAncestors(targetPath);
+    loadLargeDiff(targetPath);
+    // The annotation's lines are the PR head's. Only a view whose right side IS
+    // the head can flash that row directly; any other scope numbers the file
+    // differently (the line map decides where, if anywhere, it lands), so there
+    // the file opens and its band/card — or its not-in-view entry — says where.
+    // Whether this view's right side is the head is the server's answer (the
+    // scope's payload names both), not something to re-resolve here.
+    const { pr } = useUi.getState();
+    const view = pr
+      ? queryClient.getQueryData<CheckAnnotationsPayload>(checkAnnotationsKey(pr, currentScope))
+      : undefined;
+    if (view && view.view === view.head) {
+      focusAndFlash("RIGHT", annotation.endLine);
+    }
+  },
+);
 
 /* ---------------------------------------------------------------- blame */
 
@@ -3797,7 +3910,7 @@ export const jumpToBlameCommit = (oid: string): void => {
  * the target section being mounted (virtualization) and on the flash row
  * being unique across sections.
  */
-export const jumpToPendingComment = (path: string, side: Side, line: number): void => {
+export const jumpToPendingComment = recordedJump((path: string, side: Side, line: number): void => {
   useUi.setState({ drawerOpen: false });
   switchScope("head");
   setActivePanelPath(path);
@@ -3805,7 +3918,7 @@ export const jumpToPendingComment = (path: string, side: Side, line: number): vo
   // Same as jumpToNote: a collapsed large/generated diff must load to flash.
   loadLargeDiff(path);
   focusAndFlash(side, line);
-};
+});
 
 /** The widest step `x` (cycleContext) cycles to — guarantees every line in a file is rendered. */
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
@@ -3828,28 +3941,30 @@ const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
  * unchanged lines are real, reachable results) would routinely dead-end in
  * "Target line not visible".
  */
-export const jumpToSearchResult = (result: SearchResult, { split = false } = {}): void => {
-  const session = getSession();
-  if (result.kind === "repo" && session && !isSearchResultOpenable(session.headFiles, result)) {
-    toast("Not part of the PR diff — nowhere to jump to");
-    return;
-  }
-  // A `repo` match's line number is the file's line at head — numerically the
-  // same as the RIGHT (new) side's line number a diff view would show.
-  const side: Side = result.side ?? "RIGHT";
-  useUi.setState({ searchPanelOpen: false });
-  switchScope("head");
-  if (result.kind !== "add" && result.kind !== "del") {
-    // An OVERRIDE, not the pref: the jump needs the target line rendered; the
-    // user did not ask to read every file at full context from now on.
-    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-  }
-  if (split) openInSplit(result.path);
-  else selectFile(result.path);
-  // Same as jumpToNote: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(result.path);
-  focusAndFlash(side, result.line);
-};
+export const jumpToSearchResult = recordedJump(
+  (result: SearchResult, { split = false } = {}): void => {
+    const session = getSession();
+    if (result.kind === "repo" && session && !isSearchResultOpenable(session.headFiles, result)) {
+      toast("Not part of the PR diff — nowhere to jump to");
+      return;
+    }
+    // A `repo` match's line number is the file's line at head — numerically the
+    // same as the RIGHT (new) side's line number a diff view would show.
+    const side: Side = result.side ?? "RIGHT";
+    useUi.setState({ searchPanelOpen: false });
+    switchScope("head");
+    if (result.kind !== "add" && result.kind !== "del") {
+      // An OVERRIDE, not the pref: the jump needs the target line rendered; the
+      // user did not ask to read every file at full context from now on.
+      useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
+    }
+    if (split) openInSplit(result.path);
+    else selectFile(result.path);
+    // Same as jumpToNote: a collapsed large/generated diff must load to flash.
+    loadLargeDiff(result.path);
+    focusAndFlash(side, result.line);
+  },
+);
 
 /* ----------------------------------------------------------- review inbox */
 
@@ -3864,90 +3979,87 @@ export const jumpToSearchResult = (result: SearchResult, { split = false } = {})
  * flash/scroll target. `split` (⌘/ctrl-click) opens a new split panel. The
  * inbox itself stays open: stepping through the queue is the point.
  */
-export const jumpToThread = (
-  thread: ReviewThreadPayload,
-  options: { split?: boolean; scope?: string } = {},
-): void => {
-  const session = getSession();
-  const isEarlierCommit =
-    thread.originalCommit !== null &&
-    thread.originalCommit !== session?.head &&
-    session?.commits.some((c) => c.oid === thread.originalCommit);
-  const isOutdatedOnKnownCommit =
-    thread.isOutdated &&
-    thread.originalCommit !== null &&
-    session?.commits.some((c) => c.oid === thread.originalCommit);
+export const jumpToThread = recordedJump(
+  (thread: ReviewThreadPayload, options: { split?: boolean; scope?: string } = {}): void => {
+    const session = getSession();
+    const isEarlierCommit =
+      thread.originalCommit !== null &&
+      thread.originalCommit !== session?.head &&
+      session?.commits.some((c) => c.oid === thread.originalCommit);
+    const isOutdatedOnKnownCommit =
+      thread.isOutdated &&
+      thread.originalCommit !== null &&
+      session?.commits.some((c) => c.oid === thread.originalCommit);
 
-  const defaultScope = isOutdatedOnKnownCommit
-    ? formatScope({ kind: "since", oid: thread.originalCommit! })
-    : isEarlierCommit
-      ? thread.originalCommit!
-      : "head";
+    const defaultScope = isOutdatedOnKnownCommit
+      ? formatScope({ kind: "since", oid: thread.originalCommit! })
+      : isEarlierCommit
+        ? thread.originalCommit!
+        : "head";
 
-  const targetScope = options.scope ?? defaultScope;
-  // The jump is to read this thread: it must not land on a collapsed summary.
-  expandThread(thread.id);
+    const targetScope = options.scope ?? defaultScope;
+    // The jump is to read this thread: it must not land on a collapsed summary.
+    expandThread(thread.id);
 
-  const targetPath =
-    session && targetScope !== "head"
-      ? pathAtScope(session, targetScope, thread.path)
-      : thread.path;
+    const targetPath =
+      session && targetScope !== "head"
+        ? pathAtScope(session, targetScope, thread.path)
+        : thread.path;
 
-  const targetLine =
-    targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
+    const targetLine =
+      targetScope !== "head" ? (thread.originalLine ?? thread.line) : threadAnchorLine(thread);
 
-  // A file-level thread has no line to flash, but the file itself is still a
-  // valid jump target — GitHub opens the file header, not nothing. An
-  // OUTDATED thread with no resolvable anchor goes nowhere.
-  if (targetLine === null && thread.subjectType !== "FILE") {
-    if (!thread.isOutdated) {
-      toast("This thread has no line anchor — nothing to jump to");
-      return;
+    // A file-level thread has no line to flash, but the file itself is still a
+    // valid jump target — GitHub opens the file header, not nothing. An
+    // OUTDATED thread with no resolvable anchor goes nowhere.
+    if (targetLine === null && thread.subjectType !== "FILE") {
+      if (!thread.isOutdated) {
+        toast("This thread has no line anchor — nothing to jump to");
+        return;
+      }
+      toast(
+        "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
+      );
     }
-    toast(
-      "Outdated thread — its line is not in the current diff; see the file's “not in this view” block",
-    );
-  }
-  switchScope(targetScope);
-  // As in `jumpToSearchResult`: a transient widening, never the durable pref.
-  useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
-  if (options.split) openSplitPanel(targetPath);
-  else setActivePanelPath(targetPath);
-  expandAncestors(targetPath);
-  // Same as every jump: a collapsed large/generated diff must load to flash.
-  loadLargeDiff(targetPath);
-  const parsedScope = parseScope(targetScope);
-  const isSince =
-    thread.originalCommit !== null &&
-    (targetScope === `since:${thread.originalCommit}` ||
-      (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
-  const targetSide = isSince ? "LEFT" : thread.side;
-  if (targetLine !== null) focusAndFlash(targetSide, targetLine);
-};
+    switchScope(targetScope);
+    // As in `jumpToSearchResult`: a transient widening, never the durable pref.
+    useUi.setState({ contextOverride: FULL_FILE_CONTEXT });
+    if (options.split) openSplitPanel(targetPath);
+    else setActivePanelPath(targetPath);
+    expandAncestors(targetPath);
+    // Same as every jump: a collapsed large/generated diff must load to flash.
+    loadLargeDiff(targetPath);
+    const parsedScope = parseScope(targetScope);
+    const isSince =
+      thread.originalCommit !== null &&
+      (targetScope === `since:${thread.originalCommit}` ||
+        (parsedScope?.kind === "since" && parsedScope.oid === thread.originalCommit));
+    const targetSide = isSince ? "LEFT" : thread.side;
+    if (targetLine !== null) focusAndFlash(targetSide, targetLine);
+  },
+);
 
 /** Jumps to the exclusive `since:<originalCommit>` scope comparing the commented revision to HEAD. */
-export const jumpToChangesSince = (
-  thread: ReviewThreadPayload,
-  options: { split?: boolean } = {},
-): void => {
-  if (!thread.originalCommit) return jumpToThread(thread, options);
-  jumpToThread(thread, {
-    ...options,
-    scope: formatScope({ kind: "since", oid: thread.originalCommit }),
-  });
-};
+export const jumpToChangesSince = recordedJump(
+  (thread: ReviewThreadPayload, options: { split?: boolean } = {}): void => {
+    if (!thread.originalCommit) return jumpToThread(thread, options);
+    jumpToThread(thread, {
+      ...options,
+      scope: formatScope({ kind: "since", oid: thread.originalCommit }),
+    });
+  },
+);
 
 /** Jumps directly to the historical commit the comment was drafted against. */
-export const jumpToOriginalCommit = (
-  thread: ReviewThreadPayload,
-  options: { split?: boolean } = {},
-): void => {
-  if (!thread.originalCommit) return jumpToThread(thread, options);
-  const session = getSession();
-  const commit = lastTouchingCommit(session, thread.originalCommit, thread.path);
-  const targetScope = commit ? commit.oid : thread.originalCommit;
-  jumpToThread(thread, { ...options, scope: targetScope });
-};
+export const jumpToOriginalCommit = recordedJump(
+  (thread: ReviewThreadPayload, options: { split?: boolean } = {}): void => {
+    if (!thread.originalCommit) return jumpToThread(thread, options);
+    const session = getSession();
+    const commit = lastTouchingCommit(session, thread.originalCommit, thread.path);
+    const targetScope = commit ? commit.oid : thread.originalCommit;
+    jumpToThread(thread, { ...options, scope: targetScope });
+  },
+);
 
 /**
  * Resolves a thread from the inbox and auto-advances the cursor to the next

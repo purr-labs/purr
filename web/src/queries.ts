@@ -844,7 +844,7 @@ const marksRefetchWhenIdle = new Set<string>();
 /** Each scope's latest marks GET, numbered per scope. */
 const marksGetSeqs = new Map<string, number>();
 
-const marksGen = (ref: PrRefPayload, scope: string): number =>
+export const marksGen = (ref: PrRefPayload, scope: string): number =>
   marksGens.get(marksScopeKey(ref, scope)) ?? 0;
 
 const bumpMarksGen = (ref: PrRefPayload, scope: string): void => {
@@ -1566,18 +1566,36 @@ export const useDiff = (path: string | null): UseQueryResult<DiffResponse> => {
   const booted = useUi((state) => state.booted);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   return useQuery({
-    // `hideWhitespace` in the key keeps the two variants cached separately,
-    // so toggling never evicts or refetches the other one.
-    queryKey: ["diff", pr ? prKey(pr) : "none", scope, path, context, hideWhitespace],
+    ...(pr !== null && path !== null
+      ? diffQueryOptions(pr, scope, path, context, hideWhitespace)
+      : {
+          queryKey: ["diff", "none", scope, path, context, hideWhitespace],
+          queryFn: (): Promise<DiffResponse> => Promise.reject(new Error("no file open")),
+        }),
     enabled: pr !== null && booted && path !== null,
     placeholderData: keepPreviousData,
-    // Lands at once, even in place of rows on screen: they render plain
-    // until the new blobs' highlighting arrives, which the diff never waits
-    // for (a large blob's takes a while, and the change is what the reader
-    // came for).
-    queryFn: () => api<DiffResponse>(diffUrl(pr!, scope, path, context, hideWhitespace)),
   });
 };
+
+/**
+ * One file's diff query: its key and fetcher, shared by `useDiff` and review
+ * navigation (which reads and fills the same cache without opening the file).
+ * `hideWhitespace` in the key keeps the two variants cached separately, so
+ * toggling never evicts or refetches the other one. It lands at once, even in
+ * place of rows on screen: they render plain until the new blobs'
+ * highlighting arrives, which the diff never waits for.
+ */
+export const diffQueryOptions = (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  context: number,
+  hideWhitespace: boolean,
+): { queryKey: readonly unknown[]; queryFn: () => Promise<DiffResponse> } => ({
+  queryKey: ["diff", prKey(pr), scope, path, context, hideWhitespace],
+  queryFn: (): Promise<DiffResponse> =>
+    api<DiffResponse>(diffUrl(pr, scope, path, context, hideWhitespace)),
+});
 
 /** GET …/diff for one file of `scope`, or for all of them when `path` is null. */
 const diffUrl = (

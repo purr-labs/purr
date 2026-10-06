@@ -6,6 +6,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
+import { beginNav, expectAck, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { checkAnnotationsKey, marksKey, movesKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -565,6 +566,28 @@ describe("FolderDiff", () => {
     expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeNull();
     fireEvent.click(screen.getByLabelText("Expand src/widget.ts"));
     expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
+  });
+
+  it("a review-navigation reveal expands a collapsed section and acknowledges its start", async () => {
+    renderFolder();
+    fireEvent.click(screen.getByLabelText("Collapse src/widget.ts"));
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeNull();
+    const tx = beginNav("step", { record: true, departure: null });
+    const landed = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "FILE" }, 2000);
+    act(() => {
+      useUi.setState({
+        revealRequest: {
+          prTab: "t",
+          panelId: "main",
+          path: "src/widget.ts",
+          scroll: "file-start",
+          token: tx.token,
+        },
+      });
+    });
+    expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeTruthy();
+    expect(await landed).toBe("ok");
+    resetNav();
   });
 
   it("marking a section reviewed under hide-reviewed removes it and advances", async () => {

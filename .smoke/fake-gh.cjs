@@ -221,8 +221,10 @@ if (body.includes("viewerMergeHeadlineText")) {
 /* ----------------------------------------------------- the review payload */
 
 if (body.includes("reviewThreads(first:50")) {
+  // A scenario can seed review threads (wire shape) in its state.json.
+  const nodes = readState().reviewThreads ?? [];
   return out({
-    data: { repository: { pullRequest: { reviewThreads: { pageInfo: {}, nodes: [] } } } },
+    data: { repository: { pullRequest: { reviewThreads: { pageInfo: {}, nodes } } } },
   });
 }
 

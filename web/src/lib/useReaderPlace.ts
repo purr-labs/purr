@@ -4,7 +4,10 @@
 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
-import { useUi } from "../store.ts";
+import { registerPane } from "../navRegistry.ts";
+import { ack as ackNav, cancelNav } from "../navTransaction.ts";
+import { useUi, type RestoreIntent } from "../store.ts";
+import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
 import {
   captureContextAnchors,
@@ -25,6 +28,35 @@ import {
  * than one so a single quiet frame in the middle of an avalanche of mounting
  * sections does not end the loop early. */
 export const RECONCILE_QUIET_FRAMES = 2;
+
+/** How long a Back/Forward restore may take to hold its anchor in place. */
+export const RESTORE_WINDOW_MS = 4000;
+
+/** The saved context reshaped so the alignment's own priorities pick exactly `anchor`. */
+const restoreContext = (context: CapturedContext, anchor: RestoreAnchor): CapturedContext => {
+  if (anchor.kind === "focus") return context;
+  if (anchor.kind === "thread") return { ...context, focusedInView: false };
+  return {
+    ...context,
+    focusedInView: false,
+    thread: undefined,
+    visibleSectionPath: null,
+    anchors: [{ key: anchor.key, sectionPath: anchor.sectionPath, offsetTop: anchor.offsetTop }],
+  };
+};
+
+/** The restore anchor's element in the pane, scoped to its own section. */
+const anchorElement = (root: HTMLElement, anchor: RestoreAnchor): HTMLElement | null => {
+  const section = anchor.sectionPath
+    ? `[data-section-path="${cssEscape(anchor.sectionPath)}"] `
+    : "";
+  if (anchor.kind === "thread") {
+    return root.querySelector<HTMLElement>(`${section}[data-thread-id="${cssEscape(anchor.id)}"]`);
+  }
+  return root.querySelector<HTMLElement>(
+    `${section}[data-line-key="${anchor.key}"], ${section}[data-left-key="${anchor.key}"], ${section}[data-right-key="${anchor.key}"]`,
+  );
+};
 
 /** `performance.now()` where available (monotonic), else the wall clock. */
 export const now = (): number =>
@@ -83,6 +115,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     options;
   const stateRef = useRef<PlaceState>(INITIAL_PLACE);
   const placeRef = useRef<CapturedContext | null>(null);
+  /** The Back/Forward restore this pane is carrying out, if any. */
+  const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
 
   const capture = useCallback((): void => {
     const node = container.current;
@@ -255,18 +289,67 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     reconcileFrameRef.current = null;
   }, []);
 
+  /** Ends this pane's restore: acknowledges it to the command that asked (or not), and drops its pin. */
+  const finishRestoreRef = useRef<(ok: boolean) => void>(() => {});
+  finishRestoreRef.current = (ok: boolean): void => {
+    const restoring = restoreRef.current;
+    if (!restoring) return;
+    restoreRef.current = null;
+    const { intent } = restoring;
+    ackNav(
+      intent.token,
+      { panelId: intent.panelId, path: intent.place.path, target: "RESTORE" },
+      ok,
+    );
+    const { restorePin, restoreIntent } = useUi.getState();
+    if (restorePin?.token === intent.token || restoreIntent?.token === intent.token) {
+      useUi.setState({
+        ...(restorePin?.token === intent.token ? { restorePin: null } : {}),
+        ...(restoreIntent?.token === intent.token ? { restoreIntent: null } : {}),
+      });
+    }
+  };
+
   const reconcile = useCallback((): void => {
     scheduledRef.current = false;
     reconcileFrameRef.current = null;
     const node = container.current;
     const { state, command } = step(stateRef.current, { kind: "tick" }, now());
     stateRef.current = state;
+    if (command === "restore-failed") {
+      finishRestoreRef.current(false);
+      stopLoop();
+      return;
+    }
     if (command !== "align" || !node || !placeRef.current) {
       stopLoop();
       return;
     }
     const before = node.scrollTop;
     alignTargetInView(placeRef.current);
+    const restoring = restoreRef.current;
+    if (restoring) {
+      // A restore is done by its anchor's measured error, not by the scroll
+      // having stopped moving: one read of the anchor and the pane per frame.
+      const element = anchorElement(node, restoring.intent.place.anchor);
+      const px = element
+        ? element.getBoundingClientRect().top -
+          node.getBoundingClientRect().top -
+          restoring.intent.place.anchor.offsetTop
+        : Number.POSITIVE_INFINITY;
+      const result = step(stateRef.current, { kind: "restore-error", px }, now());
+      stateRef.current = result.state;
+      if (result.command === "restored" || result.command === "restore-failed") {
+        finishRestoreRef.current(result.command === "restored");
+        stopLoop();
+        return;
+      }
+      if (typeof requestAnimationFrame !== "undefined") {
+        scheduledRef.current = true;
+        reconcileFrameRef.current = requestAnimationFrame(reconcile);
+      }
+      return;
+    }
     const moved = Math.abs(node.scrollTop - before);
     const settled = moved < 1 || lastAlignDeltaRef.current === Infinity;
     quietFramesRef.current = settled ? quietFramesRef.current + 1 : 0;
@@ -340,11 +423,44 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       } else if (command === "centre-focus") {
         centreFocus();
       }
-      if (event.kind === "gesture") stopLoop();
+      if (event.kind === "gesture") {
+        stopLoop();
+        // The reader is driving: a navigation command still running is
+        // theirs no longer, and the next `n` starts from where they go.
+        restoreRef.current = null;
+        cancelNav("gesture");
+        if (useUi.getState().navCursor !== null) useUi.setState({ navCursor: null });
+      }
     },
     [capture, alignTargetInView, runLoop, centreFocus, stopLoop, hasContent],
   );
   dispatchRef.current = dispatch;
+
+  // A Back/Forward restore (spec 2026-10-05 §3.7): the saved place becomes
+  // the pane's, reshaped so alignment picks exactly the restore anchor, and
+  // the restore phase holds it until the anchor sits at its saved offset.
+  const restore = useCallback((intent: RestoreIntent): void => {
+    restoreRef.current = { intent };
+    placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
+    dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
+  }, []);
+
+  // Review navigation asks the pane for the reader's place, and hands it
+  // restores, through this registration: a synchronous capture, from the DOM,
+  // at the moment it asks.
+  useEffect(
+    () =>
+      registerPane(memoryKey, {
+        capture: () => {
+          // The saved place a restore is holding is not the reader's yet.
+          if (restoreRef.current) return placeRef.current;
+          capture();
+          return placeRef.current;
+        },
+        restore,
+      }),
+    [memoryKey, capture, restore],
+  );
 
   // Focus: the reader clicked a line.
   useEffect(() => {
@@ -358,6 +474,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (documentRef.current === options.documentKey) return;
     documentRef.current = options.documentKey;
     placeRef.current = null;
+    restoreRef.current = null;
     stopLoop();
     dispatchRef.current({ kind: "navigate" });
   }, [options.documentKey, stopLoop]);

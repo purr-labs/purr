@@ -63,6 +63,8 @@
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
   --chrome: color-mix(in srgb, var(--bg-sunken) 55%, var(--bg-raised));
   --toolbar-h: 44px;
+  /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
+  --hunk-progress-width: 76px;
   --space-1: 2px;
   --space-2: 4px;
   --space-3: 6px;
@@ -226,6 +228,8 @@
   --selection-quiet: color-mix(in srgb, var(--text) 8%, transparent);
   --chrome: color-mix(in srgb, var(--bg-raised) 70%, var(--bg));
   --toolbar-h: 44px;
+  /* The hunk header's "N left" slot: wide enough for "999+ left" in its font. */
+  --hunk-progress-width: 76px;
   --space-1: 2px;
   --space-2: 4px;
   --space-3: 6px;

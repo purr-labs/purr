@@ -19,8 +19,10 @@ import { makeSession, resetUi } from "./test/fixtures.tsx";
 import {
   activityKey,
   bumpReviewWriteGen,
+  diffQueryOptions,
   identityQueryKey,
   identityRequestParam,
+  prKey,
   refreshIdentities,
   resetReviewWriteGens,
   resetTabIdentityAttempts,
@@ -280,5 +282,19 @@ describe("the session query", () => {
     const read = await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
     expect(read.head).toBe("new");
     expect(queryClient.getQueryState(sessionKey(prA))?.isInvalidated).toBe(false);
+  });
+});
+
+describe("diffQueryOptions", () => {
+  it("names the same cache entry useDiff reads", () => {
+    const ref: PrRefPayload = { owner: "o", repo: "r", number: 7 };
+    expect(diffQueryOptions(ref, "head", "a.ts", 3, false).queryKey).toEqual([
+      "diff",
+      prKey(ref),
+      "head",
+      "a.ts",
+      3,
+      false,
+    ]);
   });
 });

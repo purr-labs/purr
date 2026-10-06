@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beginNav, expectAck } from "../navTransaction.ts";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -101,6 +102,7 @@ const renderWithMarks = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  lastClient = client;
   const session = customSession ?? makeSession();
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -120,6 +122,9 @@ const renderWithMarks = (
   );
   return render(<DiffPane />, { wrapper });
 };
+
+/** The query client the last `renderWithMarks` rendered with. */
+let lastClient: QueryClient | null = null;
 
 /** The diff row carrying attribute selector `key` (e.g. `data-right-key="RIGHT:2"`). */
 const rowBy = (key: string): Element | null => document.querySelector(`tr[${key}]`);
@@ -248,6 +253,193 @@ describe("DiffPane marks shading & interactions", () => {
     expect(
       row?.querySelector('td.num[data-side="LEFT"]')?.getAttribute("data-reviewed"),
     ).toBeNull();
+  });
+
+  it("a wheel on the pane cancels a running navigation command and drops its cursor", async () => {
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    const tx = beginNav("step", { record: true, departure: null });
+    useUi.setState({
+      navCursor: {
+        scope: "head",
+        panelId: "main",
+        path: "src/widget.ts",
+        target: { kind: "file" },
+      },
+    });
+    fireEvent.wheel(document.querySelector(".diff")!);
+    expect(await tx.done).toBe("cancelled");
+    expect(useUi.getState().navCursor).toBeNull();
+  });
+
+  it("acknowledges a review-navigation landing once its row is shown, and a file start", async () => {
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    const tx = beginNav("step", { record: true, departure: null });
+    const line = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "RIGHT:2" }, 2000);
+    act(() => {
+      useUi.setState({
+        revealRequest: {
+          prTab: "t",
+          panelId: "main",
+          path: "src/widget.ts",
+          scroll: "line",
+          token: tx.token,
+        },
+        focusLine: "RIGHT:2",
+        flashLine: "RIGHT:2",
+      });
+    });
+    expect(await line).toBe("ok");
+    const start = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "FILE" }, 2000);
+    act(() => {
+      useUi.setState({
+        revealRequest: {
+          prTab: "t",
+          panelId: "main",
+          path: "src/widget.ts",
+          scroll: "file-start",
+          token: tx.token,
+        },
+      });
+    });
+    expect(await start).toBe("ok");
+  });
+
+  it("carries out a Back/Forward restore for its document and acknowledges it once the anchor holds", async () => {
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    const tx = beginNav("history", { record: false, departure: null });
+    const restored = expectAck(
+      tx,
+      { panelId: "main", path: "src/widget.ts", target: "RESTORE" },
+      3000,
+    );
+    const context = {
+      focusLine: null,
+      focusedOffsetTop: null,
+      focusedInView: false,
+      focusedSectionPath: null,
+      anchors: [{ key: "RIGHT:2", sectionPath: null, offsetTop: 0 }],
+    };
+    act(() => {
+      useUi.setState({
+        restoreIntent: {
+          prTab: "t",
+          panelId: "main",
+          token: tx.token,
+          place: {
+            kind: "anchored",
+            scope: "head",
+            panelId: "main",
+            dir: null,
+            path: "src/widget.ts",
+            revs: { left: "base-sha", right: "head-sha" },
+            context,
+            anchor: { kind: "row", sectionPath: null, key: "RIGHT:2", offsetTop: 0 },
+          },
+        },
+      });
+    });
+    expect(await restored).toBe("ok");
+  });
+
+  it("does not take a restore whose revisions differ from what it shows", async () => {
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    const tx = beginNav("history", { record: false, departure: null });
+    const restored = expectAck(
+      tx,
+      { panelId: "main", path: "src/widget.ts", target: "RESTORE" },
+      300,
+    );
+    act(() => {
+      useUi.setState({
+        restoreIntent: {
+          prTab: "t",
+          panelId: "main",
+          token: tx.token,
+          place: {
+            kind: "anchored",
+            scope: "head",
+            panelId: "main",
+            dir: null,
+            path: "src/widget.ts",
+            revs: { left: "base-sha", right: "OLD-head" },
+            context: {
+              focusLine: null,
+              focusedOffsetTop: null,
+              focusedInView: false,
+              focusedSectionPath: null,
+              anchors: [{ key: "RIGHT:2", sectionPath: null, offsetTop: 0 }],
+            },
+            anchor: { kind: "row", sectionPath: null, key: "RIGHT:2", offsetTop: 0 },
+          },
+        },
+      });
+    });
+    expect(await restored).toBe("failed");
+  });
+
+  it("shows how many lines are left in a hunk, in a slot that keeps its box when done", () => {
+    const view = renderWithMarks(
+      SAMPLE_DIFF,
+      {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
+      },
+      "unified",
+    );
+    const slot = document.querySelector<HTMLButtonElement>(".hunk-lead button.hunk-progress")!;
+    expect(slot.textContent).toBe("3 left");
+    expect(slot.getAttribute("aria-label")).toBe(
+      "3 unreviewed lines in this hunk — jump to the first",
+    );
+    expect(slot.disabled).toBe(false);
+    expect(slot.closest(".hunk-lead")!.querySelector("input.hunk-check")).toBeTruthy();
+    view.unmount();
+
+    renderWithMarks(
+      SAMPLE_DIFF,
+      {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [2] } },
+      },
+      "unified",
+    );
+    const done = document.querySelector<HTMLButtonElement>("button.hunk-progress")!;
+    expect(done.className).toContain("hidden-slot");
+    expect(done.disabled).toBe(true);
+    expect(done.getAttribute("aria-hidden")).toBe("true");
+    expect(done.getAttribute("aria-label")).toBeNull();
+  });
+
+  it("moves focus to the hunk checkbox, without scrolling, when the focused slot's hunk is done", async () => {
+    renderWithMarks(
+      SAMPLE_DIFF,
+      {
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [2, 3], oldLines: [2] } },
+      },
+      "unified",
+    );
+    const slot = document.querySelector<HTMLButtonElement>("button.hunk-progress")!;
+    slot.focus();
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    const full = {
+      base: "base-sha",
+      head: "head-sha",
+      coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [2] } },
+    };
+    act(() => {
+      lastClient!.setQueriesData({ queryKey: ["marks"] }, full);
+    });
+    // The query cache notifies on its own tick.
+    await waitFor(() =>
+      expect(document.querySelector("button.hunk-progress")!.className).toContain("hidden-slot"),
+    );
+    expect(document.activeElement?.classList.contains("hunk-check")).toBe(true);
+    expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    focus.mockRestore();
   });
 
   it("a reviewed row's hover names every view that reviewed it; an unreviewed row has none", () => {

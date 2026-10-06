@@ -106,6 +106,56 @@ table.diff-table td {
   border-bottom: 1px solid var(--border-muted);
 }
 
+/* The hunk's review progress, "N left" (spec 2026-10-05 §2.8): a fixed box in
+   every state, before the @@ text, so marking a line never moves the header. */
+.hunk-lead {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-right: var(--space-4);
+  vertical-align: middle;
+}
+
+/* In the lead, the gap spaces the checkbox; the @@ text keeps its 8px. */
+.hunk-lead input.hunk-check {
+  margin: 0;
+}
+
+.hunk-progress {
+  box-sizing: border-box;
+  inline-size: var(--hunk-progress-width);
+  block-size: 18px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  background: var(--bg);
+  color: var(--text-muted);
+  font: var(--w-medium) var(--fs-small) / 16px var(--font);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-align: center;
+  cursor: pointer;
+}
+
+.hunk-progress:hover {
+  color: var(--text);
+  border-color: var(--text-muted);
+}
+
+.hunk-progress.hidden-slot {
+  visibility: hidden;
+}
+
+/* Nowrap unified scrolls the table sideways while the hunk row only sticks
+   vertically: keep the checkbox and the slot in view. */
+table.diff-table.nowrap:not(.split) .hunk-lead {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--bg-raised);
+}
+
 .hunk-head th {
   background: var(--bg-raised);
   color: var(--text-muted);

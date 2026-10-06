@@ -62,6 +62,20 @@ export const SECTIONS: KeySection[] = [
     ],
   },
   {
+    title: "Review navigation",
+    keys: [
+      ["n / p in the diff", "next / previous unreviewed change — continues into the next file"],
+      [
+        "g / ⇧G",
+        "back / forward through the places jumps took you (n / p, notes, search, the inbox…)",
+      ],
+      [
+        "N left",
+        "in a hunk header: how many of its lines are left to review — click to jump to the first",
+      ],
+    ],
+  },
+  {
     title: "Files & diff",
     keys: [
       ["r", "toggle reviewed"],

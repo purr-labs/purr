@@ -294,4 +294,33 @@ export const SCENARIOS = [
       window.fetch = orig;
       return { switchMs: last - t0, inViewFetches: fetched.length };`,
   },
+  {
+    // Last: it leaves this PR's focused line and place (persisted UI state)
+    // where its last jump landed, which the scenarios above must not inherit.
+    // Holding n (review navigation) across a folder: every press after the
+    // first is an auto-repeat, dropped while a step runs, so steps never
+    // stack; it must still cross files, or the frames measured nothing.
+    name: "hold-next",
+    hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
+    body: String.raw`
+      await until(() => pane());
+      // The context is a persisted preference an earlier scenario may have
+      // left at Full: pin the default, so this measures navigation itself.
+      await setContext("3 lines");
+      await until(() => rows() > 0);
+      await wait(800);
+      const fileOf = () => new URLSearchParams(location.hash.slice(1)).get("file");
+      const files = new Set([fileOf()]);
+      const loaf = []; const po = new PerformanceObserver((l) => loaf.push(...l.getEntries())); po.observe({ type: "long-animation-frame" });
+      const intervals = []; let prev = await frame();
+      for (let i = 0; i < 40; i++) {
+        document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "n", bubbles: true, repeat: i % 4 !== 0 }));
+        const now = await frame(); intervals.push(now - prev); prev = now;
+        files.add(fileOf());
+      }
+      for (let i = 0; i < 30; i++) { const now = await frame(); intervals.push(now - prev); prev = now; files.add(fileOf()); }
+      po.disconnect();
+      if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
+      return { maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length };`,
+  },
 ];

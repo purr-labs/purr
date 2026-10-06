@@ -1,8 +1,10 @@
-// Which displayed lines are lines to review, which of them are reviewed, and
-// what a review write covers: the one owner the gutter ✓, the hunk checkbox,
-// line, range, drag and hunk marks all read.
+// Which displayed lines are lines to review, which of them are reviewed, what
+// a review write covers, and in what order a reader meets the rest: the one
+// owner the gutter ✓, the hunk checkbox and its "N left" slot, every mark
+// write and review navigation all read.
 
 import type {
+  DiffFile,
   DiffHunk,
   DiffLine,
   FileCoveragePayload,
@@ -10,6 +12,9 @@ import type {
   MarksPayload,
   Side,
 } from "@purr/api-types";
+
+import type { WhitespaceMarks } from "./blockDiff.ts";
+import { splitPairs, whitespaceMarks } from "./diff.ts";
 
 /** A file's covered line numbers: new-side numbers of additions, old-side of deletions. */
 export interface Coverage {
@@ -199,3 +204,102 @@ export const reviewWrite = (
   }
   return { on, changes };
 };
+
+/* ------------------------------------------------- review navigation */
+
+/** One line to review, by the side its number lives on. */
+export interface LineTarget {
+  side: Side;
+  line: number;
+}
+
+const targetOf = (l: DiffLine): LineTarget =>
+  l.type === "add" ? { side: "RIGHT", line: l.newNumber! } : { side: "LEFT", line: l.oldNumber! };
+
+/** A hunk's changed lines in the order the view shows them (spec §2.3). */
+const orderedChanged = (
+  hunk: DiffHunk,
+  view: "unified" | "split",
+  whitespace: WhitespaceMarks,
+): DiffLine[] => {
+  if (view === "unified") return hunk.lines.filter(isReviewLine);
+  const out: DiffLine[] = [];
+  for (const pair of splitPairs(hunk.lines, whitespace)) {
+    // A context pair holds the same line on both sides: never changed.
+    if (isReviewLine(pair.left)) out.push(pair.left);
+    if (isReviewLine(pair.right)) out.push(pair.right);
+  }
+  return out;
+};
+
+/** One hunk's unreviewed changed lines, in displayed order. */
+export const hunkTargets = (
+  hunk: DiffHunk,
+  coverage: Coverage,
+  view: "unified" | "split",
+  whitespace: WhitespaceMarks = "all",
+): LineTarget[] =>
+  orderedChanged(hunk, view, whitespace)
+    .filter((l) => !isLineCovered(l, coverage))
+    .map(targetOf);
+
+/** A file's unreviewed changed lines, in displayed order. */
+export const lineTargets = (
+  file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
+  coverage: Coverage,
+  view: "unified" | "split",
+): LineTarget[] => {
+  const whitespace = whitespaceMarks({ whitespace: file.whitespace });
+  return file.hunks.flatMap((h) => hunkTargets(h, coverage, view, whitespace));
+};
+
+/** A row's gutter key, as DiffPane stamps it (`data-line-key` and the row fallbacks). */
+const rowKey = (l: DiffLine): string | null => {
+  if (l.type === "del") return l.oldNumber === null ? null : `LEFT:${String(l.oldNumber)}`;
+  if (l.type === "add" || l.type === "context")
+    return l.newNumber === null ? null : `RIGHT:${String(l.newNumber)}`;
+  return null;
+};
+
+/**
+ * Every displayed row a reader's place can sit on, in display order: context
+ * rows included, so a start on any row (a context line, a covered line) has a
+ * position among the targets. Unified: one key per line. Split: each pair's
+ * LEFT row, then its RIGHT row.
+ */
+export const rowOrder = (
+  file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
+  view: "unified" | "split",
+): string[] => {
+  const out: string[] = [];
+  if (view === "unified") {
+    for (const h of file.hunks) {
+      for (const l of h.lines) {
+        const key = rowKey(l);
+        if (key !== null) out.push(key);
+      }
+    }
+    return out;
+  }
+  const whitespace = whitespaceMarks({ whitespace: file.whitespace });
+  for (const h of file.hunks) {
+    for (const pair of splitPairs(h.lines, whitespace)) {
+      if (pair.left && pair.left.oldNumber !== null)
+        out.push(`LEFT:${String(pair.left.oldNumber)}`);
+      if (pair.right && pair.right.newNumber !== null)
+        out.push(`RIGHT:${String(pair.right.newNumber)}`);
+    }
+  }
+  return out;
+};
+
+/** A file's unreviewed changed lines as `SIDE:number` keys, in displayed order. */
+export const targetKeys = (
+  file: Pick<DiffFile, "hunks"> & Partial<Pick<DiffFile, "whitespace">>,
+  coverage: Coverage,
+  view: "unified" | "split",
+): string[] => lineTargets(file, coverage, view).map((t) => `${t.side}:${String(t.line)}`);
+
+/** The slot's label (spec §2.8). */
+export const progressLabel = (left: number): string =>
+  left > 999 ? "999+ left" : `${String(left)} left`;

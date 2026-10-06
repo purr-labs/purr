@@ -6,7 +6,21 @@
 import { isTypingTarget, type KeyTarget } from "./keyTarget.ts";
 
 /** What the hook must do after an event. */
-export type PlaceCommand = "capture" | "align" | "centre-focus" | "none";
+export type PlaceCommand =
+  | "capture"
+  | "align"
+  | "centre-focus"
+  | "none"
+  /** A Back/Forward restore holds its anchor where it was asked (spec 2026-10-05 §3.7). */
+  | "restored"
+  /** A restore's window passed without its anchor settling. */
+  | "restore-failed";
+
+/** Frames in a row with the restore anchor within half a pixel before a restore is done. */
+export const RESTORE_QUIET_FRAMES = 3;
+
+/** How close the restore anchor must be to its saved offset, in pixels. */
+const RESTORE_TOLERANCE_PX = 0.5;
 
 export interface PlaceState {
   /** The open correction session, until when layout changes are aligned to the place. */
@@ -22,6 +36,12 @@ export interface PlaceState {
    * is aligned then.
    */
   readonly awaitingData: boolean;
+  /**
+   * A Back/Forward restore in progress: until it is done, the place is the
+   * saved one, so nothing re-captures over it (a focus change, a scroll, a
+   * resize). `quiet` counts frames in a row with the anchor in place.
+   */
+  readonly restore: { readonly until: number; readonly quiet: number } | null;
 }
 
 export const INITIAL_PLACE: PlaceState = {
@@ -29,6 +49,7 @@ export const INITIAL_PLACE: PlaceState = {
   ownScrollTop: null,
   hasPlace: false,
   awaitingData: false,
+  restore: null,
 };
 
 export type PlaceEvent =
@@ -71,7 +92,13 @@ export type PlaceEvent =
   /** A reconcile frame. */
   | { kind: "tick" }
   /** A different document (file, scope, PR). */
-  | { kind: "navigate" };
+  | { kind: "navigate" }
+  /** A Back/Forward restore begins: the installed place is the saved one. */
+  | { kind: "restore-begin"; windowMs: number }
+  /** How far the restore anchor is from its saved offset after an alignment (Infinity: not there yet). */
+  | { kind: "restore-error"; px: number }
+  /** The restore is called off (a newer command, the reader moving). */
+  | { kind: "restore-cancel" };
 
 type Result = { state: PlaceState; command: PlaceCommand };
 
@@ -83,6 +110,7 @@ const expire = (state: PlaceState, now: number): PlaceState =>
 
 export const step = (current: PlaceState, event: PlaceEvent, now: number): Result => {
   const state = expire(current, now);
+  if (state.restore !== null) return stepRestoring(state, event, now);
   switch (event.kind) {
     case "scroll":
       // During a session a scroll event is the pane's own correction (the
@@ -138,11 +166,70 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
       return state.session !== null ? { state, command: "align" } : none(state);
     case "navigate":
       return none(INITIAL_PLACE);
+    case "restore-begin":
+      return {
+        state: {
+          ...state,
+          hasPlace: true,
+          awaitingData: false,
+          session: { until: now + event.windowMs },
+          restore: { until: now + event.windowMs, quiet: 0 },
+        },
+        command: "align",
+      };
+    case "restore-error":
+    case "restore-cancel":
+      return none(state);
     default: {
       // Exhaustive: a new event kind fails typecheck here until it has a rule.
       const unhandled: never = event;
       return unhandled;
     }
+  }
+};
+
+/**
+ * The rules while a restore holds the place: it is the saved place, so nothing
+ * re-captures; every layout change and frame aligns it; the anchor's measured
+ * error decides when it is done; its window bounds how long it may try.
+ */
+const stepRestoring = (state: PlaceState, event: PlaceEvent, now: number): Result => {
+  const restore = state.restore!;
+  const failed = (): Result => ({
+    state: { ...state, restore: null, session: null },
+    command: "restore-failed",
+  });
+  switch (event.kind) {
+    case "restore-error": {
+      const quiet = Math.abs(event.px) <= RESTORE_TOLERANCE_PX ? restore.quiet + 1 : 0;
+      if (quiet >= RESTORE_QUIET_FRAMES) {
+        return { state: { ...state, restore: null, session: null }, command: "restored" };
+      }
+      if (now > restore.until) return failed();
+      return { state: { ...state, restore: { ...restore, quiet } }, command: "align" };
+    }
+    case "tick":
+    case "content-resized":
+      return now > restore.until ? failed() : { state, command: "align" };
+    case "gesture":
+    case "restore-cancel":
+    case "navigate":
+      return none({ ...state, restore: null, session: null, awaitingData: false });
+    case "aligned":
+      return none({ ...state, ownScrollTop: event.scrollTop });
+    case "restore-begin":
+      return {
+        state: {
+          ...state,
+          session: { until: now + event.windowMs },
+          restore: { until: now + event.windowMs, quiet: 0 },
+        },
+        command: "align",
+      };
+    default:
+      // focus, scroll, settled, captured, intent, extend, rows-changed,
+      // awaiting-data, data-arrived: the saved place stays.
+      return none(state);
   }
 };
 

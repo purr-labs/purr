@@ -98,6 +98,7 @@ import {
   hunkProgress,
   isLineCovered,
   isReviewLine,
+  progressLabel,
 } from "../lib/reviewProgress.ts";
 import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
@@ -105,6 +106,8 @@ import { AnnotationCard } from "./AnnotationCard.tsx";
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
+import { ack as ackNav, LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
@@ -228,6 +231,7 @@ import {
   type UnplacedReason,
 } from "../lib/threadPlacement.ts";
 import { getMovesForFile, getMoveGroup } from "../lib/movedCode.ts";
+import { navigateHunk } from "../reviewNavigation.ts";
 import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
@@ -265,7 +269,9 @@ import {
   useReview,
   useSession,
   type BlobLinesRequest,
+  diffQueryOptions,
 } from "../queries.ts";
+import { paneApi } from "../navRegistry.ts";
 import { queryClient } from "../queryClient.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
@@ -3636,27 +3642,66 @@ const HunkHead = ({
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
   const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
 
+  // The "N left" slot (spec 2026-10-05 §2.8). When the hunk turns done while
+  // the slot's button has focus, focus moves to the checkbox: noted here, in
+  // the render before the commit that disables and hides the button (so it
+  // still holds focus), and carried out before paint, without scrolling.
+  const slotRef = useRef<HTMLButtonElement>(null);
+  const checkRef = useRef<HTMLInputElement | null>(null);
+  const wasDone = useRef(isAllCovered);
+  const moveFocus = useRef(false);
+  if (isAllCovered && !wasDone.current && slotRef.current !== null) {
+    moveFocus.current = document.activeElement === slotRef.current;
+  }
+  wasDone.current = isAllCovered;
+  useLayoutEffect(() => {
+    if (!moveFocus.current) return;
+    moveFocus.current = false;
+    checkRef.current?.focus({ preventScroll: true });
+  }, [isAllCovered]);
+
   return (
     <tr className={`hunk-head${hunk.synthetic ? " synthetic" : ""}`}>
       <td colSpan={columns}>
         {totalChanged > 0 && (
-          <input
-            type="checkbox"
-            className="hunk-check"
-            aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-            title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
-            checked={isAllCovered}
-            ref={(el) => {
-              if (el) el.indeterminate = isPartiallyCovered;
-            }}
-            onClick={(event) => {
-              event.stopPropagation();
-              if (panelId && useUi.getState().panels.active !== panelId) {
-                setActivePanel(panelId);
+          <span className="hunk-lead">
+            <input
+              type="checkbox"
+              className="hunk-check"
+              aria-label={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
+              title={isAllCovered ? "Unmark hunk reviewed" : "Mark hunk reviewed"}
+              checked={isAllCovered}
+              ref={(el) => {
+                checkRef.current = el;
+                if (el) el.indeterminate = isPartiallyCovered;
+              }}
+              onClick={(event) => {
+                event.stopPropagation();
+                if (panelId && useUi.getState().panels.active !== panelId) {
+                  setActivePanel(panelId);
+                }
+              }}
+              onChange={() => void toggleHunkMark(path, hunk, panelId)}
+            />
+            <button
+              type="button"
+              ref={slotRef}
+              className={`hunk-progress${isAllCovered ? " hidden-slot" : ""}`}
+              disabled={isAllCovered}
+              aria-hidden={isAllCovered || undefined}
+              aria-label={
+                isAllCovered
+                  ? undefined
+                  : `${String(left)} unreviewed lines in this hunk — jump to the first`
               }
-            }}
-            onChange={() => void toggleHunkMark(path, hunk, panelId)}
-          />
+              onClick={(event) => {
+                event.stopPropagation();
+                if (!isAllCovered) void navigateHunk(path, hunk, panelId ?? "main");
+              }}
+            >
+              {progressLabel(left)}
+            </button>
+          </span>
         )}
         @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
         {hunk.expanded && (
@@ -4068,10 +4113,20 @@ const RowChunk = ({
   requestRef.current = { path, ranges, id, layout: heightLayout };
   const ref = useRef<HTMLTableSectionElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
+  const chunkPanelId = useContext(PanelIdContext) ?? "main";
   const mustMount = useUi((state) => {
     if (!active || mounted) return false;
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
+    // A Back/Forward restore pins its anchor's chunk (spec 2026-10-05 §3.7).
+    const pin = state.restorePin;
+    if (
+      pin !== null &&
+      pin.panelId === chunkPanelId &&
+      pin.path === path &&
+      keyInRanges(pin.key, ranges)
+    )
+      return true;
     if (state.composer !== null && anchorInRanges(state.composer.side, state.composer.line, ranges))
       return true;
     return (
@@ -6177,7 +6232,8 @@ const DiffTableWithMarks = ({
       : undefined;
 
   // One owner for "which lines are covered" (lib/reviewProgress.ts): the ✓,
-  // the hunk checkbox and every review write read it.
+  // the hunk checkbox and its "N left" slot, every review write and review
+  // navigation read it.
   const effective = useMemo(
     () =>
       effectiveCoverage({
@@ -6308,6 +6364,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   }, [path, scope, hideWhitespace, dir, prefetchFiles, session.data]);
   const container = useRef<HTMLDivElement>(null);
   const memoryKey = `${pr ? prTabKey(pr) : "none"}|${panelId ?? "main"}`;
+  /** A Back/Forward restore is pending for this pane: its other positioning stands down. */
+  const restorePending = (): boolean =>
+    useUi.getState().restoreIntent?.panelId === (panelId ?? "main");
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
   // the previous file's payload while a new file loads.
   const file =
@@ -6438,6 +6497,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
     prevPrefsRef.current = prefs;
 
+    // A Back/Forward restore positions this pane itself (spec 2026-10-05 §3.7).
+    if (restorePending()) return;
     if (container.current) {
       // Positioned here, not held: through the keeper, so what this frame
       // changed is taken as where this puts it.
@@ -6461,9 +6522,40 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // On (re)mount the state above starts equal to `contentKey`, so the effect
   // never fires — restore this slot once the content is up.
   const restored = useRef(false);
+
+  // A Back/Forward restore for this pane: handed to the reader place once the
+  // pane shows the saved document (same view, folder, file and revisions).
+  const restoreIntent = useUi((state) => {
+    const intent = state.restoreIntent;
+    return intent !== null && intent.panelId === (panelId ?? "main") ? intent : null;
+  });
+  const consumedRestore = useRef<object | null>(null);
+  useLayoutEffect(() => {
+    if (!restoreIntent || !active || !hasContent) return;
+    if (consumedRestore.current === restoreIntent.token) return;
+    const { place } = restoreIntent;
+    const state = useUi.getState();
+    if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
+    if (dir === null && place.path !== path) return;
+    const shown = queryClient.getQueryData<DiffResponse>(
+      diffQueryOptions(
+        state.pr,
+        state.scope,
+        place.path,
+        effectiveContext(state),
+        state.hideWhitespace,
+      ).queryKey,
+    );
+    if (!shown || shown.revs.left !== place.revs.left || shown.revs.right !== place.revs.right)
+      return;
+    consumedRestore.current = restoreIntent.token;
+    paneApi(memoryKey)?.restore?.(restoreIntent);
+  });
+
   useEffect(() => {
     if (restored.current || !hasContent || !container.current) return;
     restored.current = true;
+    if (restorePending()) return;
     const remembered = scrollMemory.get(scrollSlot);
     if (remembered !== undefined) {
       placeKeeper.scrollPaneTo(remembered);
@@ -6517,20 +6609,67 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
 
   const flashLine = useUi((state) => (active ? state.flashLine : null));
   useEffect(() => {
-    if (!flashLine || !active || !file || !container.current) return;
+    if (!flashLine || !active || !file || !container.current) return undefined;
     // The gutter cell carries its own key; a unified context row's LEFT side
     // has no gutter cell of its own (both gutter cells there anchor RIGHT —
     // GitHub's unified normalization), so its row-level fallback attributes
     // are checked too.
-    const target = container.current.querySelector(
-      `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
-    );
-    if (target) {
+    const find = (): Element | null =>
+      container.current?.querySelector(
+        `[data-line-key="${flashLine}"], [data-left-key="${flashLine}"], [data-right-key="${flashLine}"]`,
+      ) ?? null;
+    // A review-navigation landing owns this flash: its row may still be
+    // mounting, so wait for it (to the landing's deadline), then acknowledge
+    // the landing to the command that asked for it.
+    const request = useUi.getState().revealRequest;
+    const pane = panelId ?? "main";
+    const owned =
+      request !== null &&
+      request.scroll === "line" &&
+      request.panelId === pane &&
+      request.path === path;
+    if (!owned) {
+      const target = find();
       // The jump's rows may have mounted in this very commit: through the
       // keeper, so it does not also correct for them.
-      placeKeeper.revealInPane(target, { block: "center" });
-    } else toast("Target line not visible");
+      if (target) placeKeeper.revealInPane(target, { block: "center" });
+      else toast("Target line not visible");
+      return undefined;
+    }
+    const what = { panelId: pane, path: request.path, target: flashLine };
+    return whenPresent(find, LANDING_DEADLINE_MS, (target) => {
+      if (target) {
+        placeKeeper.revealInPane(target, { block: "center" });
+        ackNav(request.token, what, true);
+      } else {
+        toast("Target line not visible");
+        ackNav(request.token, what, false);
+      }
+    });
   }, [flashLine, active, file]);
+
+  // A review-navigation landing on a file's start (a file target): the pane
+  // top, once this pane shows that file.
+  const fileStartRequest = useUi((state) => {
+    const request = state.revealRequest;
+    return active &&
+      dir === null &&
+      request !== null &&
+      request.scroll === "file-start" &&
+      request.panelId === (panelId ?? "main") &&
+      request.path === path
+      ? request
+      : null;
+  });
+  useEffect(() => {
+    if (!fileStartRequest) return;
+    placeKeeper.scrollPaneTo(0);
+    ackNav(
+      fileStartRequest.token,
+      { panelId: fileStartRequest.panelId, path: fileStartRequest.path, target: "FILE" },
+      true,
+    );
+  }, [fileStartRequest]);
 
   useEffect(() => {
     return () => {

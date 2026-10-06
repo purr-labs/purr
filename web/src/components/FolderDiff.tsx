@@ -41,6 +41,8 @@ import {
 import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
+import { whenPresent } from "../lib/whenPresent.ts";
+import { ack as ackNav, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
@@ -479,6 +481,48 @@ export const FolderDiff = ({
       keeper.revealInPane(section, { block: "start" });
     }
   }, [active, activePath]);
+
+  // A review-navigation landing in this panel (spec §2.6): expand the target's
+  // section if the reader collapsed it, then bring the line (or, for a file
+  // target, the section's start) into view and acknowledge the landing.
+  const revealRequest = useUi((state) => {
+    const request = state.revealRequest;
+    return request !== null && request.panelId === (panelId ?? "main") ? request : null;
+  });
+  useEffect(() => {
+    if (!revealRequest) return;
+    setCollapsed((current) => {
+      if (!current.has(revealRequest.path)) return current;
+      const next = new Set(current);
+      next.delete(revealRequest.path);
+      return next;
+    });
+  }, [revealRequest]);
+  useEffect(() => {
+    if (!revealRequest || !active || revealRequest.scroll === "expand") return undefined;
+    const { path, token, scroll } = revealRequest;
+    const key = scroll === "line" ? useUi.getState().focusLine : null;
+    const target = scroll === "line" ? (key ?? "") : "FILE";
+    const what = { panelId: revealRequest.panelId, path, target };
+    const find = (): Element | null => {
+      const section = sections.current.get(path);
+      if (!section) return null;
+      if (scroll === "file-start") return section;
+      return key
+        ? section.querySelector(
+            `[data-line-key="${key}"], [data-left-key="${key}"], [data-right-key="${key}"]`,
+          )
+        : null;
+    };
+    return whenPresent(find, LANDING_DEADLINE_MS, (element) => {
+      if (element) {
+        keeper.revealInPane(element, { block: scroll === "file-start" ? "start" : "center" });
+        ackNav(token, what, true);
+      } else {
+        ackNav(token, what, false);
+      }
+    });
+  }, [revealRequest, active, keeper]);
 
   // Stable, path-taking handlers: the section component is memoized, so a
   // fresh closure per file per render would defeat it entirely.

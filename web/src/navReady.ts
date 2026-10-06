@@ -1,0 +1,190 @@
+// Whether review navigation may trust what the cache holds (spec §3.3): a
+// scope's file list and verdicts, and per file its diff and marks at matching
+// revisions. Data that is invalidated, mid-refresh, a placeholder, failed or
+// at other revisions is not ready, and is never read as "nothing left".
+
+import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
+
+import { ApiError } from "./api.ts";
+import { isInflight, refreshKey, whenSettled } from "./lib/inflight.ts";
+import { composeMarks, pendingFor } from "./lib/pendingReview.ts";
+import { effectiveCoverage, rowOrder, targetKeys } from "./lib/reviewProgress.ts";
+import type { FileData } from "./lib/reviewNav.ts";
+import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
+import {
+  diffQueryOptions,
+  marksGen,
+  marksQueryOptions,
+  rangeViewKey,
+  rangeViewQuery,
+  reviewWriteGen,
+  sessionKey,
+} from "./queries.ts";
+import { queryClient } from "./queryClient.ts";
+
+export interface NavInputs {
+  pr: PrRefPayload;
+  scope: string;
+  context: number;
+  hideWhitespace: boolean;
+  view: "unified" | "split";
+}
+
+/** What changes when the data under a navigation changes (never the composed session: it is new per read). */
+export interface Generations {
+  session: unknown;
+  rangeView: unknown;
+  writeGen: number;
+  marksGen: number;
+  /** The PR's pending review writes (a new list whenever one is added or settles). */
+  pending: unknown;
+}
+
+export const generations = (i: NavInputs): Generations => ({
+  session: queryClient.getQueryData(sessionKey(i.pr)),
+  rangeView: isFetchedScope(i.scope) ? queryClient.getQueryData(rangeViewKey(i.pr, i.scope)) : null,
+  writeGen: reviewWriteGen(i.pr),
+  marksGen: marksGen(i.pr, i.scope),
+  pending: pendingFor(i.pr),
+});
+
+export const sameGenerations = (a: Generations, b: Generations): boolean =>
+  a.session === b.session &&
+  a.rangeView === b.rangeView &&
+  a.writeGen === b.writeGen &&
+  a.marksGen === b.marksGen &&
+  a.pending === b.pending;
+
+/** Why a scope could not be made ready: the server refused it, or it is just unavailable now. */
+export type ScopeReadiness = "ready" | { failed: "refused" | "unavailable"; status?: number };
+
+const refusedStatus = (error: unknown): number | null =>
+  error instanceof ApiError &&
+  (error.status === 400 || error.status === 404 || error.status === 422)
+    ? error.status
+    : null;
+
+const rangeViewReady = (i: NavInputs): boolean => {
+  const state = queryClient.getQueryState(rangeViewKey(i.pr, i.scope));
+  return (
+    state !== undefined &&
+    state.status === "success" &&
+    !state.isInvalidated &&
+    state.fetchStatus === "idle"
+  );
+};
+
+/** Waits out a refresh, then makes the scope's file list ready, refetching a fetched scope's view once. */
+export const readyScope = async (i: NavInputs): Promise<ScopeReadiness> => {
+  const refresh = refreshKey(i.pr);
+  while (isInflight(refresh)) await whenSettled((key) => key === refresh);
+  if (!isFetchedScope(i.scope)) return "ready";
+  if (fetchedScopeQuery(i.scope) === null) return { failed: "refused" };
+  if (rangeViewReady(i)) return "ready";
+  try {
+    // A view query never goes stale on its own (`staleTime: Infinity`); this
+    // forces the one retry readiness allows. Never `ensureRangeView`, which
+    // can switch the scope on failure.
+    await queryClient.fetchQuery({ ...rangeViewQuery(i.pr, i.scope), staleTime: 0 });
+  } catch (error) {
+    const status = refusedStatus(error);
+    return status === null ? { failed: "unavailable" } : { failed: "refused", status };
+  }
+  return rangeViewReady(i) ? "ready" : { failed: "unavailable" };
+};
+
+/** A query's cached data, unless it is invalidated (a refresh asked for it again). */
+const freshDiff = (queryKey: readonly unknown[]): DiffResponse | undefined => {
+  const state = queryClient.getQueryState<DiffResponse>(queryKey);
+  return state && !state.isInvalidated ? state.data : undefined;
+};
+const freshMarks = (queryKey: readonly unknown[]): MarksPayload | undefined => {
+  const state = queryClient.getQueryState<MarksPayload>(queryKey);
+  return state && !state.isInvalidated ? state.data : undefined;
+};
+
+const fileOf = (diff: DiffResponse, file: FileView) =>
+  diff.files.find((f) => (f.path ?? f.oldPath) === file.path) ?? diff.files[0];
+
+/**
+ * Each diff payload's derived rows and targets, by the marks payload, view and
+ * verdict they were derived under: a held `n` walks the same files press after
+ * press, and the derivation (split pairing included) is the walk's real cost.
+ */
+const derived = new WeakMap<DiffResponse, WeakMap<MarksPayload, Map<string, FileData>>>();
+
+/** One file's navigation data, if every piece of it is ready now. */
+export const fileData = (i: NavInputs, file: FileView): FileData => {
+  const diff = freshDiff(
+    diffQueryOptions(i.pr, i.scope, file.path, i.context, i.hideWhitespace).queryKey,
+  );
+  const stored = freshMarks(marksQueryOptions(i.pr, i.scope).queryKey);
+  if (!diff || !stored) return { state: "unloaded" };
+  // The marks as the reviewer sees them: what the server said, with this
+  // scope's pending line writes applied (lib/pendingReview.ts). With nothing
+  // pending it is the stored payload itself, so the cache below still hits.
+  const marks = composeMarks(stored, i.scope, pendingFor(i.pr)) ?? stored;
+  let byMarks = derived.get(diff);
+  if (!byMarks) {
+    byMarks = new WeakMap();
+    derived.set(diff, byMarks);
+  }
+  let byKey = byMarks.get(marks);
+  if (!byKey) {
+    byKey = new Map();
+    byMarks.set(marks, byKey);
+  }
+  const key = `${i.view}|${file.path}|${String(file.reviewed)}`;
+  const hit = byKey.get(key);
+  if (hit) return hit;
+  const result = deriveFileData(i, file, diff, marks);
+  // Only a ready answer is worth keeping: an unready one is retried.
+  if (result.state === "ready") byKey.set(key, result);
+  return result;
+};
+
+const deriveFileData = (
+  i: NavInputs,
+  file: FileView,
+  diff: DiffResponse,
+  marks: MarksPayload,
+): FileData => {
+  const shown = fileOf(diff, file);
+  if (!shown) {
+    // The diff has no rows for the file at all: hide-whitespace emptied it.
+    return { state: "ready", rows: [], targets: [], whitespaceOnly: diff.whitespaceOnly };
+  }
+  const coverage = effectiveCoverage({
+    revs: diff.revs,
+    marks,
+    fileReviewed: file.reviewed,
+    path: file.path,
+    hunks: shown.hunks,
+  });
+  if (coverage.state !== "ready") return { state: "unloaded" };
+  return {
+    state: "ready",
+    rows: rowOrder(shown, i.view),
+    targets: targetKeys(shown, coverage.coverage, i.view),
+    whitespaceOnly: diff.whitespaceOnly,
+  };
+};
+
+/** Makes one file's data ready: its diff and the scope's marks, with one forced marks refetch on a mismatch. */
+export const readyFile = async (i: NavInputs, file: FileView): Promise<"ready" | "failed"> => {
+  const diffOptions = diffQueryOptions(i.pr, i.scope, file.path, i.context, i.hideWhitespace);
+  const marksOptions = marksQueryOptions(i.pr, i.scope);
+  try {
+    if (freshDiff(diffOptions.queryKey) === undefined) {
+      await queryClient.fetchQuery({ ...diffOptions, staleTime: 0 });
+    }
+    if (freshMarks(marksOptions.queryKey) === undefined) {
+      await queryClient.fetchQuery({ ...marksOptions, staleTime: 0 });
+    }
+    if (fileData(i, file).state === "ready") return "ready";
+    await queryClient.fetchQuery({ ...marksOptions, staleTime: 0 });
+  } catch {
+    return "failed";
+  }
+  return fileData(i, file).state === "ready" ? "ready" : "failed";
+};

@@ -77,6 +77,7 @@ import {
   type CommentsMode,
 } from "./lib/threadCollapse.ts";
 import { TOOLTIP_TRIGGER_ATTR } from "./lib/tooltipNesting.ts";
+import { EMPTY_VISITS, type Place, type VisitList } from "./lib/visitList.ts";
 
 export const isSide = (value: string): value is Side => value === "LEFT" || value === "RIGHT";
 
@@ -248,9 +249,56 @@ export interface PrSnapshot {
    * Defaults to "rendered".
    */
   svgDiffMode: Readonly<Record<string, SvgDiffViewMode>>;
+  /** Back/Forward history of navigation jumps (lib/visitList.ts). Per tab, session only. */
+  visits: VisitList;
+  /**
+   * The last target review navigation landed on (`n`/`p`), so the next press
+   * steps past it even when it has no focusable row (a file target). A gesture
+   * or click clears it; a stashed tab drops it, like `flashLine`.
+   */
+  navCursor: NavCursor | null;
 }
 
 export type SvgDiffViewMode = "rendered" | "raw";
+
+/** Where review navigation last landed (see `PrSnapshot.navCursor`). */
+export interface NavCursor {
+  scope: string;
+  panelId: string;
+  path: string;
+  target: { kind: "line"; key: string } | { kind: "file" };
+}
+
+/**
+ * A request, owned by one navigation command (`token`), to reveal a file in a
+ * panel: expand its Folder View section, and for `file-start` scroll its start
+ * into view. The pane or section that carries it out acknowledges it.
+ */
+export interface RevealRequest {
+  prTab: string;
+  panelId: string;
+  path: string;
+  /** `expand`: only open a collapsed section (a restore positions the pane itself). */
+  scroll: "line" | "file-start" | "expand";
+  token: object;
+}
+
+/** Keeps the chunk holding `key` mounted while a restore needs it (spec §3.7). */
+export interface RestorePin {
+  prTab: string;
+  panelId: string;
+  path: string;
+  key: string;
+  token: object;
+}
+
+/** A Back/Forward restore of a reading position, for the pane showing it (spec §3.7). */
+export interface RestoreIntent {
+  prTab: string;
+  panelId: string;
+  place: Extract<Place, { kind: "anchored" }>;
+  token: object;
+}
 
 /**
  * The Conversation pane's default open state for a PR seen for the first time:
@@ -302,6 +350,8 @@ export const freshSnapshot = (): PrSnapshot => {
     collapsedDirs: new Set(),
     loadedLargeDiffs: new Set(),
     svgDiffMode: {},
+    visits: EMPTY_VISITS,
+    navCursor: null,
   };
 };
 
@@ -343,6 +393,10 @@ const snapshotOf = (state: PrSnapshot): PrSnapshot => ({
   collapsedDirs: state.collapsedDirs,
   loadedLargeDiffs: state.loadedLargeDiffs,
   svgDiffMode: state.svgDiffMode,
+  visits: state.visits,
+  // Not the live cursor: it names a place in this tab's panes as they stood,
+  // and the next press after a return starts from the reader's own place.
+  navCursor: null,
 });
 
 /** The three modal overlays `UiState.activeModal` can name — see its own doc. */
@@ -427,6 +481,10 @@ export interface UiState extends PrSnapshot {
    * the only writers.
    */
   activeModal: ModalKind | null;
+  /** Review navigation's pending reveal, restore pin and restore (see their types). */
+  revealRequest: RevealRequest | null;
+  restorePin: RestorePin | null;
+  restoreIntent: RestoreIntent | null;
   /**
    * The element focused when the FIRST modal in a swap chain opened (finder
    * → ⌘, → Settings keeps the finder's own opener, not Settings' own) —
@@ -761,6 +819,9 @@ export const useUi = create<UiState>(() => ({
   scope: hashLocation.commit ?? (hashLocation.conversation ? "head" : initialSnapshot.scope),
   view: initialView(),
   activeModal: null,
+  revealRequest: null,
+  restorePin: null,
+  restoreIntent: null,
   modalOpener: null,
   modalOpenerFallback: null,
   conversationFocusNonce: 0,

@@ -1,3 +1,4 @@
+import { EMPTY_VISITS } from "../lib/visitList.ts";
 import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
@@ -669,6 +670,12 @@ const initialUi = (): Partial<UiState> => ({
   // large diff another test had expanded still counting as loaded.
   loadedLargeDiffs: new Set(),
   svgDiffMode: {},
+  // Review navigation's per-tab history and cursor, and its transient requests.
+  visits: EMPTY_VISITS,
+  navCursor: null,
+  revealRequest: null,
+  restorePin: null,
+  restoreIntent: null,
   editingPaths: new Map(),
   lastSeen: {},
   // Tier 0 for every tab by default: a test that is about the strip's titles
