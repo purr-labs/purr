@@ -859,7 +859,6 @@ void test("a file with a reviewed line a later push took away is not reviewed, a
     covered: 1,
     total: 1,
     outstanding: 1,
-    checkWritesNothing: true,
   });
   const before = await summary(s);
   assert.deepEqual(progressOf(before), {

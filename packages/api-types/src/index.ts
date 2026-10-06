@@ -82,12 +82,6 @@ export interface CoverageCounts {
   covered: number;
   total: number;
   outstanding?: number;
-  /**
-   * All changes only: every changed line is covered while reviewed lines a
-   * later push took away still stand out (spec §3.3), so a check has nothing
-   * to write; absent otherwise.
-   */
-  checkWritesNothing?: true;
 }
 
 /**

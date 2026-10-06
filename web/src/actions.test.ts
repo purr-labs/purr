@@ -2304,26 +2304,30 @@ describe("file checks apply the server's per-view updates", () => {
         expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
       });
 
-      it("a covered file whose entry stands is sent, and auto-advance stays on it", async () => {
+      it("a check of a covered file whose entry stands reads reviewed at click time and advances", async () => {
         queryClient.setQueryData(
           sessionKey(fixtureRef),
           makeSession({
             headFiles: [
               makeFile("src/widget.ts", {
                 reviewed: false,
-                coverage: { covered: 4, total: 4, outstanding: 1, checkWritesNothing: true },
+                coverage: { covered: 4, total: 4, outstanding: 1 },
               }),
               makeFile("src/next.ts", { reviewed: false }),
             ],
           }),
         );
         resetUi({ pr: fixtureRef, path: "src/widget.ts", scope: "head" });
-        const spy = routedFetch([["/reviewed", () => okJson(blockedFileAnswer(""))]]);
-        vi.stubGlobal("fetch", spy);
-        await setReviewed("src/widget.ts", true, { advance: true });
-        expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
-        expect(useUi.getState().path).toBe("src/widget.ts");
-        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
+        const answer = held();
+        vi.stubGlobal("fetch", routedFetch([["/reviewed", () => answer.promise]]));
+        const checking = setReviewed("src/widget.ts", true, { advance: true });
+        expect(cachedSession()?.headFiles.find((f) => f.path === "src/widget.ts")?.reviewed).toBe(
+          true,
+        );
+        expect(useUi.getState().path).toBe("src/next.ts");
+        answer.release({ ...blockedFileAnswer("t1"), reviewed: true, blocked: [] });
+        await checking;
+        expect(useUi.getState().sinceNotice).toBeNull();
       });
 
       it("a check that clears a standing rename item auto-advances once its answer lands", async () => {
@@ -2389,7 +2393,7 @@ describe("file checks apply the server's per-view updates", () => {
             headFiles: [
               makeFile("src/widget.ts", {
                 reviewed: false,
-                coverage: { covered: 4, total: 4, outstanding: 1, checkWritesNothing: true },
+                coverage: { covered: 4, total: 4, outstanding: 1 },
               }),
             ],
           }),
@@ -7041,8 +7045,6 @@ describe("checking a file changed since review (spec §3.3)", () => {
             covered,
             total: 4,
             outstanding,
-            // What the server sends when a check has nothing to write.
-            ...(covered === 4 && outstanding > 0 ? { checkWritesNothing: true as const } : {}),
           },
         }),
         makeFile("README.md", { reviewed: true }),
@@ -7131,10 +7133,12 @@ describe("checking a file changed since review (spec §3.3)", () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 2));
     const release = deferredFetch(reviewedResponse(2));
     const pending = setReviewed("src/widget.ts", true);
-    // In flight: every line covered, but the entry still stands.
+    // In flight: a check in All changes acknowledges what stands out, so the
+    // file reads reviewed; the answer here is the fallback that still names
+    // it blocked (changed-since-noise spec §3).
     expect(fileEntryIn(cachedSession()?.headFiles)).toMatchObject({
-      reviewed: false,
-      coverage: { covered: 4, total: 4, outstanding: 2 },
+      reviewed: true,
+      coverage: { covered: 4, total: 4 },
     });
     release();
     await pending;

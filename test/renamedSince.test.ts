@@ -8,7 +8,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { applyReviewWrite, undoReviewWrite, reviewKey } from "../src/reviewWrites.ts";
 import { resetForTests as resetUndo, stackDepth } from "../src/reviewUndo.ts";
-import { coverageCounts, scopeCoverage } from "../src/coverage.ts";
+import { scopeCoverage } from "../src/coverage.ts";
 import { changedSinceReview } from "../src/changedSinceReview.ts";
 import { importViewedStates, summary } from "../src/review.ts";
 import { BadRequest } from "../src/scope.ts";
@@ -143,7 +143,7 @@ void test("§6 test 2: Base file a.ts edited and reviewed in c1; c2 renames to b
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\nX\n3\n" }, "rename to b.ts");
   const s2 = sessionFor(root, [base, c1, c2], state);
 
-  // Rename item; file checkbox in All changes is enabled (checkWritesNothing unset)
+  // Rename item; file checkbox in All changes is enabled
   const signal = await changedSinceReview(s2);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]!.headPath, "b.ts");
@@ -151,8 +151,6 @@ void test("§6 test 2: Base file a.ts edited and reviewed in c1; c2 renames to b
 
   const cov = (await scopeCoverage(s2, "head")).get("b.ts");
   assert.ok(cov);
-  const counts = coverageCounts(cov, { additions: 1, deletions: 1 });
-  assert.equal(counts.checkWritesNothing, undefined, "checkWritesNothing must be unset");
 
   // Checking it clears the item
   await applyReviewWrite(s2, {
@@ -393,7 +391,7 @@ void test("§6 test 10: Line-less pure rename at head: no rename item. Never rev
   assert.equal(signal.entries.length, 0);
 });
 
-void test("§6 test 11: Rename plus a gone reviewed line: one entry with both, outstanding 2; file check clears only rename", async (t) => {
+void test("§6 test 11: Rename plus a gone reviewed line: one entry with both, outstanding 2; a file check clears both", async (t) => {
   resetUndo();
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = tmpDir(t, "purr-rename-11-");
@@ -435,13 +433,11 @@ void test("§6 test 11: Rename plus a gone reviewed line: one entry with both, o
     files: [{ path: "b.ts", reviewed: true }],
   });
 
-  // Rename item cleared, but gone line still stands!
+  // The check clears the rename item, and acknowledges the deleted line
+  // too: a check in All changes is enough (changed-since-noise spec §3).
   const signal2 = await changedSinceReview(s2);
-  assert.equal(signal2.entries.length, 1);
-  assert.equal(signal2.entries[0]!.headPath, "b.ts");
-  assert.equal(signal2.entries[0]!.renamedFrom, null);
-  assert.equal(signal2.entries[0]!.lines, 1);
-  assert.equal(signal2.outstanding.get("b.ts"), 1);
+  assert.equal(signal2.entries.length, 0);
+  assert.equal(signal2.outstanding.get("b.ts") ?? 0, 0);
 });
 
 void test("§6 test 12: names on a path not in head view or outside head scope: 400; batch mixing names and changes is atomic", async (t) => {
@@ -883,4 +879,54 @@ void test("§6 test 25: Association survives editing: partial uncheck splits rec
   const obs2Id = s.state.names[1]!.id;
   assert.equal(s.state.marks.length, 1);
   assert.equal(s.state.marks[0]!.nameId, obs2Id);
+});
+
+void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked file's entry, with no Undo", async (t) => {
+  resetUndo();
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-noise-8-");
+  t.after(() => {
+    if (prev === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prev;
+  });
+  const gh = installFakeGh(t);
+  const root = initRepo(t, "purr-noise-8-");
+  const base = commitTree(root, { "init.txt": "init\n" }, "base");
+  const c1 = commitTree(root, { "a.ts": "A\nB\nC\n" }, "c1");
+  const state = emptyState();
+  const s1 = sessionFor(root, [base, c1], state);
+  await applyReviewWrite(s1, {
+    scope: "head",
+    expectedBase: base,
+    expectedHead: c1,
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+  });
+
+  git(root, "checkout", "-q", "--detach", c1);
+  const c2 = commitTree(root, { "a.ts": "A\nC\n" }, "c2");
+  const s2 = sessionFor(root, [base, c1, c2], state);
+  assert.equal((await changedSinceReview(s2)).entries.length, 1);
+  const depth = stackDepth(reviewKey(s2));
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  await importViewedStates(s2);
+  assert.equal((await changedSinceReview(s2)).entries.length, 0);
+  assert.equal(stackDepth(reviewKey(s2)), depth);
 });

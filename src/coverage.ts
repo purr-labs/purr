@@ -219,8 +219,5 @@ export const coverageCounts = (
         covered: cov.covered,
         total: cov.total,
         ...(cov.outstanding > 0 ? { outstanding: cov.outstanding } : {}),
-        ...(cov.outstanding > 0 && !cov.renamed && cov.covered >= cov.total
-          ? { checkWritesNothing: true as const }
-          : {}),
       }
     : { covered: 0, total: file.additions + file.deletions };

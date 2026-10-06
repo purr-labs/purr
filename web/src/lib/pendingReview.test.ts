@@ -31,7 +31,7 @@ describe("applyPendingReview", () => {
     const s = session();
     expect(applyPendingReview(s, [])).toBe(s);
   });
-  it("a check covers the file; a standing entry keeps it unchecked", () => {
+  it("a check covers the file", () => {
     const s = session();
     const out = applyPendingReview(s, [
       check(s, [
@@ -40,10 +40,17 @@ describe("applyPendingReview", () => {
       ]),
     ]);
     expect(file(out, "a.ts")).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
-    expect(file(out, "c.ts").reviewed).toBe(false);
+    expect(file(out, "c.ts").reviewed).toBe(true);
     expect(file(out, "b.ts")).toBe(file(s, "b.ts"));
     expect(file(s, "a.ts").reviewed).toBe(false); // input untouched
   });
+  it("a check in All changes reads reviewed and drops what stood out; elsewhere a standing entry keeps it unchecked", () => {
+    const s = session();
+    const out = applyPendingReview(s, [check(s, [["c.ts", true]])]);
+    expect(file(out, "c.ts").reviewed).toBe(true);
+    expect(file(out, "c.ts").coverage).toEqual({ covered: 4, total: 4 });
+  });
+
   it("an uncheck clears coverage and predicts nothing about the entry", () => {
     const s = session();
     const out = applyPendingReview(s, [check(s, [["c.ts", false]])]);

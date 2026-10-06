@@ -19,6 +19,12 @@ export interface DirNode {
   children: TreeNode[];
   fileCount: number;
   reviewedCount: number;
+  /**
+   * Files reviewed, with any covered line, or with a changed-since entry
+   * standing: what makes the folder's checkbox partial
+   * (changed-since-noise spec §4).
+   */
+  touchedCount: number;
   /** This subtree's additions/deletions, split hand-written vs generated — the
    * folder churn widget's data, aggregated client-side from its files' own
    * per-file churn (feature 19); no extra server round trip. */
@@ -57,19 +63,27 @@ const rawTree = (files: FileView[]): RawDir => {
   return root;
 };
 
-const aggregate = (children: TreeNode[]): { fileCount: number; reviewedCount: number } =>
+/** Whether a file is reviewed or has any review in its view (§4's "touched"). */
+export const isTouched = (file: FileView): boolean =>
+  file.reviewed || (file.coverage?.covered ?? 0) > 0 || (file.coverage?.outstanding ?? 0) > 0;
+
+const aggregate = (
+  children: TreeNode[],
+): { fileCount: number; reviewedCount: number; touchedCount: number } =>
   children.reduce(
     (total, child) =>
       child.kind === "file"
         ? {
             fileCount: total.fileCount + 1,
             reviewedCount: total.reviewedCount + (child.file.reviewed ? 1 : 0),
+            touchedCount: total.touchedCount + (isTouched(child.file) ? 1 : 0),
           }
         : {
             fileCount: total.fileCount + child.fileCount,
             reviewedCount: total.reviewedCount + child.reviewedCount,
+            touchedCount: total.touchedCount + child.touchedCount,
           },
-    { fileCount: 0, reviewedCount: 0 },
+    { fileCount: 0, reviewedCount: 0, touchedCount: 0 },
   );
 
 /** One file's own churn, in the same hand-written-vs-generated shape as a
@@ -187,9 +201,9 @@ const buildChildren = (
     }
     const key = prefix ? `${prefix}/${label}` : label;
     const children = buildChildren(node, key, sortMode, direction);
-    const { fileCount, reviewedCount } = aggregate(children);
+    const { fileCount, reviewedCount, touchedCount } = aggregate(children);
     const churn = aggregateChurn(children);
-    return { kind: "dir", key, label, children, fileCount, reviewedCount, churn };
+    return { kind: "dir", key, label, children, fileCount, reviewedCount, touchedCount, churn };
   });
   const orderedDirNodes =
     sortMode === "size"

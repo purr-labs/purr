@@ -59,10 +59,12 @@ const NONE: ChangedSinceReview = { entries: [], outstanding: new Map(), renamed:
 interface Computed {
   signal: ChangedSinceReview;
   complete: boolean;
+  /** Per incarnation asked for (`only`), the items still standing after the dedup, and its blob at head. */
+  standing: Map<string, { H: string; items: Item[] }>;
 }
 
 /** One reviewed line a later push took away. */
-interface Item {
+export interface Item {
   kind: "gone" | "undone";
   mark: Mark;
   /** The review revision's place in the PR's commits: newer is higher. */
@@ -362,13 +364,26 @@ const within = (range: readonly [number, number] | null, n: number | null): bool
   range !== null && n !== null && n >= range[0] && n <= range[1];
 
 /** Null when git could not answer the reads every file needs. */
-const compute = async (session: Session, marks: readonly Mark[]): Promise<Computed | null> => {
+// Gone lines count in the reviewed post-image, undone ones in the pre-image.
+const blobOf = (it: Item): string => (it.kind === "gone" ? it.mark.newBlob : it.mark.oldBlob);
+
+const note = (seen: Map<string, Set<number>>, blob: string, line: number): void => {
+  const lines = seen.get(blob);
+  if (lines) lines.add(line);
+  else seen.set(blob, new Set([line]));
+};
+
+const compute = async (
+  session: Session,
+  marks: readonly Mark[],
+  only?: ReadonlySet<string>,
+): Promise<Computed | null> => {
   const { dir, base, head } = session;
-  if (!dir) return { signal: NONE, complete: true };
+  if (!dir) return { signal: NONE, complete: true, standing: new Map() };
   const rankOf = new Map((session.pr.commits ?? []).map((c, i) => [c.oid, i] as const));
   const isCandidate = (m: Mark): boolean => m.markedAt !== head && rankOf.has(m.markedAt);
   // Only a review from an earlier push of this PR can have lost lines to a later one.
-  if (!marks.some(isCandidate)) return { signal: NONE, complete: true };
+  if (!marks.some(isCandidate)) return { signal: NONE, complete: true, standing: new Map() };
   const inc = await sessionIncarnations(session);
   let complete = true;
 
@@ -382,8 +397,10 @@ const compute = async (session: Session, marks: readonly Mark[]): Promise<Comput
     if (list) list.push(m);
     else byId.set(id, [m]);
   }
-  const ids = [...byId].filter(([, list]) => list.some(isCandidate)).map(([id]) => id);
-  if (ids.length === 0) return { signal: NONE, complete: true };
+  const ids = [...byId]
+    .filter(([id, list]) => list.some(isCandidate) && (only === undefined || only.has(id)))
+    .map(([id]) => id);
+  if (ids.length === 0) return { signal: NONE, complete: true, standing: new Map() };
 
   const pathModeRemovalMarks = marks.filter(
     (m) => m.oldRange !== null && m.oldBlob !== ABSENT_BLOB && recordIdentity(inc, m) === null,
@@ -592,6 +609,7 @@ const compute = async (session: Session, marks: readonly Mark[]): Promise<Comput
 
   const entries: ChangedSinceReviewEntry[] = [];
   const outstanding = new Map<string, number>();
+  const standingById = new Map<string, { H: string; items: Item[] }>();
   for (const { id, related, H, path, items, rewrites } of found) {
     // A reviewed deletion head lacks is still undone when the base rewrote
     // the deleted line and head carries the base's version whole: the merge
@@ -695,15 +713,46 @@ const compute = async (session: Session, marks: readonly Mark[]): Promise<Comput
       for (const n of lines) if (!(await covered(n))) return false;
       return true;
     };
-    // An item whose blob git cannot read raises nothing (§5.1).
+    /**
+     * The head lines that took a gone line's place: the `to` range of the
+     * hunk of `m.newBlob → H` that lost it, whatever git paired; empty for a
+     * deletion with nothing in its place (changed-since-noise spec §2).
+     */
+    const replacementOf = async (it: Item): Promise<number[]> => {
+      if (H === ABSENT_BLOB) return [];
+      const map = lmNow(it.mark.newBlob, H, path) ?? (await lm(it.mark.newBlob, H, path));
+      if (map.status !== "mapped") return [];
+      const hunk = map.hunks.find(
+        (h) => h.fromCount > 0 && it.line >= h.fromStart && it.line < h.fromStart + h.fromCount,
+      );
+      if (!hunk || hunk.toCount === 0) return [];
+      return Array.from({ length: hunk.toCount }, (_, i) => hunk.toStart + i);
+    };
+
+    // An item whose blob git cannot read raises nothing (§5.1). Items that
+    // clear are kept aside: a line one of whose duplicates cleared is not
+    // listed (changed-since-noise spec §2).
     const standing: Item[] = [];
+    const cleared: Item[] = [];
     for (const it of items) {
       if (it.kind === "undone") {
-        if ((await linesOf(H)) !== null && !(await everyCovered(it.now))) standing.push(it);
+        if ((await linesOf(H)) === null) continue;
+        if (await everyCovered(it.now)) cleared.push(it);
+        else standing.push(it);
         continue;
       }
       const twins = await twinsOf(it.mark.newBlob, it.line);
-      if (twins === null || (await isGoneReviewed(it, it.line))) continue;
+      if (twins === null) continue;
+      // A rewrite is one change: reviewing what replaced the line clears it.
+      const replacement = await replacementOf(it);
+      if (replacement.length > 0 && (await everyCovered(replacement))) {
+        cleared.push(it);
+        continue;
+      }
+      if (await isGoneReviewed(it, it.line)) {
+        cleared.push(it);
+        continue;
+      }
       let twinReviewed = false;
       for (const x of twins) {
         if (await isGoneReviewed(it, x)) {
@@ -711,32 +760,43 @@ const compute = async (session: Session, marks: readonly Mark[]): Promise<Comput
           break;
         }
       }
-      if (!twinReviewed) standing.push(it);
+      if (twinReviewed) cleared.push(it);
+      else standing.push(it);
     }
 
-    // A line two reviews covered stands out once, under the newer review (§5.6).
+    // A line two reviews covered stands out once, under the newer review
+    // (§5.6) — and not at all when one of its duplicates cleared.
     const kept: Item[] = [];
     const keptLines = {
       gone: new Map<string, Set<number>>(),
       undone: new Map<string, Set<number>>(),
     };
-    for (const it of standing.toSorted((x, y) => y.rank - x.rank)) {
-      // Gone lines count in the reviewed post-image, undone ones in the pre-image.
-      const blob = it.kind === "gone" ? it.mark.newBlob : it.mark.oldBlob;
-      const seen = keptLines[it.kind];
-      let dup = false;
-      for (const [keptBlob, lines] of seen) {
-        const n = await mapVia(blob, keptBlob, it.line, path);
-        if (n !== null && lines.has(n)) {
-          dup = true;
-          break;
-        }
+    const clearedLines = {
+      gone: new Map<string, Set<number>>(),
+      undone: new Map<string, Set<number>>(),
+    };
+    const isIn = async (
+      seen: Map<string, Set<number>>,
+      blob: string,
+      line: number,
+    ): Promise<boolean> => {
+      for (const [seenBlob, lines] of seen) {
+        const n = seenBlob === blob ? line : await mapVia(blob, seenBlob, line, path);
+        if (n !== null && lines.has(n)) return true;
       }
-      if (dup) continue;
+      return false;
+    };
+    for (const it of cleared) note(clearedLines[it.kind], blobOf(it), it.line);
+    for (const it of standing.toSorted((x, y) => y.rank - x.rank)) {
+      const blob = blobOf(it);
+      if (await isIn(clearedLines[it.kind], blob, it.line)) continue;
+      if (await isIn(keptLines[it.kind], blob, it.line)) continue;
       kept.push(it);
-      const lines = seen.get(blob);
-      if (lines) lines.add(it.line);
-      else seen.set(blob, new Set([it.line]));
+      note(keptLines[it.kind], blob, it.line);
+    }
+    if (only !== undefined) {
+      if (kept.length > 0) standingById.set(id, { H, items: kept });
+      continue;
     }
     if (kept.length === 0) continue;
 
@@ -819,7 +879,25 @@ const compute = async (session: Session, marks: readonly Mark[]): Promise<Comput
       renamed: new Set(),
     },
     complete,
+    standing: standingById,
   };
+};
+
+/**
+ * The items still standing, after the dedup, for the incarnations `ids`,
+ * over `marks` — a write's draft records, not the session's stored ones —
+ * with each incarnation's blob at head. Never cached; reads no since view
+ * and builds no entries. What a check in All changes acknowledges
+ * (changed-since-noise spec §3). Null when git could not answer.
+ */
+export const standingItemsOf = async (
+  session: Session,
+  marks: readonly Mark[],
+  ids: ReadonlySet<string>,
+): Promise<Map<string, { H: string; items: Item[] }> | null> => {
+  if (ids.size === 0) return new Map();
+  const computed = await compute(session, marks, ids);
+  return computed?.standing ?? null;
 };
 
 const rowsOf = (side: Side, lines: number[]): { side: Side; start: number; end: number }[] =>

@@ -97,20 +97,25 @@ const editFiles = (files: FileView[], edit: (file: FileView) => FileView | null)
 };
 
 const checkEdit =
-  (verdicts: ReadonlyMap<string, boolean>) =>
+  (verdicts: ReadonlyMap<string, boolean>, allChanges: boolean) =>
   (file: FileView): FileView | null => {
     const reviewed = verdicts.get(file.path);
     if (reviewed === undefined) return null;
     const total = file.coverage?.total ?? file.additions + file.deletions;
-    return reviewed
-      ? // A standing entry keeps the file unchecked.
-        {
+    if (!reviewed) {
+      // What an uncheck does to the entry is the server's to report.
+      return { ...file, reviewed: false, coverage: { ...file.coverage, covered: 0, total } };
+    }
+    // A check in All changes acknowledges what stood out, so the file reads
+    // reviewed and loses its marker (changed-since-noise spec §3); in other
+    // views nothing stands out.
+    return allChanges
+      ? { ...file, reviewed: true, coverage: { covered: total, total } }
+      : {
           ...file,
           reviewed: (file.coverage?.outstanding ?? 0) === 0,
           coverage: { ...file.coverage, covered: total, total },
-        }
-      : // What an uncheck does to the entry is the server's to report.
-        { ...file, reviewed: false, coverage: { ...file.coverage, covered: 0, total } };
+        };
   };
 
 const uncheckEdit =
@@ -158,7 +163,8 @@ export const applyPendingReview = (
     const { change, scope } = entry;
     const scopeHolds = sameRevs(scopeRevs(out, scope), entry.revs);
     if (change.kind === "check") {
-      if (scopeHolds) out = withScopeFiles(out, scope, checkEdit(change.verdicts));
+      if (scopeHolds)
+        out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
       continue;
     }
     const unmarked = new Set(change.changes.filter((c) => !c.on).map((c) => c.path));

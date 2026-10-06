@@ -8,7 +8,7 @@ import { commitTree } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { applyReviewWrite, undoReviewWrite } from "../src/reviewWrites.ts";
 import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
-import { coverageCounts, scopeCoverage } from "../src/coverage.ts";
+import { scopeCoverage } from "../src/coverage.ts";
 import { changedSinceReview } from "../src/changedSinceReview.ts";
 import { summary } from "../src/review.ts";
 import { ABSENT_BLOB, type ReviewState } from "../src/state.ts";
@@ -125,7 +125,7 @@ void test("§5 test 2: Reviewed in c1 commit view at 100644, c2 chmods, checking
   const c2 = commitTree(root, { "run.sh": { chmod: "+x" } }, "chmod +x run.sh");
   const s2 = sessionFor(root, [base, c1, c2], state);
 
-  // Seen item; file checkbox in All changes is enabled (checkWritesNothing unset)
+  // Seen item; file checkbox in All changes is enabled
   const signal = await changedSinceReview(s2);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]!.headPath, "run.sh");
@@ -134,8 +134,6 @@ void test("§5 test 2: Reviewed in c1 commit view at 100644, c2 chmods, checking
 
   const cov = (await scopeCoverage(s2, "head")).get("run.sh");
   assert.ok(cov);
-  const counts = coverageCounts(cov, { additions: 1, deletions: 1 });
-  assert.equal(counts.checkWritesNothing, undefined, "checkWritesNothing must be unset");
 
   // Checking the file in All changes clears it
   await applyReviewWrite(s2, {

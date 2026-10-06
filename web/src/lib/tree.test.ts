@@ -360,6 +360,7 @@ describe("filePathsInDir", () => {
       children: [],
       fileCount: 0,
       reviewedCount: 0,
+      touchedCount: 0,
       churn: {
         handwritten: { additions: 0, deletions: 0 },
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

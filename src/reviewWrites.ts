@@ -30,7 +30,7 @@ import {
   type Incarnations,
   type RelationTarget,
 } from "./incarnations.ts";
-import { ensureSignalScopes } from "./changedSinceReview.ts";
+import { ensureSignalScopes, standingItemsOf } from "./changedSinceReview.ts";
 import * as marks from "./marks.ts";
 import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
@@ -467,6 +467,10 @@ export const applyDecidedReviewWrite = (
     return write ? applyReviewWriteNow(session, write) : null;
   });
 
+// Contiguous runs of a set of line numbers.
+const runs = (lines: number[]): [number, number][] =>
+  marks.mergeIntervals(lines.map((n): [number, number] => [n, n]));
+
 const applyReviewWriteNow = async (
   session: Session,
   write: ReviewWrite,
@@ -629,28 +633,25 @@ const applyReviewWriteNow = async (
     // record coverage relates to it, whatever view or revision made it, so
     // the changed-since entry it raised clears (uncheck-forgets spec §2).
     const forgotten: RelationTarget[] = [];
-    // A check in All changes of a file whose every changed line is covered
-    // while its changed-since entry stands has nothing to write: the server
-    // decides that, from the coverage it reports (pending-optimism spec §3.1).
-    const checkedHeadCoverage =
-      scope.kind === "head" && (write.files ?? []).some((entry) => entry.reviewed)
-        ? await scopeCoverage(session, undefined)
-        : null;
+    // A check in All changes acknowledges what is left of its file's
+    // changed-since entry, below (changed-since-noise spec §3).
+    const acknowledging: {
+      file: DiffFileInput;
+      target: RelationTarget;
+      identityAt: string | undefined;
+      obs: store.NameObservation | null;
+    }[] = [];
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
       const { target, identityAt } = await touch(file);
       if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
-      if (
-        entry.reviewed &&
-        checkedHeadCoverage &&
-        coverageCounts(checkedHeadCoverage.get(pathOf(file)), file).checkWritesNothing === true
-      ) {
-        continue;
-      }
       const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const obs = entry.reviewed ? getFileObs(file) : null;
+      if (entry.reviewed && scope.kind === "head") {
+        acknowledging.push({ file, target, identityAt, obs });
+      }
       if (isLineless(file)) {
         const change = changeIdentityOf(file, file.oldBlob ?? store.ABSENT_BLOB, newBlob);
         const equal = (a: FileAck): boolean =>
@@ -770,6 +771,70 @@ const applyReviewWriteNow = async (
       const names = state.names ?? [];
       const kept = names.filter((n) => !relatesToForgotten(n));
       if (kept.length !== names.length) state.names = kept;
+    }
+    // For each item still standing on a checked file once its head lines
+    // are drafted, the record that clears it under §5.5, written straight
+    // from the item: a removal of a gone run (the reviewed blob's lines), a
+    // covering of an undone run's lines at head. Once per incarnation; a
+    // file of unknown identity is not acknowledged (it stays blocked). An
+    // item a record already clears does not stand, so nothing repeats.
+    const ackIds = new Set(
+      acknowledging.flatMap((a) => (a.target.incarnation === null ? [] : [a.target.incarnation])),
+    );
+    if (ackIds.size > 0) {
+      const standing = await standingItemsOf(session, draft.marks, ackIds);
+      const added: Mark[] = [];
+      for (const a of acknowledging) {
+        const incarnation = a.target.incarnation;
+        const found = incarnation === null ? undefined : standing?.get(incarnation);
+        if (!found || incarnation === null) continue;
+        // A split removal-plus-addition is acknowledged from the row that
+        // holds its head blob: the removed row's records would cover the
+        // added row's lines, which nobody reviewed there.
+        if ((a.file.blob ?? store.ABSENT_BLOB) !== found.H) continue;
+        standing?.delete(incarnation);
+        const anchor = {
+          markedAt: revs.head,
+          path: pathOf(a.file),
+          context,
+          ...(a.identityAt ? { identityAt: a.identityAt } : {}),
+          ...(a.obs ? { nameId: a.obs.id } : {}),
+        };
+        const goneByBlob = new Map<string, number[]>();
+        const undone: number[] = [];
+        for (const it of found.items) {
+          if (it.kind === "gone") {
+            const lines = goneByBlob.get(it.mark.newBlob);
+            if (lines) lines.push(it.line);
+            else goneByBlob.set(it.mark.newBlob, [it.line]);
+          } else {
+            undone.push(...it.now);
+          }
+        }
+        for (const [blob, lines] of goneByBlob) {
+          for (const range of runs(lines)) {
+            added.push({
+              id: randomUUID(),
+              oldBlob: blob,
+              newBlob: found.H,
+              oldRange: range,
+              newRange: null,
+              ...anchor,
+            });
+          }
+        }
+        for (const range of runs(undone)) {
+          added.push({
+            id: randomUUID(),
+            oldBlob: found.H,
+            newBlob: found.H,
+            oldRange: null,
+            newRange: range,
+            ...anchor,
+          });
+        }
+      }
+      if (added.length > 0) draft.marks = [...draft.marks, ...added];
     }
     state.marks = draft.marks;
     if (acks !== state.acks) state.acks = acks;

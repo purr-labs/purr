@@ -677,44 +677,20 @@ void test("a head write that unchecks one path of a file and checks its other pa
 // A blocked check writes nothing; answers name what is blocked
 // (pending-optimism spec §3.1–3.2).
 
-/** `a.ts`'s marks and observations in a records snapshot. */
-const aRecords = (r: ReturnType<S["records"]>) => ({
-  marks: r.marks.filter((m) => m.path === "a.ts"),
-  names: r.names.filter((n) => n.path === "a.ts"),
-});
-
-/** A head file every changed line of which is covered while a reviewed line a push took away still stands out. */
-const blockedA = async (t: TestContext, coverFrom: "head" | "commit") => {
+/** A head file every changed line of which is covered while a reviewed line a push deleted still stands out. */
+const blockedA = async (t: TestContext) => {
   const s = await scenario(t, [
     { "a.ts": "1\n2\n3\n", "b.ts": "1\n" },
     { "a.ts": "A\nB\nC\n", "b.ts": "2\n" },
   ]);
   assert.equal((await s.check("a.ts", "head", true)).status, 200);
-  await s.push({ "a.ts": "A\nX\nC\n" });
-  const scope = coverFrom === "head" ? "head" : s.oids.at(-1)!;
-  assert.equal((await s.lines(scope, "a.ts", "RIGHT", 2, 2, true)).status, 200);
-  assert.equal((await headFile(s, "a.ts")).coverage?.checkWritesNothing, true);
+  await s.push({ "a.ts": "A\nC\n" });
+  assert.ok(await headEntry(s, "a.ts"));
   return s;
 };
 
-for (const coverFrom of ["head", "commit"] as const) {
-  void test(`a check a standing entry blocks writes nothing (covered from ${coverFrom})`, async (t) => {
-    const s = await blockedA(t, coverFrom);
-    const before = s.records();
-    for (let i = 0; i < 2; i++) {
-      const res = await s.check("a.ts", "head", true);
-      assert.equal(res.status, 200);
-      // oxlint-disable-next-line no-unsafe-type-assertion -- test response
-      const body = (await res.json()) as ReviewedResult & { blocked: string[] };
-      assert.equal(body.transactionId, "");
-      assert.deepEqual(body.blocked, ["a.ts"]);
-      assert.deepEqual(s.records(), before);
-    }
-  });
-}
-
-void test("a batch with a blocked check and a line mark elsewhere is undoable and names the blocked file", async (t) => {
-  const s = await blockedA(t, "head");
+void test("a batch with a blocked file's check and a line mark elsewhere acknowledges it, undoably", async (t) => {
+  const s = await blockedA(t);
   const res = await batch(s, {
     files: [{ path: "a.ts", reviewed: true }],
     changes: [{ path: "b.ts", side: "RIGHT", start: 1, end: 1, on: true }],
@@ -723,13 +699,13 @@ void test("a batch with a blocked check and a line mark elsewhere is undoable an
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const body = (await res.json()) as MarkBatchResponse;
   assert.notEqual(body.transactionId, "");
-  assert.deepEqual(body.blocked, ["a.ts"]);
+  assert.deepEqual(body.blocked, []);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
   assert.ok(s.records().marks.some((m) => m.path === "b.ts"));
 });
 
-void test("a bulk check writes the reviewable file and nothing for the blocked one", async (t) => {
-  const s = await blockedA(t, "head");
-  const before = aRecords(s.records());
+void test("a bulk check reviews a blocked file and a reviewable one alike", async (t) => {
+  const s = await blockedA(t);
   const res = await s.write("reviewed/bulk", {
     paths: ["a.ts", "b.ts"],
     commit: "head",
@@ -739,10 +715,10 @@ void test("a bulk check writes the reviewable file and nothing for the blocked o
   assert.equal(res.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const body = (await res.json()) as ReviewedBulkResult;
-  assert.deepEqual(body.blocked, ["a.ts"]);
-  assert.deepEqual(aRecords(s.records()), before);
-  assert.ok(s.records().marks.some((m) => m.path === "b.ts"));
-  assert.ok(s.records().names.some((n) => n.path === "b.ts"));
+  assert.deepEqual(body.blocked, []);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+  assert.equal((await headFile(s, "b.ts")).reviewed, true);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
 });
 
 void test("blocked names a file renamed since, checked in the commit view under its old path", async (t) => {
@@ -772,4 +748,190 @@ void test("blocked never names a different file that reused a deleted file's pat
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const body = (await res.json()) as ReviewedResult;
   assert.deepEqual(body.blocked, []);
+});
+
+// One signal per change; a check is enough (changed-since-noise spec §2–3).
+
+void test("a rewritten reviewed line clears once its replacement is reviewed", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nX\nC\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.ok(await headEntry(s, "a.ts"));
+  assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+});
+
+void test("a rewrite whose replacement is only partly reviewed keeps its entry", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\nD\n" },
+    { "a.ts": "0\nA\nX\nY\nD\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
+  assert.ok(await headEntry(s, "a.ts"));
+});
+
+void test("a pure deletion stands with head covered; a check in All changes acknowledges it, undoably", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nC\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.deepEqual((await headFile(s, "a.ts")).coverage?.covered, 2);
+  assert.ok(await headEntry(s, "a.ts"));
+  const res = await s.check("a.ts", "head", true);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const body = (await res.json()) as ReviewedResult;
+  assert.notEqual(body.transactionId, "");
+  assert.deepEqual(body.blocked, []);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const undo = (await (await s.write("review/undo", {})).json()) as UndoResult;
+  assert.equal(undo.undone, true);
+  assert.ok(await headEntry(s, "a.ts"));
+});
+
+void test("checking an acknowledged file again adds no record", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nC\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  const once = s.records().marks.length;
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.equal(s.records().marks.length, once);
+});
+
+void test("a reviewed deletion brought back outside base..head is acknowledged by a check", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\nK\nZ\n" },
+    { "a.ts": "0\nZ\nQ\n" },
+    { "a.ts": "0\nK\nZ\nQ\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.ok(await headEntry(s, "a.ts"));
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+});
+
+void test("an uncheck after an acknowledging check forgets it all; checking again reviews; Undo twice acknowledges again", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nC\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  const acknowledged = s.records().marks.length;
+  assert.equal((await s.check("a.ts", "head", false)).status, 200);
+  assert.deepEqual(s.records().marks, []);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  for (let i = 0; i < 2; i++) {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+    const undo = (await (await s.write("review/undo", {})).json()) as UndoResult;
+    assert.equal(undo.undone, true);
+  }
+  assert.equal(s.records().marks.length, acknowledged);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await headFile(s, "a.ts")).reviewed, true);
+});
+
+void test("a check of a file renamed and rewritten since review acknowledges the entry of its incarnation", async (t) => {
+  // c1→c2 is a rename that drops a reviewed line; base..head reads it as a
+  // removal of a.ts plus an add of b.ts, one incarnation.
+  const s = await scenario(t, [
+    { "a.ts": "p\nq\nr\ns\nt\nu\n" },
+    { "a.ts": "A\nB\nC\nD\nE\nF\n" },
+    { "a.ts": null, "b.ts": "A\nB\nC\nD\nE\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  const listed = (await s.session()).summary.changedSinceReview;
+  assert.equal(listed.length, 1);
+  const res = await s.check("b.ts", "head", true);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const body = (await res.json()) as ReviewedResult;
+  assert.deepEqual(body.blocked, []);
+  assert.deepEqual((await s.session()).summary.changedSinceReview, []);
+  assert.equal((await headFile(s, "b.ts")).reviewed, true);
+});
+
+void test("a check of a split's removed row adds no coverage to its added row", async (t) => {
+  // base..head reads a.ts removed and b.ts added, one incarnation; c2
+  // drops the reviewed F and brings back K, which nobody reviewed in b.ts.
+  const s = await scenario(t, [
+    { "a.ts": "p\nq\nr\ns\nt\nu\nK\n" },
+    { "a.ts": "A\nB\nC\nD\nE\nF\n" },
+    { "a.ts": null, "b.ts": "A\nB\nC\nD\nE\nK\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  const before = (await headFile(s, "b.ts")).coverage;
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.deepEqual((await headFile(s, "b.ts")).coverage, before);
+});
+
+void test("a check never acknowledges an entry of a different file that reuses a path", async (t) => {
+  const s = await scenario(t, [
+    { "README.md": "base\n" },
+    { "a.ts": "one\ntwo\n" },
+    { "a.ts": null, "b.ts": "x\n" },
+    { "b.ts": "x\n", "a.ts": "other\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  const before = (await s.session()).summary.changedSinceReview;
+  assert.equal(before.length, 1);
+  assert.equal((await s.check("b.ts", "head", true)).status, 200);
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  assert.deepEqual((await s.session()).summary.changedSinceReview, before);
+  assert.equal(
+    s.records().marks.filter((m) => m.oldRange !== null && m.newRange === null).length,
+    0,
+  );
+});
+
+void test("a line one of whose reviews cleared is not listed under the other", async (t) => {
+  // c1's review pairs B with X and W; the newer one at c2 with X alone.
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nB\nW\nC\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
+  await s.push({ "a.ts": "0\nA\nX\nW\nC\n" });
+  assert.ok(await headEntry(s, "a.ts"));
+  assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
+  assert.equal((await headFile(s, "a.ts")).reviewed, false);
+});
+
+void test("a line reviewed in two views and rewritten is listed once and clears with its replacement", async (t) => {
+  const s = await scenario(t, [
+    { "a.ts": "0\n" },
+    { "a.ts": "0\nA\nB\nC\n" },
+    { "a.ts": "0\nA\nB\nC\nD\n" },
+  ]);
+  assert.equal((await s.check("a.ts", s.oids[1]!, true)).status, 200);
+  assert.equal((await s.check("a.ts", "head", true)).status, 200);
+  await s.push({ "a.ts": "0\nA\nX\nC\nD\n" });
+  const entry = await headEntry(s, "a.ts");
+  assert.ok(entry);
+  assert.equal(entry.lines, 1);
+  assert.equal((await s.lines("head", "a.ts", "RIGHT", 3, 3, true)).status, 200);
+  assert.equal(await headEntry(s, "a.ts"), undefined);
 });

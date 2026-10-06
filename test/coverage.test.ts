@@ -324,14 +324,9 @@ const cov = (covered: number, total: number, outstanding: number): FileCoverage 
   reviewed: false,
 });
 
-void test("coverageCounts flags a check that has nothing to write while an entry stands", () => {
+void test("coverageCounts reports what stands out, and no longer claims a check would write nothing", () => {
   const file = { additions: 4, deletions: 0 };
-  assert.deepEqual(coverageCounts(cov(4, 4, 2), file), {
-    covered: 4,
-    total: 4,
-    outstanding: 2,
-    checkWritesNothing: true,
-  });
+  assert.deepEqual(coverageCounts(cov(4, 4, 2), file), { covered: 4, total: 4, outstanding: 2 });
   assert.deepEqual(coverageCounts(cov(3, 4, 2), file), { covered: 3, total: 4, outstanding: 2 });
   assert.deepEqual(coverageCounts(cov(4, 4, 0), file), { covered: 4, total: 4 });
 });

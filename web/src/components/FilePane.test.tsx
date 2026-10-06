@@ -313,6 +313,32 @@ describe("FilePane", () => {
     describe("folder checkbox", () => {
       afterEach(() => vi.unstubAllGlobals());
 
+      it("is indeterminate when a file under it is only partly covered, and so are its ancestors", () => {
+        const partly = makeSession({
+          headFiles: [
+            makeFile("src/x/a.ts", { reviewed: false, coverage: { covered: 2, total: 4 } }),
+            makeFile("src/x/b.ts"),
+          ],
+        });
+        renderWithData(<FilePane />, { session: partly });
+        expect(checkboxFor("src/x").indeterminate).toBe(true);
+        expect(checkboxFor("src/x").checked).toBe(false);
+      });
+
+      it("is indeterminate when a file under it has only a changed-since entry", () => {
+        const entryOnly = makeSession({
+          headFiles: [
+            makeFile("src/a.ts", {
+              reviewed: false,
+              coverage: { covered: 0, total: 4, outstanding: 1 },
+            }),
+            makeFile("src/b.ts"),
+          ],
+        });
+        renderWithData(<FilePane />, { session: entryOnly });
+        expect(checkboxFor("src").indeterminate).toBe(true);
+      });
+
       it("is unchecked, not indeterminate, when none of the folder's files are reviewed", () => {
         const noneReviewed = makeSession({
           headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts")],
@@ -1012,5 +1038,71 @@ describe("FilePane changed-since-review marker", () => {
   it("shows no marker on files without an entry", () => {
     renderWithData(<FilePane />);
     expect(screen.queryByRole("button", { name: /changed since your review/ })).toBeNull();
+  });
+});
+
+const folderSession = () =>
+  makeSession({
+    headFiles: [
+      makeFile("src/a.ts", { reviewed: true, coverage: { covered: 2, total: 2 } }),
+      makeFile("src/b.ts", { reviewed: false, coverage: { covered: 1, total: 2 } }),
+      makeFile("lib/c.ts"),
+    ],
+  });
+const folderRowOf = (label: string): HTMLElement =>
+  screen.getByRole("button", { name: label }).closest("li")!;
+
+describe("FilePane folder row menu", () => {
+  const summary = {
+    total: 3,
+    reviewed: 1,
+    remaining: 2,
+    size: { total: 6, reviewed: 2 },
+    sizeExcludingGenerated: { total: 6, reviewed: 2 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
+    carryOver: null,
+  };
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("Reset review here unchecks every file of the folder, reviewed ones hidden or not", async () => {
+    resetUi({ treeView: true, hideReviewed: true, scope: "head", path: "src/b.ts" });
+    seedSession(queryClient, fixtureRef, folderSession());
+    const spy = fakeFetchSpy({
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t1", blocked: [] },
+    });
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session: folderSession(), client: queryClient });
+    fireEvent.contextMenu(folderRowOf("src"), { clientX: 40, clientY: 60 });
+    const item = await screen.findByRole("menuitem", { name: "Reset review here" });
+    expect(item.getAttribute("aria-disabled")).not.toBe("true");
+    fireEvent.click(item);
+    await vi.waitFor(() =>
+      expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed/bulk"))).toBe(true),
+    );
+    const sent = spy.mock.calls.find(([url]) => url.endsWith("/reviewed/bulk"))?.[1]?.body;
+    const body: unknown = typeof sent === "string" ? JSON.parse(sent) : null;
+    expect(body).toMatchObject({ reviewed: false, commit: "head" });
+    expect(
+      typeof body === "object" && body !== null && "paths" in body && Array.isArray(body.paths)
+        ? body.paths.map(String).toSorted((x, y) => x.localeCompare(y))
+        : null,
+    ).toEqual(["src/a.ts", "src/b.ts"]);
+  });
+
+  it("disables Reset review here for a folder nothing under which is touched", async () => {
+    resetUi({ treeView: true, scope: "head", path: "src/b.ts" });
+    seedSession(queryClient, fixtureRef, folderSession());
+    const spy = fakeFetchSpy({});
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session: folderSession(), client: queryClient });
+    fireEvent.contextMenu(folderRowOf("lib"), { clientX: 40, clientY: 60 });
+    const item = await screen.findByRole("menuitem", { name: "Reset review here" });
+    expect(item.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(item);
+    expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
   });
 });
