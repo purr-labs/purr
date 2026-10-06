@@ -9,6 +9,7 @@ import type {
 import * as actions from "../actions.ts";
 import { filesInScope } from "./files.ts";
 import { getMoveGroup } from "./movedCode.ts";
+import { fileCoverage, toggleOn } from "./reviewProgress.ts";
 import type { SessionWithRanges } from "./scope.ts";
 
 export interface SideCoverageInfo {
@@ -46,7 +47,7 @@ export const resolveCanonicalFile = (
 
 /**
  * Calculates covered lines and review status for one side of a move comparison.
- * Inherits whole-file approval if the file is marked reviewed.
+ * A reviewed file counts every line only when the marks list none of its own.
  */
 export const getSideCoverage = (
   session: SessionWithRanges | undefined,
@@ -70,25 +71,14 @@ export const getSideCoverage = (
   const coveredLines = new Set<number>();
 
   if (totalLines > 0) {
-    if (isFileReviewed) {
-      for (let l = effectiveStart; l <= effectiveEnd; l++) {
-        coveredLines.add(l);
-      }
-    } else if (marks?.coverage) {
-      const fileCov =
-        marks.coverage[canonicalPath] ??
-        (oldPath ? marks.coverage[oldPath] : undefined) ??
-        marks.coverage[path];
-
-      if (fileCov) {
-        const lineList = side === "RIGHT" ? fileCov.newLines : fileCov.oldLines;
-        if (lineList) {
-          for (const l of lineList) {
-            if (l >= effectiveStart && l <= effectiveEnd) {
-              coveredLines.add(l);
-            }
-          }
-        }
+    // The precedence every reader shares (lib/reviewProgress.ts): the marks'
+    // own lines first, a reviewed file's every line only when they list none.
+    const own = fileCoverage(marks, [canonicalPath, oldPath ?? "", path], isFileReviewed);
+    if (own.kind === "all") {
+      for (let l = effectiveStart; l <= effectiveEnd; l++) coveredLines.add(l);
+    } else {
+      for (const l of side === "RIGHT" ? own.lines.newLines : own.lines.oldLines) {
+        if (l >= effectiveStart && l <= effectiveEnd) coveredLines.add(l);
       }
     }
   }
@@ -315,7 +305,7 @@ export const markBothSidesReviewed = async (options: {
     options.allMoves,
   );
   if (coverage.totalLines === 0) return undefined;
-  const nextOn = coverage.state !== "checked";
+  const nextOn = toggleOn(coverage.totalCovered, coverage.totalLines);
   const changes = createBothSidesMarkChanges(coverage, options.move, nextOn, options.allMoves);
   if (changes.length === 0) return undefined;
 
@@ -323,32 +313,4 @@ export const markBothSidesReviewed = async (options: {
     expectedBase: options.expectedBase,
     expectedHead: options.expectedHead,
   });
-};
-
-/**
- * Toggles an individual line or shift-click range on one side of a move comparison independently.
- * Does not mirror to the other side.
- */
-export const toggleMoveSideLineMark = async (options: {
-  path: string;
-  side: Side;
-  line: number;
-  shiftKey?: boolean;
-  anchorLine?: number | null;
-  isCovered: boolean;
-  expectedBase?: string;
-  expectedHead?: string;
-}): Promise<MarkBatchResponse | undefined> => {
-  const { path, side, line, shiftKey, anchorLine, isCovered, expectedBase, expectedHead } = options;
-
-  let start = line;
-  let end = line;
-  if (shiftKey && typeof anchorLine === "number") {
-    start = Math.min(anchorLine, line);
-    end = Math.max(anchorLine, line);
-  }
-
-  const on = !isCovered;
-  const changes: MarkChange[] = [{ path, side, start, end, on }];
-  return actions.batchSetMarks(changes, { expectedBase, expectedHead });
 };

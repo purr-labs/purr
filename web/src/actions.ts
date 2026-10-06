@@ -10,7 +10,6 @@ import type {
   CommentMode,
   CommitRefPayload,
   DiffFile,
-  FileCoveragePayload,
   FileView,
   FileViewUpdate,
   DeleteBranchResultPayload,
@@ -159,7 +158,6 @@ import {
   prefetchFullDiff,
   prKey as prQueryKey,
   prPath,
-  composedMarks,
   resetMarksWrites,
   resetReviewWriteGens,
   adoptServerSession,
@@ -187,6 +185,8 @@ import {
 } from "./lib/pendingReview.ts";
 import { queryClient } from "./queryClient.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
+import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
+import { NO_COVERAGE, reviewWrite, type Coverage, type WriteBounds } from "./lib/reviewProgress.ts";
 import { activePanelPath, panelAnchors } from "./lib/panels.ts";
 import {
   adoptPanelLayout,
@@ -1756,8 +1756,8 @@ export const undoLastReview = (
   pr: PrRefPayload = activePr(),
 ): Promise<void> =>
   runQueued(undoKey(pr), async () => {
-    const reviewWrite = isReviewWriteOf(pr);
-    while ([...inflightKeys()].some(reviewWrite)) await whenSettled(reviewWrite);
+    const isPrWrite = isReviewWriteOf(pr);
+    while ([...inflightKeys()].some(isPrWrite)) await whenSettled(isPrWrite);
     await undoLastReviewFor(pr, transactionId);
   });
 
@@ -3283,47 +3283,51 @@ export const batchSetMarks = async (
 };
 
 /**
- * What a row write sees as already reviewed in `path`: the scope's marks and
- * the file's reviewed flag, but only when the marks are for the rows' `revs`
- * (the table draws nothing otherwise, see `DiffTableWithMarks`), so a click
- * acts on what the row shows.
+ * The displayed table a row write acts on: `panelId`'s table for `path`, or
+ * the active pane's, or the single pane's (a pane without an id follows the
+ * active one). A write acts on the rows and coverage its table shows
+ * (lib/reviewModels.ts), never on a cache entry that may not be what is
+ * displayed; no displayed table means no write.
  */
-const rowCoverage = (
-  pr: PrRefPayload,
-  scope: string,
-  path: string,
-  revs: { left: string; right: string } | undefined,
-): { isFileReviewed: boolean; fileCov: FileCoveragePayload | undefined } => {
-  const session = getSessionFor(pr);
-  const marksData = composedMarks(pr, scope);
-  const revsMatch = revs
-    ? Boolean(marksData && marksData.base === revs.left && marksData.head === revs.right)
-    : true;
-  if (!revsMatch) return { isFileReviewed: false, fileCov: undefined };
-  const isFileReviewed = session
-    ? (filesInScope(session, scope).find((f) => f.path === path || f.oldPath === path)?.reviewed ??
-      false)
-    : false;
-  return { isFileReviewed, fileCov: marksData?.coverage?.[path] };
+const displayedModel = (panelId: string | undefined, path: string): ReviewModel | undefined =>
+  reviewModel(panelId ?? useUi.getState().panels.active, path) ?? reviewModel(undefined, path);
+
+/** What `model`'s rows show as reviewed: its coverage, or nothing while that is unknown. */
+const shownCoverage = (model: ReviewModel): Coverage =>
+  model.coverage.state === "ready" ? model.coverage.coverage : NO_COVERAGE;
+
+/** `model`'s rows on `side` with a number in `bounds`. */
+const rowsIn = (model: ReviewModel, side: Side, bounds: WriteBounds): DiffLine[] =>
+  model.hunks.flatMap((hunk) =>
+    hunk.lines.filter((line) => {
+      const n = side === "LEFT" ? line.oldNumber : line.newNumber;
+      return n !== null && n >= bounds.start && n <= bounds.end;
+    }),
+  );
+
+/** Sends `changes`, pinned to `model`'s revisions. */
+const writeOn = async (model: ReviewModel, changes: MarkChange[]): Promise<void> => {
+  if (changes.length === 0) return;
+  await batchSetMarks(
+    changes,
+    model.revs ? { expectedBase: model.revs.left, expectedHead: model.revs.right } : undefined,
+  );
 };
 
+/**
+ * Toggles one line, or the selected range it belongs to (or a shift-click
+ * extends), reviewed: the toggle rule over the range's lines to review, as
+ * the rows show them (lib/reviewProgress.ts `reviewWrite`).
+ */
 export const toggleLineMark = async (
   path: string,
   side: Side,
   line: number,
   shiftKey = false,
   panelId?: string,
-  revs?: { left: string; right: string },
 ): Promise<void> => {
-  const pr = useUi.getState().pr;
-  if (!pr) return;
-  const scope = useUi.getState().scope ?? "head";
-  const { isFileReviewed, fileCov } = rowCoverage(pr, scope, path, revs);
-  const isCovered =
-    isFileReviewed ||
-    (side === "RIGHT"
-      ? Boolean(fileCov?.newLines.includes(line))
-      : Boolean(fileCov?.oldLines.includes(line)));
+  if (!useUi.getState().pr) return;
+  const model = displayedModel(panelId, path);
 
   const { lineSelection } = useUi.getState();
   let start = line;
@@ -3352,68 +3356,51 @@ export const toggleLineMark = async (
     focusOn(side, line, path, panelId);
   }
 
-  await batchSetMarks(
-    [{ path, side, start, end, on: !isCovered }],
-    revs ? { expectedBase: revs.left, expectedHead: revs.right } : undefined,
+  if (!model) return;
+  const bounds = { start, end };
+  const { changes } = reviewWrite(
+    path,
+    rowsIn(model, side, bounds),
+    { coverage: shownCoverage(model) },
+    { [side]: bounds },
   );
+  await writeOn(model, changes);
 };
 
 /**
- * A hunk's changed lines as mark changes: its added lines on the new side and
- * its deleted lines on the old, each as one span from first to last. The
- * server clips a span to the changed lines, so context inside it writes nothing.
+ * Marks or unmarks (`on`) a dragged range on one side of the displayed table:
+ * the drag's intent, set where it started, over the range's lines to review.
+ * `pinned` are the revisions the rows had when the drag started: if a push
+ * replaced them before the drag ended, the dragged lines are not those rows
+ * any more, and nothing is written.
  */
-export const hunkChanges = (path: string, hunk: DiffHunk, on: boolean): MarkChange[] => {
-  const adds = hunk.lines
-    .filter((l) => l.type === "add" && l.newNumber !== null)
-    .map((l) => l.newNumber!);
-  const dels = hunk.lines
-    .filter((l) => l.type === "del" && l.oldNumber !== null)
-    .map((l) => l.oldNumber!);
-  const changes: MarkChange[] = [];
-  if (adds.length > 0) {
-    changes.push({ path, side: "RIGHT", start: Math.min(...adds), end: Math.max(...adds), on });
-  }
-  if (dels.length > 0) {
-    changes.push({ path, side: "LEFT", start: Math.min(...dels), end: Math.max(...dels), on });
-  }
-  return changes;
+export const setRangeReviewed = async (
+  path: string,
+  side: Side,
+  bounds: WriteBounds,
+  on: boolean,
+  panelId?: string,
+  pinned?: { left: string; right: string },
+): Promise<void> => {
+  const model = displayedModel(panelId, path);
+  if (!model) return;
+  if (pinned && (model.revs?.left !== pinned.left || model.revs?.right !== pinned.right)) return;
+  await writeOn(
+    model,
+    reviewWrite(path, rowsIn(model, side, bounds), { intent: on }, { [side]: bounds }).changes,
+  );
 };
 
+/** Toggles a displayed hunk reviewed: the toggle rule over its lines to review. */
 export const toggleHunkMark = async (
   path: string,
   hunk: DiffHunk,
-  revs?: { left: string; right: string },
+  panelId?: string,
 ): Promise<void> => {
-  const pr = useUi.getState().pr;
-  if (!pr) return;
-  const scope = useUi.getState().scope ?? "head";
-  const { isFileReviewed, fileCov } = rowCoverage(pr, scope, path, revs);
-
-  const hunkAddLines = hunk.lines
-    .filter((l) => l.type === "add" && l.newNumber !== null)
-    .map((l) => l.newNumber!);
-  const hunkDelLines = hunk.lines
-    .filter((l) => l.type === "del" && l.oldNumber !== null)
-    .map((l) => l.oldNumber!);
-
-  const totalChanged = hunkAddLines.length + hunkDelLines.length;
-  if (totalChanged === 0) return;
-
-  const coveredAdds = isFileReviewed
-    ? hunkAddLines.length
-    : hunkAddLines.filter((l) => fileCov?.newLines.includes(l)).length;
-  const coveredDels = isFileReviewed
-    ? hunkDelLines.length
-    : hunkDelLines.filter((l) => fileCov?.oldLines.includes(l)).length;
-  const totalCovered = coveredAdds + coveredDels;
-
-  const nextOn = totalCovered !== totalChanged;
-
-  await batchSetMarks(
-    hunkChanges(path, hunk, nextOn),
-    revs ? { expectedBase: revs.left, expectedHead: revs.right } : undefined,
-  );
+  if (!useUi.getState().pr) return;
+  const model = displayedModel(panelId, path);
+  if (!model) return;
+  await writeOn(model, reviewWrite(path, hunk.lines, { coverage: shownCoverage(model) }).changes);
 };
 
 /**
@@ -3433,7 +3420,7 @@ export const markChangedSinceReviewed = async (
   if (parsed?.kind !== "since") return;
   const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return;
-  const changes = hunkChanges(path, hunk, true);
+  const { changes } = reviewWrite(path, hunk.lines, { intent: true });
   if (changes.length === 0) return;
   const diffData =
     diff ??
@@ -3474,33 +3461,22 @@ export const markRenameReviewed = async (headPath: string): Promise<void> => {
 };
 
 export const toggleCurrentHunkReviewed = async (): Promise<void> => {
-  const { pr, path, scope, focusLine, lineSelection, hideWhitespace } = useUi.getState();
+  const { pr, path, focusLine, lineSelection } = useUi.getState();
   if (!pr || !path) return;
 
-  const context = effectiveContext(useUi.getState());
-  const diffData = queryClient.getQueryData<DiffResponse>([
-    "diff",
-    prTabKey(pr),
-    scope,
-    path,
-    context,
-    hideWhitespace,
-  ]);
-  const revs = diffData?.revs;
-
   if (lineSelection && lineSelection.path === path && lineSelection.anchor !== lineSelection.head) {
-    await toggleLineMark(path, lineSelection.side, lineSelection.head, false, undefined, revs);
+    await toggleLineMark(path, lineSelection.side, lineSelection.head, false);
     return;
   }
 
-  const diffFile = diffData?.files.find((f: DiffFile) => (f.path ?? f.oldPath) === path);
-  if (!diffFile || diffFile.hunks.length === 0) return;
+  const model = displayedModel(undefined, path);
+  if (!model || model.hunks.length === 0) return;
 
   let targetHunk: DiffHunk | undefined;
   if (focusLine) {
     const [side, lineStr] = focusLine.split(":");
     const lineNum = Number(lineStr);
-    targetHunk = diffFile.hunks.find((h: DiffHunk) =>
+    targetHunk = model.hunks.find((h: DiffHunk) =>
       h.lines.some(
         (l: DiffLine) =>
           (side === "LEFT" && l.oldNumber === lineNum) ||
@@ -3508,9 +3484,9 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
       ),
     );
   }
-  targetHunk ??= diffFile.hunks[0];
+  targetHunk ??= model.hunks[0];
   if (targetHunk) {
-    await toggleHunkMark(path, targetHunk, revs);
+    await toggleHunkMark(path, targetHunk);
   }
 };
 

@@ -6,12 +6,29 @@ import {
   getSideCoverage,
   markBothSidesReviewed,
   resolveCanonicalFile,
-  toggleMoveSideLineMark,
 } from "./moveReview.ts";
 import * as actions from "../actions.ts";
 import { makeFile, makeSession } from "../test/fixtures.tsx";
 
 describe("moveReview", () => {
+  it("getSideCoverage reads a reviewed file's own marks before its reviewed flag", () => {
+    // The precedence the diff rows use (lib/reviewProgress.ts fileCoverage):
+    // marks listing the file win; "every line" only when they list none.
+    const session = makeSession({ headFiles: [makeFile("src/a.ts", { reviewed: true })] });
+    const listed: MarksPayload = {
+      base: "b",
+      head: "h",
+      coverage: { "src/a.ts": { newLines: [3], oldLines: [] } },
+    };
+    expect([
+      ...getSideCoverage(session, listed, "head", "src/a.ts", "RIGHT", 2, 4).coveredLines,
+    ]).toEqual([3]);
+    const unlisted: MarksPayload = { base: "b", head: "h", coverage: {} };
+    expect(getSideCoverage(session, unlisted, "head", "src/a.ts", "RIGHT", 2, 4).coveredCount).toBe(
+      3,
+    );
+  });
+
   const moveSameFile: CodeMove = {
     id: "move-1",
     kind: "exact",
@@ -810,67 +827,6 @@ describe("moveReview", () => {
 
       expect(spy).not.toHaveBeenCalled();
       expect(result).toBeUndefined();
-      spy.mockRestore();
-    });
-  });
-
-  describe("toggleMoveSideLineMark", () => {
-    it("marks single line on one side without touching the other side", async () => {
-      const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
-
-      await toggleMoveSideLineMark({
-        path: "src/utils.ts",
-        side: "LEFT",
-        line: 11,
-        shiftKey: false,
-        anchorLine: null,
-        isCovered: false,
-        expectedBase: "b1",
-        expectedHead: "h1",
-      });
-
-      expect(spy).toHaveBeenCalledWith(
-        [{ path: "src/utils.ts", side: "LEFT", start: 11, end: 11, on: true }],
-        { expectedBase: "b1", expectedHead: "h1" },
-      );
-      spy.mockRestore();
-    });
-
-    it("marks range when shiftKey is true and anchorLine is provided", async () => {
-      const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
-
-      await toggleMoveSideLineMark({
-        path: "src/new.ts",
-        side: "RIGHT",
-        line: 24,
-        shiftKey: true,
-        anchorLine: 21,
-        isCovered: false,
-      });
-
-      expect(spy).toHaveBeenCalledWith(
-        [{ path: "src/new.ts", side: "RIGHT", start: 21, end: 24, on: true }],
-        { expectedBase: undefined, expectedHead: undefined },
-      );
-      spy.mockRestore();
-    });
-
-    it("unmarks line when isCovered is true", async () => {
-      const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
-
-      await toggleMoveSideLineMark({
-        path: "src/utils.ts",
-        side: "RIGHT",
-        line: 50,
-        shiftKey: false,
-        anchorLine: null,
-        isCovered: true,
-      });
-
-      expect(spy).toHaveBeenCalledWith(
-        [{ path: "src/utils.ts", side: "RIGHT", start: 50, end: 50, on: false }],
-        { expectedBase: undefined, expectedHead: undefined },
-      );
       spy.mockRestore();
     });
   });

@@ -13,6 +13,8 @@
 // commented out anywhere in that chain now fails the matching test here —
 // there is no parallel fixture left to drift out of sync with.
 
+import { publishReviewModel } from "../lib/reviewModels.ts";
+import { NO_COVERAGE } from "../lib/reviewProgress.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -457,12 +459,34 @@ describe("Files & diff bindings", () => {
       path: "a.ts",
       lineSelection: { path: "a.ts", side: "RIGHT", anchor: 1, head: 3 },
     });
+    // A review write acts on a displayed table (lib/reviewModels.ts).
+    const withdraw = publishReviewModel(undefined, {
+      path: "a.ts",
+      revs: { left: "b", right: "h" },
+      hunks: [
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [1, 2, 3].map((n) => ({
+            type: "add" as const,
+            oldNumber: null,
+            newNumber: n,
+            text: `+${n}`,
+          })),
+        },
+      ],
+      coverage: { state: "ready", coverage: NO_COVERAGE },
+      titlesNew: new Map(),
+      titlesOld: new Map(),
+    });
     const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
     vi.stubGlobal("fetch", fetchSpy);
     fireEvent.keyDown(document.body, { key: "R" });
     await waitFor(() => {
       expect(fetchSpy.mock.calls.some(([url]) => url.includes("/marks/batch"))).toBe(true);
     });
+    withdraw();
   });
 
   it("a marks every file in the commit scope reviewed", async () => {

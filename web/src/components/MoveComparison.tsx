@@ -45,6 +45,7 @@ import { inSelection } from "../lib/lineSelection.ts";
 import { alignMoveLines, getMoveGroup, isGroupMove } from "../lib/movedCode.ts";
 import { splitLineForMove } from "../lib/movePartial.ts";
 import { deriveMoveCoverage, markBothSidesReviewed } from "../lib/moveReview.ts";
+import { toggleOn } from "../lib/reviewProgress.ts";
 import { parseScope } from "../lib/scope.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import {
@@ -501,12 +502,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
     }
   };
 
-  const handleToggleLine = async (
-    side: Side,
-    line: number,
-    shiftKey: boolean,
-    isCovered: boolean,
-  ): Promise<void> => {
+  const handleToggleLine = async (side: Side, line: number, shiftKey: boolean): Promise<void> => {
     const loc = side === "LEFT" ? effectiveMove.source : effectiveMove.target;
     const isStartPartial = loc.startColumn !== undefined && line === loc.startLine;
     const isEndPartial = loc.endColumn !== undefined && line === loc.endLine;
@@ -531,7 +527,12 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
         line,
         shiftKey ? anchor : null,
       );
-      const on = !isCovered;
+      // The toggle rule every review toggle uses (lib/reviewProgress.ts),
+      // over the lines the click or shift-click range covers.
+      const covered = (side === "LEFT" ? coverage.source : coverage.target).coveredLines;
+      let coveredInRange = 0;
+      for (let l = start; l <= end; l++) if (covered.has(l)) coveredInRange++;
+      const on = toggleOn(coveredInRange, end - start + 1);
       await actions.batchSetMarks([{ path, side, start, end, on }], {
         expectedBase: effectiveBase,
         expectedHead: effectiveHead,
@@ -1310,12 +1311,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             isDraggable={isSourceDraggable}
                             onToggleLine={(shiftKey) => {
                               if (pair.sourceLineNumber !== null) {
-                                void handleToggleLine(
-                                  "LEFT",
-                                  pair.sourceLineNumber,
-                                  shiftKey,
-                                  isSourceCovered,
-                                );
+                                void handleToggleLine("LEFT", pair.sourceLineNumber, shiftKey);
                               }
                             }}
                             gutterProps={sourceGutterProps}
@@ -1383,12 +1379,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                             isDraggable={isTargetDraggable}
                             onToggleLine={(shiftKey) => {
                               if (pair.targetLineNumber !== null) {
-                                void handleToggleLine(
-                                  "RIGHT",
-                                  pair.targetLineNumber,
-                                  shiftKey,
-                                  isTargetCovered,
-                                );
+                                void handleToggleLine("RIGHT", pair.targetLineNumber, shiftKey);
                               }
                             }}
                             gutterProps={targetGutterProps}

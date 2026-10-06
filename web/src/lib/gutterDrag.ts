@@ -1,6 +1,6 @@
 import type { MouseEventHandler, PointerEventHandler } from "react";
 import type { Side } from "@purr/api-types";
-import { batchSetMarks } from "../actions.ts";
+import { setRangeReviewed } from "../actions.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { inSelection, selectionBounds } from "./lineSelection.ts";
 
@@ -27,9 +27,9 @@ let gutterHasCaptured = false;
 let gutterDragHead: number | null = null;
 let gutterDragPath: string | null = null;
 let gutterDragSide: Side | null = null;
+let gutterDragPinned: { left: string; right: string } | undefined;
 let gutterDragPanelId: string | undefined = undefined;
 let gutterDragIsolateSide = false;
-let gutterDragRevs: { left: string; right: string } | null = null;
 let customCommitHandler: GutterDragCommitHandler | null = null;
 let activeCanDragLine: ((line: number) => boolean) | null = null;
 let globalComposerOpener: ComposerOpener | null = null;
@@ -77,8 +77,8 @@ export const endGutterDrag = (): boolean => {
   gutterDragPath = null;
   gutterDragSide = null;
   gutterDragPanelId = undefined;
+  gutterDragPinned = undefined;
   gutterDragIsolateSide = false;
-  gutterDragRevs = null;
   customCommitHandler = null;
   activeCanDragLine = null;
   if (typeof window !== "undefined") {
@@ -99,7 +99,7 @@ export const handleGutterDragEnd = (): void => {
   const intent = markDragIntent;
   const onCommit = customCommitHandler;
   const panelId = gutterDragPanelId;
-  const revs = gutterDragRevs;
+  const pinned = gutterDragPinned;
   const hadMoved = endGutterDrag();
   if (hadMoved) {
     const { lineSelection } = useUi.getState();
@@ -116,18 +116,13 @@ export const handleGutterDragEnd = (): void => {
         });
         clearLineSelection();
       } else if (source === "mark") {
-        const bounds = selectionBounds(lineSelection);
-        void batchSetMarks(
-          [
-            {
-              path: lineSelection.path,
-              side: lineSelection.side,
-              start: bounds.start,
-              end: bounds.end,
-              on: intent,
-            },
-          ],
-          revs ? { expectedBase: revs.left, expectedHead: revs.right } : undefined,
+        void setRangeReviewed(
+          lineSelection.path,
+          lineSelection.side,
+          selectionBounds(lineSelection),
+          intent,
+          panelId,
+          pinned,
         );
         clearLineSelection();
       } else if (lineSelection.anchor !== lineSelection.head) {
@@ -198,7 +193,8 @@ export interface StartGutterDragOptions {
   onCommit?: GutterDragCommitHandler;
   canDragLine?: (line: number) => boolean;
   isolateSide?: boolean;
-  revs?: { left: string; right: string };
+  /** The rows' revisions when the drag starts; a mark drag writes only if they still hold. */
+  pinned?: { left: string; right: string };
 }
 
 export function startGutterDrag(
@@ -223,8 +219,8 @@ export function startGutterDrag(
   gutterDragPath = options?.path ?? null;
   gutterDragSide = options?.side ?? null;
   gutterDragPanelId = options?.panelId;
+  gutterDragPinned = options?.pinned;
   gutterDragIsolateSide = options?.isolateSide ?? false;
-  gutterDragRevs = options?.revs ?? null;
   customCommitHandler = options?.onCommit ?? null;
   activeCanDragLine = options?.canDragLine ?? null;
 
@@ -297,7 +293,6 @@ export interface GutterGesturePropsOptions {
   onCommit?: GutterDragCommitHandler;
   canDragLine?: (line: number) => boolean;
   isolateSide?: boolean;
-  revs?: { left: string; right: string };
 }
 
 export const gutterGestureProps = (
@@ -312,7 +307,6 @@ export const gutterGestureProps = (
     onCommit,
     canDragLine,
     isolateSide,
-    revs,
   }: GutterGesturePropsOptions = {},
 ): {
   onPointerDown: PointerEventHandler;
@@ -340,7 +334,6 @@ export const gutterGestureProps = (
       onCommit,
       canDragLine,
       isolateSide,
-      revs,
     });
     beginLineSelection(path, side, line, event.shiftKey, panelId);
   },
@@ -365,7 +358,6 @@ export const gutterGestureProps = (
       onCommit,
       canDragLine,
       isolateSide,
-      revs,
     });
     beginLineSelection(path, side, line, event.shiftKey, panelId);
   },
@@ -387,7 +379,6 @@ export const gutterGestureProps = (
           onCommit,
           canDragLine,
           isolateSide,
-          revs,
         });
       markGutterDragMoved();
       dragLineSelection(path, side, line);

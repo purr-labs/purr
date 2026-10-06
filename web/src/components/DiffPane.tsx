@@ -92,6 +92,13 @@ import {
 } from "../actions.ts";
 import { escapeHtml } from "@purr/highlight";
 import { RowRevsContext } from "../lib/rowRevs.ts";
+import { publishReviewModel, reviewModel, subscribeReviewModels } from "../lib/reviewModels.ts";
+import {
+  effectiveCoverage,
+  hunkProgress,
+  isLineCovered,
+  isReviewLine,
+} from "../lib/reviewProgress.ts";
 import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
@@ -392,43 +399,6 @@ const NO_COVERAGE: MarksCoverageState = {
 };
 
 export const MarksCoverageContext = createContext<MarksCoverageState>(NO_COVERAGE);
-
-/**
- * Each diff table's marks coverage, keyed by the table's path, as its
- * `DiffTableWithMarks` computed it. The pane's one hover strip renders
- * outside every table (it portals in), so it reads its file's coverage here
- * instead of from the table's context. Published, not recomputed: the table
- * stays the only owner of what counts as covered.
- */
-interface CoverageRegistry {
-  get: (path: string) => MarksCoverageState | undefined;
-  publish: (path: string, coverage: MarksCoverageState) => () => void;
-  subscribe: (listener: () => void) => () => void;
-}
-
-const createCoverageRegistry = (): CoverageRegistry => {
-  const byPath = new Map<string, MarksCoverageState>();
-  const listeners = new Set<() => void>();
-  const notify = (): void => listeners.forEach((listener) => listener());
-  return {
-    get: (path) => byPath.get(path),
-    publish: (path, coverage) => {
-      byPath.set(path, coverage);
-      notify();
-      return () => {
-        if (byPath.get(path) !== coverage) return;
-        byPath.delete(path);
-        notify();
-      };
-    },
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  };
-};
-
-const CoverageRegistryContext = createContext<CoverageRegistry | null>(null);
 
 /**
  * One side's provenance hovers, from a marks payload's parallel line/owner
@@ -2748,7 +2718,6 @@ const MarkButton = ({
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
   const rowRevs = useContext(RowRevsContext);
-  const revs = rowRevs ? { left: rowRevs.left, right: rowRevs.right } : undefined;
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
   const isCovered = side === "RIGHT" ? coveredNew.has(line) : coveredOld.has(line);
   const lineSelection = useUi((state) => state.lineSelection);
@@ -2788,7 +2757,8 @@ const MarkButton = ({
             inSelection(activeSel, path, side, line),
           );
           startGutterDrag("mark", !isCovered, event.pointerId, asHtmlElement(event.currentTarget), {
-            revs,
+            panelId,
+            pinned: rowRevs ?? undefined,
           });
           if (!isCoveredBySelection) {
             beginLineSelection(path, side, line, event.shiftKey, panelId);
@@ -2807,7 +2777,10 @@ const MarkButton = ({
             activeSel.side === side &&
             inSelection(activeSel, path, side, line),
           );
-          startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget), { revs });
+          startGutterDrag("mark", !isCovered, null, asHtmlElement(event.currentTarget), {
+            panelId,
+            pinned: rowRevs ?? undefined,
+          });
           if (!isCoveredBySelection) {
             beginLineSelection(path, side, line, event.shiftKey, panelId);
           }
@@ -2817,7 +2790,7 @@ const MarkButton = ({
           if (panelId && useUi.getState().panels.active !== panelId) {
             setActivePanel(panelId);
           }
-          void toggleLineMark(path, side, line, event.shiftKey, panelId, revs);
+          void toggleLineMark(path, side, line, event.shiftKey, panelId);
         }}
       >
         <Check size={11} strokeWidth={2.6} aria-hidden="true" />
@@ -3258,8 +3231,6 @@ const LineActionsStrip = ({
   );
 };
 
-const noSubscription = (): (() => void) => () => {};
-
 /** The action host of the line an open line blame targets, if it is mounted in `pane`. */
 const openBlameHost = (pane: HTMLElement): HTMLElement | null => {
   const { blamePanelOpen, blameTarget } = useUi.getState();
@@ -3436,9 +3407,22 @@ const PaneLineActions = ({
         : null,
     [revLeft, revRight, leftCommit],
   );
-  const registry = useContext(CoverageRegistryContext);
-  const coverage = useSyncExternalStore(registry?.subscribe ?? noSubscription, () =>
-    path && registry ? registry.get(path) : undefined,
+  const panelId = useContext(PanelIdContext);
+  const model = useSyncExternalStore(subscribeReviewModels, () =>
+    path ? reviewModel(panelId, path) : undefined,
+  );
+  const coverage = useMemo(
+    (): MarksCoverageState | undefined =>
+      model && {
+        coveredNew:
+          model.coverage.state === "ready" ? model.coverage.coverage.coveredNew : NO_LINES,
+        coveredOld:
+          model.coverage.state === "ready" ? model.coverage.coverage.coveredOld : NO_LINES,
+        titlesNew: model.titlesNew,
+        titlesOld: model.titlesOld,
+        path: model.path,
+      },
+    [model],
   );
   if (!host || !slot) return null;
   const side = host.dataset.actionSide;
@@ -3644,21 +3628,10 @@ const HunkHead = ({
   path: string;
 }): ReactNode => {
   const panelId = useContext(PanelIdContext);
-  const rowRevs = useContext(RowRevsContext);
-  const revs = rowRevs ? { left: rowRevs.left, right: rowRevs.right } : undefined;
   const { coveredNew, coveredOld } = useContext(MarksCoverageContext);
 
-  let totalChanged = 0;
-  let totalCovered = 0;
-  for (const l of hunk.lines) {
-    if (l.type === "add" && l.newNumber !== null) {
-      totalChanged++;
-      if (coveredNew.has(l.newNumber)) totalCovered++;
-    } else if (l.type === "del" && l.oldNumber !== null) {
-      totalChanged++;
-      if (coveredOld.has(l.oldNumber)) totalCovered++;
-    }
-  }
+  const { changed: totalChanged, left } = hunkProgress(hunk, { coveredNew, coveredOld });
+  const totalCovered = totalChanged - left;
 
   const isAllCovered = totalChanged > 0 && totalCovered === totalChanged;
   const isPartiallyCovered = totalCovered > 0 && totalCovered < totalChanged;
@@ -3682,7 +3655,7 @@ const HunkHead = ({
                 setActivePanel(panelId);
               }
             }}
-            onChange={() => void toggleHunkMark(path, hunk, revs)}
+            onChange={() => void toggleHunkMark(path, hunk, panelId)}
           />
         )}
         @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
@@ -3909,9 +3882,7 @@ const UnifiedRow = memo(function UnifiedRow({
   };
 
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
-  const isCovered =
-    (line.type === "add" && line.newNumber !== null && coveredNew.has(line.newNumber)) ||
-    (line.type === "del" && line.oldNumber !== null && coveredOld.has(line.oldNumber));
+  const isCovered = isLineCovered(line, { coveredNew, coveredOld });
   const provenance = !isCovered
     ? undefined
     : line.type === "add"
@@ -3962,9 +3933,7 @@ const UnifiedRow = memo(function UnifiedRow({
           data-side="RIGHT"
           data-line-key={gutterLineKey ?? undefined}
           {...actionHostProps(
-            number !== null
-              ? { side, line: number, changed: line.type === "add" || line.type === "del" }
-              : undefined,
+            number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined,
           )}
           onPointerDown={(e) => onUnifiedGutterPointerDown(e, "RIGHT")}
           onMouseDown={(e) => onUnifiedGutterMouseDown(e, "RIGHT")}
@@ -4301,11 +4270,11 @@ const SplitCell = ({
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
+  // A split cell shows one side: only that side's change can be its ✓.
   const isCovered =
     number !== null &&
-    (side === "RIGHT"
-      ? line.type === "add" && coveredNew.has(number)
-      : line.type === "del" && coveredOld.has(number));
+    (side === "RIGHT" ? line.type === "add" : line.type === "del") &&
+    isLineCovered(line, { coveredNew, coveredOld });
   const provenance = isCovered ? (side === "RIGHT" ? titlesNew : titlesOld).get(number) : undefined;
   return (
     <>
@@ -4324,11 +4293,7 @@ const SplitCell = ({
         tone={tone}
         className={moveClass}
         reviewed={isCovered}
-        action={
-          number !== null
-            ? { side, line: number, changed: line.type === "add" || line.type === "del" }
-            : undefined
-        }
+        action={number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined}
       />
       <td
         className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}${
@@ -5537,22 +5502,23 @@ export const FileDiffBody = memo(function FileDiffBody({
       (fileInScope(session, scope ?? "head", targetPath)?.reviewed ??
         (file?.oldPath ? fileInScope(session, scope ?? "head", file.oldPath)?.reviewed : false)),
     );
-    const fileCov =
-      targetPath && marksPayload?.coverage ? marksPayload.coverage[targetPath] : undefined;
-
-    const coveredNewSet = fileCov
-      ? new Set(fileCov.newLines)
-      : isReviewed && file
-        ? new Set(
-            file.hunks.flatMap((h) =>
-              h.lines
-                .filter((l) => l.type === "add" && l.newNumber !== null)
-                .map((l) => l.newNumber!),
-            ),
-          )
-        : isReviewed
-          ? "all"
-          : new Set<number>();
+    // Without the file's rows, a reviewed file counts every line covered.
+    const own = file
+      ? effectiveCoverage({
+          revs: rowRevs ?? undefined,
+          marks: marksPayload,
+          fileReviewed: isReviewed,
+          path: targetPath,
+          hunks: file.hunks,
+        })
+      : null;
+    const coveredNewSet: ReadonlySet<number> | "all" = own
+      ? own.state === "ready"
+        ? own.coverage.coveredNew
+        : NO_LINES
+      : isReviewed
+        ? "all"
+        : NO_LINES;
 
     const map = new Map<number, MovedSinceReview[]>();
     for (const witness of moves) {
@@ -5564,7 +5530,7 @@ export const FileDiffBody = memo(function FileDiffBody({
         (witness.changed.length > 0 &&
           witness.changed.every(([start, end]) => {
             for (let l = start; l <= end; l++) {
-              if (coveredNewSet instanceof Set && !coveredNewSet.has(l)) return false;
+              if (!coveredNewSet.has(l)) return false;
             }
             return true;
           }));
@@ -5576,7 +5542,16 @@ export const FileDiffBody = memo(function FileDiffBody({
       }
     }
     return map.size > 0 ? map : undefined;
-  }, [isHeadScope, movedSinceReviewQuery.data?.moves, file, path, session, scope, marksPayload]);
+  }, [
+    isHeadScope,
+    movedSinceReviewQuery.data?.moves,
+    file,
+    path,
+    session,
+    scope,
+    marksPayload,
+    rowRevs,
+  ]);
 
   const moveContextValue: MoveUI.MoveContextValue = useMemo(
     () => ({
@@ -6195,39 +6170,21 @@ const DiffTableWithMarks = ({
       ? marksPayload.coverage[targetPath]
       : undefined;
 
-  const coveredNew = useMemo(() => {
-    if (!revsMatch) return NO_LINES;
-    if (fileCov) {
-      return new Set(fileCov.newLines);
-    }
-    if (isReviewed) {
-      const adds = new Set<number>();
-      for (const h of shown.hunks) {
-        for (const l of h.lines) {
-          if (l.type === "add" && l.newNumber !== null) adds.add(l.newNumber);
-        }
-      }
-      return adds;
-    }
-    return NO_LINES;
-  }, [revsMatch, isReviewed, shown.hunks, fileCov]);
-
-  const coveredOld = useMemo(() => {
-    if (!revsMatch) return NO_LINES;
-    if (fileCov) {
-      return new Set(fileCov.oldLines);
-    }
-    if (isReviewed) {
-      const dels = new Set<number>();
-      for (const h of shown.hunks) {
-        for (const l of h.lines) {
-          if (l.type === "del" && l.oldNumber !== null) dels.add(l.oldNumber);
-        }
-      }
-      return dels;
-    }
-    return NO_LINES;
-  }, [revsMatch, isReviewed, shown.hunks, fileCov]);
+  // One owner for "which lines are covered" (lib/reviewProgress.ts): the ✓,
+  // the hunk checkbox and every review write read it.
+  const effective = useMemo(
+    () =>
+      effectiveCoverage({
+        revs: revs ?? undefined,
+        marks: marksPayload,
+        fileReviewed: isReviewed,
+        path: targetPath,
+        hunks: shown.hunks,
+      }),
+    [revs, marksPayload, isReviewed, targetPath, shown.hunks],
+  );
+  const coveredNew = effective.state === "ready" ? effective.coverage.coveredNew : NO_LINES;
+  const coveredOld = effective.state === "ready" ? effective.coverage.coveredOld : NO_LINES;
 
   // Labels depend on the PR's commit list, not on the session object: every
   // review write replaces the session, and keying on it would hand every row
@@ -6257,10 +6214,20 @@ const DiffTableWithMarks = ({
     () => ({ coveredNew, coveredOld, titlesNew, titlesOld, path: targetPath }),
     [coveredNew, coveredOld, titlesNew, titlesOld, targetPath],
   );
-  const registry = useContext(CoverageRegistryContext);
+  // Every review write and the pane's hover strip read the rows and their
+  // coverage from here (lib/reviewModels.ts), never from a cache or a copy.
+  const panelId = useContext(PanelIdContext);
   useEffect(
-    () => (registry ? registry.publish(tablePath, marksCoverage) : undefined),
-    [registry, tablePath, marksCoverage],
+    () =>
+      publishReviewModel(panelId, {
+        path: tablePath,
+        revs: revs ?? undefined,
+        hunks: shown.hunks,
+        coverage: effective,
+        titlesNew,
+        titlesOld,
+      }),
+    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld],
   );
 
   return (
@@ -6397,7 +6364,6 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     [reader.hold, reader.extend, reader.rowsChanged],
   );
 
-  const coverageRegistry = useMemo(createCoverageRegistry, []);
   // One height registry per pane, fed by the place keeper and read by the
   // recycler (chunk placeholders) and FolderDiff (section placeholders) — see
   // lib/blockHeights.ts.
@@ -6643,24 +6609,22 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       >
         {/* One failing pane shows its error; the app (and every other pane) stays up. */}
         <PaneErrorBoundary resetKey={navKey}>
-          <CoverageRegistryContext.Provider value={coverageRegistry}>
-            <PaneLineActions pane={container} active={active} />
-            <DiffScrollerContext.Provider value={container}>
-              <ReaderPlaceContext.Provider value={readerHold}>
-                <PaneWidthContext.Provider value={reader.paneWidthRef}>
-                  <BlockHeightsContext.Provider value={blockHeights}>
-                    <PlaceKeeperContext.Provider value={placeKeeper}>
-                      <ChunkRecyclerContext.Provider value={recycler}>
-                        <PrefetchContext.Provider value={prefetchFiles}>
-                          <DocumentRoot>{body()}</DocumentRoot>
-                        </PrefetchContext.Provider>
-                      </ChunkRecyclerContext.Provider>
-                    </PlaceKeeperContext.Provider>
-                  </BlockHeightsContext.Provider>
-                </PaneWidthContext.Provider>
-              </ReaderPlaceContext.Provider>
-            </DiffScrollerContext.Provider>
-          </CoverageRegistryContext.Provider>
+          <PaneLineActions pane={container} active={active} />
+          <DiffScrollerContext.Provider value={container}>
+            <ReaderPlaceContext.Provider value={readerHold}>
+              <PaneWidthContext.Provider value={reader.paneWidthRef}>
+                <BlockHeightsContext.Provider value={blockHeights}>
+                  <PlaceKeeperContext.Provider value={placeKeeper}>
+                    <ChunkRecyclerContext.Provider value={recycler}>
+                      <PrefetchContext.Provider value={prefetchFiles}>
+                        <DocumentRoot>{body()}</DocumentRoot>
+                      </PrefetchContext.Provider>
+                    </ChunkRecyclerContext.Provider>
+                  </PlaceKeeperContext.Provider>
+                </BlockHeightsContext.Provider>
+              </PaneWidthContext.Provider>
+            </ReaderPlaceContext.Provider>
+          </DiffScrollerContext.Provider>
         </PaneErrorBoundary>
       </div>
     </PanelIdContext.Provider>

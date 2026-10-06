@@ -925,7 +925,7 @@ describe("DiffPane marks shading & interactions", () => {
     ]);
   });
 
-  it("renamed file: LEFT gutter mark button submits oldPath, and hunk toggle submits both paths", async () => {
+  it("renamed file: the LEFT gutter mark and the hunk toggle write under the current path", async () => {
     const renamedDiff: DiffResponse = {
       files: [
         {
@@ -996,9 +996,9 @@ describe("DiffPane marks shading & interactions", () => {
       view: "unified",
     });
 
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
+    // One client, as in the app: the table shows what the writes return, and
+    // every write acts on what the table shows.
+    const client = queryClient;
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
@@ -1007,12 +1007,7 @@ describe("DiffPane marks shading & interactions", () => {
     client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
     client.setQueryData(["diff", prKey, "head", "src/new-widget.ts", 3, true], renamedDiff);
 
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-
-    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
-      <QueryClientProvider client={client}>{children}</QueryClientProvider>
-    );
+    const wrapper = withSharedClient;
     render(<DiffPane />, { wrapper });
 
     // 1. Click LEFT mark button (on del line 1)

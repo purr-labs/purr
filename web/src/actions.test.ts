@@ -34,7 +34,6 @@ import {
   cycleContext,
   bulkSetReviewed,
   batchSetMarks,
-  hunkChanges,
   markChangedSinceReviewed,
   markRenameReviewed,
   openChangedSince,
@@ -78,10 +77,14 @@ import {
   submitReview,
   toggleFolderView,
   toggleReviewed,
+  setRangeReviewed,
   toggleCurrentHunkReviewed,
   undoLastReview,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
+import { filesInScope } from "./lib/files.ts";
+import { publishReviewModel } from "./lib/reviewModels.ts";
+import { effectiveCoverage, reviewWrite } from "./lib/reviewProgress.ts";
 import {
   autoMergeKey,
   commentKey,
@@ -1166,6 +1169,62 @@ const marksOf = (scope: string): number[] | undefined =>
 const storedMarksOf = (scope: string): number[] | undefined =>
   queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, scope))?.coverage["src/widget.ts"]
     ?.newLines;
+/** The scope a `showTable` table shows: the store's. */
+const tableScope = (): string => useUi.getState().scope ?? "head";
+
+/** Withdraws every table `showTable` published (after each test). */
+const shownTables: Array<() => void> = [];
+afterEach(() => {
+  for (const withdraw of shownTables.splice(0)) withdraw();
+});
+
+/**
+ * Stands in for the displayed table every row write acts on
+ * (lib/reviewModels.ts): `hunks` of `path`, its coverage read the way
+ * `DiffTableWithMarks` reads it (the scope's marks with pending writes
+ * composed, and the file's reviewed flag) at the moment a write asks.
+ */
+const showTable = (hunks: DiffHunk[], path = "src/widget.ts"): void => {
+  const marks = () => composedMarks(fixtureRef, tableScope());
+  shownTables.push(
+    publishReviewModel(undefined, {
+      path,
+      get revs() {
+        const m = marks();
+        return m ? { left: m.base, right: m.head } : undefined;
+      },
+      hunks,
+      get coverage() {
+        const session = cachedSessionOf(queryClient, fixtureRef);
+        const file = session
+          ? filesInScope(session, tableScope()).find((f) => f.path === path)
+          : undefined;
+        return effectiveCoverage({
+          revs: this.revs,
+          marks: marks(),
+          fileReviewed: file?.reviewed ?? false,
+          path,
+          hunks,
+        });
+      },
+      titlesNew: new Map(),
+      titlesOld: new Map(),
+    }),
+  );
+};
+
+/** One hunk of `n` added lines from new line `from`. */
+const addedHunk = (from: number, n: number): DiffHunk => ({
+  header: "",
+  oldStart: from,
+  newStart: from,
+  lines: Array.from({ length: n }, (_, i) => ({
+    type: "add" as const,
+    oldNumber: null,
+    newNumber: from + i,
+    text: `+${from + i}`,
+  })),
+});
 const seedMarks = (scope: string, newLines: number[]): void => {
   queryClient.setQueryData(marksKey(fixtureRef, scope), {
     base: "base-sha",
@@ -2073,6 +2132,7 @@ describe("file checks apply the server's per-view updates", () => {
         ["/marks/batch", (n) => (n === 1 ? first.promise : okJson(batchAnswer([])))],
       ]);
       vi.stubGlobal("fetch", spy);
+      showTable([addedHunk(6, 1)]);
       const marking = batchSetMarks([
         { path: "src/widget.ts", side: "RIGHT", start: 6, end: 6, on: true },
       ]);
@@ -6250,6 +6310,104 @@ describe("marks actions", () => {
     expect(bodies[2].changes[0].start).toBe(5);
   });
 
+  describe("row writes act on the displayed table (lib/reviewModels.ts)", () => {
+    const answer = () =>
+      vi.fn((_url: string, init?: RequestInit) => {
+        bodies.push(typeof init?.body === "string" ? JSON.parse(init.body) : null);
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              ...widgetMarks([]),
+              files: [],
+              summary: makeSession().summary,
+              views: [],
+              transactionId: "t1",
+              blocked: [],
+            }),
+        });
+      });
+    let bodies: any[] = [];
+    beforeEach(() => {
+      bodies = [];
+    });
+
+    it("a range toggle reads every line to review in the range, not its endpoint", async () => {
+      // Lines 2-3 are covered; the selection ends on context line 4. The old
+      // rule read the endpoint (context, so "mark"); the toggle rule reads
+      // the range: all covered, so it unmarks.
+      vi.stubGlobal("fetch", answer());
+      seedMarks("head", [2, 3]);
+      showTable([
+        {
+          header: "",
+          oldStart: 1,
+          newStart: 1,
+          lines: [
+            { type: "context", oldNumber: 1, newNumber: 1, text: "a" },
+            { type: "add", oldNumber: null, newNumber: 2, text: "b" },
+            { type: "add", oldNumber: null, newNumber: 3, text: "c" },
+            { type: "context", oldNumber: 2, newNumber: 4, text: "d" },
+          ],
+        },
+      ]);
+      useUi.setState({
+        path: "src/widget.ts",
+        lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 2, head: 4 },
+      });
+      await toggleLineMark("src/widget.ts", "RIGHT", 4);
+      expect(bodies[0]?.changes).toEqual([
+        { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: false },
+      ]);
+    });
+
+    it("a reviewed file's own marks decide a line toggle, as its rows show them", async () => {
+      // The file is reviewed but its marks list it with nothing covered: the
+      // rows show line 1 unreviewed, so a click marks it (the old rule read
+      // the reviewed flag first and unmarked).
+      vi.stubGlobal("fetch", answer());
+      queryClient.setQueryData(sessionKey(fixtureRef), {
+        ...makeSession(),
+        headFiles: [makeFile("src/widget.ts", { reviewed: true })],
+      });
+      seedMarks("head", []);
+      showTable([addedHunk(1, 1)]);
+      await toggleLineMark("src/widget.ts", "RIGHT", 1);
+      expect(bodies[0]?.changes).toEqual([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+      ]);
+    });
+
+    it("a drag pinned to revisions a push replaced writes nothing", async () => {
+      const spy = answer();
+      vi.stubGlobal("fetch", spy);
+      seedMarks("head", []);
+      showTable([addedHunk(1, 3)]);
+      // The drag started on rows at other revisions than the table now shows.
+      await setRangeReviewed("src/widget.ts", "RIGHT", { start: 1, end: 3 }, true, undefined, {
+        left: "base-sha",
+        right: "older-head",
+      });
+      expect(spy).not.toHaveBeenCalled();
+      await setRangeReviewed("src/widget.ts", "RIGHT", { start: 1, end: 3 }, true, undefined, {
+        left: "base-sha",
+        right: "head-sha",
+      });
+      expect(bodies[0]?.changes).toEqual([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 3, on: true },
+      ]);
+    });
+
+    it("with no displayed table, a toggle writes nothing", async () => {
+      const spy = answer();
+      vi.stubGlobal("fetch", spy);
+      seedMarks("head", []);
+      await toggleLineMark("src/widget.ts", "RIGHT", 1);
+      await toggleHunkMark("src/widget.ts", addedHunk(1, 1));
+      expect(spy).not.toHaveBeenCalled();
+    });
+  });
+
   it("toggleLineMark toggles single line and extends to range on shift-click", async () => {
     const calls: any[] = [];
     vi.stubGlobal(
@@ -6282,6 +6440,7 @@ describe("marks actions", () => {
       }),
     );
 
+    showTable([addedHunk(1, 10)]);
     // 1. Click line 5
     await toggleLineMark("src/widget.ts", "RIGHT", 5, false);
     expect(calls[0].changes).toEqual([
@@ -6332,6 +6491,7 @@ describe("marks actions", () => {
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 2, head: 4 },
     });
 
+    showTable([addedHunk(1, 10)]);
     await toggleLineMark("src/widget.ts", "RIGHT", 3, false);
     expect(calls[0].changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 2, end: 4, on: true },
@@ -6409,6 +6569,7 @@ describe("marks actions", () => {
       lineSelection: { path: "src/widget.ts", side: "RIGHT", anchor: 3, head: 4 },
     });
 
+    showTable([addedHunk(1, 10)]);
     await toggleCurrentHunkReviewed();
     await vi.waitFor(() => expect(calls.length).toBe(1));
     expect(calls[0].changes).toEqual([
@@ -6461,6 +6622,7 @@ describe("marks actions", () => {
     );
 
     // Initial state has only newLines: [1, 2] covered (oldLine 1 not covered) -> partial
+    showTable([hunk]);
     await toggleHunkMark("src/widget.ts", hunk);
     expect(calls[0].changes).toContainEqual({
       path: "src/widget.ts",
@@ -7008,8 +7170,8 @@ describe("marks actions", () => {
       expect(state.path).toBe("src/widget.ts");
     });
 
-    it("hunkChanges spans a hunk's added and deleted lines, and a context-only hunk has none", () => {
-      expect(hunkChanges("src/widget.ts", snippetHunk, false)).toEqual([
+    it("reviewWrite spans a hunk's added and deleted lines, and a context-only hunk writes nothing", () => {
+      expect(reviewWrite("src/widget.ts", snippetHunk.lines, { intent: false }).changes).toEqual([
         { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: false },
         { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: false },
       ]);
@@ -7019,7 +7181,7 @@ describe("marks actions", () => {
         newStart: 5,
         lines: [{ type: "context", oldNumber: 5, newNumber: 5, text: "same" }],
       };
-      expect(hunkChanges("src/widget.ts", contextOnly, true)).toEqual([]);
+      expect(reviewWrite("src/widget.ts", contextOnly.lines, { intent: true }).changes).toEqual([]);
     });
   });
 });
@@ -7425,13 +7587,14 @@ describe("views under local writes and failures", () => {
         return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
       }),
     );
-    await toggleLineMark("src/widget.ts", "RIGHT", 1).catch(() => null);
     const hunk: DiffHunk = {
       header: "@@ -1 +1 @@",
       oldStart: 1,
       newStart: 1,
       lines: [{ type: "add", oldNumber: null, newNumber: 1, text: "+x" }],
     };
+    showTable([hunk]);
+    await toggleLineMark("src/widget.ts", "RIGHT", 1).catch(() => null);
     await toggleHunkMark("src/widget.ts", hunk).catch(() => null);
     expect(bodies.map((body) => body.changes.map((change) => change.on))).toEqual([
       [false],

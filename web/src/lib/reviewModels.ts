@@ -1,0 +1,55 @@
+// What each displayed diff table is reviewing, published by the table and read
+// by everything that acts on its rows: the pane's hover strip (which renders
+// outside every table) and every review write (hunk, line, range, keyboard,
+// drag). Published, not recomputed: the table stays the only owner of what
+// its rows are and what counts as covered (lib/reviewProgress.ts).
+
+import type { DiffHunk } from "@purr/api-types";
+
+import type { effectiveCoverage } from "./reviewProgress.ts";
+
+/** One displayed table's review state. */
+export interface ReviewModel {
+  /** The table's path (its `data-path`): the file's current name. */
+  path: string;
+  /** The revisions the rows come from; writes pin them. */
+  revs: { left: string; right: string } | undefined;
+  /** The rows as displayed, spliced context included. */
+  hunks: readonly DiffHunk[];
+  /** The rows' coverage, or `mismatch` while the marks are for other revisions. */
+  coverage: ReturnType<typeof effectiveCoverage>;
+  /** Each covered new-side line's provenance hover. */
+  titlesNew: ReadonlyMap<number, string>;
+  /** As `titlesNew`, for old-side lines. */
+  titlesOld: ReadonlyMap<number, string>;
+}
+
+const models = new Map<string, ReviewModel>();
+const listeners = new Set<() => void>();
+
+/** A table's key: its pane (none in single-pane tests) and its path. */
+const keyOf = (panelId: string | undefined, path: string): string => `${panelId ?? ""}\0${path}`;
+
+/** Publishes `model` for the table at `path` in `panelId`; the returned call withdraws it. */
+export const publishReviewModel = (
+  panelId: string | undefined,
+  model: ReviewModel,
+): (() => void) => {
+  const key = keyOf(panelId, model.path);
+  models.set(key, model);
+  listeners.forEach((listener) => listener());
+  return () => {
+    if (models.get(key) !== model) return;
+    models.delete(key);
+    listeners.forEach((listener) => listener());
+  };
+};
+
+/** The model of the table at `path` in `panelId`, if one is displayed. */
+export const reviewModel = (panelId: string | undefined, path: string): ReviewModel | undefined =>
+  models.get(keyOf(panelId, path));
+
+export const subscribeReviewModels = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+};
