@@ -5,7 +5,14 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient } from "@tanstack/react-query";
 import type { SessionPayload } from "@purr/api-types";
 
-import { adoptServerSession, fetchSession, rereadSession, sessionKey } from "./queries.ts";
+import {
+  adoptServerSession,
+  bumpReviewWriteGen,
+  fetchSession,
+  rereadSession,
+  resetReviewWriteGens,
+  sessionKey,
+} from "./queries.ts";
 import { fixtureRef, makeSession } from "./test/fixtures.tsx";
 
 const newClient = () =>
@@ -40,6 +47,24 @@ const headOf = (client: QueryClient) =>
 describe("rereadSession", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it("an answer a review write overtook is not stored, and the session is read again", async () => {
+    resetReviewWriteGens();
+    const client = newClient();
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ head: "start" }));
+    const { answers, reads } = gatedSessions(["before-write", "after-write"]);
+    const rereading = rereadSession(client, fixtureRef);
+    await vi.waitFor(() => expect(answers).toHaveLength(1));
+    // A review write lands while the read is out: its answer is stored.
+    bumpReviewWriteGen(fixtureRef);
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ head: "written" }));
+    answers[0]?.();
+    await rereading;
+    expect(headOf(client)).toBe("written");
+    await vi.waitFor(() => expect(reads()).toBe(2));
+    answers[1]?.();
+    await vi.waitFor(() => expect(headOf(client)).toBe("after-write"));
   });
 
   it("gives way to a refresh that lands first", async () => {

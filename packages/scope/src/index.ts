@@ -56,6 +56,9 @@ export type Scope = HeadScope | CommitScope | RangeScope | SinceScope;
 /** The string every scope collapses to when no commit is selected. */
 export const HEAD_SCOPE = "head";
 
+/** Git's empty tree: the base a root commit's diff is taken against. */
+export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 /** A 40-character hex object id. */
 export const isOid = (value: string): boolean => /^[0-9a-f]{40}$/.test(value);
 

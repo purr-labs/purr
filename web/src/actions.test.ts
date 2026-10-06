@@ -105,9 +105,10 @@ import {
   movesKey,
   prKey,
   reviewKey,
+  adoptServerSession,
+  composedMarks,
   sessionKey,
-  cachedRangeViews,
-  composeSession,
+  cachedSession as cachedSessionOf,
   rangeViewFailed,
   rangeViewKey,
   rangeViewQuery,
@@ -154,9 +155,8 @@ import {
   useUi,
 } from "./store.ts";
 
-/** The session as the app's readers see it: stored payload plus its views. */
-const readSession = (ref: PrRefPayload) =>
-  composeSession(queryClient.getQueryData(sessionKey(ref)), cachedRangeViews(queryClient, ref));
+/** The session as the app's readers see it: stored payload, its views, and pending review writes. */
+const readSession = (ref: PrRefPayload) => cachedSessionOf(queryClient, ref);
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
@@ -1131,7 +1131,21 @@ const failed = (error: string) =>
   Promise.resolve({ ok: false, json: () => Promise.resolve({ error }) });
 
 /** The widget's covered new-side lines in `scope`'s cached marks. */
+/** The first change's `on` in a `/marks/batch` request body, or undefined. */
+const firstChangeOn = (init: RequestInit | undefined): unknown => {
+  if (typeof init?.body !== "string") return undefined;
+  const body: unknown = JSON.parse(init.body);
+  if (typeof body !== "object" || body === null || !("changes" in body)) return undefined;
+  const { changes } = body;
+  if (!Array.isArray(changes)) return undefined;
+  const change: unknown = changes[0];
+  return typeof change === "object" && change !== null && "on" in change ? change.on : undefined;
+};
+/** The widget's covered new-side lines in `scope` as the reviewer sees them: stored marks plus pending line writes. */
 const marksOf = (scope: string): number[] | undefined =>
+  composedMarks(fixtureRef, scope)?.coverage["src/widget.ts"]?.newLines;
+/** The same, as the server said: the stored marks alone. */
+const storedMarksOf = (scope: string): number[] | undefined =>
   queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, scope))?.coverage["src/widget.ts"]
     ?.newLines;
 const seedMarks = (scope: string, newLines: number[]): void => {
@@ -1912,6 +1926,132 @@ describe("file checks apply the server's per-view updates", () => {
       expect(marksOf("head")).toEqual([]);
     });
 
+    it("a line write that fails after a check deferred its view's refetch still releases it", async () => {
+      seedMarks("c1oid", [3]);
+      const check = held();
+      const line = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", () => check.promise],
+        ]),
+      );
+      // The check is first on the queue; the line write in the commit view is
+      // pending behind it, so the check's invalidation of that view waits.
+      const checking = setReviewed("src/widget.ts", true);
+      const unmarking = batchSetMarks(
+        [{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false }],
+        { scope: "c1oid" },
+      );
+      check.release({
+        path: "src/widget.ts",
+        reviewed: true,
+        headChanged: false,
+        summary,
+        views: [],
+        transactionId: "t1",
+      });
+      await checking;
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(false);
+      line.release({ error: "network fail" }, false);
+      await expect(unmarking).rejects.toThrow();
+      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
+    });
+
+    it("a refresh while a line write is pending keeps the write showing; the stored marks end as the server's", async () => {
+      seedMarks("head", [1]);
+      const line = held();
+      let landed = false;
+      let marksGets = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (url.includes("/marks/batch")) return line.promise;
+          if (url.includes("/marks")) {
+            marksGets += 1;
+            // Before the write lands the server still has only line 1.
+            return okJson(widgetMarks(landed ? [1, 2] : [1]));
+          }
+          if (url.includes("/review")) return okJson(emptyReview);
+          return okJson(sessionWithViews());
+        }),
+      );
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        const marking = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true },
+        ]);
+        await refresh();
+        expect(marksGets).toBeGreaterThan(0);
+        expect(marksOf("head")).toEqual([1, 2]);
+        expect(storedMarksOf("head")).toEqual([1]);
+        landed = true;
+        line.release(batchAnswer([1, 2]));
+        await marking;
+        expect(marksOf("head")).toEqual([1, 2]);
+        await vi.waitFor(() => expect(storedMarksOf("head")).toEqual([1, 2]));
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("unmarking the only covered line settles to none, though the answer lists no file", async () => {
+      seedMarks("head", [3]);
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => okJson({ ...batchAnswer([]), coverage: {}, blocked: [] })],
+        ]),
+      );
+      await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false }]);
+      expect(marksOf("head") ?? []).toEqual([]);
+    });
+
+    it("a failed line write queued behind another shows the server's lines; the stored marks never carry optimism", async () => {
+      seedMarks("head", [1]);
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/marks/batch", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true },
+      ]);
+      const failing = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 4, end: 4, on: true },
+      ]);
+      expect(marksOf("head")).toEqual([1, 2, 4]);
+      expect(storedMarksOf("head")).toEqual([1]);
+      first.release(batchAnswer([1, 2]));
+      await marking;
+      expect(marksOf("head")).toEqual([1, 2, 4]);
+      expect(storedMarksOf("head")).toEqual([1, 2]);
+      second.release({ error: "network fail" }, false);
+      await expect(failing).rejects.toThrow();
+      expect(marksOf("head")).toEqual([1, 2]);
+    });
+
+    it("a row click on a line a pending write marked turns it off", async () => {
+      seedMarks("head", []);
+      const first = held();
+      const spy = routedFetch([
+        ["/marks/batch", (n) => (n === 1 ? first.promise : okJson(batchAnswer([])))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 6, end: 6, on: true },
+      ]);
+      const toggling = toggleLineMark("src/widget.ts", "RIGHT", 6);
+      first.release(batchAnswer([6]));
+      await marking;
+      await toggling;
+      const posts = spy.mock.calls.filter(([url]) => url.includes("/marks/batch"));
+      expect(firstChangeOn(posts[1]?.[1])).toBe(false);
+    });
+
     it("the server's answer wins over a cached payload for a line the batch turned off", async () => {
       seedMarks("head", [3]);
       const answer = held();
@@ -2033,6 +2173,264 @@ describe("file checks apply the server's per-view updates", () => {
         false,
       );
       expect(useUi.getState().toast?.message).toMatch(/Mark failed/);
+    });
+
+    describe("a check queued behind another shows from its click", () => {
+      const reviewedOf = (path: string): boolean | undefined =>
+        cachedSession()?.headFiles.find((f) => f.path === path)?.reviewed;
+      const bulkResult = (
+        transactionId: string,
+        views: { path: string; reviewed: boolean }[] = [],
+      ) => ({
+        summary,
+        syncPaths: [],
+        views: views.map(({ path, reviewed }) => ({
+          scope: "head",
+          path,
+          reviewed,
+          coverage: { covered: reviewed ? 4 : 0, total: 4 },
+        })),
+        transactionId,
+      });
+
+      it("a failed file check says so, as a failed folder check does", async () => {
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([["/reviewed", () => failed("the PR moved since you loaded it")]]),
+        );
+        await expect(setReviewed("src/widget.ts", true)).rejects.toThrow();
+        expect(useUi.getState().toast?.message).toMatch(/Mark failed/);
+      });
+
+      it("a refresh adopted while a check is pending keeps the check showing", async () => {
+        const answer = held();
+        vi.stubGlobal("fetch", routedFetch([["/reviewed", () => answer.promise]]));
+        const checking = setReviewed("src/widget.ts", true);
+        const stored = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        // A refresh's answer lands while the check is out: it shows under the check.
+        adoptServerSession(queryClient, fixtureRef, {
+          ...stored,
+          headFiles: stored.headFiles.map((file) => ({ ...file, reviewed: false })),
+        });
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        expect(reviewedOf("README.md")).toBe(false);
+        answer.release({
+          ...bulkResult("t1", [{ path: "src/widget.ts", reviewed: true }]),
+          path: "src/widget.ts",
+          reviewed: true,
+          headChanged: false,
+        });
+        await checking;
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+      });
+
+      it("a check pending across a push shows nothing once the head moved", async () => {
+        const answer = held();
+        vi.stubGlobal("fetch", routedFetch([["/reviewed", () => answer.promise]]));
+        const checking = setReviewed("src/widget.ts", true).catch(() => undefined);
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        const stored = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        queryClient.setQueryData(sessionKey(fixtureRef), { ...stored, head: "pushed-head" });
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+        answer.release({ error: "stale revisions" }, false);
+        await checking;
+      });
+
+      it("a folder mark queued behind another shows at once and through the first one's answer", async () => {
+        const first = held();
+        const second = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed/bulk", (n) => (n === 1 ? first.promise : second.promise)],
+            ["/sync-status", () => okJson({ pending: [], failed: [], staleSkipped: false })],
+          ]),
+        );
+
+        const marking = bulkSetReviewed(["src/widget.ts"], true);
+        const unmarking = bulkSetReviewed(["README.md"], false);
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        expect(reviewedOf("README.md")).toBe(false);
+
+        // The first answer still says README.md is reviewed: the click queued
+        // behind it is newer.
+        first.release(
+          bulkResult("t1", [
+            { path: "src/widget.ts", reviewed: true },
+            { path: "README.md", reviewed: true },
+          ]),
+        );
+        await marking;
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        expect(reviewedOf("README.md")).toBe(false);
+
+        second.release(bulkResult("t2", [{ path: "README.md", reviewed: false }]));
+        await unmarking;
+        expect(reviewedOf("README.md")).toBe(false);
+      });
+
+      it("unchecking a file inside a folder mark still in flight keeps the uncheck", async () => {
+        const first = held();
+        const second = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed/bulk", () => first.promise],
+            ["/reviewed", () => second.promise],
+            ["/sync-status", () => okJson({ pending: [], failed: [], staleSkipped: false })],
+          ]),
+        );
+
+        const marking = bulkSetReviewed(["src/widget.ts", "README.md"], true);
+        const unchecking = setReviewed("src/widget.ts", false);
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+
+        first.release(
+          bulkResult("t1", [
+            { path: "src/widget.ts", reviewed: true },
+            { path: "README.md", reviewed: true },
+          ]),
+        );
+        await marking;
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+        expect(reviewedOf("README.md")).toBe(true);
+
+        second.release({
+          ...bulkResult("t2", [{ path: "src/widget.ts", reviewed: false }]),
+          path: "src/widget.ts",
+          reviewed: false,
+        });
+        await unchecking;
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+      });
+
+      it("a failed folder mark puts back only its own files; the check queued behind it stays", async () => {
+        const first = held();
+        const second = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([["/reviewed/bulk", (n) => (n === 1 ? first.promise : second.promise)]]),
+        );
+
+        const marking = bulkSetReviewed(["src/widget.ts"], true);
+        const unmarking = bulkSetReviewed(["README.md"], false);
+
+        first.release({ error: "network fail" }, false);
+        await expect(marking).rejects.toThrow();
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+        expect(reviewedOf("README.md")).toBe(false);
+
+        second.release(bulkResult("t2", [{ path: "README.md", reviewed: false }]));
+        await unmarking;
+        expect(reviewedOf("README.md")).toBe(false);
+      });
+
+      it("an answer for one check leaves an unrelated queued check's rollback intact", async () => {
+        const first = held();
+        const second = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed/bulk", () => first.promise],
+            ["/reviewed", () => second.promise],
+          ]),
+        );
+        // README.md starts reviewed; the uncheck queued behind the widget's check fails.
+        const marking = bulkSetReviewed(["src/widget.ts"], true);
+        const unchecking = setReviewed("README.md", false);
+        expect(reviewedOf("README.md")).toBe(false);
+
+        first.release(bulkResult("t1", [{ path: "src/widget.ts", reviewed: true }]));
+        await marking;
+        second.release({ error: "network fail" }, false);
+        await expect(unchecking).rejects.toThrow();
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        expect(reviewedOf("README.md")).toBe(true);
+      });
+
+      it("two queued checks that both fail put back what the server has", async () => {
+        const first = held();
+        const second = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed/bulk", () => first.promise],
+            ["/reviewed", () => second.promise],
+          ]),
+        );
+        const marking = bulkSetReviewed(["src/widget.ts"], true).catch(() => undefined);
+        const unchecking = setReviewed("README.md", false);
+        first.release({ error: "network fail" }, false);
+        await marking;
+        second.release({ error: "network fail" }, false);
+        await expect(unchecking).rejects.toThrow();
+        expect(reviewedOf("src/widget.ts")).toBe(false);
+        expect(reviewedOf("README.md")).toBe(true);
+      });
+
+      it("a line write's answer leaves a file check queued behind it showing", async () => {
+        const line = held();
+        const check = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/marks/batch", () => line.promise],
+            ["/reviewed", () => check.promise],
+          ]),
+        );
+        const marking = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+        ]);
+        const checking = setReviewed("src/widget.ts", true);
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        line.release({
+          base: "base-sha",
+          head: "head-sha",
+          coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+          files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 1, total: 4 } }],
+          summary,
+          views: [],
+          transactionId: "t1",
+        });
+        await marking;
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        check.release({
+          ...bulkResult("t2", [{ path: "src/widget.ts", reviewed: true }]),
+          path: "src/widget.ts",
+          reviewed: true,
+          headChanged: false,
+        });
+        await checking;
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+      });
+
+      it("a failed line write leaves a file check queued behind it showing", async () => {
+        const line = held();
+        const check = held();
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/marks/batch", () => line.promise],
+            ["/reviewed", () => check.promise],
+          ]),
+        );
+        const marking = batchSetMarks([
+          { path: "README.md", side: "RIGHT", start: 1, end: 1, on: false },
+        ]);
+        expect(reviewedOf("README.md")).toBe(false);
+        const checking = setReviewed("src/widget.ts", true);
+        line.release({ error: "network fail" }, false);
+        await expect(marking).rejects.toThrow();
+        expect(reviewedOf("README.md")).toBe(true);
+        expect(reviewedOf("src/widget.ts")).toBe(true);
+        check.release({
+          ...bulkResult("t2", [{ path: "src/widget.ts", reviewed: true }]),
+          path: "src/widget.ts",
+          reviewed: true,
+          headChanged: false,
+        });
+        await checking;
+      });
     });
 
     it("a refresh answer a review write overtook is not adopted, and the session is read again", async () => {
@@ -2441,7 +2839,14 @@ describe("mid-flight tab switch", () => {
     seedSession(queryClient, otherRef, otherSession);
     const release = deferredFetch({
       path: "src/widget.ts",
-      views: [],
+      views: [
+        {
+          scope: "head",
+          path: "src/widget.ts",
+          reviewed: true,
+          coverage: { covered: 4, total: 4 },
+        },
+      ],
       transactionId: "t1",
       reviewed: true,
       headChanged: false,
@@ -5322,8 +5727,7 @@ const markBatchResponse = (newLines: number[]) => ({
 
 /** src/widget.ts's covered new-side lines in the head-scope marks cache. */
 const widgetNewLines = (): number[] | undefined =>
-  queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage["src/widget.ts"]
-    ?.newLines;
+  composedMarks(fixtureRef, "head")?.coverage["src/widget.ts"]?.newLines;
 
 /** A since view whose one file carries `coverage`. */
 const sinceWidgetView = (coverage: { covered: number; total: number }) =>
@@ -5400,9 +5804,13 @@ describe("marks actions", () => {
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
     ]);
 
-    // Optimistic coverage is already reflected in query cache
-    const optimistic = queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"));
-    expect(optimistic?.coverage["src/widget.ts"]?.newLines).toContain(3);
+    // The line shows at once, composed on read; the stored marks keep only what the server said.
+    expect(composedMarks(fixtureRef, "head")?.coverage["src/widget.ts"]?.newLines).toContain(3);
+    expect(
+      queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage[
+        "src/widget.ts"
+      ]?.newLines,
+    ).not.toContain(3);
 
     const res = await pending;
     expect(res).toEqual(responsePayload);

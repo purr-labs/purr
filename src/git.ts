@@ -1,3 +1,4 @@
+import { EMPTY_TREE_SHA } from "@purr/scope";
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -1439,7 +1440,7 @@ export const commitParents = async (sha: string, dir?: string): Promise<string[]
   return raw ? raw.split(/\s+/).filter(Boolean) : [];
 };
 
-export const EMPTY_TREE_SHA = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+export { EMPTY_TREE_SHA };
 
 const STATUS_NAMES: Record<string, FileStatus> = {
   A: "added",

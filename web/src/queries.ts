@@ -35,7 +35,6 @@ import type {
   NotesPayload,
   MarksPayload,
   LineMapPayload,
-  MarkChange,
   MentionablePayload,
   MergeBoxPayload,
   MoveComparisonResponse,
@@ -82,6 +81,16 @@ import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
 import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts";
+import {
+  applyPendingReview,
+  composeMarks,
+  lineWritesIn,
+  marksScopeOf,
+  NO_PENDING,
+  pendingFor,
+  usePendingReview,
+  type PendingReview,
+} from "./lib/pendingReview.ts";
 
 /** The path prefix every PR-scoped API route lives under. */
 export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
@@ -507,23 +516,38 @@ export const cachedRangeViews = (
 
 /**
  * The session as readers see it: the server's payload plus its cached views,
- * composed on read and never stored (a session refetch can't drop a view).
+ * with the review writes still pending applied on top (pending-optimism spec
+ * §2) — composed on read and never stored, so a session refetch can't drop
+ * a view and no write of the stored payload has to know what is pending.
  * Known revisions are the union across the PR: the server's set is
  * session-wide, and thread placement is per thread.
  */
 export const composeSession = (
   session: SessionPayload | undefined,
   views: Record<string, RangeViewPayload>,
+  pending: readonly PendingReview[] = NO_PENDING,
 ): SessionWithRanges | undefined => {
   if (!session) return undefined;
   const sinceRevs = new Set(session.sinceRevs);
   for (const view of Object.values(views))
     for (const rev of view.sinceRevs ?? []) sinceRevs.add(rev);
-  return { ...session, ranges: views, sinceRevs: [...sinceRevs] };
+  const composed = { ...session, ranges: views, sinceRevs: [...sinceRevs] };
+  return pending.length === 0 ? composed : applyPendingReview(composed, pending);
 };
 
-/** `ref`'s session as readers see it, from the cache: the stored payload plus its cached views. */
+/** `ref`'s session as readers see it, from the cache: the stored payload, its cached views, and its pending review writes. */
 export const cachedSession = (
+  client: QueryClient,
+  ref: PrRefPayload,
+): SessionWithRanges | undefined =>
+  composeSession(
+    client.getQueryData<SessionPayload>(sessionKey(ref)),
+    cachedRangeViews(client, ref),
+    pendingFor(ref),
+  );
+
+/** `ref`'s session as the server has it: the stored payload and its cached views, without pending review writes. */
+export const serverCachedSession = (
   client: QueryClient,
   ref: PrRefPayload,
 ): SessionWithRanges | undefined =>
@@ -574,16 +598,33 @@ export const adoptServerSession = (
   refreshRangeViews(client, ref);
 };
 
+/** PRs with a re-read scheduled behind a review write, not yet started. */
+const rereadsAfterWrites = new Set<string>();
+
 /**
- * A session read that gives way to a refresh landing first: when another
- * session was adopted since `at`, the cached (newer) one is the answer.
+ * A session read that gives way to a refresh landing first, or to a review
+ * write that started or landed while it was out (pending-optimism spec
+ * §2.5): the cached (newer) session is the answer, and after a write one
+ * more read follows once the write has settled.
  */
 const sessionReadSince =
-  (ref: PrRefPayload, at: number, views: boolean) =>
+  (ref: PrRefPayload, at: number, gen: number, views: boolean) =>
   async ({ client }: { client: QueryClient }): Promise<SessionPayload> => {
     const fresh = await fetchSession(ref, client, { views });
+    const cached = client.getQueryData<SessionPayload>(sessionKey(ref));
+    if (reviewWriteGen(ref) !== gen) {
+      const key = prKey(ref);
+      if (!rereadsAfterWrites.has(key)) {
+        rereadsAfterWrites.add(key);
+        setTimeout(() => {
+          rereadsAfterWrites.delete(key);
+          void rereadSession(client, ref, { views }).catch(() => {});
+        }, 0);
+      }
+      return cached ?? fresh;
+    }
     if (adoptionsOf(client, ref) === at) return fresh;
-    return client.getQueryData<SessionPayload>(sessionKey(ref)) ?? fresh;
+    return cached ?? fresh;
   };
 
 /**
@@ -606,7 +647,7 @@ export const rereadSession = async (
   await client.fetchQuery({
     queryKey: sessionKey(ref),
     staleTime: 0,
-    queryFn: sessionReadSince(ref, adoptionsOf(client, ref), views),
+    queryFn: sessionReadSince(ref, adoptionsOf(client, ref), reviewWriteGen(ref), views),
   });
 };
 
@@ -659,8 +700,14 @@ const useRangeViews = (ref: PrRefPayload | null): Record<string, RangeViewPayloa
  * session's observer (see `lib/useCachedQuery.ts`).
  */
 export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | undefined => {
-  const session = useCachedQuery<SessionPayload>(ref ? sessionKey(ref) : ["session", "none"]).data;
-  return composeSession(session, useRangeViews(ref));
+  const { data: session } = useCachedQuery<SessionPayload>(
+    ref ? sessionKey(ref) : ["session", "none"],
+  );
+  const views = useRangeViews(ref);
+  const pending = usePendingReview(ref);
+  // The same inputs give the same object, so readers memoized on it hold.
+  // oxlint-disable-next-line @tanstack/query/no-unstable-deps -- `data` is the query cache's own stored reference (useCachedQuery reads it without an observer), unchanged until the payload is written
+  return useMemo(() => composeSession(session, views, pending), [session, views, pending]);
 };
 
 /**
@@ -684,9 +731,10 @@ export const sessionQueryOptions = (ref: PrRefPayload) => ({
 export const useSession = (): UseQueryResult<SessionWithRanges> => {
   const pr = useRoutedPr();
   const views = useRangeViews(pr);
+  const pending = usePendingReview(pr);
   const select = useCallback(
-    (session: SessionPayload): SessionWithRanges => composeSession(session, views)!,
-    [views],
+    (session: SessionPayload): SessionWithRanges => composeSession(session, views, pending)!,
+    [views, pending],
   );
   return useQuery({
     ...(pr
@@ -789,8 +837,6 @@ export const useNotes = (): UseQueryResult<NotesPayload> => {
 const marksScopeKey = (ref: PrRefPayload, scope: string): string =>
   `${prKey(ref)}|${scope || "head"}`;
 
-/** Each scope's marks batches not yet settled, in queue order. */
-const pendingMarkBatches = new Map<string, readonly MarkChange[][]>();
 /** Each scope's marks generation (see the note above). */
 const marksGens = new Map<string, number>();
 /** Scopes whose refetch waits for their queue to drain. */
@@ -813,16 +859,9 @@ const startMarksGet = (key: string): number => {
   return seq;
 };
 
-/** The batches still queued for `scope`, oldest first. */
-export const queuedMarkBatches = (ref: PrRefPayload, scope: string): readonly MarkChange[][] =>
-  pendingMarkBatches.get(marksScopeKey(ref, scope)) ?? [];
-
-/** Registers a marks batch for `scope` as its optimism is applied. */
-export const registerMarksBatch = (ref: PrRefPayload, scope: string, batch: MarkChange[]): void => {
-  const key = marksScopeKey(ref, scope);
-  pendingMarkBatches.set(key, [...(pendingMarkBatches.get(key) ?? []), batch]);
-  bumpMarksGen(ref, scope);
-};
+/** Whether line writes made in `scope` are still pending (queued or out): the one pending list. */
+const lineWritesQueued = (ref: PrRefPayload, scope: string): boolean =>
+  lineWritesIn(pendingFor(ref), scope).length > 0;
 
 /**
  * Refetches `scope`'s marks now (or marks them stale if not on screen), or
@@ -833,7 +872,7 @@ export const registerMarksBatch = (ref: PrRefPayload, scope: string, batch: Mark
  */
 const refetchMarksWhenIdle = (ref: PrRefPayload, scope: string): void => {
   bumpMarksGen(ref, scope);
-  if (queuedMarkBatches(ref, scope).length > 0) {
+  if (lineWritesQueued(ref, scope)) {
     marksRefetchWhenIdle.add(marksScopeKey(ref, scope));
     return;
   }
@@ -841,17 +880,17 @@ const refetchMarksWhenIdle = (ref: PrRefPayload, scope: string): void => {
 };
 
 /**
- * Settles a batch — call once the scope's cache holds its final value for
- * it (the merged answer, or the restored snapshot of a failure). The last
- * batch out releases a deferred refetch.
+ * A line write in `scope` settled — call after its answer is stored (or,
+ * on failure, at once) and its pending entry removed, never from a
+ * subscription: the last write out releases a deferred refetch, which must
+ * not run before the answer is stored.
  */
-export const settleMarksBatch = (ref: PrRefPayload, scope: string, batch: MarkChange[]): void => {
-  const key = marksScopeKey(ref, scope);
-  const rest = (pendingMarkBatches.get(key) ?? []).filter((b) => b !== batch);
-  if (rest.length > 0) pendingMarkBatches.set(key, rest);
-  else pendingMarkBatches.delete(key);
+export const marksWriteSettled = (ref: PrRefPayload, scope: string): void => {
   bumpMarksGen(ref, scope);
-  if (rest.length === 0 && marksRefetchWhenIdle.delete(key)) refetchMarksWhenIdle(ref, scope);
+  const key = marksScopeKey(ref, scope);
+  if (!lineWritesQueued(ref, scope) && marksRefetchWhenIdle.delete(key)) {
+    refetchMarksWhenIdle(ref, scope);
+  }
 };
 
 /**
@@ -871,7 +910,6 @@ export const invalidateMarks = (ref: PrRefPayload, except?: string): void => {
 
 /** Test-only: drops the registry. */
 export const resetMarksWrites = (): void => {
-  pendingMarkBatches.clear();
   marksGens.clear();
   marksRefetchWhenIdle.clear();
   marksGetSeqs.clear();
@@ -901,8 +939,7 @@ export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
       );
       const current = queryClient.getQueryData<MarksPayload>(marksKey(ref, normalizedScope));
       const overtaken =
-        marksGen(ref, normalizedScope) !== gen ||
-        queuedMarkBatches(ref, normalizedScope).length > 0;
+        marksGen(ref, normalizedScope) !== gen || lineWritesQueued(ref, normalizedScope);
       if (!overtaken) return payload;
       // Outside this fetch, so the refetch is a new request, not a cancel of this one.
       if (marksGetSeqs.get(key) === seq) {
@@ -913,13 +950,31 @@ export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
   };
 };
 
+/** `scope`'s pending line writes, the same array while they are the same entries. */
+const useLineWritesIn = (ref: PrRefPayload | null, scope: string): readonly PendingReview[] => {
+  const pending = usePendingReview(ref);
+  const last = useRef<readonly PendingReview[]>(NO_PENDING);
+  const writes = lineWritesIn(pending, scope);
+  const same =
+    writes.length === last.current.length &&
+    writes.every((entry, index) => entry === last.current[index]);
+  if (!same) last.current = writes.length === 0 ? NO_PENDING : writes;
+  return last.current;
+};
+
+/**
+ * A scope's marks as the reviewer sees them: the stored payload (only what
+ * the server said) with the scope's pending line writes composed on read
+ * (pending-optimism spec §2.7). Memoized on the stored payload and the
+ * scope's own line writes, so a check elsewhere re-renders nothing here.
+ */
 export const useMarks = (
   scope: string,
   options?: { enabled?: boolean },
-): UseQueryResult<MarksPayload> => {
+): { data: MarksPayload | undefined } => {
   const pr = useRoutedPr();
-  const normalizedScope = scope || "head";
-  return useQuery({
+  const normalizedScope = marksScopeOf(scope);
+  const { data: stored } = useQuery({
     ...(pr
       ? marksQueryOptions(pr, normalizedScope)
       : {
@@ -928,7 +983,21 @@ export const useMarks = (
         }),
     enabled: pr !== null && (options?.enabled ?? true),
   });
+  const writes = useLineWritesIn(pr, normalizedScope);
+  const data = useMemo(
+    () => composeMarks(stored, normalizedScope, writes),
+    [stored, normalizedScope, writes],
+  );
+  return { data };
 };
+
+/** A scope's marks as the reviewer sees them, read imperatively (the composition `useMarks` returns). */
+export const composedMarks = (ref: PrRefPayload, scope: string): MarksPayload | undefined =>
+  composeMarks(
+    queryClient.getQueryData<MarksPayload>(marksKey(ref, marksScopeOf(scope))),
+    scope,
+    pendingFor(ref),
+  );
 
 /** How often the active PR's refresh-indicator status is re-polled. */
 const STATUS_POLL_INTERVAL_MS = 30_000;

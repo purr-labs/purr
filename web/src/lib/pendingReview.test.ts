@@ -1,0 +1,193 @@
+import { describe, expect, it } from "vitest";
+import { makeFile, makeRangeView, makeSession } from "../test/fixtures.tsx";
+import { scopeRevs, type SessionWithRanges } from "./scope.ts";
+import type { MarkChange, MarksPayload } from "@purr/api-types";
+import { EMPTY_TREE_SHA } from "@purr/scope";
+import { applyPendingReview, composeMarks, type PendingReview } from "./pendingReview.ts";
+
+const session = (): SessionWithRanges =>
+  makeSession({
+    headFiles: [
+      makeFile("a.ts", { reviewed: false, coverage: { covered: 0, total: 4 } }),
+      makeFile("b.ts", { reviewed: true, coverage: { covered: 2, total: 2 } }),
+      makeFile("c.ts", { reviewed: false, coverage: { covered: 4, total: 4, outstanding: 1 } }),
+    ],
+  });
+const at = (s: SessionWithRanges, scope = "head") => scopeRevs(s, scope);
+const check = (
+  s: SessionWithRanges,
+  verdicts: [string, boolean][],
+  scope = "head",
+): PendingReview => ({
+  scope,
+  revs: at(s, scope),
+  headRevs: at(s),
+  change: { kind: "check", verdicts: new Map(verdicts) },
+});
+const file = (s: SessionWithRanges, path: string) => s.headFiles.find((f) => f.path === path)!;
+
+describe("applyPendingReview", () => {
+  it("returns the session itself when nothing is pending", () => {
+    const s = session();
+    expect(applyPendingReview(s, [])).toBe(s);
+  });
+  it("a check covers the file; a standing entry keeps it unchecked", () => {
+    const s = session();
+    const out = applyPendingReview(s, [
+      check(s, [
+        ["a.ts", true],
+        ["c.ts", true],
+      ]),
+    ]);
+    expect(file(out, "a.ts")).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
+    expect(file(out, "c.ts").reviewed).toBe(false);
+    expect(file(out, "b.ts")).toBe(file(s, "b.ts"));
+    expect(file(s, "a.ts").reviewed).toBe(false); // input untouched
+  });
+  it("an uncheck clears coverage and predicts nothing about the entry", () => {
+    const s = session();
+    const out = applyPendingReview(s, [check(s, [["c.ts", false]])]);
+    expect(file(out, "c.ts")).toMatchObject({
+      reviewed: false,
+      coverage: { covered: 0, total: 4, outstanding: 1 },
+    });
+  });
+  it("later entries apply over earlier ones, in click order", () => {
+    const s = session();
+    const out = applyPendingReview(s, [check(s, [["b.ts", false]]), check(s, [["b.ts", true]])]);
+    expect(file(out, "b.ts").reviewed).toBe(true);
+  });
+  it("an entry whose view moved shows nothing", () => {
+    const s = session();
+    const entry = check(s, [["a.ts", true]]);
+    const pushed = { ...s, head: "newer-head" };
+    expect(applyPendingReview(pushed, [entry])).toBe(pushed);
+  });
+  it("a line write unchecks head files only while All changes is the one it saw", () => {
+    const s = session();
+    const entry: PendingReview = {
+      scope: "head",
+      revs: at(s),
+      headRevs: at(s),
+      change: {
+        kind: "lines",
+        changes: [{ path: "b.ts", side: "RIGHT", start: 1, end: 1, on: false }],
+        marks: { base: "base-sha", head: "head-sha" },
+      },
+    };
+    expect(file(applyPendingReview(s, [entry]), "b.ts").reviewed).toBe(false);
+    const pushed = { ...s, head: "newer-head" };
+    expect(applyPendingReview(pushed, [entry])).toBe(pushed);
+  });
+});
+
+describe("applyPendingReview in other views", () => {
+  it("a commit check changes that commit's files and recounts it, leaving head files alone", () => {
+    const s = session();
+    const commit = s.commits[0]!;
+    const out = applyPendingReview(s, [check(s, [["src/widget.ts", true]], commit.oid)]);
+    const after = out.commits[0]!;
+    expect(after.files.find((f) => f.path === "src/widget.ts")?.reviewed).toBe(true);
+    expect(after.reviewedCount).toBe(after.files.filter((f) => f.reviewed).length);
+    expect(out.headFiles).toBe(s.headFiles);
+  });
+
+  it("a range check changes the view's files", () => {
+    const base = session();
+    const scope = "aaaa11..cccc33";
+    const s: SessionWithRanges = {
+      ...base,
+      ranges: {
+        [scope]: makeRangeView({
+          left: "aaaa11",
+          to: "cccc33",
+          files: [makeFile("a.ts", { reviewed: false, coverage: { covered: 0, total: 4 } })],
+        }),
+      },
+    };
+    const out = applyPendingReview(s, [check(s, [["a.ts", true]], scope)]);
+    expect(out.ranges?.[scope]?.files[0]?.reviewed).toBe(true);
+    expect(out.headFiles).toBe(s.headFiles);
+  });
+});
+
+const marksAt = (
+  coverage: MarksPayload["coverage"],
+  base = "base-sha",
+  head = "head-sha",
+): MarksPayload => ({
+  base,
+  head,
+  coverage,
+});
+const on = (path: string, start: number, end = start): MarkChange => ({
+  path,
+  side: "RIGHT",
+  start,
+  end,
+  on: true,
+});
+const off = (path: string, start: number, end = start): MarkChange => ({
+  ...on(path, start, end),
+  on: false,
+});
+
+describe("composeMarks", () => {
+  const lines = (
+    changes: MarkChange[],
+    marks = { base: "base-sha", head: "head-sha" },
+    scope = "head",
+  ): PendingReview => {
+    const s = session();
+    return {
+      scope,
+      revs: at(s, scope),
+      headRevs: at(s),
+      change: { kind: "lines", changes, marks },
+    };
+  };
+
+  it("returns the stored payload itself when no line write applies", () => {
+    const stored = marksAt({ "a.ts": { newLines: [1], oldLines: [] } });
+    expect(composeMarks(stored, "head", [])).toBe(stored);
+    expect(composeMarks(stored, "c1oid", [lines([on("a.ts", 2)])])).toBe(stored);
+    expect(composeMarks(stored, "head", [check(session(), [["a.ts", true]])])).toBe(stored);
+  });
+
+  it("applies line writes in click order, keeping untouched files' references", () => {
+    const b = { newLines: [7], oldLines: [] };
+    const stored = marksAt({ "a.ts": { newLines: [1], oldLines: [] }, "b.ts": b });
+    const out = composeMarks(stored, "head", [lines([on("a.ts", 2, 3)]), lines([off("a.ts", 1)])])!;
+    expect(out.coverage["a.ts"]?.newLines).toEqual([2, 3]);
+    expect(out.coverage["b.ts"]).toBe(b);
+  });
+
+  it("shows nothing for a write pinned to other revisions", () => {
+    const stored = marksAt({ "a.ts": { newLines: [1], oldLines: [] } }, "base-sha", "newer-head");
+    expect(composeMarks(stored, "head", [lines([on("a.ts", 2)])])).toBe(stored);
+  });
+
+  it("with no stored payload, applies the writes over an empty one at the first write's revisions", () => {
+    const out = composeMarks(undefined, "head", [
+      lines([on("a.ts", 2)]),
+      lines([on("a.ts", 5)], { base: "other", head: "other-head" }),
+    ])!;
+    expect(out).toMatchObject({ base: "base-sha", head: "head-sha" });
+    expect(out.coverage["a.ts"]?.newLines).toEqual([2]);
+  });
+
+  it("a root commit's write pinned to <head>^ composes over the empty-tree base the server reports", () => {
+    const stored = marksAt({}, EMPTY_TREE_SHA, "root");
+    const out = composeMarks(stored, "root", [
+      lines([on("a.ts", 1)], { base: "root^", head: "root" }, "root"),
+    ])!;
+    expect(out.coverage["a.ts"]?.newLines).toEqual([1]);
+  });
+
+  it("a line write's unmarked files read unchecked; one that only marks changes no file", () => {
+    const s = session();
+    expect(applyPendingReview(s, [lines([on("b.ts", 1)])])).toBe(s);
+    const out = applyPendingReview(s, [lines([off("b.ts", 1)])]);
+    expect(file(out, "b.ts").reviewed).toBe(false);
+  });
+});
