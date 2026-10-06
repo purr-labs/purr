@@ -3691,6 +3691,10 @@ const CodeHtml = memo(function CodeHtml({ html }: { html: string }): ReactNode {
 const lineHtml = (lines: readonly string[] | null, number: number | null, text: string): string =>
   (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
 
+/** The hover on a row the server marked outside review (`DiffLine.outsideReview`). */
+const OUTSIDE_REVIEW_TITLE =
+  "Hiding whitespace shows this line as changed, but the full diff leaves it unchanged, so review progress leaves it out. Show whitespace to see the full diff.";
+
 /**
  * One unified-view diff row (plus its adjacent composer/note-form/threads
  * rows). Memoized, with the focus/flash/composer/note-form store lookups
@@ -3951,7 +3955,8 @@ const UnifiedRow = memo(function UnifiedRow({
               ? ` annotation-range-${rowAnnotations.strongest.toLowerCase()}`
               : ""
           }`}
-          title={provenance}
+          data-outside-review={line.outsideReview ? "true" : undefined}
+          title={provenance ?? (line.outsideReview ? OUTSIDE_REVIEW_TITLE : undefined)}
         >
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
@@ -4301,7 +4306,8 @@ const SplitCell = ({
         }`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
-        title={provenance}
+        data-outside-review={tone && line.outsideReview ? "true" : undefined}
+        title={provenance ?? (tone && line.outsideReview ? OUTSIDE_REVIEW_TITLE : undefined)}
         onClick={(e) => {
           if (number !== null) {
             e.stopPropagation();

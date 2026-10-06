@@ -267,6 +267,15 @@ export interface DiffLine {
   oldNumber: number | null;
   newNumber: number | null;
   text: string;
+  /**
+   * Set by the server on an add or del row of a whitespace-hidden diff whose
+   * line the whitespace-sensitive diff does not change (git's -w paired the
+   * lines differently, typically code moved and re-indented at once). Review
+   * reads the whitespace-sensitive diff, so such a row is not a line to
+   * review: it gets no reviewed mark and nothing counts, marks or navigates
+   * to it. The server decides; the client only reads it.
+   */
+  outsideReview?: true;
 }
 
 /** A contiguous run of diff lines sharing one `@@` header. */

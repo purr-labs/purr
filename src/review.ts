@@ -24,6 +24,7 @@ import * as git from "./git.ts";
 import * as github from "./github.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
+import { realChangesOf, realignHidden, type RealChanges } from "./whitespaceAlign.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
@@ -1516,6 +1517,7 @@ const diffFiles = async (
   groups: string[][] | undefined,
   hide: boolean | undefined,
   crossing: readonly (readonly string[])[] = [],
+  { align = true }: { align?: boolean } = {},
 ): Promise<DiffFile[]> => {
   const run = async (
     paths: readonly string[] | undefined,
@@ -1544,10 +1546,97 @@ const diffFiles = async (
         ? run(significant.flat(), "eol")
         : [],
   ]);
-  return [
+  const tagged = [
     ...hidden.map((file): DiffFile => ({ ...file, whitespace: "hidden" })),
     ...kept.map((file): DiffFile => ({ ...file, whitespace: "indentation" })),
-  ].toSorted(byPath);
+  ];
+  return (align ? await alignedToReal(options, tagged) : tagged).toSorted(byPath);
+};
+
+/** A diff file's identity across two diffs of the same revisions. */
+const fileKey = (file: DiffFile): string => `${file.oldPath}\0${file.path}`;
+
+/** A diff file's names, old first, as literal pathspecs. */
+const literalNames = (file: DiffFile): string[] =>
+  [...new Set([file.oldPath, file.path])].flatMap((name) =>
+    name === null ? [] : [`:(literal)${name}`],
+  );
+
+/**
+ * Whitespace-hidden `files` with every change put where the
+ * whitespace-sensitive diff has it (whitespaceAlign.ts): review coverage
+ * reads that diff, so a line shown changed must be changed there, or say it
+ * is not (`DiffLine.outsideReview`). The files' real changes
+ * (`realChangesFor`) say where.
+ */
+const alignedToReal = async (
+  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
+  files: DiffFile[],
+): Promise<DiffFile[]> => {
+  const changed = files.filter((file) => file.hunks.length > 0);
+  if (changed.length === 0) return files;
+  const paths = changed.flatMap(literalNames);
+  const real = await realChangesFor(options, paths);
+  return files.map((file) => {
+    if (file.whitespace === undefined || file.hunks.length === 0) return file;
+    const counterpart = real.get(fileKey(file));
+    // Missing evidence is not proof the lines are unchanged: fail the read,
+    // and forget the load so a retry asks git again.
+    if (!counterpart) {
+      realChangesCache.delete(realChangesKey(options, paths));
+      throw new Error(`no whitespace-sensitive diff for ${file.path ?? file.oldPath}`);
+    }
+    return realignHidden(file, counterpart, file.whitespace);
+  });
+};
+
+/** How many pathspec sets' real changes stay cached, most recently used last. */
+const REAL_CHANGES_KEPT = 64;
+const realChangesCache = new Map<string, Promise<Map<string, RealChanges>>>();
+
+/** `realChangesCache`'s key: repository, revisions and the sorted pathspecs. */
+const realChangesKey = (
+  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
+  paths: readonly string[],
+): string => [options.dir, options.base, options.head, ...[...paths].toSorted()].join("\0");
+
+/**
+ * The real (whitespace-sensitive, `-U0`) changes of the files `paths` names
+ * between `options`' two revisions, by `fileKey`. Revisions are commits or
+ * trees, so an answer never changes: kept per repository, revisions and
+ * pathspecs (a different set can pair renames differently), loads in flight
+ * shared, a failed load (thrown: without it no shown change can be vouched
+ * for, and the client retries) not kept.
+ */
+const realChangesFor = (
+  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
+  paths: readonly string[],
+): Promise<Map<string, RealChanges>> => {
+  const key = realChangesKey(options, paths);
+  const hit = realChangesCache.get(key);
+  if (hit) {
+    realChangesCache.delete(key);
+    realChangesCache.set(key, hit);
+    return hit;
+  }
+  const load = (async () => {
+    const raw = await git.rawDiffOrNull({
+      ...options,
+      context: 0,
+      paths: [...paths],
+      ignoreWhitespace: false,
+    });
+    if (raw === null) throw new Error("the whitespace-sensitive diff for hiding whitespace failed");
+    return new Map(git.parseDiff(raw).map((file) => [fileKey(file), realChangesOf(file)]));
+  })();
+  realChangesCache.set(key, load);
+  load.catch(() => {
+    if (realChangesCache.get(key) === load) realChangesCache.delete(key);
+  });
+  while (realChangesCache.size > REAL_CHANGES_KEPT) {
+    realChangesCache.delete(realChangesCache.keys().next().value!);
+  }
+  return load;
 };
 
 /**
@@ -1629,11 +1718,14 @@ export const shapeFor = (
   if (cached) return cached;
   const shape = crossingIn(session, span, ignoreWhitespace)
     .then((crossing) =>
+      // Geometry only: a row outside review takes the same space, so the
+      // shape needs no review classification.
       diffFiles(
         { base: span[0], head: span[1], context: 0, dir: session.dir },
         undefined,
         ignoreWhitespace,
         crossing,
+        { align: false },
       ),
     )
     .then((files) => ({ files: files.map(shapeOf) }));

@@ -22,12 +22,15 @@ export const NO_COVERAGE: Coverage = { coveredNew: new Set(), coveredOld: new Se
 
 /**
  * Whether `line` is a line to review: an addition with its new-side number or
- * a deletion with its old-side number, the only rows a mark can cover.
+ * a deletion with its old-side number, the only rows a mark can cover, unless
+ * the server marked it outside review (`DiffLine.outsideReview`: a change a
+ * whitespace-hidden diff shows that the diff review reads does not have).
  */
 export const isReviewLine = (line: DiffLine | null): line is DiffLine =>
   line !== null &&
   ((line.type === "add" && line.newNumber !== null) ||
-    (line.type === "del" && line.oldNumber !== null));
+    (line.type === "del" && line.oldNumber !== null)) &&
+  line.outsideReview !== true;
 
 const reviewNumbers = (hunks: readonly DiffHunk[], type: "add" | "del"): Set<number> => {
   const out = new Set<number>();

@@ -188,3 +188,113 @@ void test("a rename between the two sides stays one rename in the diff and the s
   const commitWhole = await commitDiffFor(root, head, { ignoreWhitespace: true });
   assert.deepEqual(summary(commitWhole.files), summary(whole.files));
 });
+
+/** Each changed row of a diff as [type, number on its side]. */
+const changedRows = (files: import("@purr/api-types").DiffFile[]) =>
+  files.flatMap((file) =>
+    file.hunks.flatMap((hunk) =>
+      hunk.lines.flatMap((line) =>
+        line.type === "add"
+          ? [["add", line.newNumber]]
+          : line.type === "del"
+            ? [["del", line.oldNumber]]
+            : [],
+      ),
+    ),
+  );
+
+void test("a change hiding whitespace shows is the line the whitespace-sensitive diff changed", async (t) => {
+  // Braces added around an `if` body: the new `    }` sits above an
+  // existing `  }`. `git diff -w` cannot tell the closing braces apart and
+  // calls the last `}` (line 7) added; the real diff adds line 5. Review
+  // coverage reads the real diff, so a shown add at 7 could never be reviewed.
+  const root = tmpDir(t, "purr-ws-align-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(
+    join(root, "a.ts"),
+    "function f() {\n  if (x) {\n    if (!y)\n      z();\n  }\n}\n",
+  );
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  writeFileSync(
+    join(root, "a.ts"),
+    "function f() {\n  if (x) {\n    if (!y) {\n      z();\n    }\n  }\n}\n",
+  );
+  commit("braces");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  const { session, scope } = await sessionFor(root, base, head);
+  const { commitDiffFor, diffFor, diffsFor, shapeFor } = await import("../src/review.ts");
+  const real = [
+    ["del", 3],
+    ["add", 3],
+    ["add", 5],
+  ];
+
+  const own = await diffFor(session, { scope, path: "a.ts", ignoreWhitespace: true });
+  assert.equal(own.files[0]!.whitespace, "hidden");
+  assert.deepEqual(changedRows(own.files), real);
+  // The rows keep their places and texts; the closing braces pair up again.
+  assert.deepEqual(
+    own.files[0]!.hunks[0]!.lines.slice(-4).map((line) => [
+      line.oldNumber,
+      line.newNumber,
+      line.text,
+    ]),
+    [
+      [4, 4, "      z();"],
+      [null, 5, "    }"],
+      [5, 6, "  }"],
+      [6, 7, "}"],
+    ],
+  );
+  assert.deepEqual(
+    changedRows((await diffFor(session, { scope, ignoreWhitespace: true })).files),
+    real,
+  );
+  assert.deepEqual(
+    changedRows(
+      (await diffsFor(session, { scope, paths: ["a.ts"], ignoreWhitespace: true }))[0]!.files,
+    ),
+    real,
+  );
+  assert.deepEqual(
+    changedRows((await commitDiffFor(root, head, { path: "a.ts", ignoreWhitespace: true })).files),
+    real,
+  );
+  const shape = await shapeFor(session, { scope, ignoreWhitespace: true });
+  assert.equal(shape.files.length, 1);
+});
+
+void test("a change hiding whitespace cannot place on a real change is marked outside review", async (t) => {
+  // `c` moves below `x y`, whose spacing changes. The real diff adds `x y`
+  // (2) and removes `x  y` (3); -w pairs `x y` with `x  y` and calls `c`
+  // removed and added. No re-pick places those, so they stay as git showed
+  // them, marked outside review, and the real changes are not shown at all.
+  const root = tmpDir(t, "purr-ws-outside-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "a.ts"), "\tc\nc\nx  y\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  writeFileSync(join(root, "a.ts"), "\tc\nx y\nc\n");
+  commit("move");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  const { session, scope } = await sessionFor(root, base, head);
+  const { diffFor } = await import("../src/review.ts");
+
+  const own = await diffFor(session, { scope, path: "a.ts", ignoreWhitespace: true });
+  assert.deepEqual(
+    own.files[0]!.hunks.flatMap((hunk) =>
+      hunk.lines.map((line) => [line.type, line.oldNumber, line.newNumber, line.outsideReview]),
+    ),
+    [
+      ["context", 1, 1, undefined],
+      ["del", 2, null, true],
+      ["context", 3, 2, undefined],
+      ["add", null, 3, true],
+    ],
+  );
+});
