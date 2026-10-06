@@ -718,6 +718,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         summary: makeSession().summary,
         views: [],
         transactionId: "tx-123",
+        blocked: [],
       });
       const undoSpy = vi.spyOn(actions, "offerUndo").mockImplementation(() => {});
 

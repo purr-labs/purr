@@ -45,10 +45,6 @@ const ALLOWED: Record<string, { writes: number; scrolls: string }> = {
     scrolls: "the commit view's diff, to the line it was opened at",
   },
   "components/SessionsMenu.tsx": { writes: 1, scrolls: "the sessions menu" },
-  "components/ChangedSinceNotice.tsx": {
-    writes: 1,
-    scrolls: "the changed-since-review notice's own list",
-  },
 };
 
 const writesIn = (source: string): number =>

@@ -483,8 +483,8 @@ export interface UiState extends PrSnapshot {
   searchPanelOpen: boolean;
   /** Whether the sessions dropdown is open — transient, global like the PR selector. */
   sessionsMenuOpen: boolean;
-  /** The changed-since-review panel (spec §7.3): open for one PR, at the entry it opened at (a file-list marker names one), or null. */
-  sinceNotice: { prKey: string; focus: string | null } | null;
+  /** The changed-since-review panel (spec §7.3): open for one PR, showing every entry or `only` those head paths', or null. */
+  sinceNotice: { prKey: string; only: readonly string[] | null } | null;
   /** The search panel's scope; persisted (see `setSearchMode`), query itself is not. */
   searchMode: SearchMode;
   /** The `context` mode's adjacent-lines count; persisted (see `setSearchCtx`). */
@@ -2274,11 +2274,19 @@ export const setSessionsMenuOpen = (open: boolean): void =>
 export const toggleSessionsMenu = (): void =>
   useUi.setState((state) => ({ sessionsMenuOpen: !state.sessionsMenuOpen }));
 
-/** Opens the changed-since-review panel for the PR on screen, at `focus`'s entry when given. */
-export const openSinceNotice = (focus: string | null = null): void => {
+/** Opens the changed-since-review panel for the PR on screen: every entry, or `only` those head paths'. */
+export const openSinceNotice = (only: readonly string[] | null = null): void => {
   const pr = useUi.getState().pr;
   if (!pr) return;
-  useUi.setState({ sinceNotice: { prKey: prTabKey(pr), focus } });
+  useUi.setState({ sinceNotice: { prKey: prTabKey(pr), only } });
+};
+
+/** Shows every entry in the open changed-since-review panel. */
+export const showAllSince = (): void => {
+  const notice = useUi.getState().sinceNotice;
+  if (notice !== null && notice.only !== null) {
+    useUi.setState({ sinceNotice: { ...notice, only: null } });
+  }
 };
 
 /** Closes the changed-since-review panel. */

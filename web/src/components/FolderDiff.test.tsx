@@ -578,6 +578,7 @@ describe("FolderDiff", () => {
               path: "src/widget.ts",
               views: [],
               transactionId: "t1",
+              blocked: [],
               reviewed: true,
               headChanged: false,
               summary: { total: 5, reviewed: 1, remaining: 4 },

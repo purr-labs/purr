@@ -672,6 +672,7 @@ describe("setReviewed advance in tree mode", () => {
             path: "b/current.ts",
             views: [],
             transactionId: "t1",
+            blocked: [],
             reviewed: true,
             summary: {
               total: 3,
@@ -766,6 +767,7 @@ describe("implicit viewed sync", () => {
         path: "src/widget.ts",
         views: [],
         transactionId: "t1",
+        blocked: [],
         reviewed: true,
         headChanged: true,
         summary: {
@@ -797,6 +799,7 @@ describe("implicit viewed sync", () => {
         path: "src/widget.ts",
         views: [],
         transactionId: "t1",
+        blocked: [],
         reviewed: true,
         headChanged: true,
         summary: {
@@ -828,6 +831,7 @@ describe("implicit viewed sync", () => {
             path: "src/widget.ts",
             views: [],
             transactionId: "t1",
+            blocked: [],
             reviewed: true,
             headChanged: false,
             summary: {
@@ -855,6 +859,7 @@ describe("implicit viewed sync", () => {
       path: "src/widget.ts",
       views: [],
       transactionId: "t1",
+      blocked: [],
       reviewed: true,
       headChanged: true,
       summary: {
@@ -912,6 +917,7 @@ describe("implicit viewed sync", () => {
         syncPaths: ["README.md"],
         views: [],
         transactionId: "t2",
+        blocked: [],
       },
       "/session": makeSession({
         summary: {
@@ -949,6 +955,7 @@ describe("implicit viewed sync", () => {
         syncPaths: [],
         views: [],
         transactionId: "t2",
+        blocked: [],
       },
       "/session": makeSession({
         summary: {
@@ -992,6 +999,7 @@ describe("implicit viewed sync", () => {
         syncPaths: [],
         views: [],
         transactionId: "t9",
+        blocked: [],
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -1013,11 +1021,12 @@ describe("implicit viewed sync", () => {
     };
     const spy = fakeFetchSpy({
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
-      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2" },
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2", blocked: [] },
       "/reviewed": {
         path: "src/widget.ts",
         views: [],
         transactionId: "t1",
+        blocked: [],
         reviewed: true,
         headChanged: false,
         summary,
@@ -1056,6 +1065,7 @@ describe("implicit viewed sync", () => {
         syncPaths: [],
         views: [],
         transactionId: "t2",
+        blocked: [],
       },
       "/session": makeSession({
         summary: {
@@ -1127,6 +1137,14 @@ const routedFetch = (
   });
 };
 const okJson = (body: unknown) => Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+/** A changed-since-review entry for `path` at head, as a review write's summary lists it. */
+const sinceEntry = (path: string) => ({
+  path,
+  headPath: path,
+  status: "changed" as const,
+  lines: 1,
+  groups: [],
+});
 const failed = (error: string) =>
   Promise.resolve({ ok: false, json: () => Promise.resolve({ error }) });
 
@@ -1232,6 +1250,7 @@ describe("file checks apply the server's per-view updates", () => {
           },
         ],
         transactionId: "t1",
+        blocked: [],
       },
       "/range?from=aaaa11&to=cccc33": rangeView([widget({ reviewed: true })]),
     });
@@ -1264,6 +1283,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t1",
+      blocked: [],
     });
     const pending = setReviewed("src/widget.ts", true);
     // The reviewer moves to a range view while the check is in flight.
@@ -1297,6 +1317,7 @@ describe("file checks apply the server's per-view updates", () => {
                     summary,
                     views: [],
                     transactionId: "t1",
+                    blocked: [],
                   }),
               });
           }),
@@ -1316,7 +1337,7 @@ describe("file checks apply the server's per-view updates", () => {
 
   it("sends the scope's head as expectedHead: the session head for All changes, the commit for a commit view", async () => {
     const spy = fakeFetchSpy({
-      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2" },
+      "/reviewed/bulk": { summary, syncPaths: [], views: [], transactionId: "t2", blocked: [] },
       "/reviewed": {
         path: "src/widget.ts",
         reviewed: true,
@@ -1324,6 +1345,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "t1",
+        blocked: [],
       },
       "/session": makeSession({ summary }),
     });
@@ -1347,6 +1369,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "txn-42",
+        blocked: [],
       },
       "/review/undo": { undone: true, summary },
       "/session": sessionWithViews(),
@@ -1377,6 +1400,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "t1",
+        blocked: [],
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -1393,6 +1417,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "",
+        blocked: [],
       },
     });
     await setReviewed("src/widget.ts", true);
@@ -1482,6 +1507,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t-marks",
+      blocked: [],
     });
 
     beforeEach(() => resetActionLatches());
@@ -1607,6 +1633,7 @@ describe("file checks apply the server's per-view updates", () => {
                 summary,
                 views: [],
                 transactionId: "t1",
+                blocked: [],
               }),
           ],
         ]),
@@ -1645,6 +1672,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t-marks",
+      blocked: [],
     });
     const checkAnswer = {
       path: "src/widget.ts",
@@ -1653,6 +1681,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t-check",
+      blocked: [],
     };
 
     beforeEach(() => resetActionLatches());
@@ -1783,6 +1812,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId,
+      blocked: [],
     });
     const batchAnswer = (newLines: number[]) => ({
       base: "base-sha",
@@ -1792,6 +1822,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t-marks",
+      blocked: [],
     });
     beforeEach(() => resetActionLatches());
 
@@ -1951,6 +1982,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "t1",
+        blocked: [],
       });
       await checking;
       expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(false);
@@ -2096,7 +2128,7 @@ describe("file checks apply the server's per-view updates", () => {
       expect(spy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
       expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed"))).toBe(false);
 
-      bulkAnswer.release({ summary, syncPaths: [], views: [], transactionId: "tb" });
+      bulkAnswer.release({ summary, syncPaths: [], views: [], transactionId: "tb", blocked: [] });
       await bulk;
 
       // Now the queued file check runs
@@ -2108,6 +2140,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "tf",
+        blocked: [],
       });
       await check;
 
@@ -2151,6 +2184,236 @@ describe("file checks apply the server's per-view updates", () => {
       expect(calls).toEqual([true, false]);
     });
 
+    describe("a check a changed-since entry blocks", () => {
+      /** A bulk answer whose summary lists `standing` and which names `blocked`. */
+      const bulkAnswer = (standing: string[], blocked: string[], transactionId = "t1") => ({
+        summary: { ...summary, changedSinceReview: standing.map(sinceEntry) },
+        syncPaths: [],
+        views: [],
+        transactionId,
+        blocked,
+      });
+      const blockedFileAnswer = (transactionId = "t1") => ({
+        path: "src/widget.ts",
+        reviewed: false,
+        headChanged: false,
+        summary: { ...summary, changedSinceReview: [sinceEntry("src/widget.ts")] },
+        views: [
+          {
+            scope: "head",
+            path: "src/widget.ts",
+            reviewed: false,
+            coverage: { covered: 4, total: 4, outstanding: 1 },
+          },
+        ],
+        transactionId,
+        blocked: ["src/widget.ts"],
+      });
+
+      it("a folder check opens the panel on exactly the files the answer names", async () => {
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            [
+              "/reviewed/bulk",
+              () =>
+                okJson(
+                  bulkAnswer(
+                    ["src/widget.ts", "README.md", "lib/other.ts"],
+                    ["src/widget.ts", "README.md"],
+                  ),
+                ),
+            ],
+          ]),
+        );
+        await bulkSetReviewed(["src/widget.ts", "README.md"], true);
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts", "README.md"]);
+        expect(useUi.getState().toast?.message).toBe(
+          "Marked 2 files reviewed; 2 of them still changed since your review",
+        );
+        expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      });
+
+      it("a folder check that wrote nothing names the blocked files and offers no Undo", async () => {
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            [
+              "/reviewed/bulk",
+              () =>
+                okJson(
+                  bulkAnswer(["src/widget.ts", "README.md"], ["src/widget.ts", "README.md"], ""),
+                ),
+            ],
+          ]),
+        );
+        await bulkSetReviewed(["src/widget.ts", "README.md"], true);
+        expect(useUi.getState().toast?.message).toBe("2 files changed since your review");
+        expect(useUi.getState().toast?.action).toBeUndefined();
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts", "README.md"]);
+      });
+
+      it("a folder check with nothing blocked opens no panel", async () => {
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([["/reviewed/bulk", () => okJson(bulkAnswer(["lib/other.ts"], []))]]),
+        );
+        await bulkSetReviewed(["src/widget.ts"], true);
+        expect(useUi.getState().sinceNotice).toBeNull();
+        expect(useUi.getState().toast?.message).toBe("Marked 1 file reviewed");
+      });
+
+      it("a file check whose entry stands opens the filtered panel and toasts with Undo", async () => {
+        vi.stubGlobal("fetch", routedFetch([["/reviewed", () => okJson(blockedFileAnswer())]]));
+        await setReviewed("src/widget.ts", true);
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
+        expect(useUi.getState().toast?.message).toBe(
+          "Marked reviewed; 1 line changed since your review",
+        );
+        expect(useUi.getState().toast?.action?.label).toBe("Undo");
+      });
+
+      it("a check that wrote nothing says what is left and offers no Undo", async () => {
+        vi.stubGlobal("fetch", routedFetch([["/reviewed", () => okJson(blockedFileAnswer(""))]]));
+        await setReviewed("src/widget.ts", true);
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
+        expect(useUi.getState().toast?.message).toBe("1 line changed since your review");
+        expect(useUi.getState().toast?.action).toBeUndefined();
+      });
+
+      it("from a commit view, file and folder checks offer Show, which opens the panel filtered", async () => {
+        const commit = sessionWithViews().commits.find((c) =>
+          c.files.some((f) => f.path === "src/widget.ts"),
+        )!.oid;
+        resetUi({ path: "src/widget.ts", scope: commit });
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed/bulk", () => okJson(bulkAnswer(["src/widget.ts"], ["src/widget.ts"]))],
+            ["/reviewed", () => okJson(blockedFileAnswer())],
+          ]),
+        );
+        await setReviewed("src/widget.ts", true);
+        expect(useUi.getState().sinceNotice).toBeNull();
+        expect(useUi.getState().toast?.action?.label).toBe("Show");
+        await bulkSetReviewed(["src/widget.ts"], true);
+        expect(useUi.getState().sinceNotice).toBeNull();
+        expect(useUi.getState().toast?.action?.label).toBe("Show");
+        useUi.getState().toast?.action?.run();
+        expect(useUi.getState().scope).toBe("head");
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
+      });
+
+      it("a covered file whose entry stands is sent, and auto-advance stays on it", async () => {
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            headFiles: [
+              makeFile("src/widget.ts", {
+                reviewed: false,
+                coverage: { covered: 4, total: 4, outstanding: 1, checkWritesNothing: true },
+              }),
+              makeFile("src/next.ts", { reviewed: false }),
+            ],
+          }),
+        );
+        resetUi({ pr: fixtureRef, path: "src/widget.ts", scope: "head" });
+        const spy = routedFetch([["/reviewed", () => okJson(blockedFileAnswer(""))]]);
+        vi.stubGlobal("fetch", spy);
+        await setReviewed("src/widget.ts", true, { advance: true });
+        expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
+        expect(useUi.getState().path).toBe("src/widget.ts");
+        expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
+      });
+
+      it("a check that clears a standing rename item auto-advances once its answer lands", async () => {
+        // Every line covered, one standing item the check's name observation
+        // clears: optimism keeps the file unchecked, the answer reviews it.
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            headFiles: [
+              makeFile("src/widget.ts", {
+                reviewed: false,
+                coverage: { covered: 4, total: 4, outstanding: 1 },
+              }),
+              makeFile("src/next.ts", { reviewed: false }),
+            ],
+          }),
+        );
+        resetUi({ pr: fixtureRef, path: "src/widget.ts", scope: "head" });
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            [
+              "/reviewed",
+              () =>
+                okJson({
+                  path: "src/widget.ts",
+                  reviewed: true,
+                  headChanged: false,
+                  summary,
+                  views: [
+                    {
+                      scope: "head",
+                      path: "src/widget.ts",
+                      reviewed: true,
+                      coverage: { covered: 4, total: 4 },
+                    },
+                  ],
+                  transactionId: "t1",
+                  blocked: [],
+                }),
+            ],
+          ]),
+        );
+        await setReviewed("src/widget.ts", true, { advance: true });
+        expect(useUi.getState().toast?.message).toBe("Marked reviewed");
+        expect(useUi.getState().sinceNotice).toBeNull();
+        expect(useUi.getState().path).toBe("src/next.ts");
+      });
+
+      it("a failed file check says so, as a failed folder check does", async () => {
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([["/reviewed", () => failed("the PR moved since you loaded it")]]),
+        );
+        await expect(setReviewed("src/widget.ts", true)).rejects.toThrow();
+        expect(useUi.getState().toast?.message).toMatch(/Mark failed/);
+      });
+
+      it("a check right after an uncheck of a blocked file is sent", async () => {
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            headFiles: [
+              makeFile("src/widget.ts", {
+                reviewed: false,
+                coverage: { covered: 4, total: 4, outstanding: 1, checkWritesNothing: true },
+              }),
+            ],
+          }),
+        );
+        const first = held();
+        const spy = routedFetch([
+          [
+            "/reviewed",
+            (n) =>
+              n === 1
+                ? first.promise
+                : okJson({ ...blockedFileAnswer("t2"), reviewed: true, blocked: [] }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+        const forgetting = setReviewed("src/widget.ts", false);
+        const checking = setReviewed("src/widget.ts", true);
+        first.release({ ...blockedFileAnswer("t1"), blocked: [] });
+        await forgetting;
+        await checking;
+        expect(spy.mock.calls.filter(([url]) => url.includes("/reviewed"))).toHaveLength(2);
+      });
+    });
+
     it("a bulk check flips the listed files optimistically; a failed bulk write restores them and toasts", async () => {
       const heldAnswer = held();
       vi.stubGlobal("fetch", routedFetch([["/reviewed/bulk", () => heldAnswer.promise]]));
@@ -2191,15 +2454,7 @@ describe("file checks apply the server's per-view updates", () => {
           coverage: { covered: reviewed ? 4 : 0, total: 4 },
         })),
         transactionId,
-      });
-
-      it("a failed file check says so, as a failed folder check does", async () => {
-        vi.stubGlobal(
-          "fetch",
-          routedFetch([["/reviewed", () => failed("the PR moved since you loaded it")]]),
-        );
-        await expect(setReviewed("src/widget.ts", true)).rejects.toThrow();
-        expect(useUi.getState().toast?.message).toMatch(/Mark failed/);
+        blocked: [],
       });
 
       it("a refresh adopted while a check is pending keeps the check showing", async () => {
@@ -2391,6 +2646,7 @@ describe("file checks apply the server's per-view updates", () => {
           summary,
           views: [],
           transactionId: "t1",
+          blocked: [],
         });
         await marking;
         expect(reviewedOf("src/widget.ts")).toBe(true);
@@ -2449,6 +2705,7 @@ describe("file checks apply the server's per-view updates", () => {
               summary,
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         ],
         ["/session", () => okJson(afterWrite)],
@@ -2484,6 +2741,7 @@ describe("file checks apply the server's per-view updates", () => {
                     summary: { ...summary, reviewed: 2 },
                     views: [],
                     transactionId: "T2",
+                    blocked: [],
                   },
             ),
         ],
@@ -2566,6 +2824,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId,
+      blocked: [],
     });
     const marksResponse = {
       base: "base-sha",
@@ -2575,6 +2834,7 @@ describe("file checks apply the server's per-view updates", () => {
       summary,
       views: [],
       transactionId: "t-marks",
+      blocked: [],
     };
     const twoFileRange = (otherReviewed: boolean) =>
       rangeView([widget(), makeFile("src/other.ts", { reviewed: otherReviewed })]);
@@ -2614,7 +2874,7 @@ describe("file checks apply the server's per-view updates", () => {
       const spy = routedFetch([
         [
           "/reviewed/bulk",
-          () => okJson({ summary, syncPaths: [], views: [], transactionId: "tb" }),
+          () => okJson({ summary, syncPaths: [], views: [], transactionId: "tb", blocked: [] }),
         ],
         ["/reviewed", () => okJson(reviewedResult("src/other.ts", true, "t1"))],
         ["/session", () => okJson(sessionWithViews())],
@@ -2751,6 +3011,7 @@ describe("file checks apply the server's per-view updates", () => {
         summary,
         views: [],
         transactionId: "t1",
+        blocked: [],
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -2794,6 +3055,7 @@ describe("file checks apply the server's per-view updates", () => {
           },
         ],
         transactionId: "t1",
+        blocked: [],
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -2848,6 +3110,7 @@ describe("mid-flight tab switch", () => {
         },
       ],
       transactionId: "t1",
+      blocked: [],
       reviewed: true,
       headChanged: false,
       summary: {
@@ -3168,6 +3431,7 @@ describe("since-my-review scope", () => {
           { scope: "head", path: "src/b.ts", reviewed: true, coverage: { covered: 0, total: 0 } },
         ],
         transactionId: "t1",
+        blocked: [],
         reviewed: true,
         headChanged: true,
         summary: {
@@ -5722,6 +5986,7 @@ const markBatchResponse = (newLines: number[]) => ({
       },
       views: [],
       transactionId: "tx",
+      blocked: [],
     }),
 });
 
@@ -5783,6 +6048,7 @@ describe("marks actions", () => {
       },
       views: [],
       transactionId: "t1",
+      blocked: [],
     };
 
     let requestCaptured: any = null;
@@ -5908,6 +6174,7 @@ describe("marks actions", () => {
                     },
                     views: [],
                     transactionId: "t1",
+                    blocked: [],
                   }),
               });
           }),
@@ -5952,6 +6219,7 @@ describe("marks actions", () => {
                 },
                 views: [],
                 transactionId: "t1",
+                blocked: [],
               }),
           });
         }
@@ -6004,6 +6272,7 @@ describe("marks actions", () => {
               },
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         });
       }),
@@ -6048,6 +6317,7 @@ describe("marks actions", () => {
               },
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         });
       }),
@@ -6081,6 +6351,7 @@ describe("marks actions", () => {
               summary: makeSession().summary,
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         });
       }),
@@ -6123,6 +6394,7 @@ describe("marks actions", () => {
               },
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         });
       }),
@@ -6178,6 +6450,7 @@ describe("marks actions", () => {
               },
               views: [],
               transactionId: "t1",
+              blocked: [],
             }),
         });
       }),
@@ -6273,6 +6546,7 @@ describe("marks actions", () => {
                 },
                 views: [],
                 transactionId: "t1",
+                blocked: [],
               }),
           });
         }
@@ -6384,6 +6658,7 @@ describe("marks actions", () => {
                 },
                 views: [],
                 transactionId: "t1",
+                blocked: [],
               }),
           });
         }
@@ -6439,6 +6714,7 @@ describe("marks actions", () => {
                 summary: makeSession().summary,
                 views: [],
                 transactionId: "t1",
+                blocked: [],
               }),
           });
         }
@@ -6493,6 +6769,7 @@ describe("marks actions", () => {
                 path: "src/widget.ts",
                 views: [],
                 transactionId: "t1",
+                blocked: [],
                 reviewed: true,
                 headChanged: true,
                 summary: {
@@ -6575,6 +6852,7 @@ describe("marks actions", () => {
         summary: { ...session.summary, changedSinceReview: [] },
         views: [],
         transactionId: "t1",
+        blocked: [],
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -6611,6 +6889,7 @@ describe("marks actions", () => {
         summary: { ...session.summary, changedSinceReview: [] },
         views: [],
         transactionId: "t2",
+        blocked: [],
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -6659,7 +6938,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "head",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), focus: null },
+        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
       });
 
       openChangedSince(entry.groups[0]!);
@@ -6690,6 +6969,7 @@ describe("marks actions", () => {
         },
         views: [],
         transactionId: "t1",
+        blocked: [],
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -6713,7 +6993,7 @@ describe("marks actions", () => {
         path: "README.md",
         scope: "c1oid",
         booted: true,
-        sinceNotice: { prKey: prTabKey(fixtureRef), focus: null },
+        sinceNotice: { prKey: prTabKey(fixtureRef), only: null },
       });
 
       openChangedSinceHead("src/widget.ts");
@@ -6770,9 +7050,12 @@ describe("checking a file changed since review (spec §3.3)", () => {
     });
 
   /** The /reviewed answer for a check that covers all 4 lines and leaves `outstanding` standing. */
+  /** A check's answer as the server sends it: an outstanding entry is listed in the summary and named in `blocked`. */
   const reviewedResponse = (
     outstanding: number,
-    changedSinceReview: ChangedSinceReviewEntry[] = [],
+    changedSinceReview: ChangedSinceReviewEntry[] = outstanding > 0
+      ? [{ ...sinceEntry("src/widget.ts"), lines: outstanding }]
+      : [],
   ) => ({
     path: "src/widget.ts",
     reviewed: outstanding === 0,
@@ -6788,6 +7071,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
       },
     ],
     transactionId: "t1",
+    blocked: outstanding > 0 ? ["src/widget.ts"] : [],
   });
 
   beforeEach(() => resetUi({ path: "src/widget.ts", scope: "head" }));
@@ -6797,16 +7081,18 @@ describe("checking a file changed since review (spec §3.3)", () => {
     queryClient.clear();
   });
 
-  it("a file whose every changed line is covered writes nothing and opens its entry", async () => {
+  it("a file whose every changed line is covered is sent; the server writes nothing and the answer opens its entry", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(4, 2));
-    const spy = fakeFetchSpy({});
+    const spy = fakeFetchSpy({ "/reviewed": { ...reviewedResponse(2), transactionId: "" } });
     vi.stubGlobal("fetch", spy);
     await setReviewed("src/widget.ts", true);
-    expect(spy).not.toHaveBeenCalled();
+    expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
     expect(useUi.getState().sinceNotice).toEqual({
       prKey: prTabKey(fixtureRef),
-      focus: "src/widget.ts",
+      only: ["src/widget.ts"],
     });
+    expect(useUi.getState().toast?.message).toBe("2 lines changed since your review");
+    expect(useUi.getState().toast?.action).toBeUndefined();
     expect(fileEntryIn(cachedSession()?.headFiles)).toMatchObject({
       reviewed: false,
       coverage: { covered: 4, total: 4, outstanding: 2 },
@@ -6815,11 +7101,12 @@ describe("checking a file changed since review (spec §3.3)", () => {
 
   it("the r key does the same", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(4, 2));
-    const spy = fakeFetchSpy({});
+    const spy = fakeFetchSpy({ "/reviewed": { ...reviewedResponse(2), transactionId: "" } });
     vi.stubGlobal("fetch", spy);
     toggleReviewed();
-    await vi.waitFor(() => expect(useUi.getState().sinceNotice?.focus).toBe("src/widget.ts"));
-    expect(spy).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]));
+    expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
+    expect(useUi.getState().path).toBe("src/widget.ts");
   });
 
   it("the check is the server's to refuse: without its flag, a covered file's check is sent", async () => {
@@ -6836,10 +7123,11 @@ describe("checking a file changed since review (spec §3.3)", () => {
     vi.stubGlobal("fetch", spy);
     await setReviewed("src/widget.ts", true);
     expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
-    expect(useUi.getState().sinceNotice).toBeFalsy();
+    // The entry still stands after the answer: the panel opens on the file.
+    expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
   });
 
-  it("a file with uncovered lines is checked but stays unchecked, and the toast says what is left", async () => {
+  it("a file with uncovered lines is checked but stays unchecked, the toast says what is left, and the panel opens on the file", async () => {
     seedSession(queryClient, fixtureRef, sinceSession(1, 2));
     const release = deferredFetch(reviewedResponse(2));
     const pending = setReviewed("src/widget.ts", true);
@@ -6852,11 +7140,10 @@ describe("checking a file changed since review (spec §3.3)", () => {
     await pending;
     const shown = useUi.getState().toast;
     expect(shown?.message).toBe("Marked reviewed; 2 lines changed since your review");
-    expect(shown?.action?.label).toBe("Show");
-    shown?.action?.run();
+    expect(shown?.action?.label).toBe("Undo");
     expect(useUi.getState().sinceNotice).toEqual({
       prKey: prTabKey(fixtureRef),
-      focus: "src/widget.ts",
+      only: ["src/widget.ts"],
     });
   });
 
@@ -6871,7 +7158,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     expect(shown?.action?.label).toBe("Show");
     shown?.action?.run();
     expect(useUi.getState().scope).toBe("head");
-    expect(useUi.getState().sinceNotice?.focus).toBe("src/widget.ts");
+    expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]);
   });
 
   it("a check that clears the entry offers Undo as usual", async () => {
@@ -6998,6 +7285,7 @@ describe("views under local writes and failures", () => {
     summary,
     views: [],
     transactionId: "t1",
+    blocked: [],
   });
   const viewFile = () =>
     readSession(fixtureRef)?.ranges?.[VIEW]?.files.find((file) => file.path === "src/widget.ts");

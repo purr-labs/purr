@@ -1,4 +1,4 @@
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -14,7 +14,7 @@ import type {
 
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
-import { diffKey, movedSinceReviewKey, SNIPPET_CONTEXT } from "../queries.ts";
+import { diffKey, movedSinceReviewKey, sessionKey, SNIPPET_CONTEXT } from "../queries.ts";
 import { openSinceNotice, prTabKey, useUi } from "../store.ts";
 import {
   fixtureRef,
@@ -230,18 +230,45 @@ describe("ChangedSinceNotice", () => {
     expect(openSpy).toHaveBeenCalledWith(entry.groups[0], "src/new.ts");
   });
 
-  it("opened at a file, the panel marks that file's entry and brings it into view", async () => {
-    const scrollSpy = vi.spyOn(Element.prototype, "scrollIntoView");
+  it("opened for one file, lists only that file's entry and offers Show all", async () => {
     renderNotice(withSignal([entryFor("src/widget.ts"), entryFor("src/other.ts")]), [widgetDiff()]);
+    act(() => openSinceNotice(["src/widget.ts"]));
+    const panel = await screen.findByRole("dialog", { name: "Changed since your review" });
+    expect(within(panel).getByText("src/widget.ts")).toBeTruthy();
+    expect(within(panel).queryByText("src/other.ts")).toBeNull();
+    fireEvent.click(within(panel).getByRole("button", { name: "Show all 2" }));
+    expect(within(panel).getByText("src/other.ts")).toBeTruthy();
+    expect(useUi.getState().sinceNotice?.only).toBeNull();
+  });
 
-    act(() => openSinceNotice("src/widget.ts"));
+  it("never matches an entry by its historical path", async () => {
+    renderNotice(withSignal([entryFor("a.ts", "b.ts"), entryFor("src/other.ts")]));
+    act(() => openSinceNotice(["a.ts"]));
+    const panel = await screen.findByRole("dialog", { name: "Changed since your review" });
+    // No entry has head path a.ts: the filter falls back to every entry.
+    expect(within(panel).getByText("src/other.ts")).toBeTruthy();
+    await waitFor(() => expect(useUi.getState().sinceNotice?.only).toBeNull());
+  });
+
+  it("a filter whose entries all cleared shows every entry and stays unfiltered", async () => {
+    const client = testClient();
+    renderNotice(withSignal([entryFor("src/widget.ts"), entryFor("src/other.ts")]), [], client);
+    act(() => openSinceNotice(["src/widget.ts"]));
     await screen.findByRole("dialog", { name: "Changed since your review" });
-
-    const widget = screen.getByText("src/widget.ts").closest("li");
-    const other = screen.getByText("src/other.ts").closest("li");
-    expect(widget?.getAttribute("aria-current")).toBe("true");
-    expect(other?.hasAttribute("aria-current")).toBe(false);
-    expect(scrollSpy).toHaveBeenCalled();
+    act(() => {
+      client.setQueryData(sessionKey(fixtureRef), withSignal([entryFor("src/other.ts")]));
+    });
+    await waitFor(() => expect(useUi.getState().sinceNotice?.only).toBeNull());
+    act(() => {
+      client.setQueryData(
+        sessionKey(fixtureRef),
+        withSignal([entryFor("src/widget.ts"), entryFor("src/other.ts")]),
+      );
+    });
+    const panel = screen.getByRole("dialog", { name: "Changed since your review" });
+    expect(await within(panel).findByText("src/widget.ts")).toBeTruthy();
+    expect(within(panel).getByText("src/other.ts")).toBeTruthy();
+    expect(useUi.getState().sinceNotice?.only).toBeNull();
   });
 
   it("the footer names the unplaced reviews and offers the since view", async () => {
@@ -315,7 +342,7 @@ describe("ChangedSinceNotice", () => {
       scope: "head",
       path: "src/widget.ts",
       booted: true,
-      sinceNotice: { prKey: "other", focus: null },
+      sinceNotice: { prKey: "other", only: null },
     });
     renderNotice(withSignal([entryFor("src/widget.ts")]), [widgetDiff()]);
 

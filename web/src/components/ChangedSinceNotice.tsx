@@ -18,7 +18,7 @@ import { carryOverLine } from "../lib/carryOver.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { parseScope, sinceScopeOf } from "../lib/scope.ts";
 import { SNIPPET_CONTEXT, useMovedSinceReview, useScopeDiff, useSession } from "../queries.ts";
-import { closeSinceNotice, openSinceNotice, prTabKey, useUi } from "../store.ts";
+import { closeSinceNotice, openSinceNotice, prTabKey, showAllSince, useUi } from "../store.ts";
 import { Popover } from "../ui/Popover/Popover.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -71,7 +71,16 @@ export const ChangedSinceNotice = (): ReactNode => {
   const carryOver = session?.summary.carryOver ?? null;
   const visible = scope === "head" && (entries.length > 0 || unplaced > 0 || carryOver !== null);
   const open = visible && pr !== null && notice?.prKey === prTabKey(pr);
-  const focus = notice?.focus ?? null;
+  const only = notice?.only ?? null;
+  const matching =
+    only === null
+      ? entries
+      : entries.filter((entry) => entry.headPath !== null && only.includes(entry.headPath));
+  // A filter none of whose files has an entry any more shows everything,
+  // for the rest of this open (spec §3.1).
+  const filtered = only !== null && matching.length > 0;
+  const shown = filtered ? matching : entries;
+  const offerAll = filtered && shown.length < entries.length;
   const movedSinceQuery = useMovedSinceReview(pr, { enabled: visible });
   const isPending = movedSinceQuery.data?.pending ?? false;
   const isIncomplete = movedSinceQuery.data?.incomplete ?? false;
@@ -87,6 +96,10 @@ export const ChangedSinceNotice = (): ReactNode => {
     if (!open) return undefined;
     return pushDismissible(closeSinceNotice);
   }, [open]);
+
+  useEffect(() => {
+    if (open && only !== null && matching.length === 0) showAllSince();
+  }, [open, only, matching.length]);
 
   if (!visible || !session) return null;
 
@@ -152,26 +165,31 @@ export const ChangedSinceNotice = (): ReactNode => {
               className={styles["since-popover"]}
               finalFocus={triggerRef}
             >
-              {entries.length > 0 && (
+              {shown.length > 0 && (
                 <ul className={styles["since-list"]}>
-                  {entries.map((entry) => (
+                  {shown.map((entry) => (
                     <SinceEntry
                       key={entry.headPath ?? entry.path}
                       entry={entry}
                       commits={session.commits}
                       witnesses={witnesses}
                       onCompareWitness={(w) => setCompareWitness(w)}
-                      focused={focus !== null && (entry.headPath === focus || entry.path === focus)}
                     />
                   ))}
                 </ul>
               )}
-              {(carried !== null ||
+              {(offerAll ||
+                carried !== null ||
                 unplaced > 0 ||
                 since !== null ||
                 isPending ||
                 isIncomplete) && (
                 <div className={styles["since-footer"]}>
+                  {offerAll && (
+                    <button type="button" className="btn btn-ghost" onClick={showAllSince}>
+                      Show all {entries.length}
+                    </button>
+                  )}
                   {carried !== null && <p className={styles["since-note"]}>{carried}</p>}
                   {isPending && <p className={styles["since-note"]}>Looking for moved code…</p>}
                   {isIncomplete && (
@@ -216,19 +234,12 @@ const SinceEntry = ({
   commits,
   witnesses,
   onCompareWitness,
-  focused,
 }: {
   entry: ChangedSinceReviewEntry;
   commits: Commits;
   witnesses: readonly MovedSinceReview[];
   onCompareWitness: (witness: MovedSinceReview) => void;
-  focused: boolean;
 }): ReactNode => {
-  const ref = useRef<HTMLLIElement | null>(null);
-  // A file-list marker opens the panel at its file's entry.
-  useEffect(() => {
-    if (focused) ref.current?.scrollIntoView({ block: "nearest" });
-  }, [focused]);
   const renamed = entry.headPath !== null && entry.headPath !== entry.path;
   const isSeenOnly = entry.lines === 0 && Boolean(entry.renamedFrom || entry.modeFrom);
   const statusText =
@@ -242,7 +253,7 @@ const SinceEntry = ({
   const headPath = entry.headPath ?? entry.path;
 
   return (
-    <li ref={ref} className={styles["since-entry"]} aria-current={focused ? "true" : undefined}>
+    <li className={styles["since-entry"]}>
       <div className={styles["since-entry-head"]}>
         <span className={styles["since-path"]}>
           {renamed ? `${entry.path} → ${entry.headPath}` : entry.path}

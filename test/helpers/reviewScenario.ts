@@ -7,7 +7,7 @@ import type { TestContext } from "node:test";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { FileAck, Mark, SessionPayload } from "@purr/api-types";
+import type { FileAck, Mark, NameObservation, SessionPayload } from "@purr/api-types";
 import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
 import { initRepo, startPrServer } from "./prServer.ts";
 
@@ -62,7 +62,7 @@ export interface Scenario {
   ) => Promise<Response>;
   coverage: (scope: string, path: string) => Promise<{ newLines: number[]; oldLines: number[] }>;
   session: () => Promise<SessionPayload>;
-  records: () => { marks: Mark[]; acks: FileAck[] };
+  records: () => { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
   push: (files: Commit) => Promise<void>;
   /**
    * Rewrites the PR: `commits[0]` is a new base, committed on the current
@@ -137,8 +137,8 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
         readFileSync(join(server.stateDirectory, "octo__smoke__1.json"), "utf8"),
       );
       // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
-      const state = raw as { marks?: Mark[]; acks?: FileAck[] };
-      return { marks: state.marks ?? [], acks: state.acks ?? [] };
+      const state = raw as { marks?: Mark[]; acks?: FileAck[]; names?: NameObservation[] };
+      return { marks: state.marks ?? [], acks: state.acks ?? [], names: state.names ?? [] };
     },
     push: async (files) => {
       oids.push(commitTree(root, files, `c${oids.length}`));

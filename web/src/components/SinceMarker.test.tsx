@@ -125,7 +125,7 @@ describe("SinceMarker", () => {
     );
     expect(useUi.getState().sinceNotice).toEqual({
       prKey: prTabKey(fixtureRef),
-      focus: "src/widget.ts",
+      only: ["src/widget.ts"],
     });
     expect(rowClick).not.toHaveBeenCalled();
   });

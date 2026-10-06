@@ -3911,6 +3911,7 @@ export const startServer = async ({
         summary: response.summary,
         views: response.views,
         transactionId: response.transactionId,
+        blocked: response.blocked,
       };
     },
 
@@ -3927,6 +3928,7 @@ export const startServer = async ({
         syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
         views: response.views,
         transactionId: response.transactionId,
+        blocked: response.blocked,
       };
     },
 

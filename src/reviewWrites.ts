@@ -24,6 +24,7 @@ import {
   claimedPaths,
   fileIncarnation,
   identityRevOf,
+  recordRelates,
   relationTarget,
   sessionIncarnations,
   type Incarnations,
@@ -624,10 +625,29 @@ const applyReviewWriteNow = async (
     // recreated after a delete — is neither a duplicate nor a target.
     const lineChanges: MarkChange[] = [...write.changes];
     let acks = state.acks;
+    // An uncheck in All changes forgets the file's whole review: every
+    // record coverage relates to it, whatever view or revision made it, so
+    // the changed-since entry it raised clears (uncheck-forgets spec §2).
+    const forgotten: RelationTarget[] = [];
+    // A check in All changes of a file whose every changed line is covered
+    // while its changed-since entry stands has nothing to write: the server
+    // decides that, from the coverage it reports (pending-optimism spec §3.1).
+    const checkedHeadCoverage =
+      scope.kind === "head" && (write.files ?? []).some((entry) => entry.reviewed)
+        ? await scopeCoverage(session, undefined)
+        : null;
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
       const { target, identityAt } = await touch(file);
+      if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
+      if (
+        entry.reviewed &&
+        checkedHeadCoverage &&
+        coverageCounts(checkedHeadCoverage.get(pathOf(file)), file).checkWritesNothing === true
+      ) {
+        continue;
+      }
       const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const obs = entry.reviewed ? getFileObs(file) : null;
@@ -655,6 +675,34 @@ const applyReviewWriteNow = async (
           { path, side: "RIGHT", ...EVERY_LINE, on: entry.reviewed },
           { path, side: "LEFT", ...EVERY_LINE, on: entry.reviewed },
         );
+      }
+    }
+
+    // A write that forgets a file and also adds review to it contradicts
+    // itself (spec §2.3). An ON operation's records are anchored at the
+    // file's path, this head and its identity revision; the write is
+    // refused when the sweep's own relation would remove them.
+    if (forgotten.length > 0) {
+      const anchorOf = (file: DiffFileInput) => ({
+        path: pathOf(file),
+        markedAt: revs.head,
+        identityAt: identityRevOf(file, revs),
+      });
+      const onAnchors: ReturnType<typeof anchorOf>[] = [];
+      for (const ch of write.changes) {
+        const file = ch.on ? findFile(diffFiles, ch.path) : undefined;
+        if (file) onAnchors.push(anchorOf(file));
+      }
+      for (const entry of write.files ?? []) {
+        const file = entry.reviewed ? findFile(diffFiles, entry.path) : undefined;
+        if (file) onAnchors.push(anchorOf(file));
+      }
+      for (const item of write.names ?? []) {
+        const file = diffFiles.find((f) => f.path === item.path);
+        if (file) onAnchors.push(anchorOf(file));
+      }
+      if (onAnchors.some((on) => forgotten.some((target) => recordRelates(inc, on, target)))) {
+        throw new BadRequest("a write cannot both uncheck a file and add review to it");
       }
     }
 
@@ -710,6 +758,18 @@ const applyReviewWriteNow = async (
         },
         session,
       );
+    }
+    if (forgotten.length > 0) {
+      const relatesToForgotten = (record: {
+        path?: string;
+        markedAt: string;
+        identityAt?: string;
+      }): boolean => forgotten.some((target) => recordRelates(inc, record, target));
+      draft.marks = draft.marks.filter((m) => !relatesToForgotten(m));
+      acks = acks.filter((a) => !forgotten.some((target) => ackRelates(inc, a, target)));
+      const names = state.names ?? [];
+      const kept = names.filter((n) => !relatesToForgotten(n));
+      if (kept.length !== names.length) state.names = kept;
     }
     state.marks = draft.marks;
     if (acks !== state.acks) state.acks = acks;
@@ -813,15 +873,38 @@ const applyReviewWriteNow = async (
             ? (topTransactionId(key) ?? "")
             : "";
 
+    const summary = await review.summary(session);
+    // The checked files a standing entry still blocks, by their All-changes
+    // paths: a known incarnation's own head entries only (none when it has
+    // none at head), a file of unknown identity its own path (spec §3.2).
+    const standing = new Set(
+      summary.changedSinceReview.flatMap((entry) =>
+        entry.headPath === null ? [] : [entry.headPath],
+      ),
+    );
+    const blocked = new Set<string>();
+    for (const entry of write.files ?? []) {
+      if (!entry.reviewed) continue;
+      const file = findFile(diffFiles, entry.path);
+      const path = file ? pathOf(file) : entry.path;
+      const incarnation = affected.get(path)?.target.incarnation ?? null;
+      const headPaths =
+        incarnation !== null
+          ? head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file))
+          : [path];
+      for (const headPath of headPaths) if (standing.has(headPath)) blocked.add(headPath);
+    }
+
     return {
       response: {
         base: revs.base,
         head: revs.head,
         coverage: marks.serializeCoverage(projected),
         files,
-        summary: await review.summary(session),
+        summary,
         views,
         transactionId,
+        blocked: [...blocked],
       },
       headChanges,
     };

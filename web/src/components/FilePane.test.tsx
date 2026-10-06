@@ -367,6 +367,7 @@ describe("FilePane", () => {
             syncPaths: [],
             views: [],
             transactionId: "t2",
+            blocked: [],
           },
           "/session": makeSession({
             summary: {
@@ -420,6 +421,7 @@ describe("FilePane", () => {
             syncPaths: [],
             views: [],
             transactionId: "t2",
+            blocked: [],
           },
           "/session": makeSession({
             summary: {
@@ -464,6 +466,7 @@ describe("FilePane", () => {
             syncPaths: [],
             views: [],
             transactionId: "t2",
+            blocked: [],
           },
           "/session": makeSession({
             summary: {
@@ -545,6 +548,7 @@ describe("FilePane", () => {
           syncPaths: [],
           views: [],
           transactionId: "t1",
+          blocked: [],
         };
 
         // First bulk request is in flight; second is queued
@@ -629,6 +633,7 @@ describe("FilePane", () => {
           },
           views: [],
           transactionId: "t1",
+          blocked: [],
         };
 
         // Release first request
@@ -932,6 +937,7 @@ describe("FilePane file row menu", () => {
         summary,
         views: [],
         transactionId: "t1",
+        blocked: [],
       },
     });
     vi.stubGlobal("fetch", spy);
@@ -998,7 +1004,7 @@ describe("FilePane changed-since-review marker", () => {
     fireEvent.click(marker);
     expect(useUi.getState().sinceNotice).toEqual({
       prKey: prTabKey(fixtureRef),
-      focus: "src/widget.ts",
+      only: ["src/widget.ts"],
     });
     expect(useUi.getState().path).toBe("README.md");
   });

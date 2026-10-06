@@ -1545,6 +1545,8 @@ export interface ReviewedResult extends FileReviewResult {
   summary: ReviewSummary;
   views: FileViewUpdate[];
   transactionId: string;
+  /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
+  blocked: string[];
 }
 
 /**
@@ -1558,6 +1560,8 @@ export interface ReviewedBulkResult {
   syncPaths: string[];
   views: FileViewUpdate[];
   transactionId: string;
+  /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
+  blocked: string[];
 }
 
 /** Where an undone review action happened, as the PR stands now (spec §7.2). */
@@ -3187,6 +3191,8 @@ export interface MarkBatchResponse {
   views: FileViewUpdate[];
   /** The transaction Undo can revert: this write's, or for a background write the reviewer's outstanding one ("" when none). */
   transactionId: string;
+  /** The All-changes paths of the files this write checked whose changed-since entry still stands (pending-optimism spec §3.2). */
+  blocked: string[];
 }
 
 /** The GET .../marks response payload. */

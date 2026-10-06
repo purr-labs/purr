@@ -1393,3 +1393,32 @@ void test("spec §0 (d): a group whose rows cannot be mapped offers navigation o
     },
   ]);
 });
+
+void test("an entry with no All-changes row survives unchecking another file", async (t) => {
+  const pr = setup(t, "purr-csr-forget-no-row-");
+  const oldBase = pr.commit({ f: "1\nL\n3\n", "other.txt": "o\n" }, "base");
+  const a = pr.commit({ f: "1\n3\n" });
+  await pr.check(pr.at([oldBase, a]), "f");
+  git(pr.root, "checkout", "-q", "--detach", oldBase);
+  const newBase = pr.commit({ f: "1\nL2\n3\n" }, "base moves");
+  const m = git(pr.root, "commit-tree", `${newBase}^{tree}`, "-p", a, "-p", newBase, "-m", "merge");
+  // One more PR commit gives All changes a row of its own.
+  git(pr.root, "checkout", "-q", "--detach", m);
+  const h = pr.commit({ "other.txt": "o2\n" }, "edit other");
+  const s = await pr.atResolved([newBase, a, m, h]);
+  assert.deepEqual(
+    (await signalOf(s)).entries.map((e) => [e.path, e.headPath]),
+    [["f", null]],
+  );
+  assert.ok((await headView(s)).some((f) => f.path === "other.txt"));
+  await applyReviewWrite(s, {
+    scope: "head",
+    expectedHead: h,
+    changes: [],
+    files: [{ path: "other.txt", reviewed: false }],
+  });
+  assert.deepEqual(
+    (await signalOf(s)).entries.map((e) => [e.path, e.headPath]),
+    [["f", null]],
+  );
+});

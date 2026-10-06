@@ -282,7 +282,7 @@ void test("§6 test 5: A→B→A with normalization: review a, rename to b, chec
   assert.equal((await scopeCoverage(s3, "head")).get("a.ts")?.reviewed, true);
 });
 
-void test("§6 test 8: Unchecking the file after Mark reviewed leaves the observation; item does not return", async (t) => {
+void test("§6 test 8: Unchecking the file after Mark reviewed forgets its observations; item does not return", async (t) => {
   resetUndo();
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = tmpDir(t, "purr-rename-8-");
@@ -329,8 +329,9 @@ void test("§6 test 8: Unchecking the file after Mark reviewed leaves the observ
     files: [{ path: "b.ts", reviewed: false }],
   });
 
-  // Observation remains
-  assert.equal(s2.state.names?.length, obsCount);
+  // An uncheck in All changes forgets the file's review, observations
+  // included (uncheck-forgets spec §2)
+  assert.equal(s2.state.names?.length, 0);
   // Item does not return
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
 });
@@ -666,7 +667,7 @@ void test("§6 test 18: names on a removed file: 400", async (t) => {
   );
 });
 
-void test("§6 test 19: Check, then uncheck every line of the file: no rename item (precondition 2), observations remain", async (t) => {
+void test("§6 test 19: Check, then uncheck every line of the file: no rename item (precondition 2), only the other file's observation remains", async (t) => {
   resetUndo();
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = tmpDir(t, "purr-rename-19-");
@@ -706,7 +707,11 @@ void test("§6 test 19: Check, then uncheck every line of the file: no rename it
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\n2\n" }, "rename to b.ts");
   const s2 = sessionFor(root, [base, c1, c2], state);
 
-  assert.equal(state.names?.length, 2);
+  // The uncheck forgot a.ts's observation (uncheck-forgets spec §2).
+  assert.deepEqual(
+    state.names?.map((n) => n.path),
+    ["other.ts"],
+  );
   // Precondition 2: no review records relate to b.ts -> NO rename item for b.ts!
   assert.equal(
     (await changedSinceReview(s2)).entries.filter((e) => e.headPath === "b.ts").length,

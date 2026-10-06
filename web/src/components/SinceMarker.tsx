@@ -51,7 +51,7 @@ export const SinceMarker = ({
         aria-label={label}
         onClick={(event) => {
           event.stopPropagation();
-          openSinceNotice(path);
+          openSinceNotice([path]);
         }}
         onKeyDown={(event) => {
           if (event.key === "Enter") event.stopPropagation();

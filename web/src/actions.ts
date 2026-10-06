@@ -1388,16 +1388,12 @@ const setReviewedFor = (
     return Promise.resolve();
   }
   const scope = currentCommit();
+  // Whether the answer, rather than the click, may advance (spec §3.4).
+  let advanceOnAnswer = false;
 
-  // A file with a changed-since-review entry is never checked while the
-  // entry stands (spec §3.3). When the server says a check has nothing to
-  // write, the click opens the file's entry instead.
-  const current = filesInScope(cached, scope).find((entry) => entry.path === path);
-  if (reviewed && current?.coverage?.checkWritesNothing === true) {
-    if (isActive(pr)) openSinceNotice(path);
-    return Promise.resolve();
-  }
-
+  // Every check is sent: whether it has anything to write is the server's
+  // to decide, and its answer names what a standing entry still blocks
+  // (pending-optimism spec §3).
   const written = queueCheck(
     pr,
     cached,
@@ -1410,7 +1406,21 @@ const setReviewedFor = (
         reviewed,
         expectedHead,
       }),
-    (result) => landedReviewed(pr, path, reviewed, result, syncStatusUrl),
+    (result) => {
+      landedReviewed(pr, path, reviewed, result, syncStatusUrl);
+      // A check the optimism kept unchecked advances once its answer
+      // reviews the file with nothing left blocked (a rename or mode item it
+      // cleared), while the reviewer is still on it.
+      if (
+        advanceOnAnswer &&
+        result.blocked.length === 0 &&
+        isActive(pr) &&
+        useUi.getState().path === path &&
+        fileEntry(path)?.reviewed === true
+      ) {
+        advancePast(path, before);
+      }
+    },
   ).catch((err: unknown) => {
     failureToast("Mark failed", err);
     throw err;
@@ -1418,18 +1428,82 @@ const setReviewedFor = (
 
   // Auto-advance moves the ACTIVE tab's selection immediately — in folder
   // view the advance stays inside the document (selectFile then scrolls to
-  // the next section).
-  if (advance && reviewed && isActive(pr)) {
-    const { dir } = useUi.getState();
-    const remainingAll = orderedVisible();
-    const remaining = dir === null ? remainingAll : filesUnderDir(remainingAll, dir);
-    const next =
-      remaining.find(
-        (entry) => !entry.reviewed && before.indexOf(entry.path) > before.indexOf(path),
-      ) ?? remaining.find((entry) => !entry.reviewed);
-    if (next) selectFile(next.path);
-  }
+  // the next section) — but only off a file the check reads reviewed: one a
+  // standing entry keeps unchecked stays selected, and its answer opens the
+  // panel on it (spec §3.4).
+  const nowReviewed =
+    filesInScope(getSessionFor(pr) ?? cached, scope).find((entry) => entry.path === path)
+      ?.reviewed === true;
+  if (advance && reviewed && nowReviewed && isActive(pr)) advancePast(path, before);
+  advanceOnAnswer = advance && reviewed && !nowReviewed;
   return written;
+};
+
+/**
+ * Moves the selection to the next unreviewed file after `path` in the
+ * click-time order `before` — within the open folder in folder view, where
+ * selectFile then scrolls to that section.
+ */
+const advancePast = (path: string, before: readonly string[]): void => {
+  const { dir } = useUi.getState();
+  const remainingAll = orderedVisible();
+  const remaining = dir === null ? remainingAll : filesUnderDir(remainingAll, dir);
+  const next =
+    remaining.find(
+      (entry) => !entry.reviewed && before.indexOf(entry.path) > before.indexOf(path),
+    ) ?? remaining.find((entry) => !entry.reviewed);
+  if (next) selectFile(next.path);
+};
+
+/** What standing changed-since entry `path` still has, in words ("2 lines changed since your review"). */
+const standingDetail = (summary: ReviewSummary, path: string): string => {
+  const entry = summary.changedSinceReview.find((e) => e.headPath === path);
+  const isRename = Boolean(entry?.renamedFrom);
+  const isMode = !isRename && Boolean(entry?.modeFrom);
+  const lines = entry?.lines ?? 0;
+  if (lines > 0 && isRename) {
+    return `${plural(lines, "line", "lines")} and a rename changed since your review`;
+  }
+  if (lines > 0 && isMode) {
+    return `${plural(lines, "line", "lines")} and a mode change changed since your review`;
+  }
+  if (isRename) return "renamed since your review";
+  if (isMode) return "mode changed since your review";
+  return `${plural(lines, "line", "lines")} changed since your review`;
+};
+
+/**
+ * What a check's answer tells the reviewer (pending-optimism spec §3.3).
+ * When a standing entry still blocks files it checked, the toast says what
+ * is left: in All changes the panel opens on them and the toast offers
+ * Undo; elsewhere its Show opens it there. A check that wrote nothing
+ * offers no Undo.
+ */
+const landedCheck = (
+  pr: PrRefPayload,
+  marked: string,
+  remainder: string,
+  blocked: readonly string[],
+  transactionId: string,
+): void => {
+  if (blocked.length === 0) {
+    offerUndo(pr, marked, transactionId);
+    return;
+  }
+  const text = transactionId === "" ? remainder : `${marked}; ${remainder}`;
+  if (isActive(pr) && useUi.getState().scope === "head") {
+    offerUndo(pr, text, transactionId);
+    openSinceNotice(blocked);
+    return;
+  }
+  toast(text, {
+    label: "Show",
+    run: () => {
+      if (!isActive(pr)) return;
+      if (useUi.getState().scope !== "head") switchScope("head");
+      openSinceNotice(blocked);
+    },
+  });
 };
 
 /** What one file check's answer tells the reviewer once it has been applied. */
@@ -1440,41 +1514,12 @@ const landedReviewed = (
   result: ReviewedResult,
   syncStatusUrl: string,
 ): void => {
-  // A check that leaves the file's entry standing says what is left, and
-  // Show opens the entry (spec §3.3). `u` still undoes the write.
-  const headView = result.views.find((view) => view.scope === "head");
-  const left = headView?.coverage.outstanding ?? 0;
-  if (reviewed && headView && left > 0) {
-    const headPath = headView.path;
-    const entry = result.summary.changedSinceReview.find(
-      (e) => e.headPath === headPath || e.path === headPath,
-    );
-    const isRename = Boolean(entry?.renamedFrom);
-    const isMode = !isRename && Boolean(entry?.modeFrom);
-    const seenCount = isRename || isMode ? 1 : 0;
-    const lines = entry ? entry.lines : left - seenCount;
-    let detail: string;
-    if (lines > 0 && isRename) {
-      detail = `${plural(lines, "line", "lines")} and a rename changed since your review`;
-    } else if (lines > 0 && isMode) {
-      detail = `${plural(lines, "line", "lines")} and a mode change changed since your review`;
-    } else if (isRename) {
-      detail = "renamed since your review";
-    } else if (isMode) {
-      detail = "mode changed since your review";
-    } else {
-      detail = `${plural(lines, "line", "lines")} changed since your review`;
-    }
-    toast(`Marked reviewed; ${detail}`, {
-      label: "Show",
-      run: () => {
-        if (!isActive(pr)) return;
-        if (useUi.getState().scope !== "head") switchScope("head");
-        openSinceNotice(headPath);
-      },
-    });
+  if (reviewed) {
+    const blocked = result.blocked;
+    const remainder = blocked[0] === undefined ? "" : standingDetail(result.summary, blocked[0]);
+    landedCheck(pr, "Marked reviewed", remainder, blocked, result.transactionId);
   } else {
-    offerUndo(pr, reviewed ? "Marked reviewed" : "Marked unreviewed", result.transactionId);
+    offerUndo(pr, "Marked unreviewed", result.transactionId);
   }
   if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
 };
@@ -1770,11 +1815,22 @@ const bulkSetReviewedFor = (
       }),
     (result) => {
       const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
-      offerUndo(
-        pr,
-        `Marked ${files} ${reviewed ? "reviewed" : "unreviewed"}`,
-        result.transactionId,
-      );
+      if (reviewed) {
+        // A blocked file may still have had lines written, so the toast
+        // counts every file it marked and says how many are still blocked.
+        const blockedCount = result.blocked.length;
+        landedCheck(
+          pr,
+          `Marked ${files} reviewed`,
+          result.transactionId === ""
+            ? `${plural(blockedCount, "file", "files")} changed since your review`
+            : `${blockedCount} of them still changed since your review`,
+          result.blocked,
+          result.transactionId,
+        );
+      } else {
+        offerUndo(pr, `Marked ${files} unreviewed`, result.transactionId);
+      }
       checkSyncStatus(syncStatusUrl, result.syncPaths);
     },
   ).catch((err: unknown) => {
