@@ -141,10 +141,16 @@ describe("sanitizeHtml", () => {
     // Accepting `class` freely would let a comment borrow purr's own styling to
     // spoof interface chrome. Only classes purr itself emits are permitted.
     it("keeps the classes purr emits", () => {
-      for (const cls of ["comment-image", "mention-link", "task-list-item"]) {
+      for (const cls of ["comment-image", "task-list-item"]) {
         const host = parse(`<span class="${cls}">x</span>`);
         expect(host.querySelector("span")?.getAttribute("class")).toBe(cls);
       }
+    });
+
+    it("drops author-supplied mention-link class", () => {
+      const host = parse('<a class="mention-link" href="https://github.com/apps/evil">@ghost</a>');
+      expect(host.querySelector("a.mention-link")).toBeNull();
+      expect(host.querySelector("a")?.getAttribute("class")).toBeNull();
     });
 
     it("drops an attacker-chosen class that is not purr's", () => {
@@ -182,6 +188,24 @@ describe("sanitizeHtml", () => {
 
     it("returns an empty string for empty input rather than throwing", () => {
       expect(sanitizeHtml("")).toBe("");
+    });
+  });
+
+  describe("link and image security attributes", () => {
+    it("enforces target, rel, and strips referrerpolicy on raw links", () => {
+      const host = parse(
+        '<a href="https://x.example/" rel="opener" target="_self" referrerpolicy="unsafe-url">x</a>',
+      );
+      const a = host.querySelector("a");
+      expect(a?.getAttribute("target")).toBe("_blank");
+      expect(a?.getAttribute("rel")).toBe("nofollow noreferrer");
+      expect(a?.hasAttribute("referrerpolicy")).toBe(false);
+    });
+
+    it("enforces referrerpolicy on images", () => {
+      const host = parse('<img src="https://x.example/a.png" referrerpolicy="unsafe-url">');
+      const img = host.querySelector("img");
+      expect(img?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
   });
 });

@@ -97,11 +97,8 @@ const ALLOWED_ATTR: string[] = [
   "href",
   "loading",
   "open",
-  "referrerpolicy",
-  "rel",
   "rowspan",
   "src",
-  "target",
   "title",
   "type",
   "width",
@@ -124,10 +121,7 @@ const ADD_URI_SAFE_ATTR: string[] = [
   "height",
   "loading",
   "open",
-  "referrerpolicy",
-  "rel",
   "rowspan",
-  "target",
   "type",
   "width",
 ];
@@ -138,10 +132,14 @@ const ADD_URI_SAFE_ATTR: string[] = [
  * Accepting classes freely would allow hostile comments to mimic purr's own UI
  * affordances (like destructive buttons or toolbar chrome). Only these exact
  * tokens and highlight.js syntax classes (`hljs`, `hljs-*`) are permitted.
+ *
+ * `mention-link` is intentionally excluded so comment authors cannot forge
+ * hovercard triggers (I2). Genuine mentions have `mention-link` re-applied by
+ * markdown.ts's per-element decorator after validating text and href against
+ * the mention resolver.
  */
 const ALLOWED_EXACT_CLASSES = new Set([
   "comment-image",
-  "mention-link",
   "task-list-item",
   "task-list-item-checkbox",
   "contains-task-list",
@@ -260,11 +258,14 @@ const SANITIZE_CONFIG: Config = {
  * attributes have been cleaned.
  *
  * This exists so a caller can decorate elements WITHOUT parsing the document a
- * second time. `markdown()` needs to resolve image URLs and set `target`/`rel`
- * on tags a comment body wrote as raw HTML; doing that in its own pass meant
- * parsing and re-serializing the whole document on top of the parse DOMPurify
- * already performs — roughly doubling render cost, and ~2s on a pathological
- * 10k-tag body.
+ * second time. `markdown()` needs to resolve image URLs and mark genuine mentions;
+ * doing that in its own pass meant parsing and re-serializing the whole document
+ * on top of the parse DOMPurify already performs — roughly doubling render cost,
+ * and ~2s on a pathological 10k-tag body.
+ *
+ * Link and image safety attributes (`target="_blank" rel="nofollow noreferrer"` on
+ * every `<a>`, `referrerpolicy="no-referrer"` on every `<img>`) are owned solely by
+ * the sanitizer's `afterSanitizeAttributes` hook below, not by the decorator.
  *
  * The callback may only set attributes to values the CALLER controls. Anything
  * it writes is not re-validated by the sanitizer, so it must never be used to
@@ -281,7 +282,19 @@ export type ElementDecorator = (element: Element) => void;
 let activeDecorator: ElementDecorator | null = null;
 
 purify.addHook("afterSanitizeAttributes", (node: Node) => {
-  if (activeDecorator && node instanceof Element) activeDecorator(node);
+  if (!(node instanceof Element)) return;
+  // The decorator runs first so a class it adds sits before target/rel.
+  activeDecorator?.(node);
+  // The sanitizer is the sole owner of link and image safety attributes.
+  // Purr sets these, never the author: a raw `rel="opener"` or
+  // `target="_self"` would hand the opened page this window, or navigate it.
+  const tag = node.tagName.toLowerCase();
+  if (tag === "a") {
+    node.setAttribute("target", "_blank");
+    node.setAttribute("rel", "nofollow noreferrer");
+  } else if (tag === "img") {
+    node.setAttribute("referrerpolicy", "no-referrer");
+  }
 });
 
 export const sanitizeHtml = (html: string, decorate?: ElementDecorator): string => {

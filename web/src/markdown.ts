@@ -162,45 +162,16 @@ const taskListPlugin = (md: MarkdownItInstance): void => {
 };
 
 /**
- * Applies purr's decorations to the tags a comment body wrote as RAW HTML —
- * the `<img width=… src=…>` GitHub's own composer inserts for a pasted
- * screenshot, and any hand-written `<a>`.
- *
- * These reach the renderer as opaque `html_block` / `html_inline` tokens with
- * no structure, so markdown-it's `image` and `link_open` rules never see them.
- * Something has to reach inside.
- *
- * It parses, rather than scans. The previous implementation walked the raw
- * string character by character and rebuilt each tag by interpolation — the
- * same shape as the retired `scanImgTag` / `stashHtmlImgTags` machinery, and it
- * carried the same class of bug: an `alt='b" c'` truncated at the embedded
- * quote, and raw `<a>` tags silently missed the `rel` every other link got.
- * Handing the fragment to the HTML parser makes quoting, entities and malformed
- * markup the parser's problem instead of ours.
- *
- * Runs over the COMPLETE rendered document (see `markdown()`), not per token,
- * because an `html_inline` token can be half a tag — `<a href="x">` arrives
- * without its `</a>` — and parsing half a tag would silently balance it and
- * change the structure.
- *
- * Idempotent with the markdown paths: an `<img>` the `image` rule already
- * produced carries `comment-image` and is skipped, so `resolveImageUrl` is
- * never applied twice to the same URL.
- */
-/**
- * Applies purr's decorations to the tags a comment body wrote as RAW HTML —
- * the `<img width=… src=…>` GitHub's own composer inserts for a pasted
- * screenshot, and any hand-written `<a>`.
- *
- * These reach the renderer as opaque `html_block` / `html_inline` tokens with
- * no structure, so markdown-it's `image` and `link_open` rules never see them.
- * Something has to reach inside.
+ * Resolves the URL of raw `<img>` tags an author wrote, and marks any anchor
+ * (whatever produced it) whose text is `@login` and whose href equals the
+ * mention resolver's answer with `mention-link`; it sets no link attributes —
+ * `sanitizeHtml`'s hook owns those.
  *
  * It runs as a per-element decorator DURING sanitization rather than as its own
  * pass. Two earlier shapes were wrong, for instructive reasons:
  *   - Scanning the raw string character by character and rebuilding each tag by
  *     interpolation (the retired `scanImgTag` machinery) truncated an
- *     `alt='b" c'` at the embedded quote, and missed raw `<a>` tags entirely.
+ *     `alt='b" c'` at the embedded quote.
  *   - Parsing the document into a `<template>` fixed correctness but parsed and
  *     re-serialized the whole document a second time, on top of the parse
  *     DOMPurify already performs — roughly doubling render cost.
@@ -211,7 +182,11 @@ const taskListPlugin = (md: MarkdownItInstance): void => {
  * produced carries `comment-image` and is skipped, so `resolveImageUrl` is
  * never applied twice to the same URL.
  */
-const decorateRawElement = (element: Element, resolveImageUrl?: (url: string) => string): void => {
+const decorateRawElement = (
+  element: Element,
+  resolveImageUrl?: (url: string) => string,
+  resolveMention?: (login: string) => string,
+): void => {
   const tag = element.tagName.toLowerCase();
 
   if (tag === "img" && !element.classList.contains("comment-image")) {
@@ -228,16 +203,15 @@ const decorateRawElement = (element: Element, resolveImageUrl?: (url: string) =>
     }
     element.classList.add("comment-image");
     element.setAttribute("loading", "lazy");
-    element.setAttribute("referrerpolicy", "no-referrer");
-    return;
-  }
-
-  // Same relations as `addExternalRel` in `lib/githubPipeline.ts`, which only
-  // sees markdown-produced links. Existing values are respected so an author
-  // who wrote their own `rel`/`target` keeps it.
-  if (tag === "a") {
-    if (!element.hasAttribute("target")) element.setAttribute("target", "_blank");
-    if (!element.hasAttribute("rel")) element.setAttribute("rel", "nofollow noreferrer");
+  } else if (tag === "a" && resolveMention) {
+    const text = element.textContent ?? "";
+    const match = /^@([A-Za-z0-9-]+)$/.exec(text);
+    if (match && element.children.length === 0) {
+      const login = match[1]!;
+      if (element.getAttribute("href") === resolveMention(login)) {
+        element.classList.add("mention-link");
+      }
+    }
   }
 };
 
@@ -281,30 +255,6 @@ const createMarkdownParser = (
   // Image decoration
   md.renderer.rules.image = imageRule;
 
-  // Link decoration: target="_blank", rel, attribute ordering (href, class, target, rel)
-  const defaultLinkOpen =
-    md.renderer.rules.link_open ||
-    ((tokens, idx, options, _env, self) => self.renderToken(tokens, idx, options));
-  md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
-    const token = tokens[idx]!;
-    token.attrSet("target", "_blank");
-    if (!token.attrGet("rel")) {
-      token.attrSet("rel", "noreferrer");
-    }
-    if (token.attrs) {
-      const order = ["href", "class", "target", "rel"];
-      token.attrs.sort((a, b) => {
-        const ai = order.indexOf(a[0]);
-        const bi = order.indexOf(b[0]);
-        if (ai !== -1 && bi !== -1) return ai - bi;
-        if (ai !== -1) return -1;
-        if (bi !== -1) return 1;
-        return 0;
-      });
-    }
-    return defaultLinkOpen(tokens, idx, options, env, self);
-  };
-
   // Code inline rule: use purr's escapeHtml to escape quotes to &quot;
   md.renderer.rules.code_inline = (tokens, idx) =>
     `<code>${escapeHtml(tokens[idx]!.content)}</code>`;
@@ -334,7 +284,7 @@ const createMarkdownParser = (
   // Task lists (- [ ] / - [x])
   md.use(taskListPlugin);
 
-  // Apply GitHub pipeline decorations (emojis, issue/PR references, mentions, nofollow)
+  // Apply GitHub pipeline decorations (emojis, issue/PR references, mentions)
   md.use(githubPipeline, {
     repo,
     resolveMentionUrl: resolveMention,
@@ -371,6 +321,6 @@ export const markdown = (
   // the caller injects it into — visible as a trailing blank in `textContent`
   // and as an extra space where a comment abuts adjacent chrome.
   return sanitizeHtml(untrustedHtml, (element) =>
-    decorateRawElement(element, resolveImageUrl),
+    decorateRawElement(element, resolveImageUrl, resolveUrl),
   ).trim();
 };

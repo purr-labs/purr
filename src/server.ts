@@ -1600,6 +1600,40 @@ const isSameOrigin = (
   return isLoopbackHostname(origin.hostname) && origin.host === hostHeader;
 };
 
+/**
+ * `'sha256-…'` sources for every inline `<script>` in a document.
+ *
+ * The HTML parser normalizes CRLF and lone CR to LF before the browser hashes
+ * an inline script, and accepts trailing whitespace in `</script >`.
+ * Normalizing newlines and accepting `<\/script\s*>` ensures the generated CSP
+ * hashes match the browser's script-src evaluation.
+ */
+export const inlineScriptHashes = (html: string): string[] =>
+  [...html.matchAll(/<script(?![^>]*\bsrc=)[^>]*>([\s\S]*?)<\/script\s*>/gi)].map((match) => {
+    const text = (match[1] ?? "").replace(/\r\n?/g, "\n");
+    return `'sha256-${createHash("sha256").update(text, "utf8").digest("base64")}'`;
+  });
+
+/**
+ * The app's own policy. Scripts only from purr itself (plus the exact inline
+ * pre-paint script), no plugins, no framing, no form posts, and network calls
+ * only back to purr. Images may come from anywhere over http(s), as comment
+ * images do on GitHub; inline styles stay allowed for React `style` props.
+ */
+export const appCsp = (html: string): string =>
+  [
+    "default-src 'self'",
+    `script-src 'self' ${inlineScriptHashes(html).join(" ")}`.trim(),
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob: https: http:",
+    "font-src 'self' data:",
+    "connect-src 'self'",
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'none'",
+    "frame-ancestors 'none'",
+  ].join("; ");
+
 const serveStatic = async (
   res: ServerResponse,
   pathname: string,
@@ -1609,11 +1643,19 @@ const serveStatic = async (
   if (relative.startsWith("..")) return sendJson(res, 403, { error: "forbidden" });
   try {
     let body = await readFile(join(WEB_ROOT, relative));
-    if (shell === "desktop" && relative === "index.html") {
-      const text = body.toString("utf-8");
-      body = Buffer.from(text.replace("<html", '<html data-shell="desktop"'));
+    const headers: Record<string, string> = {
+      "content-type": MIME[extname(relative)] ?? "application/octet-stream",
+    };
+    if (relative === "index.html") {
+      let text = body.toString("utf-8");
+      if (shell === "desktop") {
+        text = text.replace("<html", '<html data-shell="desktop"');
+        body = Buffer.from(text);
+      }
+      headers["content-security-policy"] = appCsp(text);
+      headers["referrer-policy"] = "no-referrer";
     }
-    res.writeHead(200, { "content-type": MIME[extname(relative)] ?? "application/octet-stream" });
+    res.writeHead(200, headers);
     res.end(body);
   } catch {
     res.writeHead(404).end("not found");

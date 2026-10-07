@@ -7,8 +7,7 @@
 //      constructs that no standard CommonMark parser provides:
 //        - Emoji shortcodes (`:tada:` -> 🎉)
 //        - Issue and pull request references (`#123`, `owner/repo#123`, `GH-123`)
-//        - User and bot mentions (`@login` -> `<a class="mention-link" ...>`)
-//        - `rel="nofollow"` on external web links
+//        - User and bot mentions (`@login` -> `<a href="...">`)
 //
 // Operating directly on markdown-it's TOKEN STREAM via `md.core.ruler` is the central
 // architectural requirement of this module. By mutating the token stream before HTML
@@ -106,42 +105,6 @@ const replaceEmojis = (text: string): string =>
     (match, name: string) =>
       (Object.hasOwn(EMOJI_MAP, name) ? EMOJI_MAP[name] : undefined) ?? match,
   );
-
-/**
- * Determines whether a URL is external to the Purr application.
- *
- * Purr-internal URLs (such as `/api/asset-proxy?url=...` or relative fragment paths)
- * must not receive `nofollow`. Absolute HTTP/HTTPS URLs and protocol-relative `//` URLs
- * are external destinations and must receive `rel="nofollow"` to match GitHub semantics.
- */
-const isExternalUrl = (url: string): boolean => /^(?:https?:)?\/\//i.test(url);
-
-/**
- * Adds the relation tokens an external link must carry, preserving any already
- * present and never duplicating one.
- *
- * `nofollow` matches GitHub. `noreferrer` does NOT come from GitHub — it is
- * required because purr renders these links with `target="_blank"`, which
- * GitHub does not. A purr URL carries owner/repo/PR number, so without
- * `noreferrer` the Referer header hands the destination site the name of a
- * potentially private repository. The retired renderer always emitted
- * `rel="noreferrer"`; dropping it here would have been a silent privacy
- * regression. `noreferrer` also implies `noopener`, closing reverse-tabnabbing
- * on any browser that does not already imply it for `target="_blank"`.
- */
-const EXTERNAL_LINK_REL = ["nofollow", "noreferrer"] as const;
-
-const addExternalRel = (token: Token): void => {
-  const existing = String(token.attrGet("rel") ?? "")
-    .split(/\s+/)
-    .filter(Boolean);
-  for (const value of EXTERNAL_LINK_REL) {
-    if (!existing.includes(value)) {
-      existing.push(value);
-    }
-  }
-  token.attrSet("rel", existing.join(" "));
-};
 
 /**
  * GFM's `www.` autolink literal, as a source fragment shared by both pattern
@@ -276,8 +239,14 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
         // tag in a comment (verified live), showing a reviewer what was actually
         // written instead of silently swallowing it. `sanitizeHtml` runs last and
         // remains the boundary that makes any script element inert regardless.
-        if (token.type === "html_inline" && /<\/?script\b/i.test(token.content)) {
-          token.type = "text";
+        if (token.type === "html_inline") {
+          if (/<\/?script\b/i.test(token.content)) {
+            token.type = "text";
+          } else if (/^<a[\s>]/i.test(token.content)) {
+            linkDepth++;
+          } else if (/^<\/a\s*>/i.test(token.content)) {
+            if (linkDepth > 0) linkDepth--;
+          }
         }
 
         // Track link depth to prevent nested links (HTML prohibits <a> inside <a>)
@@ -285,11 +254,6 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
           linkDepth++;
           if (token.info === "auto" || token.markup === "linkify" || token.markup === "autolink") {
             autolinkDepth++;
-          }
-          const hrefVal = token.attrGet("href");
-          const href = hrefVal !== null && hrefVal !== undefined ? String(hrefVal) : null;
-          if (href && isExternalUrl(href)) {
-            addExternalRel(token);
           }
           newChildren.push(token);
           continue;
@@ -412,7 +376,6 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             // github.com, which links `www.x.com` to `http://www.x.com`.
             open.attrs = [["href", `http://${trimmed}`]];
             open.level = token.level;
-            addExternalRel(open);
             newChildren.push(open);
 
             const content = new state.Token("text", "", 0);
@@ -431,17 +394,14 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
 
           if (match[2]) {
             // @mention
-            // The `mention-link` class is load-bearing: `CommentBody` delegates hovercard
-            // hover and focus events to any `a.mention-link` element in rendered comment bodies.
+            // The pipeline emits an anchor with only href; the `mention-link` class
+            // is added during sanitization by markdown.ts's decorator, from
+            // `sanitizeHtml`'s per-element hook, and link safety attributes are
+            // set by sanitizeHtml's hook.
             const login = match[2];
             const href = resolveMention(login);
             const open = new state.Token("link_open", "a", 1);
-            open.attrs = [
-              ["class", "mention-link"],
-              ["href", href],
-              ["target", "_blank"],
-              ["rel", "noreferrer"],
-            ];
+            open.attrs = [["href", href]];
             open.level = token.level;
             newChildren.push(open);
 
@@ -461,7 +421,6 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const href = `https://github.com/${owner}/${repoName}/issues/${num}`;
             const open = new state.Token("link_open", "a", 1);
             open.attrs = [["href", href]];
-            addExternalRel(open);
             open.level = token.level;
             newChildren.push(open);
 
@@ -479,7 +438,6 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const href = `https://github.com/${repo.owner}/${repo.repo}/issues/${num}`;
             const open = new state.Token("link_open", "a", 1);
             open.attrs = [["href", href]];
-            addExternalRel(open);
             open.level = token.level;
             newChildren.push(open);
 
@@ -497,7 +455,6 @@ export const githubPipeline = (md: MarkdownIt, options: GithubPipelineOptions = 
             const href = `https://github.com/${repo.owner}/${repo.repo}/issues/${num}`;
             const open = new state.Token("link_open", "a", 1);
             open.attrs = [["href", href]];
-            addExternalRel(open);
             open.level = token.level;
             newChildren.push(open);
 

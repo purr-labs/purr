@@ -77,19 +77,19 @@ describe("markdown", () => {
 
   it("links a bare @mention to the user's GitHub profile", () => {
     expect(markdown("cc @octocat please")).toBe(
-      '<p>cc <a href="https://github.com/octocat" class="mention-link" target="_blank" rel="noreferrer">@octocat</a> please</p>',
+      '<p>cc <a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a> please</p>',
     );
   });
 
   it("links a @mention at the very start of the text", () => {
     expect(markdown("@octocat thanks")).toBe(
-      '<p><a href="https://github.com/octocat" class="mention-link" target="_blank" rel="noreferrer">@octocat</a> thanks</p>',
+      '<p><a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a> thanks</p>',
     );
   });
 
   it("links a hyphenated login", () => {
     expect(markdown("cc @some-user")).toBe(
-      '<p>cc <a href="https://github.com/some-user" class="mention-link" target="_blank" rel="noreferrer">@some-user</a></p>',
+      '<p>cc <a href="https://github.com/some-user" class="mention-link" target="_blank" rel="nofollow noreferrer">@some-user</a></p>',
     );
   });
 
@@ -105,14 +105,14 @@ describe("markdown", () => {
     // still the correct, GitHub-sanctioned destination for the mention.
     for (const login of ["copilot", "claude", "dependabot", "github-actions"]) {
       expect(markdown(`cc @${login}`)).toBe(
-        `<p>cc <a href="https://github.com/apps/${login}" class="mention-link" target="_blank" rel="noreferrer">@${login}</a></p>`,
+        `<p>cc <a href="https://github.com/apps/${login}" class="mention-link" target="_blank" rel="nofollow noreferrer">@${login}</a></p>`,
       );
     }
   });
 
   it("links a hyphenated bot login (Copilot's PR-review bot) to its apps/<slug> profile", () => {
     expect(markdown("cc @copilot-pull-request-reviewer")).toBe(
-      '<p>cc <a href="https://github.com/apps/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="noreferrer">@copilot-pull-request-reviewer</a></p>',
+      '<p>cc <a href="https://github.com/apps/copilot-pull-request-reviewer" class="mention-link" target="_blank" rel="nofollow noreferrer">@copilot-pull-request-reviewer</a></p>',
     );
   });
 
@@ -124,13 +124,13 @@ describe("markdown", () => {
     // leave `[bot]` as trailing plain text, rather than 404ing on a mangled
     // href or throwing.
     expect(markdown("cc @dependabot[bot]")).toBe(
-      '<p>cc <a href="https://github.com/apps/dependabot" class="mention-link" target="_blank" rel="noreferrer">@dependabot</a>[bot]</p>',
+      '<p>cc <a href="https://github.com/apps/dependabot" class="mention-link" target="_blank" rel="nofollow noreferrer">@dependabot</a>[bot]</p>',
     );
   });
 
   it("a login NOT in the well-known list still gets the plain github.com/<login> default", () => {
     expect(markdown("cc @some-random-bot")).toBe(
-      '<p>cc <a href="https://github.com/some-random-bot" class="mention-link" target="_blank" rel="noreferrer">@some-random-bot</a></p>',
+      '<p>cc <a href="https://github.com/some-random-bot" class="mention-link" target="_blank" rel="nofollow noreferrer">@some-random-bot</a></p>',
     );
   });
 
@@ -140,7 +140,7 @@ describe("markdown", () => {
     // login — a caller with confirmed participant data must be able to
     // link HER mentions to her own profile, not the bot's apps/claude page.
     expect(markdown("cc @claude", resolveUrlWithClaudeAsHuman)).toBe(
-      '<p>cc <a href="https://github.com/claude" class="mention-link" target="_blank" rel="noreferrer">@claude</a></p>',
+      '<p>cc <a href="https://github.com/claude" class="mention-link" target="_blank" rel="nofollow noreferrer">@claude</a></p>',
     );
   });
 
@@ -161,9 +161,47 @@ describe("markdown", () => {
 
   it("links multiple mentions in the same comment", () => {
     expect(markdown("@alice and @bob")).toBe(
-      '<p><a href="https://github.com/alice" class="mention-link" target="_blank" rel="noreferrer">@alice</a> and ' +
-        '<a href="https://github.com/bob" class="mention-link" target="_blank" rel="noreferrer">@bob</a></p>',
+      '<p><a href="https://github.com/alice" class="mention-link" target="_blank" rel="nofollow noreferrer">@alice</a> and ' +
+        '<a href="https://github.com/bob" class="mention-link" target="_blank" rel="nofollow noreferrer">@bob</a></p>',
     );
+  });
+
+  it("drops an author-supplied mention-link class on a forged anchor", () => {
+    // Finding I2: an author-supplied raw anchor with class="mention-link" pointing
+    // to an arbitrary URL (e.g. /apps/evil) must not receive the mention-link class,
+    // preventing fake GitHub App / user hovercards.
+    const rendered = markdown(
+      '<a class="mention-link" href="https://github.com/apps/evil">@ghost</a>',
+    );
+    expect(rendered).toBe(
+      '<p><a href="https://github.com/apps/evil" target="_blank" rel="nofollow noreferrer">@ghost</a></p>',
+    );
+    const host = parse(rendered);
+    expect(host.querySelector("a.mention-link")).toBeNull();
+    const anchor = host.querySelector("a");
+    expect(anchor?.getAttribute("href")).toBe("https://github.com/apps/evil");
+    expect(anchor?.classList.contains("mention-link")).toBe(false);
+  });
+
+  it("keeps mention-link on a genuine markdown @octocat mention", () => {
+    const rendered = markdown("@octocat");
+    expect(rendered).toBe(
+      '<p><a href="https://github.com/octocat" class="mention-link" target="_blank" rel="nofollow noreferrer">@octocat</a></p>',
+    );
+    const host = parse(rendered);
+    const anchor = host.querySelector("a.mention-link");
+    expect(anchor).not.toBeNull();
+    expect(anchor?.getAttribute("href")).toBe("https://github.com/octocat");
+    expect(anchor?.textContent).toBe("@octocat");
+  });
+
+  it("keeps mention-link on a genuine mention following a raw image with link-like attributes", () => {
+    const rendered = markdown('<img alt="<a href=x>" src="https://x.example/a.png"> hi @bob');
+    const host = parse(rendered);
+    const anchor = host.querySelector("a.mention-link");
+    expect(anchor).not.toBeNull();
+    expect(anchor?.getAttribute("href")).toBe("https://github.com/bob");
+    expect(anchor?.textContent).toBe("@bob");
   });
 
   // Comment attachments (src/attachments.ts) post exactly this syntax, as do
@@ -581,6 +619,21 @@ describe("markdown", () => {
         expect(imgs[0]?.getAttribute("src")).toBe("https://x.test/1.png");
         expect(imgs[1]?.getAttribute("src")).toBe("https://x.test/2.png");
       });
+    });
+  });
+
+  describe("link and image security attributes", () => {
+    it("enforces target and rel on markdown links", () => {
+      const host = parse("[a](https://x.example/)");
+      const a = host.querySelector("a");
+      expect(a?.getAttribute("target")).toBe("_blank");
+      expect(a?.getAttribute("rel")).toBe("nofollow noreferrer");
+      expect(a?.hasAttribute("referrerpolicy")).toBe(false);
+    });
+
+    it("enforces referrerpolicy on markdown images", () => {
+      const mdHost = parse("![a](https://x.example/a.png)");
+      expect(mdHost.querySelector("img")?.getAttribute("referrerpolicy")).toBe("no-referrer");
     });
   });
 });

@@ -121,12 +121,12 @@ describe("githubPipeline", () => {
   });
 
   describe("mentions", () => {
-    // Ported behavior: `CommentBody` delegates hovercard hover/focus onto any
-    // `a.mention-link` it finds, so the class is a load-bearing contract, not
-    // styling. See `markdown.ts`'s own notes on the well-known-bots default.
-    it("links a bare @login and carries the hovercard hook class", () => {
+    // Mentions are emitted as an anchor with only href; the `mention-link` class
+    // is added during sanitization by markdown.ts's decorator, from
+    // `sanitizeHtml`'s per-element hook.
+    it("links a bare @login", () => {
       const host = render("cc @octocat", { resolveMentionUrl: (l) => `https://github.com/${l}` });
-      const link = host.querySelector("a.mention-link");
+      const link = host.querySelector("a");
       expect(link?.textContent).toBe("@octocat");
       expect(link?.getAttribute("href")).toBe("https://github.com/octocat");
     });
@@ -136,7 +136,7 @@ describe("githubPipeline", () => {
       const host = render("cc @copilot-pull-request-reviewer", {
         resolveMentionUrl: (l) => `https://github.com/apps/${l}`,
       });
-      expect(host.querySelector("a.mention-link")?.getAttribute("href")).toBe(
+      expect(host.querySelector("a")?.getAttribute("href")).toBe(
         "https://github.com/apps/copilot-pull-request-reviewer",
       );
     });
@@ -145,13 +145,14 @@ describe("githubPipeline", () => {
       const host = render("mail me at foo@bar.test", {
         resolveMentionUrl: (l) => `https://github.com/${l}`,
       });
-      expect(host.querySelector("a.mention-link")).toBeNull();
+      expect(host.querySelector("a[href*='github.com']")).toBeNull();
+      expect(host.querySelector("a")?.getAttribute("href")).toBe("mailto:foo@bar.test");
     });
 
     it("does not linkify inside a code span or fenced block", () => {
       const opts = { resolveMentionUrl: (l: string) => `https://github.com/${l}` };
-      expect(render("`@octocat`", opts).querySelector("a.mention-link")).toBeNull();
-      expect(render("```\n@octocat\n```", opts).querySelector("a.mention-link")).toBeNull();
+      expect(render("`@octocat`", opts).querySelector("a")).toBeNull();
+      expect(render("```\n@octocat\n```", opts).querySelector("a")).toBeNull();
     });
 
     it("never builds an anchor out of characters outside the login charset", () => {
@@ -165,7 +166,7 @@ describe("githubPipeline", () => {
       const host = render('@a"onmouseover="alert(1)', {
         resolveMentionUrl: (l) => `https://github.com/${l}`,
       });
-      const link = host.querySelector("a.mention-link");
+      const link = host.querySelector("a");
       expect(link?.getAttribute("href")).toBe("https://github.com/a");
       expect(link?.textContent).toBe("@a");
       expect(link?.hasAttribute("onmouseover")).toBe(false);
@@ -173,7 +174,16 @@ describe("githubPipeline", () => {
 
     it("declines to linkify when the login charset does not match at all", () => {
       const host = render('@"><b>x</b>', { resolveMentionUrl: (l) => `https://github.com/${l}` });
-      expect(host.querySelector("a.mention-link")).toBeNull();
+      expect(host.querySelector("a")).toBeNull();
+    });
+
+    it("does not mistake <a> inside raw tag attributes for an open link", () => {
+      const host = render('<img alt="<a href=x>" src="https://x.example/a.png"> hi @bob', {
+        resolveMentionUrl: (l) => `https://github.com/${l}`,
+      });
+      const link = host.querySelector("a");
+      expect(link?.textContent).toBe("@bob");
+      expect(link?.getAttribute("href")).toBe("https://github.com/bob");
     });
   });
 
@@ -244,11 +254,10 @@ describe("githubPipeline", () => {
       // `foo+@bar.example.com` was matched as an @MENTION and linked to a
       // GitHub profile — turning an address in a comment into a link to a user
       // who may not exist. The email alternative starts earlier in the text, so
-      // it wins, and no mention-link is produced.
+      // it wins, and no mention is produced.
       const host = render("foo+@bar.example.com", {
         resolveMentionUrl: (l) => `https://github.com/${l}`,
       });
-      expect(host.querySelector("a.mention-link")).toBeNull();
       expect(host.querySelector("a")?.getAttribute("href")).toBe("mailto:foo+@bar.example.com");
     });
 
@@ -275,18 +284,6 @@ describe("githubPipeline", () => {
       const host = render("before\n\n<script>alert(1)</script>\n\nafter");
       expect(host.querySelector("script")).toBeNull();
       expect(host.textContent).toContain("<script>alert(1)</script>");
-    });
-  });
-
-  describe("external link treatment", () => {
-    it("adds rel=nofollow to an external link, as GitHub does", () => {
-      const rel = render("[l](https://x.test)").querySelector("a")?.getAttribute("rel") ?? "";
-      expect(rel).toContain("nofollow");
-    });
-
-    it("leaves a purr-internal relative link without nofollow", () => {
-      const rel = render("[l](/api/asset-proxy?url=x)").querySelector("a")?.getAttribute("rel");
-      expect(rel ?? "").not.toContain("nofollow");
     });
   });
 });
