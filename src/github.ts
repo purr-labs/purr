@@ -1416,9 +1416,10 @@ export const setViewed = async (
         "graphql",
         "-f",
         `query=mutation($input: ${input}!) { ${mutation}(input: $input) { clientMutationId } }`,
-        "-F",
+        // -f, never -F: -F reads "@file" values from disk and coerces "true"/"123", and the path comes from the PR.
+        "-f",
         `input[pullRequestId]=${pullRequestId}`,
-        "-F",
+        "-f",
         `input[path]=${path}`,
       ],
       { maxBuffer: MAX_BUFFER },

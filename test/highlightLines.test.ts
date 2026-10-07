@@ -39,3 +39,16 @@ void test("no language, no highlighting; snippets and paths as before", () => {
   assert.equal(languageFor("README"), null);
   assert.equal(highlight("<b>", null), "&lt;b&gt;");
 });
+
+void test("languageFor ignores Object.prototype names", () => {
+  for (const prop of [
+    "x.constructor",
+    "x.toString",
+    "x.valueOf",
+    "x.hasOwnProperty",
+    "x.__proto__",
+    "x.isPrototypeOf",
+  ]) {
+    assert.equal(languageFor(prop), null, `expected null for ${prop}`);
+  }
+});

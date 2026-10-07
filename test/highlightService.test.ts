@@ -181,3 +181,32 @@ void test("the memory cache is capped by bytes as well as entries", async (t) =>
   const again = await service.highlight("first", "typescript", async () => big("gamma"));
   assert.match(again?.[0] ?? "", /gamma/);
 });
+
+void test("rejection in load does not trigger unhandled rejection from the detached finally guard", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-boom-");
+  const service = new HighlightService({ cacheDir, poolSize: 1 });
+  t.after(() => service.stop());
+
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => {
+    unhandled.push(reason);
+  };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => {
+    process.off("unhandledRejection", onUnhandled);
+  });
+
+  await assert.rejects(
+    service.highlight("boom-key", "typescript", () => {
+      throw new Error("boom");
+    }),
+    /boom/,
+  );
+  await new Promise((r) => setImmediate(r));
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(unhandled, []);
+
+  const resGood = await service.highlight("good-job", "typescript", async () => "const a = 1;\n");
+  assert.ok(Array.isArray(resGood));
+  assert.match(resGood?.[0] ?? "", /hljs-keyword/);
+});

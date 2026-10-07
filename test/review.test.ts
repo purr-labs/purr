@@ -1653,6 +1653,54 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
   assert.ok(mutationCall, "syncViewed must push unmark to GitHub when local file is unreviewed");
 });
 
+void test("syncViewed passes -f (never -F) for path @.env", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base } = buildFixture(t);
+  writeFileSync(join(root, "@.env"), "SECRET=true\n");
+  shell(root, "git add @.env && git -c user.email=t@t -c user.name=t commit -qm 'add @.env'");
+  const head = shell(root, "git rev-parse HEAD").trim();
+  const session = fakeSession(root, base, head);
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [{ path: "@.env", viewerViewedState: "VIEWED" }],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  const result = await syncViewed(session);
+  assert.equal(result.pushed, 1);
+
+  const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
+  if (!mutationCall) {
+    assert.fail("syncViewed must push unmark to GitHub for @.env");
+  }
+
+  const pathIndex = mutationCall.indexOf("input[path]=@.env");
+  assert.ok(pathIndex > 0, "mutation call argv must contain input[path]=@.env");
+  assert.equal(
+    mutationCall[pathIndex - 1],
+    "-f",
+    "input[path]=@.env must be immediately preceded by -f",
+  );
+});
+
 /* --------------------------------------------------- resolveDiffPaths caching */
 
 void test("buildRenameLookup keeps the first entry when a path collides", () => {

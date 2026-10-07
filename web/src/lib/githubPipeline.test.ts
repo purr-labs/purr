@@ -49,6 +49,14 @@ describe("githubPipeline", () => {
       expect(render("build :not_a_real_emoji: ok").textContent).toContain(":not_a_real_emoji:");
     });
 
+    it("leaves Object.prototype property names as literal text", () => {
+      const text = render("see :constructor: :\\_\\_proto\\_\\_: :toString:").textContent ?? "";
+      expect(text).toContain(":constructor:");
+      expect(text).toContain(":__proto__:");
+      expect(text).toContain(":toString:");
+      expect(render("happy :smile:").textContent).toContain("😄");
+    });
+
     it("does not substitute inside an inline code span", () => {
       const host = render("use `:tada:` literally");
       expect(host.querySelector("code")?.textContent).toBe(":tada:");

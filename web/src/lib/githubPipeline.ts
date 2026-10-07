@@ -101,7 +101,11 @@ const EMOJI_MAP: Record<string, string> = {
  * Unknown shortcodes (e.g. `:not_a_real_emoji:`) are preserved as literal text.
  */
 const replaceEmojis = (text: string): string =>
-  text.replace(/:([a-zA-Z0-9_+-]+):/g, (match, name: string) => EMOJI_MAP[name] ?? match);
+  text.replace(
+    /:([a-zA-Z0-9_+-]+):/g,
+    (match, name: string) =>
+      (Object.hasOwn(EMOJI_MAP, name) ? EMOJI_MAP[name] : undefined) ?? match,
+  );
 
 /**
  * Determines whether a URL is external to the Purr application.

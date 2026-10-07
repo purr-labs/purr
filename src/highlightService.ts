@@ -148,7 +148,9 @@ export class HighlightService {
         : this.store(key, await this.compute(text, language));
     });
     this.inFlight.set(key, job);
-    void job.finally(() => this.inFlight.delete(key));
+    // The caller handles the job's own rejection; this derived promise must not
+    // become an unhandled rejection that takes the server down.
+    void job.finally(() => this.inFlight.delete(key)).catch(() => undefined);
     return job;
   }
 

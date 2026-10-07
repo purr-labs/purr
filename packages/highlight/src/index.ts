@@ -71,8 +71,11 @@ export const escapeHtml = (text: string): string =>
       ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char] ?? char,
   );
 
-export const languageFor = (path: string | null): string | null =>
-  LANGUAGES[path?.split(".").pop()?.toLowerCase() ?? ""] ?? null;
+export const languageFor = (path: string | null): string | null => {
+  const ext = path?.split(".").pop()?.toLowerCase() ?? "";
+  // Own keys only: "x.constructor" must not find Object.prototype.constructor.
+  return Object.hasOwn(LANGUAGES, ext) ? (LANGUAGES[ext] ?? null) : null;
+};
 
 /** Returns highlighted HTML for one line of code; plain escaped text on failure. */
 export const highlight = (text: string, language: string | null): string => {
