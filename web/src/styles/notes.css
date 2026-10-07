@@ -23,7 +23,7 @@
   border: 1px solid var(--hairline);
   border-radius: var(--r-md);
   padding: 8px;
-  min-width: 200px;
+  min-width: 220px;
   box-shadow: var(--shadow-pop);
 }
 
@@ -102,6 +102,11 @@ tr.note-flash td {
   border: 1px solid var(--border);
   border-radius: 8px;
   padding: 8px 10px;
+}
+
+.note-row-edit .btn-row,
+.note-row .btn-row {
+  margin-top: 6px;
 }
 
 .note-row.stale {

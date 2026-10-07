@@ -25,7 +25,6 @@
 import cp from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -173,6 +172,8 @@ class TargetSession {
     this.eventListener = (msg) => {
       if (msg.sessionId !== this.sessionId) return;
       if (msg.method === "Network.requestWillBeSent") {
+        if (msg.params?.type === "EventSource" || msg.params?.request?.url?.includes("/api/events"))
+          return;
         this.inFlightRequests++;
       } else if (
         msg.method === "Network.loadingFinished" ||
@@ -349,7 +350,7 @@ class TargetSession {
     return rect;
   }
 
-  async click(selector) {
+  async click(selector, settle = true) {
     const rect = await this.getElementRect(selector);
     const x = rect.left + rect.width / 2;
     const y = rect.top + rect.height / 2;
@@ -368,7 +369,9 @@ class TargetSession {
       button: "left",
       clickCount: 1,
     });
-    await this.settle();
+    if (settle) {
+      await this.settle();
+    }
   }
 
   async hover(selector) {
@@ -665,7 +668,7 @@ class TargetSession {
 // ----------------------------------------------------------- Driver Commands
 
 async function runCapture(options) {
-  const rootDir = ROOT_DIR;
+  const rootDir = options.rootDir ?? ROOT_DIR;
   checkStaleBuild(rootDir);
 
   const outDir = path.resolve(process.cwd(), options.out);
@@ -700,17 +703,13 @@ async function runCapture(options) {
 
       for (const themeName of themes) {
         console.log(`  theme: ${themeName}`);
+        const isDark = themeName === "github-dark" || themeName === "ink";
         const themeConfig = {
-          theme: themeName,
-          lightTheme: "github-light",
-          darkTheme: "github-dark",
+          theme: isDark ? "dark" : "light",
+          lightTheme: themeName === "latte" ? "latte" : "github-light",
+          darkTheme: themeName === "ink" ? "ink" : "github-dark",
           colorVision: "full",
         };
-        if (themeName === "ink") {
-          themeConfig.darkTheme = "ink";
-        } else if (themeName === "latte") {
-          themeConfig.lightTheme = "latte";
-        }
 
         const port = await getFreePort();
         const server = await bootServer(rootDir, port, scenario.fixture);
@@ -736,6 +735,8 @@ async function runCapture(options) {
 
             if (op === "click") {
               await session.click(args[0]);
+            } else if (op === "clickNoSettle") {
+              await session.click(args[0], false);
             } else if (op === "hover") {
               await session.hover(args[0]);
             } else if (op === "park") {
@@ -756,8 +757,9 @@ async function runCapture(options) {
               await session.assertClosed(args[0]);
             } else if (op === "eval") {
               await session.evaluate(args[0]);
-            } else if (op === "shot") {
-              await session.settle();
+            } else if (op === "shot" || op === "shotNoSettle") {
+              const settle = op === "shot" && args[1]?.settle !== false;
+              if (settle) await session.settle();
               const label = args[0];
               const pngBuf = await session.captureScreenshot();
               const filename = `${String(shotIndex++).padStart(2, "0")}-${label}.png`;
@@ -921,7 +923,7 @@ async function runCompare(beforeDir, afterDir, options = {}) {
   console.log(report);
   console.log(`Report written to ${reportPath}`);
 
-  if (!allZero) {
+  if (!allZero && !options.isAb) {
     process.exit(1);
   }
 }
@@ -933,27 +935,53 @@ async function runAb(options) {
     process.exit(1);
   }
 
-  const tmpWorktree = path.join(os.tmpdir(), `purr-ab-${Date.now()}`);
+  const tmpWorktree = path.join(ROOT_DIR, ".smoke-shots", `purr-ab-${Date.now()}`);
+  fs.mkdirSync(path.join(ROOT_DIR, ".smoke-shots"), { recursive: true });
   console.log(`Creating worktree at ${tmpWorktree} for base ${baseRef}...`);
   cp.execSync(`git worktree add "${tmpWorktree}" "${baseRef}"`, { cwd: ROOT_DIR });
 
-  const beforeDir = path.resolve(process.cwd(), options.out ?? ".smoke-shots", "before");
-  const afterDir = path.resolve(process.cwd(), options.out ?? ".smoke-shots", "after");
+  // Symlink node_modules so vite build can run without pnpm reinstall
+  try {
+    fs.symlinkSync(path.join(ROOT_DIR, "node_modules"), path.join(tmpWorktree, "node_modules"));
+    fs.symlinkSync(
+      path.join(ROOT_DIR, "web", "node_modules"),
+      path.join(tmpWorktree, "web", "node_modules"),
+    );
+  } catch {}
+
+  // Copy updated harness files so base uses the same test harness
+  fs.copyFileSync(
+    path.join(ROOT_DIR, ".smoke", "fake-gh.cjs"),
+    path.join(tmpWorktree, ".smoke", "fake-gh.cjs"),
+  );
+  fs.copyFileSync(
+    path.join(ROOT_DIR, ".smoke", "run.sh"),
+    path.join(tmpWorktree, ".smoke", "run.sh"),
+  );
+
+  const outBase = options.out ?? ".smoke-shots";
+  const beforeDir = path.resolve(process.cwd(), outBase, "before");
+  const afterDir = path.resolve(process.cwd(), outBase, "after");
 
   try {
     console.log("Building web on base worktree...");
-    cp.execSync("pnpm build:web", { cwd: tmpWorktree, stdio: "inherit" });
+    cp.execSync("./node_modules/.bin/vite build --config web/vite.config.ts", {
+      cwd: tmpWorktree,
+      stdio: "inherit",
+    });
     console.log("Capturing base shots...");
-    await runCapture({ ...options, out: beforeDir });
+    await runCapture({ ...options, out: beforeDir, rootDir: tmpWorktree });
 
     console.log("Capturing HEAD shots...");
-    await runCapture({ ...options, out: afterDir });
+    await runCapture({ ...options, out: afterDir, rootDir: ROOT_DIR });
 
     console.log("Comparing base vs HEAD...");
-    await runCompare(beforeDir, afterDir, options);
+    await runCompare(beforeDir, afterDir, { ...options, isAb: true });
   } finally {
     console.log("Cleaning up base worktree...");
-    cp.execSync(`git worktree remove --force "${tmpWorktree}"`, { cwd: ROOT_DIR });
+    try {
+      cp.execSync(`git worktree remove --force "${tmpWorktree}"`, { cwd: ROOT_DIR });
+    } catch {}
   }
 }
 

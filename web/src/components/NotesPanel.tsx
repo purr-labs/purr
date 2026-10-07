@@ -27,11 +27,11 @@ const NoteEditor = ({ note, onDone }: { note: NotePayload; onDone: () => void })
     <div className="note-row-edit">
       <input ref={name} defaultValue={note.name} maxLength={50} placeholder="Name" autoFocus />
       <input ref={body} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
-      <div className="row">
-        <button className="btn" onClick={onDone}>
+      <div className="btn-row">
+        <button className="btn btn-sm" onClick={onDone}>
           Cancel
         </button>
-        <button className="btn btn-primary" onClick={save}>
+        <button className="btn btn-primary btn-sm" onClick={save}>
           Save
         </button>
       </div>
@@ -75,9 +75,9 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
         {note.resolved ? `${note.resolved.path}:${note.line}` : `line ${note.line}`}{" "}
         <span className="chip">{note.side.toLowerCase()}</span>
       </div>
-      <div className="row">
+      <div className="btn-row btn-row-tight btn-row-start">
         <button
-          className="btn btn-ghost"
+          className="btn btn-ghost btn-sm"
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => setEditing(true)}
@@ -85,7 +85,7 @@ const NoteRow = ({ note }: { note: NotePayload }): ReactNode => {
           <ButtonProgress busy={busy} idleLabel="Edit" busyLabel="Saving…" />
         </button>
         <button
-          className="btn btn-ghost"
+          className="btn btn-ghost btn-sm"
           disabled={busy}
           aria-busy={busy || undefined}
           onClick={() => void deleteNote(note.id)}

@@ -1,11 +1,12 @@
 import type { ButtonHTMLAttributes, ReactNode } from "react";
 import { cx } from "../../lib/cx.ts";
-import styles from "./Button.module.css";
 
-export type ButtonVariant = "default" | "primary" | "ghost" | "quiet";
+export type ButtonVariant = "default" | "primary" | "ghost" | "quiet" | "danger";
+export type ButtonSize = "sm" | "md";
 
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   variant?: ButtonVariant;
+  size?: ButtonSize;
   icon?: boolean;
   pressed?: boolean;
   children?: ReactNode;
@@ -13,6 +14,7 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
 
 export function Button({
   variant = "default",
+  size,
   icon = false,
   pressed,
   type = "button",
@@ -25,9 +27,10 @@ export function Button({
       type={type}
       aria-pressed={pressed}
       className={cx(
-        styles["btn"],
-        variant !== "default" && styles[`btn-${variant}`],
-        icon && styles["btn-icon-btn"],
+        "btn",
+        variant !== "default" && `btn-${variant}`,
+        size === "sm" && "btn-sm",
+        icon && "btn-icon-btn",
         className,
       )}
       {...rest}
@@ -52,7 +55,7 @@ export function IconButton({
 }: IconButtonProps) {
   return (
     <Button aria-label={ariaLabel} icon className={className} {...rest}>
-      <span className={styles["btn-icon"]}>{icon}</span>
+      <span className="btn-icon">{icon}</span>
     </Button>
   );
 }

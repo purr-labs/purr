@@ -22,6 +22,10 @@ describe("Button primitive", () => {
     rerender(<Button variant="quiet">Quiet</Button>);
     btn = screen.getByRole("button", { name: "Quiet" });
     expect(btn.classList.contains("btn-quiet")).toBe(true);
+
+    rerender(<Button variant="danger">Danger</Button>);
+    btn = screen.getByRole("button", { name: "Danger" });
+    expect(btn.classList.contains("btn-danger")).toBe(true);
   });
 
   it("renders IconButton with aria-label and icon styling", () => {
@@ -36,5 +40,11 @@ describe("Button primitive", () => {
     render(<Button pressed>Toggle</Button>);
     const btn = screen.getByRole("button", { name: "Toggle" });
     expect(btn.getAttribute("aria-pressed")).toBe("true");
+  });
+
+  it("applies small size class when size='sm'", () => {
+    render(<Button size="sm">Small</Button>);
+    const btn = screen.getByRole("button", { name: "Small" });
+    expect(btn.classList.contains("btn-sm")).toBe(true);
   });
 });

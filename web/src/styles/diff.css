@@ -598,7 +598,10 @@ tr.thread-range td.code {
 
 .comment-card header {
   display: flex;
+  align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   color: var(--text-muted);
   font-size: 11px;
   margin-bottom: 4px;
@@ -627,11 +630,19 @@ tr.thread-range td.code {
   min-height: 68px;
 }
 
-.comment-card .row {
+.comment-card .btn-row {
   display: flex;
-  gap: 8px;
+  gap: var(--space-4, 8px);
   justify-content: flex-end;
   margin-top: 6px;
+}
+
+.comment-card header .btn-row {
+  margin-top: 0;
+  align-items: center;
+  flex-wrap: nowrap;
+  flex: none;
+  margin-left: auto;
 }
 
 /* `<details>` in a comment body is now always the AUTHOR's own — an automated
@@ -875,13 +886,14 @@ tr.thread-range td.code {
 }
 
 .scope-context-banner button {
-  margin-left: auto;
   line-height: 16px;
 }
 
+.scope-context-banner button:first-of-type {
+  margin-left: auto;
+}
+
 .unplaced-actions {
-  display: flex;
-  gap: var(--space-2, 4px);
   margin: var(--space-2, 4px) 0;
 }
 
@@ -1197,13 +1209,6 @@ table.diff-table td.num.range-selected + td.code {
   display: flex;
   gap: var(--space-3);
   margin-left: auto;
-}
-
-.move-action-btn {
-  font-size: var(--fs-small);
-  padding: var(--space-1) var(--space-4);
-  border-radius: var(--r-control);
-  cursor: pointer;
 }
 
 .move-index-status {
@@ -1558,9 +1563,13 @@ td.code.annotation-range-notice {
 }
 
 .comment-row-split .comment-card header,
-.comment-row-split .comment-card .row {
+.comment-row-split .comment-card > .btn-row {
   flex-wrap: wrap;
   row-gap: var(--space-2);
+}
+
+.comment-row-split .comment-card header .btn-row {
+  flex-wrap: nowrap;
 }
 
 /* Collapsible thread cards (see `ThreadCard`). A collapsed card is one

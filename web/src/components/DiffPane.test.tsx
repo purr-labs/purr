@@ -1584,7 +1584,8 @@ describe("DiffPane delete confirmation", () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
     fireEvent.click(screen.getByText("Delete"));
-    expect(screen.getByText("Delete?")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
@@ -1592,7 +1593,7 @@ describe("DiffPane delete confirmation", () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
     fireEvent.click(screen.getByText("Delete"));
-    fireEvent.click(screen.getByText("Delete?"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining("/review/comments"),
@@ -1609,7 +1610,7 @@ describe("DiffPane delete confirmation", () => {
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
     fireEvent.click(screen.getByText("Delete"));
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByText("Delete?")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.getByText("Delete")).toBeTruthy();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
@@ -1618,8 +1619,8 @@ describe("DiffPane delete confirmation", () => {
     const fetchSpy = stubReviewFetch();
     renderDiffPane(DIFF_WITH_CONTEXT, deletableReview());
     fireEvent.click(screen.getByText("Delete"));
-    fireEvent.click(screen.getByText("Cancel"));
-    expect(screen.queryByText("Delete?")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 });

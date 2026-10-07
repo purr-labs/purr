@@ -209,7 +209,7 @@ const InboxReplyBox = ({
           }
         }}
       />
-      <div className="row">
+      <div className="btn-row">
         <button className="btn" onClick={cancel}>
           Cancel
         </button>
@@ -315,12 +315,12 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
         {replying ? (
           <InboxReplyBox thread={thread} onClose={() => setReplying(false)} />
         ) : (
-          <div className="row thread-actions">
+          <div className="btn-row btn-row-tight btn-row-start thread-actions">
             {/* A local (unsynced) thread has no GitHub node id yet — no
               GitHub-side actions until it syncs, same as the diff view. */}
             {!local && (
               <button
-                className="btn btn-ghost"
+                className="btn btn-ghost btn-sm"
                 disabled={sendingReply}
                 aria-busy={sendingReply || undefined}
                 onClick={() => setReplying(true)}
@@ -332,7 +332,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
               <>
                 <Tooltip content={'Reply "Done" and resolve'}>
                   <button
-                    className="btn btn-ghost"
+                    className="btn btn-ghost btn-sm"
                     disabled={sendingReply}
                     aria-busy={sendingReply || undefined}
                     onClick={() => void replyToThreadFromInbox(thread, "Done", { resolve: true })}
@@ -342,7 +342,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                 </Tooltip>
                 <Tooltip content="Resolve and go to the next unresolved thread (e)">
                   <button
-                    className="btn btn-ghost"
+                    className="btn btn-ghost btn-sm"
                     disabled={resolving}
                     aria-busy={resolving || undefined}
                     onClick={() => void resolveThreadFromInbox(thread)}
@@ -358,7 +358,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
             )}
             {!local && thread.isResolved && thread.viewerCanUnresolve && (
               <button
-                className="btn btn-ghost"
+                className="btn btn-ghost btn-sm"
                 disabled={resolving}
                 aria-busy={resolving || undefined}
                 onClick={() => void setThreadResolved(thread.id, false)}
@@ -370,7 +370,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
               <Tooltip content="Copy link to comment on GitHub (y)">
                 <button
                   type="button"
-                  className="btn btn-ghost"
+                  className="btn btn-ghost btn-sm"
                   onClick={() => copyCommentLink(root.url!)}
                 >
                   Copy link
@@ -387,7 +387,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
               <>
                 <Tooltip content={`Show changes since ${commitShort} to HEAD (o) — ⌘-click splits`}>
                   <button
-                    className="btn btn-ghost"
+                    className="btn btn-ghost btn-sm"
                     onClick={(event) =>
                       jumpToChangesSince(thread, { split: event.metaKey || event.ctrlKey })
                     }
@@ -403,7 +403,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                   }
                 >
                   <button
-                    className="btn btn-ghost"
+                    className="btn btn-ghost btn-sm"
                     onClick={(event) =>
                       jumpToOriginalCommit(thread, { split: event.metaKey || event.ctrlKey })
                     }
@@ -426,7 +426,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
                   }
                 >
                   <button
-                    className="btn btn-ghost"
+                    className="btn btn-ghost btn-sm"
                     onClick={(event) =>
                       jumpToThread(thread, { split: event.metaKey || event.ctrlKey })
                     }

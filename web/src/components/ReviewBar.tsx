@@ -140,12 +140,12 @@ const PendingCommentRow = ({ comment }: { comment: PendingComment }): ReactNode 
         )}
         {!editing && hasActions && (
           <span
-            className={cx("row", styles["review-bar-pending-actions"])}
+            className={cx("btn-row btn-row-tight", styles["review-bar-pending-actions"])}
             onClick={(event) => event.stopPropagation()}
             onKeyDown={(event) => event.stopPropagation()}
           >
             {comment.viewerCanUpdate && (
-              <Button variant="ghost" onClick={() => setEditing(true)}>
+              <Button variant="ghost" size="sm" onClick={() => setEditing(true)}>
                 Edit
               </Button>
             )}
@@ -339,45 +339,50 @@ export const ReviewBar = (): ReactNode => {
         />
       )}
       <div className={styles["drawer-actions"]}>
-        {EVENTS.map((entry) => {
-          const eventBusy = submitting === entry.value;
-          const blocked = eventBlockedReason(
-            session?.viewerLogin,
-            session?.pr.author,
-            entry.value,
-            session?.pr.authorIsBot,
-          );
-          const button = (
-            <Button
-              key={entry.value}
-              variant={entry.value === "APPROVE" ? "primary" : "default"}
-              disabled={busy || blocked !== null}
-              aria-busy={eventBusy || undefined}
-              onClick={() => void submit(entry.value)}
-            >
-              <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
-            </Button>
-          );
-          return blocked !== null ? (
-            <Tooltip key={entry.value} content={blocked}>
-              {button}
-            </Tooltip>
-          ) : (
-            button
-          );
-        })}
-        <Button
-          variant="ghost"
-          disabled={busy || !hasPending}
-          aria-busy={discarding || undefined}
-          onClick={() => void discard()}
-        >
-          <ButtonProgress
-            busy={discarding}
-            idleLabel="Discard pending review"
-            busyLabel="Discarding…"
-          />
-        </Button>
+        <div className={styles["drawer-submit-row"]}>
+          {EVENTS.map((entry) => {
+            const eventBusy = submitting === entry.value;
+            const blocked = eventBlockedReason(
+              session?.viewerLogin,
+              session?.pr.author,
+              entry.value,
+              session?.pr.authorIsBot,
+            );
+            const button = (
+              <Button
+                key={entry.value}
+                variant={entry.value === "APPROVE" ? "primary" : "default"}
+                disabled={busy || blocked !== null}
+                aria-busy={eventBusy || undefined}
+                onClick={() => void submit(entry.value)}
+              >
+                <ButtonProgress busy={eventBusy} idleLabel={entry.label} busyLabel="Submitting…" />
+              </Button>
+            );
+            return blocked !== null ? (
+              <Tooltip key={entry.value} content={blocked}>
+                {button}
+              </Tooltip>
+            ) : (
+              button
+            );
+          })}
+        </div>
+        <div className={styles["drawer-discard-row"]}>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={busy || !hasPending}
+            aria-busy={discarding || undefined}
+            onClick={() => void discard()}
+          >
+            <ButtonProgress
+              busy={discarding}
+              idleLabel="Discard pending review"
+              busyLabel="Discarding…"
+            />
+          </Button>
+        </div>
       </div>
     </Sheet>
   );

@@ -16,7 +16,7 @@ if [ -d "$SMOKE/chrome" ]; then
 else
   rm -rf "$SMOKE"
 fi
-mkdir -p "$SMOKE/bin" "$SMOKE/state"
+mkdir -p "$SMOKE/bin" "$SMOKE/state" "$SMOKE/cache"
 
 # A scratch origin + clone, so the diff and the commit rail are real git.
 ORIGIN="$SMOKE/github.com/octo/smoke.git"
@@ -32,8 +32,11 @@ printf 'the widget sits\nthe widget waits\n' > "$CLONE/widget.txt"
 git -C "$CLONE" add .
 git -C "$CLONE" commit -qm base
 BASE_OID="$(git -C "$CLONE" rev-parse HEAD)"
-printf 'the widget sits\nthe widget purrs\nthe widget purrs again\n' > "$CLONE/widget.txt"
+printf 'the widget sits\nthe widget purrs\n' > "$CLONE/widget.txt"
 git -C "$CLONE" commit -aqm 'Teach the widget to purr'
+C1_OID="$(git -C "$CLONE" rev-parse HEAD)"
+printf 'the widget sits\nthe widget purrs\nthe widget purrs again\n' > "$CLONE/widget.txt"
+git -C "$CLONE" commit -aqm 'Make the purr louder'
 HEAD_OID="$(git -C "$CLONE" rev-parse HEAD)"
 git -C "$CLONE" push -q origin "$BASE_OID:refs/heads/main"
 git -C "$CLONE" push -q origin "$HEAD_OID:refs/pull/42/head"
@@ -45,6 +48,7 @@ node -e "
 const fs = require('node:fs');
 const base = {
   headOid: process.argv[1],
+  c1Oid: process.argv[2],
   merged: false,
   isDraft: false,
   mergeStateStatus: 'CLEAN',
@@ -59,8 +63,8 @@ const base = {
     { __typename: 'CheckRun', name: 'lint', status: 'COMPLETED', conclusion: 'SUCCESS' },
   ],
 };
-fs.writeFileSync(process.argv[2], JSON.stringify({ ...base, ...JSON.parse(process.argv[3]) }));
-" "$HEAD_OID" "$SMOKE/state.json" "$OVERRIDES"
+fs.writeFileSync(process.argv[3], JSON.stringify({ ...base, ...JSON.parse(process.argv[4]) }));
+" "$HEAD_OID" "$C1_OID" "$SMOKE/state.json" "$OVERRIDES"
 
 # The shim, plus symlinks to exactly the tools purr needs. The server's PATH is
 # then ONLY this directory — so `gh` resolves to the fake and the real `gh` is not
@@ -82,13 +86,24 @@ if PATH="$SMOKE/bin" command -v gh | grep -qv "$SMOKE/bin/gh"; then
 fi
 
 # The session's own state file, pointing purr at the scratch clone.
-printf '{"approved":{},"collapsed":[],"notes":[],"repoPath":"%s"}\n' "$CLONE" \
-  > "$SMOKE/state/octo__smoke__42.json"
+node -e '
+const fs = require("node:fs");
+const clone = process.argv[1];
+const overrides = JSON.parse(process.argv[2] || "{}");
+const session = {
+  approved: overrides.approved ?? {},
+  collapsed: overrides.collapsed ?? [],
+  notes: overrides.notes ?? [],
+  repoPath: clone,
+};
+fs.writeFileSync(process.argv[3], JSON.stringify(session));
+' "$CLONE" "$OVERRIDES" "$SMOKE/state/octo__smoke__42.json"
 
 echo "smoke dir: $SMOKE"
 echo "head oid:  $HEAD_OID"
 cd "$CLONE"
 PATH="$SMOKE/bin" \
 PURR_STATE_DIR="$SMOKE/state" \
+PURR_CACHE_DIR="$SMOKE/cache" \
 PURR_SMOKE_DIR="$SMOKE" \
   exec node "$ROOT/bin/purr.ts" 42 --port "$PORT" --no-open

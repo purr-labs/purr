@@ -112,7 +112,9 @@ const removeButton = (container: HTMLElement): HTMLButtonElement => {
  * `aria-hidden` is the one actually visible/announced.
  */
 const activeLabel = (button: HTMLElement): string | null =>
-  button.querySelector('[aria-hidden="false"]')?.textContent ?? null;
+  button.querySelector(".visually-hidden")?.textContent ??
+  button.querySelector('[aria-hidden="false"]')?.textContent ??
+  null;
 
 /**
  * A REAL pointer-driven click — pointerdown, mousedown, the browser's own

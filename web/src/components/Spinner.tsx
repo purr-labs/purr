@@ -10,15 +10,13 @@
 //                      text in the app renders through this instead of a
 //                      bare string, so appearance stays identical (same text,
 //                      same accessible name) while motion is layered on top.
-//   `ButtonProgress`   for a button whose label already swaps to a
-//                      progressive one ("Posting…") while a mutation is in
-//                      flight: renders BOTH the idle and busy labels in a
-//                      CSS grid stack (`.btn-progress` in styles.css) so the
-//                      button's own intrinsic width is the max of the two —
-//                      swapping labels never resizes the button — and hides
-//                      whichever one isn't current from the accessibility
-//                      tree via `aria-hidden`, so the button's accessible
-//                      name is exactly the visible label, same as before.
+//   `ButtonProgress`   renders the idle label to establish the button's
+//                      fixed intrinsic width, and while a mutation is in
+//                      flight (`busy`), overlays a centered spinner in the
+//                      same grid cell while hiding the idle label via
+//                      `aria-hidden="true"`. The busy label ("Saving…") is
+//                      kept visually hidden (`.visually-hidden`) for assistive
+//                      tech and announced via `busyAnnouncer`.
 //
 // The spin itself is a CSS animation (`styles.css`), not a JS timer, so it
 // costs nothing to mount and pauses for free under
@@ -156,12 +154,10 @@ export const LoadingLine = ({
 );
 
 /**
- * A button label that swaps between an idle form and a progressive one
- * ("Edit" → "Saving…") while `busy` — renders both simultaneously in a CSS
- * grid stack (`.btn-progress`, styles.css) so the button's width is fixed to
- * the wider of the two the instant it mounts, and toggles which one is live
- * via `aria-hidden` rather than mounting/unmounting either — the button's
- * accessible name is always exactly the current label, never both at once.
+ * A button progress cue that renders the idle label in layout to hold the
+ * button's width stable, overlaying a centered spinner in the same grid
+ * cell when `busy`. The busy label ("Saving…") is visually hidden for
+ * assistive tech and announced through `busyAnnouncer`.
  */
 export const ButtonProgress = ({
   busy,
@@ -182,15 +178,18 @@ export const ButtonProgress = ({
     // closes) must not leave a stale announcement nobody will ever clear.
     return () => busyAnnouncer.clear(id);
   }, [busy, busyLabel, id]);
+
   return (
     <span className="btn-progress">
       <span className="btn-progress-slot" aria-hidden={busy}>
         {idleLabel}
       </span>
-      <span className="btn-progress-slot btn-progress-busy" aria-hidden={!busy}>
-        <Spinner size={size} />
-        {busyLabel}
-      </span>
+      {busy && (
+        <span className="btn-progress-slot btn-progress-busy">
+          <Spinner size={size} />
+          <span className="visually-hidden">{busyLabel}</span>
+        </span>
+      )}
     </span>
   );
 };

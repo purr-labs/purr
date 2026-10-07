@@ -65,8 +65,9 @@
   margin: 2px 0;
 }
 
+.btn-row.thread-actions,
 .thread-actions {
-  justify-content: flex-start !important;
+  justify-content: flex-start;
 }
 
 /* A drained-short thread says so instead of silently ending early. */
@@ -75,11 +76,6 @@
   font-size: 12px;
   font-style: italic;
   margin: 4px 0;
-}
-
-/* The armed second step of a comment delete. */
-.btn.delete-confirm {
-  color: var(--red);
 }
 
 .thread.resolved {
@@ -121,6 +117,7 @@
   color: var(--text-muted);
   font-size: 12px;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .comment-time:hover {
@@ -297,10 +294,7 @@ td.num {
   min-height: 60px;
 }
 
-.reply-box .row {
-  display: flex;
-  gap: 8px;
-  justify-content: flex-end;
+.reply-box .btn-row {
   margin-top: 6px;
 }
 
@@ -523,10 +517,7 @@ td.num {
   margin-bottom: var(--space-5);
 }
 
-.overview-description-editor .row {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--space-3);
+.overview-description-editor .btn-row {
   margin-top: var(--space-3);
 }
 

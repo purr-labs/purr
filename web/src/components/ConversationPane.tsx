@@ -627,7 +627,7 @@ const ConversationReply = (): ReactNode => {
           }
         }}
       />
-      <div className="row">
+      <div className="btn-row">
         <button
           className="btn btn-primary"
           disabled={busy}
@@ -710,7 +710,7 @@ const PrDescription = (): ReactNode => {
               }
             }}
           />
-          <div className="row">
+          <div className="btn-row">
             <button type="button" className="btn" onClick={() => setEditing(false)} disabled={busy}>
               Cancel
             </button>

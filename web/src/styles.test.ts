@@ -64,7 +64,10 @@ const css = [
  * both are flat custom-property declarations.
  */
 const ruleBody = (selector: string, source: string = css): string => {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escaped = selector
+    .trim()
+    .replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    .replace(/\s+/g, "\\s+");
   const match = new RegExp(`${escaped}\\s*\\{([^}]*)\\}`).exec(source);
   if (!match) throw new Error(`stylesheet has no rule for selector: ${selector}`);
   return match[1] ?? "";
@@ -2113,5 +2116,95 @@ describe("hunk progress slot", () => {
     expect(lead).toMatch(/position:\s*sticky/);
     expect(lead).toMatch(/left:\s*0/);
     expect(lead).toMatch(/background:/);
+  });
+});
+
+describe("button styling and action row fixes", () => {
+  it(".btn is an inline-flex container centering labels and icons", () => {
+    const btn = ruleBody(".btn");
+    expect(btn).toMatch(/display:\s*inline-flex/);
+    expect(btn).toMatch(/align-items:\s*center/);
+    expect(btn).toMatch(/justify-content:\s*center/);
+    expect(btn).toMatch(/gap:\s*var\(--space-2\)/);
+    expect(btn).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it(".btn-sm provides compact 24px height and typography", () => {
+    const btnSm = ruleBody(".btn-sm");
+    expect(btnSm).toMatch(/height:\s*24px/);
+    expect(btnSm).toMatch(/padding:\s*0 8px/);
+    expect(btnSm).toMatch(/font-size:\s*(?:12px|var\(--fs-caption\))/);
+  });
+
+  it(".btn-row lays out action buttons right-aligned with standard gap", () => {
+    const row = ruleBody(".btn-row");
+    expect(row).toMatch(/display:\s*flex/);
+    expect(row).toMatch(/align-items:\s*center/);
+    expect(row).toMatch(/justify-content:\s*flex-end/);
+    expect(row).toMatch(/gap:\s*var\(--space-4\)/);
+    expect(row).toMatch(/flex-wrap:\s*wrap/);
+  });
+
+  it("comment header controls do not inherit margin-top: 6px", () => {
+    const diff = read("styles/diff.css");
+    const headerRow = ruleBody(".comment-card header .btn-row", diff);
+    expect(headerRow).toMatch(/margin-top:\s*0/);
+  });
+
+  it("scope context banner pushes only the first button right", () => {
+    const firstBtn = ruleBody(".scope-context-banner button:first-of-type");
+    expect(firstBtn).toMatch(/margin-left:\s*auto/);
+    const bareBtn = ruleBody(".scope-context-banner button");
+    expect(bareBtn).not.toMatch(/margin-left/);
+  });
+
+  it("drawer actions does not apply margin-left: auto to all buttons", () => {
+    const reviewBarCss = read("components/ReviewBar.module.css");
+    const submitRow = ruleBody(".drawer-submit-row", reviewBarCss);
+    expect(submitRow).toMatch(/justify-content:\s*flex-end/);
+    expect(reviewBarCss).not.toMatch(/\.drawer-actions\s+button[^{]*\{[^}]*margin-left:\s*auto/);
+  });
+
+  it("inbox.css replaces invalid --space-xs token with --space-2", () => {
+    const inbox = read("styles/inbox.css");
+    expect(inbox).not.toContain("var(--space-xs)");
+    expect(ruleBody(".inbox-detail .comment-card header", inbox)).toMatch(
+      /gap:\s*var\(--space-2\)/,
+    );
+  });
+
+  it("merge-start split button matches standard 28px button height", () => {
+    const mergeStart = ruleBody(".merge-start");
+    expect(mergeStart).toMatch(/height:\s*28px/);
+    expect(mergeStart).toMatch(/font-size:\s*13px/);
+  });
+
+  it(".btn-ghost has --control-bg hover fill matching toggle ghost", () => {
+    const ghostHover = ruleBody(".btn-ghost:hover");
+    expect(ghostHover).toContain("var(--control-bg)");
+  });
+
+  it(".btn-labelled, .btn-progress-slot, and .tb-btn-return are centered", () => {
+    expect(ruleBody(".btn-labelled")).toMatch(/justify-content:\s*center/);
+    expect(ruleBody(".btn-progress-slot")).toMatch(/justify-content:\s*center/);
+    expect(ruleBody(".tb-btn-return")).toMatch(/justify-content:\s*center/);
+  });
+
+  it(".btn-danger styles danger button with red border/text at rest and filled on hover", () => {
+    const danger = ruleBody(".btn-danger");
+    expect(danger).toContain("var(--red)");
+    const dangerHover = ruleBody(".btn-danger:hover, .btn-danger:focus-visible");
+    expect(dangerHover).toContain("var(--red)");
+    expect(dangerHover).toContain("var(--accent-fg)");
+  });
+
+  it(".btn-row-tight and .btn-row-start provide tight gap and left alignment", () => {
+    expect(ruleBody(".btn-row-tight")).toMatch(/gap:\s*var\(--space-2\)/);
+    expect(ruleBody(".btn-row-start")).toMatch(/justify-content:\s*flex-start/);
+  });
+
+  it(".btn[hidden] hides the button and .btn .spinner uses currentColor", () => {
+    expect(ruleBody(".btn[hidden]")).toMatch(/display:\s*none/);
+    expect(ruleBody(".btn .spinner")).toMatch(/color:\s*currentColor/);
   });
 });

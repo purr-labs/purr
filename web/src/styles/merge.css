@@ -78,9 +78,9 @@
   gap: 0;
 }
 .merge-start {
-  height: 24px;
-  padding: 0 10px;
-  font-size: 12px;
+  height: 28px;
+  padding: 0 12px;
+  font-size: 13px;
   font-weight: var(--w-medium);
   border-top-right-radius: 0;
   border-bottom-right-radius: 0;
@@ -138,7 +138,6 @@
 }
 .merge-reset {
   align-self: flex-start;
-  font-size: 12px;
 }
 .merge-confirm-row {
   display: flex;

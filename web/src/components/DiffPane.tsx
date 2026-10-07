@@ -741,7 +741,7 @@ export const DeleteButton = ({
   if (!confirming) {
     return (
       <button
-        className="btn btn-ghost"
+        className="btn btn-ghost btn-sm"
         disabled={busy}
         aria-busy={busy || undefined}
         onClick={() => setConfirming(true)}
@@ -752,11 +752,11 @@ export const DeleteButton = ({
   }
   return (
     <>
-      <button className="btn btn-ghost" onClick={() => setConfirming(false)} disabled={busy}>
+      <button className="btn btn-ghost btn-sm" onClick={() => setConfirming(false)} disabled={busy}>
         Cancel
       </button>
       <button
-        className="btn btn-ghost delete-confirm"
+        className="btn btn-danger btn-sm"
         disabled={busy}
         aria-busy={busy || undefined}
         onClick={() => {
@@ -769,7 +769,7 @@ export const DeleteButton = ({
           void Promise.resolve(onDelete()).finally(() => setConfirming(false));
         }}
       >
-        <ButtonProgress busy={busy} idleLabel="Delete?" busyLabel="Deleting…" />
+        <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Deleting…" />
       </button>
     </>
   );
@@ -808,15 +808,15 @@ export const EditControls = ({
   // offering a race against a body the server hasn't accepted yet.
   const saving = useInflight(editCommentKey(comment.id));
   return (
-    <span className="row">
+    <span className="btn-row btn-row-tight">
       {url && !comment.pending && !editing && (
-        <button className="btn btn-ghost" onClick={() => copyCommentLink(url)}>
+        <button className="btn btn-ghost btn-sm" onClick={() => copyCommentLink(url)}>
           Copy link
         </button>
       )}
       {comment.viewerCanUpdate && !editing && (
         <button
-          className="btn btn-ghost"
+          className="btn btn-ghost btn-sm"
           disabled={saving}
           aria-busy={saving || undefined}
           onClick={onEdit}
@@ -982,7 +982,7 @@ export const CommentEditor = ({
           }
         }}
       />
-      <div className="row">
+      <div className="btn-row">
         <button className="btn" onClick={cancel} disabled={busy}>
           Cancel
         </button>
@@ -1181,7 +1181,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
           }
         }}
       />
-      <div className="row">
+      <div className="btn-row">
         <button className="btn" onClick={cancel}>
           Cancel
         </button>
@@ -1254,11 +1254,11 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
       {replyTo === thread.id ? (
         <ReplyBox threadId={thread.id} />
       ) : (
-        <div className="row thread-actions">
+        <div className="btn-row btn-row-tight btn-row-start thread-actions">
           {/* A local (unsynced) thread has no GitHub node id to reply to yet. */}
           {!isLocalThread(thread) && (
             <button
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               onClick={() => {
                 if (panelId && useUi.getState().panels.active !== panelId) {
                   setActivePanel(panelId);
@@ -1271,7 +1271,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           )}
           {thread.isResolved && thread.viewerCanUnresolve && (
             <button
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               disabled={resolving}
               aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, false)}
@@ -1281,7 +1281,7 @@ const ThreadCard = ({ thread }: { thread: ReviewThreadPayload }): ReactNode => {
           )}
           {!thread.isResolved && thread.viewerCanResolve && (
             <button
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               disabled={resolving}
               aria-busy={resolving || undefined}
               onClick={() => void setThreadResolved(thread.id, true)}
@@ -1739,7 +1739,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
           {failure} Your comment is still here as a draft.
         </div>
       )}
-      <div className="row">
+      <div className="btn-row">
         <button className="btn" onClick={closeComposer} disabled={busy}>
           Cancel
         </button>
@@ -1873,7 +1873,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
           {failure} Your comment is still here as a draft.
         </div>
       )}
-      <div className="row">
+      <div className="btn-row">
         <button
           className="btn"
           onClick={() => {
@@ -2536,7 +2536,7 @@ const UnplacedThreadsBlock = ({
                 </div>
               )}
               {thread.originalCommit && commit && (
-                <div className="unplaced-actions row">
+                <div className="unplaced-actions btn-row btn-row-tight btn-row-start">
                   <button
                     type="button"
                     className="btn btn-ghost btn-sm"
@@ -3032,12 +3032,12 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
         <span className="note-popover" onClick={(event) => event.stopPropagation()}>
           <input ref={name} defaultValue={note.name} maxLength={50} placeholder="Name" />
           <input ref={noteInput} defaultValue={note.note ?? ""} placeholder="Note (optional)" />
-          <span className="row">
-            <button className="btn" onClick={() => setOpen(false)}>
+          <span className="btn-row btn-row-tight">
+            <button className="btn btn-sm" onClick={() => setOpen(false)}>
               Cancel
             </button>
             <button
-              className="btn btn-ghost"
+              className="btn btn-ghost btn-sm"
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={() => {
@@ -3048,7 +3048,7 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
               <ButtonProgress busy={busy} idleLabel="Delete" busyLabel="Working…" />
             </button>
             <button
-              className="btn btn-primary"
+              className="btn btn-primary btn-sm"
               disabled={busy}
               aria-busy={busy || undefined}
               onClick={() => void save()}
@@ -3126,7 +3126,7 @@ const NoteForm = ({ target }: { target: NoteFormTarget }): ReactNode => {
           if (event.key === "Escape") closeNoteForm();
         }}
       />
-      <div className="row">
+      <div className="btn-row">
         <button className="btn" onClick={closeNoteForm}>
           Cancel
         </button>

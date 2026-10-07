@@ -81,43 +81,47 @@ describe("LoadingLine", () => {
 });
 
 describe("ButtonProgress", () => {
-  it("shows the idle label, hides the busy one from the accessible tree, while not busy", () => {
+  it("shows the idle label visibly, no spinner, while not busy", () => {
     const { container } = render(
       <button>
         <ButtonProgress busy={false} idleLabel="Edit" busyLabel="Saving…" />
       </button>,
     );
     expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy();
-    const busySlot = container.querySelector(".btn-progress-busy");
-    expect(busySlot?.getAttribute("aria-hidden")).toBe("true");
+    expect(container.querySelector(".btn-progress-busy")).toBeNull();
+    expect(container.textContent).toContain("Edit");
+    expect(container.textContent).not.toContain("Saving…");
   });
 
-  it("shows the busy label, hides the idle one from the accessible tree, while busy", () => {
+  it("while busy: keeps idle label in layout for width, centers spinner, hides busy text from visible view, and calls announcer", () => {
     const { container } = render(
-      <button>
-        <ButtonProgress busy idleLabel="Edit" busyLabel="Saving…" />
-      </button>,
+      <>
+        <BusyAnnouncer />
+        <button aria-busy="true">
+          <ButtonProgress busy idleLabel="Edit" busyLabel="Saving…" />
+        </button>
+      </>,
     );
+    // Accessible name reflects the busy action (via visually-hidden label)
     expect(screen.getByRole("button", { name: "Saving…" })).toBeTruthy();
+    // Idle slot is kept in layout but hidden from accessible tree via aria-hidden="true"
     const idleSlot = container.querySelector(".btn-progress-slot:not(.btn-progress-busy)");
+    expect(idleSlot).toBeTruthy();
     expect(idleSlot?.getAttribute("aria-hidden")).toBe("true");
-  });
-
-  it("renders a spinner glyph beside the busy label", () => {
-    const { container } = render(
-      <button>
-        <ButtonProgress busy idleLabel="Edit" busyLabel="Saving…" />
-      </button>,
-    );
-    expect(container.querySelector(".btn-progress-busy svg.spinner")).toBeTruthy();
+    expect(idleSlot?.textContent).toContain("Edit");
+    // Spinner is present in the busy slot
+    const busySlot = container.querySelector(".btn-progress-busy");
+    expect(busySlot).toBeTruthy();
+    expect(busySlot?.querySelector("svg.spinner")).toBeTruthy();
+    // Busy label text is in a visually-hidden span, not rendered visibly in normal layout
+    expect(busySlot?.querySelector(".visually-hidden")?.textContent).toBe("Saving…");
+    // BusyAnnouncer live region announces the busy label
+    expect(screen.getByRole("status").textContent).toBe("Saving…");
   });
 
   it("reserves width via a CSS grid stack — both labels occupy the same grid cell", () => {
     expect(css).toMatch(/\.btn-progress\s*{[^}]*display:\s*inline-grid/);
     expect(css).toMatch(/\.btn-progress-slot\s*{[^}]*grid-area:\s*1 \/ 1/);
-    // The inactive slot keeps its layout box (`visibility: hidden`, not
-    // `display: none`) so the grid's own column stays sized to the wider
-    // of the two labels even while only one paints.
     expect(css).toMatch(/\.btn-progress-slot\[aria-hidden="true"\]\s*{[^}]*visibility:\s*hidden/);
   });
 });

@@ -463,7 +463,7 @@ describe("ReviewBar", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(fetchSpy).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining("/review/comments"),
@@ -488,7 +488,7 @@ describe("ReviewBar", () => {
     );
     expect(document.querySelector(".pill")!.textContent).toBe("1");
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(screen.getByText(/No pending review/)).toBeTruthy());
     expect(document.querySelector(".pill")).toBeNull();
   });
@@ -532,11 +532,14 @@ describe("ReviewBar", () => {
     );
     fetchSpy.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    fireEvent.click(screen.getByRole("button", { name: "Delete?" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining("/review/comments"),
-        expect.objectContaining({ method: "DELETE", body: JSON.stringify({ id: "local:abc" }) }),
+        expect.objectContaining({
+          method: "DELETE",
+          body: JSON.stringify({ id: "local:abc" }),
+        }),
       ),
     );
   });
@@ -611,7 +614,7 @@ describe("ReviewBar", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    const confirm = screen.getByRole("button", { name: "Delete?" });
+    const confirm = screen.getByRole("button", { name: "Delete" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
     await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));

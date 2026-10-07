@@ -1,5 +1,10 @@
 .btn-toggle {
   position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  white-space: nowrap;
   font: inherit;
   padding: var(--btn-pad, 5px 12px);
   border-radius: var(--btn-radius, var(--r-control));

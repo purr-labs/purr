@@ -184,7 +184,7 @@ describe("ConversationPane comment editing", () => {
     });
     renderPane(review);
     fireEvent.click(screen.getByText("Delete"));
-    fireEvent.click(screen.getByText("Delete?"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining("/review/conversation"),

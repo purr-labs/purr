@@ -169,7 +169,7 @@ const CommitMessageEditor = ({
       />
     </label>
     {editor.dirty && (
-      <button type="button" className="btn btn-ghost merge-reset" onClick={onReset}>
+      <button type="button" className="btn btn-ghost btn-sm merge-reset" onClick={onReset}>
         {RESET_TO_DEFAULT}
       </button>
     )}

@@ -115,16 +115,41 @@ if (args[0] === "pr" && args[1] === "view") {
     additions: st.additions ?? 12,
     deletions: st.deletions ?? 2,
     changedFiles: st.changedFiles ?? 1,
-    commits: [
-      {
-        oid: HEAD,
-        messageHeadline: title,
-        messageBody: "",
-        authoredDate: "2026-09-01T00:00:00Z",
-        committedDate: "2026-09-01T00:00:00Z",
-        authors: [{ login: "octocat" }],
-      },
-    ],
+    commits: st.commits
+      ? JSON.parse(
+          JSON.stringify(st.commits)
+            .replaceAll('"HEAD"', `"${HEAD}"`)
+            .replaceAll('"C1"', `"${st.c1Oid ?? ""}"`),
+        )
+      : st.c1Oid
+        ? [
+            {
+              oid: st.c1Oid,
+              messageHeadline: "Teach the widget to purr",
+              messageBody: "",
+              authoredDate: "2026-09-01T00:00:00Z",
+              committedDate: "2026-09-01T00:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+            {
+              oid: HEAD,
+              messageHeadline: title,
+              messageBody: "",
+              authoredDate: "2026-09-01T01:00:00Z",
+              committedDate: "2026-09-01T01:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+          ]
+        : [
+            {
+              oid: HEAD,
+              messageHeadline: title,
+              messageBody: "",
+              authoredDate: "2026-09-01T00:00:00Z",
+              committedDate: "2026-09-01T00:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+          ],
     files: st.files ?? [{ path: "widget.txt", additions: 12, deletions: 2 }],
     reviewDecision: st.reviewDecision,
     statusCheckRollup: st.rollup,
@@ -140,6 +165,55 @@ if (args[0] === "pr" && args[1] === "view") {
 }
 
 /* -------------------------------------------------------------- the mutation */
+
+if (body.includes("updatePullRequestReview(")) {
+  return out({
+    data: {
+      updatePullRequestReview: {
+        pullRequestReview: { id: "PRR_pending" },
+      },
+    },
+  });
+}
+
+if (body.includes("submitPullRequestReview")) {
+  const delay = readState().submitReviewDelayMs ?? 0;
+  if (delay > 0) {
+    setTimeout(() => {
+      out({
+        data: {
+          submitPullRequestReview: {
+            pullRequestReview: {
+              state: "COMMENTED",
+              url: "https://github.com/octo/smoke/pull/42#pullrequestreview-42",
+            },
+          },
+        },
+      });
+    }, delay);
+    return;
+  }
+  return out({
+    data: {
+      submitPullRequestReview: {
+        pullRequestReview: {
+          state: "COMMENTED",
+          url: "https://github.com/octo/smoke/pull/42#pullrequestreview-42",
+        },
+      },
+    },
+  });
+}
+
+if (body.includes("deletePullRequestReview")) {
+  return out({
+    data: {
+      deletePullRequestReview: {
+        pullRequestReview: { id: "PRR_pending" },
+      },
+    },
+  });
+}
 
 if (body.includes("mergePullRequest")) {
   // ABSORBED. Recorded so the pass can assert the request purr actually made,
@@ -197,7 +271,7 @@ if (body.includes("viewerMergeHeadlineText")) {
           headRef: current.headRefDeleted ? null : { id: "REF_widget", name: "widget-purr" },
           headRepository: { id: "R_smoke" },
           baseRepository: { id: "R_smoke" },
-          autoMergeRequest: null,
+          autoMergeRequest: current.autoMergeRequest ?? null,
           mergeQueueEntry: null,
           viewerCanUpdateBranch: false,
           viewerCanMergeAsAdmin: true,
@@ -222,7 +296,12 @@ if (body.includes("viewerMergeHeadlineText")) {
 
 if (body.includes("reviewThreads(first:50")) {
   // A scenario can seed review threads (wire shape) in its state.json.
-  const nodes = readState().reviewThreads ?? [];
+  const rawNodes = readState().reviewThreads ?? [];
+  const nodes = JSON.parse(
+    JSON.stringify(rawNodes)
+      .replaceAll('"HEAD"', `"${HEAD}"`)
+      .replaceAll('"C1"', `"${readState().c1Oid ?? ""}"`),
+  );
   return out({
     data: { repository: { pullRequest: { reviewThreads: { pageInfo: {}, nodes } } } },
   });
@@ -258,20 +337,25 @@ if (body.includes("timelineItems")) {
 }
 
 if (body.includes("issueComments") || body.includes("comments(first:")) {
-  return out({ data: { repository: { pullRequest: { comments: { pageInfo: {}, nodes: [] } } } } });
+  const nodes = readState().conversationComments ?? [];
+  return out({ data: { repository: { pullRequest: { comments: { pageInfo: {}, nodes } } } } });
 }
 
 if (body.includes("reviews(states:[PENDING])") || body.includes("states:[PENDING]")) {
-  return out({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } });
+  const pendingReview = readState().pendingReview;
+  const nodes = pendingReview ? [pendingReview] : [];
+  return out({ data: { repository: { pullRequest: { reviews: { nodes } } } } });
 }
 
 if (body.includes("viewer{login")) {
+  const pendingReview = readState().pendingReview;
+  const nodes = pendingReview ? [pendingReview] : [];
   return out({
     data: {
       viewer: { login: "octocat" },
       repository: {
         pullRequest: {
-          reviews: { nodes: [] },
+          reviews: { nodes },
         },
       },
     },
