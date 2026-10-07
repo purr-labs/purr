@@ -191,6 +191,10 @@ export interface SessionEntry {
   session: Session;
   commitViews: () => Promise<CommitView[]>;
   reviewPayload?: ReviewPayload;
+  reviewPayloadStale?: boolean;
+  reviewStaleGen: number;
+  reviewReadSeq: number;
+  reviewAdoptedSeq: number;
 }
 
 export interface SessionManager {
@@ -212,7 +216,9 @@ export interface SessionManager {
   /** Refs with a live or opening session, in insertion order. */
   openRefs: () => PrRef[];
   /** Peek the currently open session for `ref`, if already loaded. */
-  peek?: (ref: PrRef) => Session | undefined;
+  peek: (ref: PrRef) => Session | undefined;
+  /** Peek the currently open session entry for `ref`, if already loaded. */
+  peekEntry: (ref: PrRef) => SessionEntry | undefined;
 }
 
 /**
@@ -364,7 +370,11 @@ interface OpenRecord {
   managed?: ManagedEntry;
 }
 
-const build = (session: Session, reviewPayload?: ReviewPayload): ManagedEntry => {
+const build = (
+  session: Session,
+  reviewPayload?: ReviewPayload,
+  reviewPayloadStale?: boolean,
+): ManagedEntry => {
   let commits: Promise<CommitView[]> | null = null;
   return {
     entry: {
@@ -380,6 +390,10 @@ const build = (session: Session, reviewPayload?: ReviewPayload): ManagedEntry =>
         return pending;
       },
       ...(reviewPayload ? { reviewPayload } : {}),
+      ...(reviewPayloadStale !== undefined ? { reviewPayloadStale } : {}),
+      reviewStaleGen: reviewPayloadStale ? 1 : 0,
+      reviewReadSeq: 0,
+      reviewAdoptedSeq: 0,
     },
     resetViews: () => {
       commits = null;
@@ -430,7 +444,7 @@ export const createSessionManager = (
                   const reviewPayload =
                     "reviewPayload" in cached ? cached.reviewPayload : undefined;
                   await review.warmMergeCommits(session);
-                  return build(session, reviewPayload);
+                  return build(session, reviewPayload, reviewPayload !== undefined);
                 }
               } catch {
                 // A failed restore (unreadable cache, or a merge commit that won't resolve) builds fresh.
@@ -491,6 +505,7 @@ export const createSessionManager = (
       entries.get(refKey(ref))?.managed?.resetViews();
     },
     peek: (ref) => entries.get(refKey(ref))?.managed?.entry.session,
+    peekEntry: (ref) => entries.get(refKey(ref))?.managed?.entry,
     openRefs: () => [...entries.values()].map(({ ref }) => ref),
   };
 };

@@ -135,7 +135,13 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     dir: process.cwd(),
   };
-  const entry: SessionEntry = { session, commitViews: async () => [] };
+  const entry: SessionEntry = {
+    session,
+    commitViews: async () => [],
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
   await assert.rejects(requireKnownPath(entry, "nowhere.ts"), /not part of this pull request/);
 });
 

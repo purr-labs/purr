@@ -15,6 +15,7 @@ import type {
   CheckAnnotationsUpdatedEvent,
   MoveIndexUpdatedEvent,
   PurrEventName,
+  ReviewChangedEvent,
   ReviewRecordsUpdatedEvent,
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
@@ -29,6 +30,7 @@ export type PurrEventPayloadMap = {
   "review-records-updated": ReviewRecordsUpdatedEvent;
   "scope-baseline-changed": ScopeBaselineChangedEvent;
   "last-review-changed": LastReviewChangedEvent;
+  "review-changed": ReviewChangedEvent;
 };
 
 export interface EventConnection {
@@ -183,6 +185,10 @@ export class EventBroker {
 
   publishLastReviewChanged(event: LastReviewChangedEvent): void {
     this.broadcast("last-review-changed", event);
+  }
+
+  publishReviewChanged(event: ReviewChangedEvent): void {
+    this.broadcast("review-changed", event);
   }
 
   close(): void {

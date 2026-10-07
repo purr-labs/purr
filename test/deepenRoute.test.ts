@@ -284,6 +284,8 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     invalidate: () => {},
     invalidateViews: () => {},
     openRefs: () => [],
+    peek: () => undefined,
+    peekEntry: () => undefined,
   };
 
   const withoutDeepen = createStorageJanitor();

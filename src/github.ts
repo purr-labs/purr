@@ -747,6 +747,30 @@ export const describeGhFailure = (
 };
 
 /**
+ * Strips `gh`/GraphQL command-line and query framing from an error string,
+ * returning GitHub's own error message.
+ * Drops the `Command failed: …` line(s) and query text, takes the LAST
+ * meaningful `GraphQL error:` / `gh:` line, and strips the `GraphQL: ` / `gh: ` prefix.
+ */
+export const cleanGhMessage = (text: string, fallback = "the request failed"): string => {
+  const lines = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length > 0 && !l.startsWith("Command failed"));
+
+  // Look for the last line carrying GitHub/GraphQL/gh error framing:
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const line = lines[i]!;
+    const match = /^(?:gh:\s*|GraphQL(?:\s*error)?:\s*)+(.+)$/i.exec(line);
+    if (match?.[1]) {
+      return match[1].trim();
+    }
+  }
+
+  return lines.at(-1) ?? fallback;
+};
+
+/**
  * gh failures carry the useful text on stderr/stdout; fall back to the Error message.
  * Does not truncate so budget classifiers see full responses.
  */

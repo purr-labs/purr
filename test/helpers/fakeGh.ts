@@ -16,7 +16,14 @@
 // test, where order is trivially deterministic.
 
 import type { TestContext } from "node:test";
-import { writeFileSync, chmodSync, existsSync, readFileSync, readdirSync } from "node:fs";
+import {
+  writeFileSync,
+  chmodSync,
+  existsSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+} from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpDir } from "./tmp.ts";
 
@@ -56,6 +63,12 @@ export interface FakeGh {
    */
   respondWhen: (match: string, payload: string) => void;
   /**
+   * Like `respondWhen`, but repeats indefinitely without being consumed.
+   * Matching calls always receive this payload (latest-registered repeat rule wins),
+   * unless overridden by a matching one-time `respondWhen` rule.
+   */
+  respondAlways: (match: string, payload: string) => void;
+  /**
    * `respondWhen`, but the matching call holds its answer until `release()`:
    * the process signals `reached()` once it has matched, then waits. Lets a
    * test act while a caller is awaiting that exact call. Removing the fake's
@@ -66,6 +79,7 @@ export interface FakeGh {
     match: string,
     payload: string,
   ) => { reached: () => Promise<void>; release: () => void };
+  idle: (timeoutMs?: number) => Promise<void>;
 }
 
 export interface FakeGhOptions {
@@ -152,6 +166,11 @@ fs.writeFileSync(
   path.join(dir, \`call-\${index}.json\`),
   JSON.stringify(stdin === undefined ? { args } : { args, stdin }),
 );
+process.on("exit", () => {
+  try {
+    fs.writeFileSync(path.join(dir, \`\${index}.done\`), "");
+  } catch {}
+});
 
 const queryArg = args.find((a) => typeof a === "string" && a.startsWith("query="));
 let queryText = queryArg ? queryArg.slice("query=".length) : undefined;
@@ -173,6 +192,7 @@ const matchTarget = queryText !== undefined ? queryText : args.join(" ");
 {
   const allRules = JSON.parse(fs.readFileSync(${JSON.stringify(rules)}, "utf8"));
   for (let i = 0; i < allRules.length; i++) {
+    if (allRules[i].repeat) continue;
     if (!matchTarget.includes(allRules[i].match)) continue;
     if (!claim(\`claim-rule-\${i}\`)) continue; // already consumed by a concurrent sibling
     next = allRules[i].payload;
@@ -186,6 +206,15 @@ const matchTarget = queryText !== undefined ? queryText : args.join(" ");
       while (fs.existsSync(dir) && !fs.existsSync(open)) Atomics.wait(pause, 0, 0, 5);
     }
     break;
+  }
+  if (!matched) {
+    for (let i = allRules.length - 1; i >= 0; i--) {
+      if (!allRules[i].repeat) continue;
+      if (!matchTarget.includes(allRules[i].match)) continue;
+      next = allRules[i].payload;
+      matched = true;
+      break;
+    }
   }
 }
 if (!matched) {
@@ -251,10 +280,17 @@ process.stdout.write(next ?? "{}");
     process.env.PATH = previousPath;
   });
   let gates = 0;
-  const addRule = (rule: { match: string; payload: string; gate?: string }): void => {
+  const addRule = (rule: {
+    match: string;
+    payload: string;
+    gate?: string;
+    repeat?: boolean;
+  }): void => {
     // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
     const allRules = JSON.parse(readFileSync(rules, "utf8")) as unknown[];
-    writeFileSync(rules, JSON.stringify([...allRules, rule]));
+    const tmp = `${rules}.tmp.${Math.random()}`;
+    writeFileSync(tmp, JSON.stringify([...allRules, rule]));
+    renameSync(tmp, rules);
   };
   const recorded = (): RecordedCall[] =>
     readdirSync(dir)
@@ -268,9 +304,12 @@ process.stdout.write(next ?? "{}");
     respond: (...payloads) => {
       // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
       const queue = JSON.parse(readFileSync(responses, "utf8")) as string[];
-      writeFileSync(responses, JSON.stringify([...queue, ...payloads]));
+      const tmp = `${responses}.tmp.${Math.random()}`;
+      writeFileSync(tmp, JSON.stringify([...queue, ...payloads]));
+      renameSync(tmp, responses);
     },
     respondWhen: (match, payload) => addRule({ match, payload }),
+    respondAlways: (match, payload) => addRule({ match, payload, repeat: true }),
     respondWhenGated: (match, payload) => {
       const gate = `gate-${gates++}`;
       addRule({ match, payload, gate });
@@ -283,6 +322,18 @@ process.stdout.write(next ?? "{}");
         }
       };
       return { reached, release };
+    },
+    idle: async (timeoutMs = 5_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (!existsSync(dir)) return;
+        const files = readdirSync(dir);
+        const calls = files.filter((f) => f.startsWith("call-"));
+        const dones = files.filter((f) => f.endsWith(".done"));
+        if (calls.length === dones.length) return;
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error("Timed out waiting for fake gh to be idle");
     },
   };
 };

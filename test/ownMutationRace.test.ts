@@ -131,6 +131,7 @@ if (args[0] === "api" && args[1] === "graphql") {
       query = "";
     }
     if (query.includes("requestReviews")) {
+      fs.writeFileSync(marker, "");
       setTimeout(() => {
         process.stdout.write(JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_1" } } } }));
         process.exit(0);
@@ -199,15 +200,10 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   // (no reviewRequests) and tracks the PR — starting the poller's own ticks.
   assert.equal((await fetch(`${pr}/session`)).status, 200);
 
-  // NOW flip the marker: every `pr view` from here on (both the poller's own
-  // scheduled ticks AND the mutation's own eventual acknowledge refetch)
-  // reports "alice" already requested — simulating GitHub having applied
-  // the mutation before our own gh process's response even comes back.
-  writeFileSync(markerPath, "");
-
-  // Fire the mutation. While ITS OWN gh call sleeps for MUTATION_MS, the
-  // poller's 30ms ticks fire concurrently on the SAME event loop and each
-  // see the "already applied" state.
+  // Fire the mutation. The fake's requestReviews handler creates the marker at the
+  // start of its sleep, simulating GitHub having applied the mutation before our own
+  // gh process's response comes back. While it sleeps for MUTATION_MS, the poller's
+  // 30ms ticks fire concurrently on the SAME event loop and see the applied state.
   const mutationStart = Date.now();
   const requested = await fetch(`${pr}/review/reviewers`, {
     method: "POST",

@@ -759,6 +759,11 @@ const Overview = (): ReactNode => {
     <div className="overview">
       <PrDescription />
       <hr />
+      {review?.timelineError && (
+        <div className="review-error" role="alert">
+          Couldn't load the timeline — {review.timelineError}
+        </div>
+      )}
       {overviewRows(review?.conversation ?? [], review?.timeline ?? []).map((row) =>
         row.kind === "comment" ? (
           <ConversationComment key={row.comment.id} comment={row.comment} />

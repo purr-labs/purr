@@ -960,4 +960,13 @@ describe("PR description editing", () => {
     expect(document.querySelector(".overview-description-editor")).toBeNull();
     expect(screen.getByRole("button", { name: "Edit description" })).not.toBeNull();
   });
+
+  it("renders an error notice when timeline fails to load", () => {
+    const review = makeReview({ timelineError: "GraphQL query failed" });
+    renderPane(review);
+
+    const notice = screen.getByRole("alert");
+    expect(notice).not.toBeNull();
+    expect(notice.textContent).toContain("Couldn't load the timeline — GraphQL query failed");
+  });
 });

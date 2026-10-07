@@ -256,6 +256,11 @@ export interface PollerDeps {
    * Runs before diffStatus. Errors are caught and do not crash the poller.
    */
   onPoll?: (ref: PrRef, prev: PrStatus, next: PrStatus) => void | Promise<void>;
+  /**
+   * Called when the PR's `updatedAt` moves upstream.
+   * Runs after overlapped checks, so purr's own mutations are excluded.
+   */
+  onDiff?: (ref: PrRef) => void | Promise<void>;
   /** The longest `settled` waits for a first-seen check. Defaults to 5s. */
   settleTimeoutMs?: number;
 }
@@ -301,6 +306,10 @@ export interface Poller {
    * not the restored snapshot's.
    */
   settled: (ref: PrRef) => Promise<void>;
+  /**
+   * Forces an immediate poll tick for `ref` on demand (explicit tick seam for tests).
+   */
+  pollNow: (ref: PrRef) => Promise<void>;
   /**
    * Marks a purr-caused mutation as in flight for `ref`: from just before
    * the mutating `gh` call that changes the PR on GitHub, through
@@ -493,6 +502,15 @@ export const createPoller = (deps: PollerDeps): Poller => {
       if (events.length > 0) {
         state.events = pruneEvents([...events, ...state.events], state.latestAt);
       }
+      if (state.latest.updatedAt !== previous.updatedAt) {
+        if (deps.onDiff) {
+          try {
+            await deps.onDiff(ref);
+          } catch {
+            // Poller hook errors must never crash the poller
+          }
+        }
+      }
     } catch (error) {
       // `latest` is left as the last known-good value; `status()` reports that.
       state.markFetched();
@@ -573,6 +591,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
         });
       });
     },
+
+    pollNow: (ref) => pollOnce(ref, refKey(ref)),
 
     beginOwnMutation: (ref) => {
       const state = tracked.get(refKey(ref));

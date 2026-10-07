@@ -13,6 +13,7 @@
 import type { MergeErrorCode } from "@purr/api-types";
 
 import { classifyGhError } from "./connectivity.ts";
+import { cleanGhMessage } from "./github.ts";
 
 /**
  * GitHub's message substrings, in match order, mapped to purr's codes. Order
@@ -67,18 +68,7 @@ const failureText = (error: unknown): string => {
  * `gh`/GraphQL framing that makes it read like a purr bug. Only leading noise is
  * stripped — never any of GitHub's own words.
  */
-const cleanMessage = (text: string): string => {
-  const lines = text
-    .split("\n")
-    .map((line) =>
-      line
-        .replace(/^gh: /, "")
-        .replace(/^GraphQL: /, "")
-        .trim(),
-    )
-    .filter((line) => line.length > 0 && !line.startsWith("Command failed"));
-  return lines[0] ?? "the merge failed";
-};
+const cleanMessage = (text: string): string => cleanGhMessage(text, "the merge failed");
 
 export interface ClassifiedMergeError {
   code: MergeErrorCode;

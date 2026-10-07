@@ -1622,6 +1622,7 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
   // reconnect probe that flips this back.
   if (!connectivity.isOnline()) return offlineReviewPayload(session);
   let payload: ReviewPayload;
+  let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
       github.getPendingReview(session.repo, session.pr.number),
@@ -1643,10 +1644,18 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
       // the whole read is untrustworthy, not just this part of it.
       github.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
         if (connectivity.isNetworkError(error)) throw error;
+        const raw = error instanceof Error ? error.message : String(error);
+        timelineError = github.cleanGhMessage(raw, "could not load timeline");
         return [];
       }),
     ]);
-    payload = { pending, threads, conversation, timeline };
+    payload = {
+      pending,
+      threads,
+      conversation,
+      timeline,
+      ...(timelineError !== undefined ? { timelineError } : {}),
+    };
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
@@ -2630,10 +2639,15 @@ const revParamsOf = (url: URL): string[] =>
 
 /** Module-level registry exposing session managers for test use without mutating Server objects. */
 const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManager>();
+const serverPollers = new WeakMap<Server, import("./poller.ts").Poller>();
 
 /** Returns the SessionManager instance for a running server (for test use only). */
 export const sessionsOf = (server: Server): import("./sessions.ts").SessionManager | undefined =>
   serverSessions.get(server);
+
+/** Returns the Poller instance for a running server (for test use only). */
+export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
+  serverPollers.get(server);
 
 export const startServer = async ({
   initial = null,
@@ -2753,6 +2767,8 @@ export const startServer = async ({
   const lastCompletedFingerprints = new Map<string, string>();
   /** PRs whose per-commit rollup re-read is failing — the log fires once per streak, like the poller's. */
   const rollupRefreshFailing = new Set<string>();
+  /** PRs whose background review refresh is failing — the log fires once per streak, like the poller's. */
+  const reviewRefreshFailing = new Set<string>();
 
   const seedFingerprints = (ref: PrRef, session: Session): void => {
     const headKey = fingerprintKey(ref, session.head);
@@ -2894,6 +2910,18 @@ export const startServer = async ({
             `purr: refreshing per-commit checks failed for ${refKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
+      }
+    },
+    onDiff: (ref) => {
+      const entry = sessions.peekEntry(ref);
+      if (entry) {
+        entry.reviewPayloadStale = true;
+        entry.reviewStaleGen = (entry.reviewStaleGen ?? 0) + 1;
+        eventBroker.publishReviewChanged({
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+        });
       }
     },
   });
@@ -3523,12 +3551,55 @@ export const startServer = async ({
     ref: PrRef,
     reconcile = false,
   ): Promise<ReviewPayload> => {
+    const readSeq = ++entry.reviewReadSeq;
+    const genAtStart = entry.reviewStaleGen;
     const payload = await reviewPayload(entry.session, reconcile);
-    entry.reviewPayload = payload;
-    if (useSessionCache) {
-      sessionCache.saveReviewPayload(ref, payload);
+    if (readSeq < entry.reviewAdoptedSeq) {
+      return payload;
+    }
+    if (!payload.offline) {
+      entry.reviewAdoptedSeq = readSeq;
+      entry.reviewPayload = payload;
+      if (useSessionCache) {
+        sessionCache.saveReviewPayload(ref, payload);
+      }
+      if (entry.reviewStaleGen === genAtStart) {
+        entry.reviewPayloadStale = false;
+      }
     }
     return payload;
+  };
+
+  const inFlightReviewRefreshes = new Map<string, Promise<void>>();
+
+  const triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
+    if (!connectivity.isOnline()) return;
+    const key = refKey(ref);
+    if (inFlightReviewRefreshes.has(key)) return;
+
+    const promise = (async () => {
+      try {
+        await updateReviewPayload(entry, ref, true);
+        reviewRefreshFailing.delete(key);
+        eventBroker.publishReviewChanged({
+          owner: ref.owner,
+          repo: ref.repo,
+          number: ref.number,
+        });
+      } catch (error) {
+        entry.reviewPayloadStale = true;
+        if (!reviewRefreshFailing.has(key)) {
+          reviewRefreshFailing.add(key);
+          console.error(
+            `purr: background review refresh failed for ${key}: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      } finally {
+        inFlightReviewRefreshes.delete(key);
+      }
+    })();
+
+    inFlightReviewRefreshes.set(key, promise);
   };
 
   /**
@@ -3947,6 +4018,9 @@ export const startServer = async ({
     "GET review": async (entry, ref, url) => {
       const force = url.searchParams.get("refresh") === "1";
       if (entry.reviewPayload && !force) {
+        if (entry.reviewPayloadStale) {
+          triggerBackgroundReviewRefresh(entry, ref);
+        }
         const key = prKey(entry.session);
         const reconciled = reconcilePendingComments(entry.reviewPayload, key);
         return {
@@ -5650,22 +5724,24 @@ export const startServer = async ({
   // first dispatch fails, flips the tracker offline, and aborts cleanly.
   if (outbox.outboxCount() > 0) void outbox.replayAllOutboxes(replayDeps);
 
-  // Intercept server.close to terminate any open SSE streams and heartbeat timers immediately.
-  // In Node.js, server.close() will not fire its callback or "close" event while HTTP responses
-  // remain open, so closing active SSE streams allows server shutdown to proceed immediately.
+  // Intercept server.close to terminate any open SSE streams, poller timers, and in-flight
+  // refreshes immediately. In Node.js, server.close() will not fire its callback or "close"
+  // event while HTTP responses remain open, so closing active SSE streams allows server
+  // shutdown to proceed immediately.
   const rawClose = server.close.bind(server);
   server.close = (callback?: (err?: Error) => void): Server => {
     eventBroker.close();
+    poller.stop();
+    inFlightReviewRefreshes.clear();
     return rawClose(callback);
   };
 
-  // Never leak the poller's intervals or debounced viewed-sync timers past the server
+  // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
     lastCompletedFingerprints.clear();
     rollupRefreshFailing.clear();
-    eventBroker.close();
-    poller.stop();
+    reviewRefreshFailing.clear();
     viewedSync.stop();
     annotationsCache.clear();
   });
@@ -5698,5 +5774,6 @@ export const startServer = async ({
     spawn("open", [address], { stdio: "ignore", detached: true }).unref();
   }
   serverSessions.set(server, sessions);
+  serverPollers.set(server, poller);
   return server;
 };

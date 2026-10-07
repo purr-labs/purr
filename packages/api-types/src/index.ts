@@ -1511,6 +1511,8 @@ export interface ReviewPayload {
    * outbox comments merged in as `local` — not a fresh read.
    */
   offline?: boolean;
+  /** Non-network error encountered while fetching timeline events. */
+  timelineError?: string;
 }
 
 /** The three review verdicts GitHub accepts for a submitted review. */
@@ -2834,7 +2836,8 @@ export type PurrEventName =
   | "check-annotations-updated"
   | "review-records-updated"
   | "scope-baseline-changed"
-  | "last-review-changed";
+  | "last-review-changed"
+  | "review-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2943,6 +2946,23 @@ export const lastReviewChangedEventSchema: z.ZodType<LastReviewChangedEvent> = z
   anchor: z.string().nullable(),
 });
 
+/**
+ * Payload of `review-changed`: the PR's review data (threads, comments, timeline)
+ * has changed upstream or was refreshed in the background. Clients viewing the PR
+ * refetch their review query.
+ */
+export interface ReviewChangedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+}
+
+export const reviewChangedEventSchema: z.ZodType<ReviewChangedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+});
+
 /** Runtime zod schema validating untrusted `move-index-updated` event payloads. */
 export const moveIndexUpdatedEventSchema: z.ZodType<MoveIndexUpdatedEvent> = z.object({
   owner: z.string(),
@@ -2976,6 +2996,11 @@ type _CheckReviewRecordsUpdatedEvent = _AssertEqual<
 type _CheckLastReviewChangedEvent = _AssertEqual<
   LastReviewChangedEvent,
   z.infer<typeof lastReviewChangedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckReviewChangedEvent = _AssertEqual<
+  ReviewChangedEvent,
+  z.infer<typeof reviewChangedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckScopeBaselineChangedEvent = _AssertEqual<

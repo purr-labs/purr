@@ -3,6 +3,7 @@ import {
   checkAnnotationsUpdatedEventSchema,
   moveIndexUpdatedEventSchema,
   lastReviewChangedEventSchema,
+  reviewChangedEventSchema,
   reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
   type MoveIndexUpdatedEvent,
@@ -22,6 +23,7 @@ import {
   prKey,
   rangeViewKey,
   rangeViewQuery,
+  reviewKey,
   sessionKey,
 } from "../queries.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -263,6 +265,34 @@ export const handleLastReviewChanged = (
 };
 
 /**
+ * Handles `review-changed`: the server updated or marked stale a PR's review data.
+ * If the client currently has a tab open for that PR, invalidates its review query
+ * so it refetches while keeping existing data on screen.
+ */
+export const handleReviewChanged = (
+  data: string,
+  currentQueryClient: QueryClient = queryClient,
+): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = reviewChangedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const { owner, repo, number } = parsed.data;
+  const { tabs, pr } = useUi.getState();
+  const hasOpenTab =
+    tabs.some((t) => t.owner === owner && t.repo === repo && t.number === number) ||
+    (pr !== null && pr.owner === owner && pr.repo === repo && pr.number === number);
+  if (!hasOpenTab) return true;
+  const ref: PrRefPayload = { owner, repo, number };
+  void currentQueryClient.invalidateQueries({ queryKey: reviewKey(ref) });
+  return true;
+};
+
+/**
  * Handles `scope-baseline-changed` (design 2026-09-29 §1): a scope's
  * resolution moved under the same head. The event carries the server's new
  * resolution token; a cached view (or merge-commit view) that already has it
@@ -484,6 +514,15 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   // A carry-over announced while the stream was down: every open tab
   // rechecks its review, the one on screen first.
   if (reconnect) void recheckTabs(pr, tabs);
+  // Any review-changed event missed while offline is recovered on reconnect for all open tabs.
+  if (reconnect) {
+    for (const tab of tabs) {
+      void currentQueryClient.invalidateQueries({ queryKey: reviewKey(tab) });
+    }
+    if (pr && !tabs.some((t) => prTabKey(t) === prTabKey(pr))) {
+      void currentQueryClient.invalidateQueries({ queryKey: reviewKey(pr) });
+    }
+  }
   if (!pr) return;
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return;
@@ -535,6 +574,10 @@ export const usePurrEvents = (url = "/api/events"): void => {
       if ("data" in e && typeof e.data === "string") handleLastReviewChanged(e.data);
     };
 
+    const onReviewChangedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") handleReviewChanged(e.data);
+    };
+
     const onSinceMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleScopeBaselineChanged(e.data);
@@ -552,6 +595,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
     es.addEventListener("review-records-updated", onRecordsMessage);
     es.addEventListener("scope-baseline-changed", onSinceMessage);
     es.addEventListener("last-review-changed", onLastReviewMessage);
+    es.addEventListener("review-changed", onReviewChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
 
@@ -562,6 +606,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
       es.removeEventListener("review-records-updated", onRecordsMessage);
       es.removeEventListener("scope-baseline-changed", onSinceMessage);
       es.removeEventListener("last-review-changed", onLastReviewMessage);
+      es.removeEventListener("review-changed", onReviewChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();

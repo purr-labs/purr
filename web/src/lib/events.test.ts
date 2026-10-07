@@ -11,6 +11,7 @@ import {
   prKey,
   rangeViewKey,
   rangeViewQuery,
+  reviewKey,
   sessionKey,
 } from "../queries.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -32,6 +33,7 @@ import {
   handleMoveIndexUpdated,
   handleCheckAnnotationsUpdated,
   handleLastReviewChanged,
+  handleReviewChanged,
   handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
   handleEventsHello,
@@ -575,6 +577,75 @@ describe("handleLastReviewChanged", () => {
 
   it("rejects a malformed payload", () => {
     expect(handleLastReviewChanged("{}", newClient())).toBe(false);
+  });
+});
+
+describe("handleReviewChanged", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("invalidates the review query for an open PR tab", () => {
+    const client = newClient();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+
+    const event = JSON.stringify({
+      owner: fixtureRef.owner,
+      repo: fixtureRef.repo,
+      number: fixtureRef.number,
+    });
+    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
+  });
+
+  it("invalidates the review query for a background open tab", () => {
+    const client = newClient();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const background = { owner: "other-owner", repo: "other", number: 3 };
+    useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
+
+    const event = JSON.stringify({
+      owner: background.owner,
+      repo: background.repo,
+      number: background.number,
+    });
+    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(background) });
+  });
+
+  it("ignores a PR that does not have an open tab", () => {
+    const client = newClient();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    useUi.setState({ tabs: [fixtureRef], pr: fixtureRef });
+
+    const otherPr = { owner: "other-owner", repo: "other", number: 99 };
+    const event = JSON.stringify(otherPr);
+    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(invalidateSpy).not.toHaveBeenCalled();
+  });
+
+  it("rejects a malformed payload", () => {
+    const client = newClient();
+    expect(handleReviewChanged("invalid json", client)).toBe(false);
+    expect(handleReviewChanged("{}", client)).toBe(false);
+  });
+
+  it("on reconnect, review queries for every open tab are invalidated", () => {
+    const client = newClient();
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+    const background = { owner: "other-owner", repo: "other", number: 3 };
+    useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
+
+    // FIRST open (reconnect = false) does not invalidate review queries
+    handleEventsOpen(client, false);
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: reviewKey(background) });
+
+    // RECONNECT (reconnect = true) invalidates review queries for every open tab
+    handleEventsOpen(client, true);
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(background) });
   });
 });
 
