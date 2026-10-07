@@ -1522,11 +1522,13 @@ const diffFiles = async (
   const run = async (
     paths: readonly string[] | undefined,
     ignoreWhitespace: boolean | "eol",
+    pathspecs?: readonly string[],
   ): Promise<DiffFile[]> =>
     git.parseDiff(
       await git.rawDiff({
         ...options,
         paths: paths ? [...new Set(paths)] : undefined,
+        pathspecs: pathspecs ? [...new Set(pathspecs)] : undefined,
         ignoreWhitespace,
       }),
     );
@@ -1536,12 +1538,15 @@ const diffFiles = async (
   const moved = crossing.flat();
   const [hidden, kept] = await Promise.all([
     other === undefined
-      ? run([...OTHER_PATHSPECS, ...moved.map((name) => `:(exclude,literal)${name}`)], true)
+      ? run(undefined, true, [
+          ...OTHER_PATHSPECS,
+          ...moved.map((name) => `:(exclude,literal)${name}`),
+        ])
       : other.length > 0
         ? run(other.flat(), true)
         : [],
     significant === undefined
-      ? run([...SIGNIFICANT_PATHSPECS, ...moved.map((name) => `:(literal)${name}`)], "eol")
+      ? run(moved, "eol", SIGNIFICANT_PATHSPECS)
       : significant.length > 0
         ? run(significant.flat(), "eol")
         : [],
@@ -1556,11 +1561,9 @@ const diffFiles = async (
 /** A diff file's identity across two diffs of the same revisions. */
 const fileKey = (file: DiffFile): string => `${file.oldPath}\0${file.path}`;
 
-/** A diff file's names, old first, as literal pathspecs. */
-const literalNames = (file: DiffFile): string[] =>
-  [...new Set([file.oldPath, file.path])].flatMap((name) =>
-    name === null ? [] : [`:(literal)${name}`],
-  );
+/** A diff file's names, old first. */
+const fileNames = (file: DiffFile): string[] =>
+  [...new Set([file.oldPath, file.path])].flatMap((name) => (name === null ? [] : [name]));
 
 /**
  * Whitespace-hidden `files` with every change put where the
@@ -1575,7 +1578,7 @@ const alignedToReal = async (
 ): Promise<DiffFile[]> => {
   const changed = files.filter((file) => file.hunks.length > 0);
   if (changed.length === 0) return files;
-  const paths = changed.flatMap(literalNames);
+  const paths = changed.flatMap(fileNames);
   const real = await realChangesFor(options, paths);
   return files.map((file) => {
     if (file.whitespace === undefined || file.hunks.length === 0) return file;

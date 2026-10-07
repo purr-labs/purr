@@ -74,7 +74,10 @@ export interface RawDiffOptions {
    */
   range?: { from: string; to: string; exclusiveFrom?: boolean };
   path?: string;
+  /** Caller-supplied paths, always wrapped with literalPathspec. */
   paths?: string[];
+  /** purr's own pathspecs (globs, excludes), passed verbatim. */
+  pathspecs?: string[];
   oldPath?: string;
   context?: number;
   dir?: string;
@@ -93,6 +96,38 @@ export interface RawDiffOptions {
  */
 export const inDir = (dir: string | undefined, args: string[]): string[] =>
   dir ? ["-C", dir, ...args] : args;
+
+export const literalPathspec = (path: string): string => `:(literal)${path}`;
+
+/** Flags that keep a repository's own diff drivers and textconv filters out of purr's output. */
+const NO_DRIVERS = ["--no-ext-diff", "--no-textconv"] as const;
+
+export interface GitArgv {
+  /** The subcommand and its options, e.g. ["diff", "--name-status", "-z"]. */
+  options: readonly string[];
+  /** Revisions (and rev:path specs); preceded by --end-of-options when present. */
+  revs?: readonly string[];
+  /** purr's own pathspecs (globs, excludes), passed verbatim. */
+  pathspecs?: readonly string[];
+  /** Caller-supplied paths, always wrapped with literalPathspec. */
+  paths?: readonly string[];
+}
+
+/**
+ * Builds a git argv in the one safe order: subcommand and options, then
+ * `--end-of-options` and the revisions, then `--`, purr's own pathspecs
+ * (passed through) and caller paths (always `:(literal)`). Revisions and paths
+ * can come from a PR, so neither can ever be read as an option or as pathspec magic.
+ * Raw argv arrays are fine only when no argument comes from outside git.ts (purr's
+ * own constants and oids it just produced); anything else goes through gitArgv.
+ */
+export const gitArgv = ({ options, revs = [], pathspecs = [], paths = [] }: GitArgv): string[] => [
+  ...options,
+  ...(revs.length > 0 ? ["--end-of-options", ...revs] : []),
+  ...(pathspecs.length + paths.length > 0
+    ? ["--", ...pathspecs, ...paths.map(literalPathspec)]
+    : []),
+];
 
 /**
  * The environment EVERY git spawn in purr runs with.
@@ -425,11 +460,15 @@ export const presentPaths = async (
   dir?: string,
 ): Promise<Set<string>> => {
   if (paths.length === 0) return new Set();
-  const env = { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" };
   const result = await runGit(
-    inDir(dir, ["ls-tree", "-z", "--name-only", "--full-tree", rev, "--", ...paths]),
-    undefined,
-    env,
+    inDir(
+      dir,
+      gitArgv({
+        options: ["ls-tree", "-z", "--name-only", "--full-tree"],
+        revs: [rev],
+        paths,
+      }),
+    ),
   );
   return new Set(result.status === 0 ? nulFields(result.stdout) : []);
 };
@@ -475,9 +514,8 @@ export const treeWithEntriesOf = async (
   paths: readonly string[],
   dir?: string,
 ): Promise<string | null> => {
-  const env = { ...gitEnv(), GIT_LITERAL_PATHSPECS: "1" };
   const run = async (args: string[], input?: string): Promise<string | null> => {
-    const result = await runGit(inDir(dir, args), input, env);
+    const result = await runGit(inDir(dir, args), input);
     return result.status === 0 ? result.stdout : null;
   };
   const entriesOf = (listing: string): TreeLevel => {
@@ -499,7 +537,13 @@ export const treeWithEntriesOf = async (
   // the paths asked for, since none lies under another).
   const sourced =
     outermost.length > 0
-      ? await run(["ls-tree", "-z", "--full-tree", source, "--", ...outermost])
+      ? await run(
+          gitArgv({
+            options: ["ls-tree", "-z", "--full-tree"],
+            revs: [source],
+            paths: outermost,
+          }),
+        )
       : "";
   if (sourced === null) return null;
   const wanted = entriesOf(sourced);
@@ -521,8 +565,14 @@ export const treeWithEntriesOf = async (
       oid === null
         ? [{ status: 0, stdout: Buffer.alloc(0) }, ""]
         : await Promise.all([
-            gitRaw(inDir(dir, ["ls-tree", "-z", "--full-tree", oid]), { env }),
-            run(["ls-tree", "-z", "--full-tree", oid, "--", ...names]),
+            gitRaw(inDir(dir, gitArgv({ options: ["ls-tree", "-z", "--full-tree"], revs: [oid] }))),
+            run(
+              gitArgv({
+                options: ["ls-tree", "-z", "--full-tree"],
+                revs: [oid],
+                paths: names,
+              }),
+            ),
           ]);
     if (whole.status !== 0 || current === null) return null;
     const existing = entriesOf(current);
@@ -553,7 +603,6 @@ export const treeWithEntriesOf = async (
     if (kept.length === 0 && added === "") return "";
     const made = await gitRaw(inDir(dir, ["mktree", "-z"]), {
       input: Buffer.concat([kept, Buffer.from(added)]),
-      env,
     });
     const madeTree = made.status === 0 ? made.stdout.toString("utf8").trim() : "";
     return /^[0-9a-f]{40}$/.test(madeTree) ? madeTree : null;
@@ -1015,14 +1064,29 @@ const fetchPullRequestFull = async (
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const firstParent = `${firstCommit.oid}^`;
+  const baseValid =
+    (await runner.tryRun(inDir(dir, ["check-ref-format", "--branch", baseRefName]))) !== null;
   const baseFetched =
-    (await runner.tryRun(inDir(dir, ["fetch", "--quiet", "origin", baseRefName]))) !== null;
+    baseValid &&
+    (await runner.tryRun(
+      inDir(
+        dir,
+        gitArgv({
+          options: ["fetch", "--quiet", "origin"],
+          revs: [`refs/heads/${baseRefName}`],
+        }),
+      ),
+    )) !== null;
   const mergeBase = baseFetched
-    ? await runner.tryRun(inDir(dir, ["merge-base", "FETCH_HEAD", head]))
+    ? await runner.tryRun(
+        inDir(dir, gitArgv({ options: ["merge-base"], revs: ["FETCH_HEAD", head] })),
+      )
     : null;
   return {
     head,
-    base: mergeBase?.trim() || (await runner.run(inDir(dir, ["rev-parse", firstParent]))),
+    base:
+      mergeBase?.trim() ||
+      (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] })))),
     // Read off the clone, not assumed: this branch also serves a clone the USER
     // made shallow, which purr fetches plainly and never deepens — but whose
     // blame and file history must still be annotated at the boundary.
@@ -1166,26 +1230,42 @@ export const chainLog = async (
   dir?: string,
 ): Promise<LoggedCommit[] | null> => {
   const out = await gitOrNull(
-    ...inDir(dir, [
-      "log",
-      "--reverse",
-      "--topo-order",
-      "--format=%H%x00%P%x00%an%x00%ae%x00%B%x1e",
-      `${exclude}..${tip}`,
-    ]),
+    ...inDir(
+      dir,
+      gitArgv({
+        options: ["log", "--reverse", "--topo-order", "--format=%H%x00%P%x00%an%x00%ae%x00%B%x00"],
+        revs: [`${exclude}..${tip}`],
+      }),
+    ),
   );
   if (out === null) return null;
+  if (out.trim() === "") return [];
+  const tokens = out.split("\0");
+  if (tokens[tokens.length - 1] === "\n" || tokens[tokens.length - 1] === "") {
+    tokens.pop();
+  }
+  // Git's formatter stops at NUL, so commit content cannot inject extra fields;
+  // the % 5 framing and oid validation only guard against git misbehaving.
+  if (tokens.length % 5 !== 0) return null;
+  const OID_RE = /^[0-9a-f]{40}$/;
   const commits: LoggedCommit[] = [];
-  for (const raw of out.split("\x1e")) {
-    const entry = raw.replace(/^\n/, "");
-    if (entry === "") continue;
-    const [oid, parents, authorName, authorEmail, ...message] = entry.split("\0");
+  for (let i = 0; i < tokens.length; i += 5) {
+    const rawOid = tokens[i]!.replace(/^\n/, "");
+    if (!OID_RE.test(rawOid)) return null;
+    const rawParents = tokens[i + 1]!;
+    const parentList = rawParents ? rawParents.split(" ") : [];
+    for (const p of parentList) {
+      if (!OID_RE.test(p)) return null;
+    }
+    const authorName = tokens[i + 2] ?? "";
+    const authorEmail = tokens[i + 3] ?? "";
+    const message = tokens[i + 4] ?? "";
     commits.push({
-      oid: oid!,
-      parents: parents ? parents.split(" ") : [],
-      authorName: authorName ?? "",
-      authorEmail: authorEmail ?? "",
-      message: message.join("\0"),
+      oid: rawOid,
+      parents: parentList,
+      authorName,
+      authorEmail,
+      message,
     });
   }
   return commits;
@@ -1202,16 +1282,13 @@ export const patchIds = async (
 ): Promise<Map<string, string> | null> => {
   try {
     const log = await runGit(
-      inDir(dir, [
-        "log",
-        "-p",
-        "--no-merges",
-        "--no-color",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--format=commit %H",
-        `${base}..${tip}`,
-      ]),
+      inDir(
+        dir,
+        gitArgv({
+          options: ["log", "-p", "--no-merges", "--no-color", ...NO_DRIVERS, "--format=commit %H"],
+          revs: [`${base}..${tip}`],
+        }),
+      ),
     );
     if (log.status !== 0) return null;
     if (log.stdout.trim() === "") return new Map();
@@ -1276,8 +1353,38 @@ export const shortOid = async (rev: string, dir?: string): Promise<string | null
 export const treeOf = async (rev: string, dir?: string): Promise<string | null> =>
   (await gitOrNull(...inDir(dir, ["rev-parse", `${rev}^{tree}`])))?.trim() || null;
 
-export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> =>
-  (await gitOrNull(...inDir(dir, ["rev-parse", `${rev}:${path}`])))?.trim() ?? ABSENT_BLOB;
+const BLOB_OID_RE = /^[0-9a-f]{40}$/;
+
+export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> => {
+  const result = await gitOrNull(
+    ...inDir(
+      dir,
+      gitArgv({
+        options: ["ls-tree", "-z", "--full-tree"],
+        revs: [rev],
+        paths: [path],
+      }),
+    ),
+  );
+  if (!result) return ABSENT_BLOB;
+  const entries = result.split("\0");
+  if (entries.length !== 2 || entries[1] !== "") return ABSENT_BLOB;
+  const entry = entries[0]!;
+  const tab = entry.indexOf("\t");
+  if (tab === -1) return ABSENT_BLOB;
+  if (entry.slice(tab + 1) !== path) return ABSENT_BLOB;
+  const meta = entry.slice(0, tab);
+  const parts = meta.split(" ");
+  if (parts.length !== 3) return ABSENT_BLOB;
+  const [_mode, type, oid] = parts;
+  return type === "blob" && BLOB_OID_RE.test(oid!) ? oid! : ABSENT_BLOB;
+};
+
+/**
+ * cat-file's batch input is newline-delimited and it strips a trailing CR,
+ * so a path containing either can't go through it.
+ */
+const breaksBatchLine = (path: string): boolean => path.includes("\n") || path.includes("\r");
 
 /**
  * Blob shas for many paths at one revision. One `cat-file --batch-check` beats a
@@ -1285,37 +1392,65 @@ export const blobAt = async (rev: string, path: string, dir?: string): Promise<s
  * Missing paths (deleted at this revision) come back as ABSENT_BLOB. Rejects
  * when git fails.
  */
-export const blobsAt = async (rev: string, paths: string[], dir?: string): Promise<BlobMap> =>
-  paths.length === 0
-    ? {}
-    : parseBlobs(
-        paths,
-        await gitText(
-          inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
-          blobsQuery(rev, paths),
-        ),
-      );
+export const blobsAt = async (
+  rev: string,
+  paths: string[],
+  dir?: string,
+  runner: GitRunner = defaultGitRunner,
+): Promise<BlobMap> => {
+  const result = await blobsAtChecked(rev, paths, dir, runner);
+  if (result === null) {
+    throw new Error(`failed to resolve blobs for ${rev}`);
+  }
+  return result;
+};
 
 /**
- * `blobsAt`, or null when the lookup itself failed — git did not run, exited
- * non-zero, or answered fewer lines than it was asked — rather than a map
- * that reads every path as absent. For callers that cache the answer.
+ * Resolves blob oids for paths at a revision, or null when the lookup itself
+ * failed — git did not run, exited non-zero, or answered fewer lines than it
+ * was asked — rather than a map that reads every path as absent. For callers
+ * that cache the answer. Paths without newlines or CRs run through
+ * `cat-file --batch-check`, and the rest resolve individually.
  */
 export const blobsAtChecked = async (
   rev: string,
   paths: string[],
   dir?: string,
+  runner: GitRunner = defaultGitRunner,
 ): Promise<BlobMap | null> => {
   if (paths.length === 0) return {};
+  const batchPaths: string[] = [];
+  const singlePaths: string[] = [];
+  for (const path of paths) {
+    if (breaksBatchLine(path)) singlePaths.push(path);
+    else batchPaths.push(path);
+  }
+
   try {
-    const { status, stdout } = await runGit(
-      inDir(dir, ["cat-file", "--batch-check=%(objectname)"]),
-      blobsQuery(rev, paths),
-    );
-    if (status !== 0) return null;
-    const answered = stdout.split("\n").filter(Boolean).length;
-    if (answered < paths.length) return null;
-    return parseBlobs(paths, stdout);
+    const batchPromise: Promise<BlobMap | null> =
+      batchPaths.length === 0
+        ? Promise.resolve({})
+        : (async () => {
+            const args = inDir(dir, ["cat-file", "--batch-check=%(objectname) %(objecttype)"]);
+            const query = blobsQuery(rev, batchPaths);
+            // cat-file --batch-check exits 0 for missing objects, and a failing git prints nothing, which parseBlobs's line-count check already turns into null.
+            const stdout = await runner.runWithInput(args, query);
+            return parseBlobs(batchPaths, stdout);
+          })();
+
+    const singlePromise: Promise<BlobMap | null> =
+      singlePaths.length === 0
+        ? Promise.resolve({})
+        : (async () => {
+            const entries = await Promise.all(
+              singlePaths.map(async (path) => [path, await blobAt(rev, path, dir)] as const),
+            );
+            return Object.fromEntries(entries);
+          })();
+
+    const [batchMap, singleMap] = await Promise.all([batchPromise, singlePromise]);
+    if (!batchMap || !singleMap) return null;
+    return Object.fromEntries(paths.map((p) => [p, batchMap[p] ?? singleMap[p] ?? ABSENT_BLOB]));
   } catch {
     return null;
   }
@@ -1324,12 +1459,17 @@ export const blobsAtChecked = async (
 const blobsQuery = (rev: string, paths: string[]): string =>
   `${paths.map((path) => `${rev}:${path}`).join("\n")}\n`;
 
-const parseBlobs = (paths: string[], stdout: string): BlobMap => {
+const BATCH_BLOB_RE = /^([0-9a-f]{40}) blob$/;
+
+// Rejects a truncated batch (fewer answer lines than queried paths).
+const parseBlobs = (paths: string[], stdout: string): BlobMap | null => {
   const lines = stdout.split("\n").filter(Boolean);
+  if (lines.length !== paths.length) return null;
   return Object.fromEntries(
     paths.map((path, index) => {
-      const line = lines[index] ?? "";
-      return [path, /^[0-9a-f]{40}$/.test(line) ? line : ABSENT_BLOB];
+      const line = (lines[index] ?? "").replace(/\r$/, "");
+      const match = BATCH_BLOB_RE.exec(line);
+      return [path, match ? match[1]! : ABSENT_BLOB];
     }),
   );
 };
@@ -1365,7 +1505,16 @@ export const modesAt = async (
 ): Promise<ModeMap | null> => {
   if (paths.length === 0) return {};
   try {
-    const { status, stdout } = await runGit(inDir(dir, ["ls-tree", "-z", rev, "--", ...paths]));
+    const { status, stdout } = await runGit(
+      inDir(
+        dir,
+        gitArgv({
+          options: ["ls-tree", "-z"],
+          revs: [rev],
+          paths,
+        }),
+      ),
+    );
     if (status !== 0) return null;
     return parseModes(stdout);
   } catch {
@@ -1412,15 +1561,22 @@ export const blobContent = (oid: string, dir?: string): Promise<string> =>
 export const blobContentOrNull = (oid: string, dir?: string): Promise<string | null> =>
   gitOrNull(...inDir(dir, ["cat-file", "blob", oid]));
 
-// Fields are joined with \x1f (a byte that never appears in commit metadata)
-// rather than newlines, since the body (%b) can itself span multiple lines —
-// a newline-joined format would make the body unrecoverable by splitting.
-const COMMIT_META_FORMAT = "%H%x1f%h%x1f%an%x1f%aI%x1f%P%x1f%s%x1f%b";
+// Fields are joined with \x00 rather than newlines, since the body (%b) can
+// itself span multiple lines. Body (%b) is kept last.
+const COMMIT_META_FORMAT = "%H%x00%h%x00%an%x00%aI%x00%P%x00%s%x00%b";
 
 export const commitMeta = async (sha: string, dir?: string): Promise<CommitMeta> => {
-  const [oid, short, author, date, parents, subject, body] = (
-    await git(...inDir(dir, ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`, sha]))
-  ).split("\x1f");
+  const [oid, short, author, date, parents, subject, ...rest] = (
+    await git(
+      ...inDir(
+        dir,
+        gitArgv({
+          options: ["show", "--no-patch", `--format=${COMMIT_META_FORMAT}`],
+          revs: [sha],
+        }),
+      ),
+    )
+  ).split("\0");
   if (oid === undefined || short === undefined || author === undefined || date === undefined) {
     throw new Error(`malformed git show output for ${sha}`);
   }
@@ -1431,12 +1587,22 @@ export const commitMeta = async (sha: string, dir?: string): Promise<CommitMeta>
     date,
     parents: (parents ?? "").split(/\s+/).filter(Boolean),
     subject: subject ?? "",
-    body: (body ?? "").trim(),
+    body: rest.join("\0").trim(),
   };
 };
 
 export const commitParents = async (sha: string, dir?: string): Promise<string[]> => {
-  const raw = (await gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", sha])))?.trim();
+  const raw = (
+    await gitOrNull(
+      ...inDir(
+        dir,
+        gitArgv({
+          options: ["show", "-s", "--format=%P"],
+          revs: [sha],
+        }),
+      ),
+    )
+  )?.trim();
   return raw ? raw.split(/\s+/).filter(Boolean) : [];
 };
 
@@ -1478,7 +1644,21 @@ const parseNameStatus = (raw: string): FileChange[] => {
 export const filesInCommit = async (sha: string, dir?: string): Promise<FileChange[]> =>
   parseNameStatus(
     await git(
-      ...inDir(dir, ["show", "--first-parent", "--format=", "--name-status", "-z", "-M", sha]),
+      ...inDir(
+        dir,
+        gitArgv({
+          options: [
+            "show",
+            "--first-parent",
+            "--format=",
+            "--name-status",
+            "-z",
+            "-M",
+            ...NO_DRIVERS,
+          ],
+          revs: [sha],
+        }),
+      ),
     ),
   );
 
@@ -1539,7 +1719,17 @@ export const filesInRange = async (
   head: string,
   dir?: string,
 ): Promise<FileChange[]> =>
-  parseNameStatus(await git(...inDir(dir, ["diff", "--name-status", "-z", "-M", base, head])));
+  parseNameStatus(
+    await git(
+      ...inDir(
+        dir,
+        gitArgv({
+          options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS],
+          revs: [base, head],
+        }),
+      ),
+    ),
+  );
 
 /** The files `a..b` changes, renames followed. Null when git fails or its output is malformed. */
 export const nameStatus = async (
@@ -1547,7 +1737,15 @@ export const nameStatus = async (
   b: string,
   dir?: string,
 ): Promise<FileChange[] | null> => {
-  const out = await gitOrNull(...inDir(dir, ["diff", "--name-status", "-z", "-M", a, b]));
+  const out = await gitOrNull(
+    ...inDir(
+      dir,
+      gitArgv({
+        options: ["diff", "--name-status", "-z", "-M", ...NO_DRIVERS],
+        revs: [a, b],
+      }),
+    ),
+  );
   if (out === null) return null;
   try {
     return parseNameStatus(out);
@@ -1601,7 +1799,17 @@ export const numstatInRange = async (
   head: string,
   dir?: string,
 ): Promise<FileNumstat[]> =>
-  parseNumstat(await git(...inDir(dir, ["diff", "--numstat", "-z", "-M", base, head])));
+  parseNumstat(
+    await git(
+      ...inDir(
+        dir,
+        gitArgv({
+          options: ["diff", "--numstat", "-z", "-M", ...NO_DRIVERS],
+          revs: [base, head],
+        }),
+      ),
+    ),
+  );
 
 /**
  * `git check-attr`'s value for a boolean attribute: `set` (bare attribute
@@ -1674,6 +1882,7 @@ const rawDiffArgs = ({
   range,
   path,
   paths,
+  pathspecs,
   oldPath,
   context = 3,
   ignoreWhitespace,
@@ -1684,14 +1893,26 @@ const rawDiffArgs = ({
       ? [`${commit}^`, commit]
       : [base, head];
   // `--full-index`: each file's `index` line names both blobs in full (see `parseDiff`).
-  const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index"];
+  const flags = ["diff", `--unified=${context}`, "-M", "--no-color", "--full-index", ...NO_DRIVERS];
   if (ignoreWhitespace === true) flags.push("-w");
   else if (ignoreWhitespace === "eol") flags.push("--ignore-space-at-eol");
-  const targets = paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
-  const pathspec = targets.length > 0 ? ["--", ...targets] : [];
+  const callerPaths =
+    paths ?? (path ? (oldPath && oldPath !== path ? [oldPath, path] : [path]) : []);
   return {
-    args: [...flags, ...span, ...pathspec],
-    rootArgs: commit ? [...flags, EMPTY_TREE_SHA, commit, ...pathspec] : null,
+    args: gitArgv({
+      options: flags,
+      revs: span,
+      pathspecs,
+      paths: callerPaths,
+    }),
+    rootArgs: commit
+      ? gitArgv({
+          options: flags,
+          revs: [EMPTY_TREE_SHA, commit],
+          pathspecs,
+          paths: callerPaths,
+        })
+      : null,
   };
 };
 
@@ -1704,7 +1925,9 @@ export const rawDiffOrNull = async (options: RawDiffOptions): Promise<string | n
   if (commit && rootArgs) {
     // Lazy fallback for a root commit: only if diffing against `${commit}^`
     // failed, and `commit` exists with no parents.
-    const parents = await gitOrNull(...inDir(dir, ["show", "-s", "--format=%P", commit]));
+    const parents = await gitOrNull(
+      ...inDir(dir, gitArgv({ options: ["show", "-s", "--format=%P"], revs: [commit] })),
+    );
     if (parents !== null && parents.trim() === "") {
       return gitOrNull(...inDir(dir, rootArgs));
     }
@@ -1753,18 +1976,19 @@ export const lineMapFromDiff = (text: string): LineMapPayload => {
  * `-\t-\t` is git's own binary verdict, then the `-U0` patch. One process
  * answers both.
  */
-const lineMapDiffArgs = (fromBlob: string, toBlob: string, forcedText: boolean): string[] => [
-  "diff",
-  "--numstat",
-  "--patch",
-  "-U0",
-  "--no-color",
-  "--no-ext-diff",
-  "--no-textconv",
-  ...(forcedText ? ["--text"] : []),
-  fromBlob,
-  toBlob,
-];
+const lineMapDiffArgs = (fromBlob: string, toBlob: string, forcedText: boolean): string[] =>
+  gitArgv({
+    options: [
+      "diff",
+      "--numstat",
+      "--patch",
+      "-U0",
+      "--no-color",
+      ...NO_DRIVERS,
+      ...(forcedText ? ["--text"] : []),
+    ],
+    revs: [fromBlob, toBlob],
+  });
 
 /**
  * The line map a `lineMapDiffArgs` answer yields. Git's binary verdict counts
@@ -1821,8 +2045,10 @@ export const lineMap = async (
   toPath: string,
   dir?: string,
 ): Promise<LineMapPayload> => {
-  const fromBlob = await blobAt(fromRev, fromPath, dir);
-  const toBlob = await blobAt(toRev, toPath, dir);
+  const [fromBlob, toBlob] = await Promise.all([
+    blobAt(fromRev, fromPath, dir),
+    blobAt(toRev, toPath, dir),
+  ]);
   const forcedText =
     (await diffAttrForcesText(fromPath, dir)) || (await diffAttrForcesText(toPath, dir));
   return lineMapBlobs(fromBlob, toBlob, dir, forcedText);
@@ -1947,6 +2173,7 @@ export const grepAtRev = async (
   pattern: string,
   { regex = false, dir }: { regex?: boolean; dir?: string } = {},
 ): Promise<GrepResult> => {
+  // git grep rejects --end-of-options in 2.43; rev is validated by callers.
   const args = inDir(dir, [
     "grep",
     "-n",
@@ -2166,6 +2393,7 @@ export const noEarlierVersion = (facts: {
 };
 
 /** `git blame` with the options every purr blame pins. */
+// git blame rejects --end-of-options in 2.43; rev is validated by callers.
 export const blameArgs = (extra: string[]): string[] => [
   "blame",
   "--line-porcelain",
@@ -2498,16 +2726,14 @@ export const fileHistory = async (
 ): Promise<HistoryResult> => {
   const limit = `-n${MAX_HISTORY_COMMITS + 1}`;
   const metaResult = await runGit(
-    inDir(dir, [
-      "log",
-      "--follow",
-      "-z",
-      limit,
-      `--format=${HISTORY_META_FORMAT}`,
-      rev,
-      "--",
-      path,
-    ]),
+    inDir(
+      dir,
+      gitArgv({
+        options: ["log", "--follow", "-z", limit, `--format=${HISTORY_META_FORMAT}`],
+        revs: [rev],
+        paths: [path],
+      }),
+    ),
   );
   if (metaResult.status !== 0) {
     if (REPO_MISSING_PATTERN.test(metaResult.stderr)) {
@@ -2517,17 +2743,22 @@ export const fileHistory = async (
     throw new HistoryError(detail || `git log --follow failed for ${path} at ${rev}`);
   }
   const pathResult = await runGit(
-    inDir(dir, [
-      "log",
-      "--follow",
-      "-z",
-      limit,
-      "--name-status",
-      "--format=%H%x00",
-      rev,
-      "--",
-      path,
-    ]),
+    inDir(
+      dir,
+      gitArgv({
+        options: [
+          "log",
+          "--follow",
+          "-z",
+          limit,
+          "--name-status",
+          ...NO_DRIVERS,
+          "--format=%H%x00",
+        ],
+        revs: [rev],
+        paths: [path],
+      }),
+    ),
   );
   if (pathResult.status !== 0) {
     const detail = pathResult.stderr.trim();

@@ -200,7 +200,7 @@ void test("fetchPullRequest on a COMPLETE clone issues no --depth and leaves it 
   // The unchanged sequence: plain PR fetch, rev-parse, plain base fetch, merge-base.
   assert.deepEqual(fetchArgv(argv), [
     ["-C", dir, "fetch", "--quiet", "origin", `pull/${fixture.number}/head`],
-    ["-C", dir, "fetch", "--quiet", "origin", "main"],
+    ["-C", dir, "fetch", "--quiet", "origin", "--end-of-options", "refs/heads/main"],
   ]);
   assert.equal(range.history, "full");
   assert.equal(range.head, fixture.headOid);
