@@ -126,6 +126,8 @@ export interface MarkdownEditorProps {
   defaultValue?: string;
   placeholder?: string;
   autoFocus?: boolean;
+  /** Locks the textarea, disables toolbar/tab buttons, and ignores paste/drop while posting. */
+  readOnly?: boolean;
   /** Composed onto the textarea alongside this component's own ref — pass a mention hook's `ref` here. */
   mentionRef?: (node: HTMLTextAreaElement | null) => void;
   /** Rendered right after the textarea, e.g. the mention hook's `popup` (fixed-positioned, so placement here doesn't matter). */
@@ -191,6 +193,7 @@ export const MarkdownEditor = ({
   defaultValue = "",
   placeholder,
   autoFocus,
+  readOnly = false,
   mentionRef,
   after,
   onKeyDown,
@@ -250,7 +253,7 @@ export const MarkdownEditor = ({
   // that listener sits on the textarea node itself and calls
   // `stopPropagation` before the event ever bubbles this far up.
   const handleContainerKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>): void => {
-    if (tab === "write" && (event.metaKey || event.ctrlKey)) {
+    if (!readOnly && tab === "write" && (event.metaKey || event.ctrlKey)) {
       const action = TOOLBAR_ACTIONS.find(
         (candidate) => candidate.shortcutKey === event.key.toLowerCase(),
       );
@@ -275,6 +278,7 @@ export const MarkdownEditor = ({
             type="button"
             className="tree-toggle-btn btn-toggle"
             aria-pressed={tab === "write"}
+            disabled={readOnly}
             onClick={() => setTab("write")}
           >
             Write
@@ -283,6 +287,7 @@ export const MarkdownEditor = ({
             type="button"
             className="tree-toggle-btn btn-toggle"
             aria-pressed={tab === "preview"}
+            disabled={readOnly}
             onClick={() => setTab("preview")}
           >
             Preview
@@ -296,6 +301,7 @@ export const MarkdownEditor = ({
                   type="button"
                   className="btn md-editor-toolbar-btn"
                   aria-label={action.title}
+                  disabled={readOnly}
                   onClick={() => applyToolbar(action)}
                 >
                   {action.label}
@@ -309,7 +315,10 @@ export const MarkdownEditor = ({
                     type="button"
                     className="btn md-editor-toolbar-btn"
                     aria-label="Attach an image or file"
-                    onClick={() => fileInputRef.current?.click()}
+                    disabled={readOnly}
+                    onClick={() => {
+                      if (!readOnly) fileInputRef.current?.click();
+                    }}
                   >
                     🖼️
                   </button>
@@ -338,15 +347,16 @@ export const MarkdownEditor = ({
           defaultValue={defaultValue}
           placeholder={placeholder}
           autoFocus={autoFocus}
+          readOnly={readOnly}
           aria-label={ariaLabel}
           ref={composeRefs(mentionRef, (node) => {
             nodeRef.current = node;
           })}
           onChange={() => bumpRevision((tick) => tick + 1)}
           onBlur={onBlur}
-          onPaste={onPaste}
-          onDrop={onDrop}
-          onDragOver={onDragOver}
+          onPaste={readOnly ? undefined : onPaste}
+          onDrop={readOnly ? undefined : onDrop}
+          onDragOver={readOnly ? undefined : onDragOver}
         />
         {tab === "preview" &&
           (liveText.trim() ? (

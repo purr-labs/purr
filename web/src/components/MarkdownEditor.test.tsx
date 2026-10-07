@@ -18,6 +18,7 @@ const Harness = ({
   onSubmit,
   onCancel,
   defaultValue,
+  readOnly,
   suggestion,
   onPaste,
   onDrop,
@@ -26,6 +27,7 @@ const Harness = ({
   /** Mirrors every real composer's Escape-cancel wiring. */
   onCancel?: () => void;
   defaultValue?: string;
+  readOnly?: boolean;
   suggestion?: readonly string[];
   onPaste?: () => void;
   onDrop?: () => void;
@@ -34,6 +36,7 @@ const Harness = ({
   return (
     <MarkdownEditor
       defaultValue={defaultValue}
+      readOnly={readOnly}
       mentionRef={mention.ref}
       after={mention.popup}
       onPaste={onPaste}
@@ -404,5 +407,49 @@ describe("MarkdownEditor suggest-a-change", () => {
     const preview = document.querySelector(".md-editor-preview")!;
     expect(preview.querySelector("pre code")?.textContent).toContain("const a = 2;");
     expect(preview.querySelector("table.suggestion-diff")).toBeNull();
+  });
+
+  describe("readOnly prop", () => {
+    it("locks the textarea and disables toolbar and Write/Preview buttons", () => {
+      resetUi();
+      renderWithData(<Harness defaultValue="draft" readOnly />, { mentionable: CANDIDATES });
+      const textarea = getTextarea();
+      expect(textarea.readOnly).toBe(true);
+
+      const write = screen.getByRole("button", { name: "Write" });
+      const preview = screen.getByRole("button", { name: "Preview" });
+      expect(write.hasAttribute("disabled")).toBe(true);
+      expect(preview.hasAttribute("disabled")).toBe(true);
+
+      const toolbarButtons = screen.getAllByRole("button", {
+        name: /Bold|Italic|Code|Link|Quote|Bullet list/,
+      });
+      for (const btn of toolbarButtons) {
+        expect(btn.hasAttribute("disabled")).toBe(true);
+      }
+    });
+
+    it("ignores attachment paste and drop while readOnly", () => {
+      resetUi();
+      const onPaste = vi.fn();
+      const onDrop = vi.fn();
+      renderWithData(<Harness defaultValue="draft" readOnly onPaste={onPaste} onDrop={onDrop} />, {
+        mentionable: CANDIDATES,
+      });
+      const textarea = getTextarea();
+      fireEvent.paste(textarea);
+      fireEvent.drop(textarea);
+      expect(onPaste).not.toHaveBeenCalled();
+      expect(onDrop).not.toHaveBeenCalled();
+    });
+
+    it("ignores toolbar keyboard shortcuts (⌘B) while readOnly", () => {
+      resetUi();
+      renderWithData(<Harness defaultValue="hello" readOnly />, { mentionable: CANDIDATES });
+      const textarea = getTextarea();
+      textarea.setSelectionRange(0, 5);
+      fireEvent.keyDown(textarea, { key: "b", metaKey: true });
+      expect(textarea.value).toBe("hello");
+    });
   });
 });

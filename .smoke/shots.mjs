@@ -49,6 +49,17 @@ const KILL_MOTION_CSS = `
   }
 `;
 
+const RESOLVE_SELECTOR_JS = `
+  function resolveSelector(sel) {
+    const textMatch = sel.match(/^(.*):text\\((.*?)\\)$/);
+    return textMatch
+      ? [...document.querySelectorAll(textMatch[1] || "*")].find(
+          (candidate) => candidate.textContent?.trim() === textMatch[2],
+        ) ?? null
+      : document.querySelector(sel);
+  }
+`;
+
 // ------------------------------------------------------------------- Utilities
 
 /** Safely read JSON from disk with an optional validation guard. */
@@ -301,30 +312,32 @@ class TargetSession {
     await this.settle();
   }
 
-  async settle() {
+  async settle({ inFlight = false } = {}) {
     await this.evaluate("document.fonts.ready");
 
-    let lastActivity = Date.now();
-    const start = Date.now();
-    while (Date.now() - start < 10000) {
-      if (this.inFlightRequests > 0) {
-        lastActivity = Date.now();
-        await new Promise((r) => setTimeout(r, 50));
-      } else {
-        if (Date.now() - lastActivity >= 250) {
-          break;
+    if (!inFlight) {
+      let lastActivity = Date.now();
+      const start = Date.now();
+      while (Date.now() - start < 10000) {
+        if (this.inFlightRequests > 0) {
+          lastActivity = Date.now();
+          await new Promise((r) => setTimeout(r, 50));
+        } else {
+          if (Date.now() - lastActivity >= 250) {
+            break;
+          }
+          await new Promise((r) => setTimeout(r, 50));
         }
+      }
+
+      const busyStart = Date.now();
+      while (Date.now() - busyStart < 5000) {
+        const busy = await this.evaluate(`
+          Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"], .loading-line'))
+        `);
+        if (!busy) break;
         await new Promise((r) => setTimeout(r, 50));
       }
-    }
-
-    const busyStart = Date.now();
-    while (Date.now() - busyStart < 5000) {
-      const busy = await this.evaluate(`
-        Boolean(document.querySelector('[aria-busy="true"], [role="progressbar"], .loading-line'))
-      `);
-      if (!busy) break;
-      await new Promise((r) => setTimeout(r, 50));
     }
 
     await this.evaluate(`
@@ -340,7 +353,8 @@ class TargetSession {
     validateSelector(selector);
     const rect = await this.evaluate(`
       (() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
+        ${RESOLVE_SELECTOR_JS}
+        const el = resolveSelector(${JSON.stringify(selector)});
         if (!el) return null;
         const r = el.getBoundingClientRect();
         return { left: r.left, top: r.top, width: r.width, height: r.height };
@@ -536,7 +550,7 @@ class TargetSession {
         key: keyString,
       });
     }
-    await this.settle();
+    await this.settle({ inFlight: true });
   }
 
   async type(text) {
@@ -547,32 +561,63 @@ class TargetSession {
     await this.settle();
   }
 
-  async assertOpen(selector) {
+  async assertOpen(selector, timeoutMs = 3000) {
     validateSelector(selector);
-    const isOpen = await this.evaluate(`
-      (() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return false;
-        const r = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        return r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
-      })()
-    `);
+    const start = Date.now();
+    let isOpen = false;
+    while (Date.now() - start < timeoutMs) {
+      isOpen = await this.evaluate(`
+        (() => {
+          ${RESOLVE_SELECTOR_JS}
+          const el = resolveSelector(${JSON.stringify(selector)});
+          if (!el) return false;
+          const r = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return r.width > 0 && r.height > 0 && style.display !== 'none' && style.visibility !== 'hidden';
+        })()
+      `);
+      if (isOpen) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     if (!isOpen) throw new Error(`assertOpen failed for selector: "${selector}"`);
   }
 
-  async assertClosed(selector) {
+  async assertClosed(selector, timeoutMs = 3000) {
     validateSelector(selector);
-    const isClosed = await this.evaluate(`
-      (() => {
-        const el = document.querySelector(${JSON.stringify(selector)});
-        if (!el) return true;
-        const r = el.getBoundingClientRect();
-        const style = window.getComputedStyle(el);
-        return r.width === 0 || r.height === 0 || style.display === 'none' || style.visibility === 'hidden';
-      })()
-    `);
+    const start = Date.now();
+    let isClosed = false;
+    while (Date.now() - start < timeoutMs) {
+      isClosed = await this.evaluate(`
+        (() => {
+          ${RESOLVE_SELECTOR_JS}
+          const el = resolveSelector(${JSON.stringify(selector)});
+          if (!el) return true;
+          const r = el.getBoundingClientRect();
+          const style = window.getComputedStyle(el);
+          return r.width === 0 || r.height === 0 || style.display === 'none' || style.visibility === 'hidden';
+        })()
+      `);
+      if (isClosed) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
     if (!isClosed) throw new Error(`assertClosed failed for selector: "${selector}"`);
+  }
+
+  async assertReviewed(timeoutMs = 3000) {
+    const start = Date.now();
+    let isReviewed = false;
+    while (Date.now() - start < timeoutMs) {
+      isReviewed = await this.evaluate(`
+        (() => {
+          const input = document.querySelector('input[type="checkbox"][aria-label*="reviewed" i]')
+            || [...document.querySelectorAll('input[type="checkbox"]')].find(cb => cb.closest('label')?.textContent?.includes('Reviewed'));
+          return Boolean(input && input.checked);
+        })()
+      `);
+      if (isReviewed) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    if (!isReviewed) throw new Error("assertReviewed failed: file is not marked reviewed");
   }
 
   async captureScreenshot() {
@@ -638,7 +683,18 @@ class TargetSession {
           };
         }
 
-        return { surfaces, active, styles };
+        const textarea = document.querySelector('textarea');
+        const composer = textarea ? {
+          value: textarea.value,
+          readOnly: textarea.readOnly,
+        } : null;
+        const toastEl = document.querySelector('[data-toast],[role="status"]');
+        const toast = toastEl ? toastEl.textContent?.trim() : null;
+        const reviewedInput = document.querySelector('input[type="checkbox"][aria-label*="reviewed" i]')
+          || [...document.querySelectorAll('input[type="checkbox"]')].find(cb => cb.closest('label')?.textContent?.includes('Reviewed'));
+        const fileReviewed = reviewedInput ? reviewedInput.checked : null;
+
+        return { surfaces, active, styles, composer, toast, fileReviewed };
       })()
     `);
 
@@ -656,6 +712,9 @@ class TargetSession {
       surfaces: res.surfaces,
       active: res.active,
       styles: res.styles,
+      composer: res.composer,
+      toast: res.toast,
+      fileReviewed: res.fileReviewed,
     };
   }
 
@@ -731,7 +790,8 @@ async function runCapture(options) {
           for (let stepIdx = 0; stepIdx < scenario.steps.length; stepIdx++) {
             const step = scenario.steps[stepIdx];
             const [op, ...args] = step;
-            console.log(`    step ${stepIdx}: ${op} ${JSON.stringify(args)}`);
+            const opStr = typeof op === "string" ? op : JSON.stringify(op);
+            console.log(`    step ${stepIdx}: ${opStr} ${JSON.stringify(args)}`);
 
             if (op === "click") {
               await session.click(args[0]);
@@ -755,14 +815,17 @@ async function runCapture(options) {
               await session.assertOpen(args[0]);
             } else if (op === "assertClosed") {
               await session.assertClosed(args[0]);
+            } else if (op === "assertReviewed") {
+              await session.assertReviewed();
             } else if (op === "eval") {
               await session.evaluate(args[0]);
             } else if (op === "shot" || op === "shotNoSettle") {
-              const settle = op === "shot" && args[1]?.settle !== false;
-              if (settle) await session.settle();
+              const opts = typeof args[1] === "object" && args[1] !== null ? args[1] : {};
+              if (op === "shot" && opts.settle !== false) await session.settle(opts);
               const label = args[0];
               const pngBuf = await session.captureScreenshot();
-              const filename = `${String(shotIndex++).padStart(2, "0")}-${label}.png`;
+              const labelStr = typeof label === "string" ? label : JSON.stringify(label);
+              const filename = `${String(shotIndex++).padStart(2, "0")}-${labelStr}.png`;
               fs.writeFileSync(path.join(scenarioOutDir, filename), pngBuf);
             }
 

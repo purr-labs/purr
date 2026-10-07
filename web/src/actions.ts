@@ -208,19 +208,25 @@ import {
   clearLineSelection,
   closeNoteForm,
   closeSinceNotice,
+  conversationDraftKey,
+  dismissToast,
+  dismissToastFor,
   effectiveContext,
   expandThread,
   fileDraftKey,
+  focusConversationReply,
   focusOn,
   lineDraftKey,
   loadLargeDiff,
   markSeen,
   openBlobPanel,
+  openFileComposer,
   openSinceNotice,
   openSplitPanel,
   openTab,
   openTabBackground,
   prTabKey,
+  replyDraftKey,
   setActivePanelLocation,
   setActivePanelPath,
   setPanelLocation,
@@ -229,7 +235,6 @@ import {
   setView,
   setWrap,
   toast,
-  dismissToast,
   type ToastAction,
   useUi,
   type CommitTab,
@@ -304,8 +309,8 @@ export const SAVED_OFFLINE_TOAST = "Saved locally — will sync when back online
 export const failureText = (prefix: string, error: unknown): string =>
   isOfflineError(error) ? OFFLINE_TOAST : `${prefix}: ${message(error)}`;
 
-export const failureToast = (prefix: string, error: unknown): void => {
-  toast(failureText(prefix, error));
+export const failureToast = (prefix: string, error: unknown, action?: ToastAction): void => {
+  toast(failureText(prefix, error), action);
 };
 
 /**
@@ -1907,6 +1912,8 @@ const addCommentTo = async (
     body,
     mode = "review",
     commit,
+    scope = "head",
+    target,
   }: {
     side: Side;
     line: number;
@@ -1915,9 +1922,23 @@ const addCommentTo = async (
     mode?: CommentMode;
     /** An earlier PR commit to anchor at — see `CommentAnchor.commit`. */
     commit?: string;
+    scope?: string;
+    /** The composer's original target in the active scope (which may differ from head anchor). */
+    target?: {
+      path?: string | null;
+      side: Side;
+      line: number;
+      startLine?: number;
+    };
   },
 ): Promise<CommentOutcome> => {
   const at = reviewWriteSeq(pr);
+  const targetKey = lineDraftKey(
+    target ? (target.path ?? null) : path,
+    target ? target.side : side,
+    target ? target.line : line,
+    target ? target.startLine : startLine,
+  );
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
       path,
@@ -1930,14 +1951,40 @@ const addCommentTo = async (
     });
     await adoptReview(pr, at, review);
     // Only success closes the composer — a failure keeps the text in place.
-    if (isActive(pr)) useUi.setState({ composer: null, lineSelection: null });
+    // Closes only the composer that posted, leaving another composer open if the user opened one meanwhile.
+    if (isActive(pr)) {
+      useUi.setState((state) => {
+        const c = state.composer;
+        if (c && lineDraftKey(c.path, c.side, c.line, c.startLine) === targetKey) {
+          return { composer: null, lineSelection: null };
+        }
+        return {};
+      });
+    }
+    dismissToastFor(targetKey);
     // Accepted into the server's offline outbox rather than posted: it
     // renders with the pending-sync chip and syncs on reconnect — say so.
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
-    failureToast("Comment failed", error);
+    const failedPath = target ? (target.path ?? "") : (path ?? "");
+    const failedSide = target ? target.side : side;
+    const failedLine = target ? target.line : line;
+    const failedStartLine = target ? target.startLine : startLine;
+    failureToast("Comment failed", error, {
+      label: "Show",
+      key: targetKey,
+      run: () =>
+        void jumpToFailedLineComment(
+          pr,
+          scope,
+          failedPath,
+          failedSide,
+          failedLine,
+          failedStartLine,
+        ),
+    });
     return { posted: false, reason: failureText("Comment failed", error) };
   }
 };
@@ -2286,6 +2333,13 @@ export const addCommentAt = (
         body,
         mode,
         ...(anchor.commit === undefined ? {} : { commit: anchor.commit }),
+        scope,
+        target: {
+          path: targetPath,
+          side: target.side,
+          line: target.line,
+          startLine: target.startLine,
+        },
       });
     };
     // A since scope's LEFT rows wait for its baseline (design 2026-09-24 §7):
@@ -2305,7 +2359,19 @@ export const addCommentAt = (
     return queryClient
       .fetchQuery(commentAnchorQuery(pr, scope, anchorFile, target))
       .then(postAt, (error: unknown) => {
-        failureToast("Comment failed", error);
+        failureToast("Comment failed", error, {
+          label: "Show",
+          key: lineDraftKey(targetPath, target.side, target.line, target.startLine),
+          run: () =>
+            void jumpToFailedLineComment(
+              pr,
+              scope,
+              targetPath,
+              target.side,
+              target.line,
+              target.startLine,
+            ),
+        });
         return { posted: false, reason: failureText("Comment failed", error) };
       });
   });
@@ -2318,6 +2384,7 @@ const addFileCommentTo = async (
   mode: CommentMode,
 ): Promise<CommentOutcome> => {
   const at = reviewWriteSeq(pr);
+  const targetKey = fileDraftKey(path);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/comments"), {
       path,
@@ -2326,11 +2393,16 @@ const addFileCommentTo = async (
       mode,
     });
     await adoptReview(pr, at, review);
+    dismissToastFor(targetKey);
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else if (mode === "single") toast("Comment posted");
     return POSTED;
   } catch (error) {
-    failureToast("Comment failed", error);
+    failureToast("Comment failed", error, {
+      label: "Show",
+      key: targetKey,
+      run: () => jumpToFailedFileComment(pr, path),
+    });
     return { posted: false, reason: failureText("Comment failed", error) };
   }
 };
@@ -2444,18 +2516,28 @@ const replyToThreadOn = async (
   pr: PrRefPayload,
   threadId: string,
   body: string,
+  fallback?: { path: string; side?: Side; line?: number },
 ): Promise<ReviewPayload | null> => {
   const at = reviewWriteSeq(pr);
+  const targetKey = replyDraftKey(threadId);
   try {
     const review = await post<ReviewPayload>(prUrl(pr, "/review/replies"), { threadId, body });
     await adoptReview(pr, at, review);
     // Only success closes the reply box — a failure keeps the text in place.
-    if (isActive(pr)) useUi.setState({ replyTo: null });
+    // Closes only the reply box that posted, leaving another reply open if the user opened one meanwhile.
+    if (isActive(pr)) {
+      useUi.setState((state) => (state.replyTo === threadId ? { replyTo: null } : {}));
+    }
+    dismissToastFor(targetKey);
     if (review.offline) toast(SAVED_OFFLINE_TOAST);
     else toast(review.pending ? "Reply added to pending review" : "Reply posted");
     return review;
   } catch (error) {
-    failureToast("Reply failed", error);
+    failureToast("Reply failed", error, {
+      label: "Show",
+      key: targetKey,
+      run: () => void jumpToFailedReply(pr, threadId, fallback),
+    });
     return null;
   }
 };
@@ -2468,7 +2550,17 @@ const replyToThreadOn = async (
  */
 export const replyToThread = (threadId: string, body: string): Promise<ReviewPayload | null> => {
   const pr = activePr();
-  return runExclusive(replyKey(threadId), () => replyToThreadOn(pr, threadId, body));
+  const thread = getReviewFor(pr)?.threads.find((t) => t.id === threadId);
+  const line = thread ? (thread.line ?? thread.originalLine) : undefined;
+  const fallback =
+    thread && line !== null && line !== undefined
+      ? {
+          path: thread.path,
+          side: thread.side,
+          line,
+        }
+      : undefined;
+  return runExclusive(replyKey(threadId), () => replyToThreadOn(pr, threadId, body, fallback));
 };
 
 /**
@@ -3008,11 +3100,15 @@ export const addConversationComment = (body: string): Promise<boolean> => {
     try {
       const review = await post<ReviewPayload>(prUrl(pr, "/review/conversation"), { body });
       await adoptReview(pr, at, review);
-      if (isActive(pr)) useUi.setState({ replyTo: null });
+      dismissToastFor(conversationDraftKey());
       toast(review.offline ? SAVED_OFFLINE_TOAST : "Comment posted");
       return true;
     } catch (error) {
-      failureToast("Comment failed", error);
+      failureToast("Comment failed", error, {
+        label: "Show",
+        key: conversationDraftKey(),
+        run: () => jumpToFailedConversationComment(pr),
+      });
       return false;
     }
   });
@@ -3920,6 +4016,69 @@ export const jumpToPendingComment = recordedJump((path: string, side: Side, line
   focusAndFlash(side, line);
 });
 
+const revealFailedLineComment = recordedJump(
+  (path: string, side: Side, line: number, startLine?: number): void => {
+    if (path) {
+      setActivePanelPath(path);
+      expandAncestors(path);
+      loadLargeDiff(path);
+    }
+    focusAndFlash(side, line);
+    useUi.setState({
+      composer: { path, side, line, ...(startLine !== undefined ? { startLine } : {}) },
+      focusLine: `${side}:${line}`,
+      lineSelection: startLine !== undefined ? { path, side, anchor: startLine, head: line } : null,
+      noteForm: null,
+    });
+  },
+);
+
+/**
+ * Jumps to the anchor of a failed line comment and reopens its composer with the kept draft.
+ */
+export const jumpToFailedLineComment = async (
+  pr: PrRefPayload,
+  scope: string,
+  path: string,
+  side: Side,
+  line: number,
+  startLine?: number,
+): Promise<void> => {
+  if (!isActive(pr)) openTab(pr);
+  useUi.setState({ drawerOpen: false });
+  let targetScope = scope || "head";
+  const session = getSessionFor(pr);
+  if (session && !isFetchedScope(targetScope) && !knownScopes(session).has(targetScope)) {
+    toast(`Commit ${targetScope.slice(0, 7)} is no longer in this PR — showing All changes`);
+    targetScope = "head";
+  }
+  switchScope(targetScope);
+  if (isFetchedScope(targetScope) && session && !rangeViewOf(session, targetScope)) {
+    try {
+      const payload = await queryClient.fetchQuery(rangeViewQuery(pr, targetScope));
+      viewLanded(pr, targetScope, payload);
+    } catch {
+      // A fetch failure is reported by ensureRangeView's own query path.
+    }
+  }
+  revealFailedLineComment(path, side, line, startLine);
+};
+
+/**
+ * Jumps to the file of a failed file comment and reopens its file composer with the kept draft.
+ */
+export const jumpToFailedFileComment = recordedJump((pr: PrRefPayload, path: string): void => {
+  if (!isActive(pr)) openTab(pr);
+  useUi.setState({ drawerOpen: false });
+  switchScope("head");
+  if (path) {
+    setActivePanelPath(path);
+    expandAncestors(path);
+    loadLargeDiff(path);
+  }
+  openFileComposer(path);
+});
+
 /** The widest step `x` (cycleContext) cycles to — guarantees every line in a file is rendered. */
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 
@@ -4062,6 +4221,49 @@ export const jumpToOriginalCommit = recordedJump(
 );
 
 /**
+ * Jumps to the thread of a failed reply and reopens the reply box with the kept draft.
+ */
+export const jumpToFailedReply = async (
+  pr: PrRefPayload,
+  threadId: string,
+  fallback?: { path: string; side?: Side; line?: number },
+): Promise<void> => {
+  if (!isActive(pr)) openTab(pr);
+  useUi.setState({ drawerOpen: false });
+  let review = getReviewFor(pr);
+  if (!review) {
+    try {
+      review = await queryClient.fetchQuery({
+        queryKey: reviewKey(pr),
+        queryFn: () => fetchReview(pr),
+      });
+    } catch {
+      // Review fetch failure is swallowed here; caller handles missing thread.
+    }
+  }
+  const thread = review?.threads.find((t) => t.id === threadId);
+  if (thread) {
+    jumpToThread(thread);
+    useUi.setState({ replyTo: threadId });
+    return;
+  }
+  if (fallback?.path && fallback?.line !== undefined) {
+    toast("That thread is no longer on this pull request — showing its line");
+    jumpToPendingComment(fallback.path, fallback.side ?? "RIGHT", fallback.line);
+  } else {
+    toast("That thread is no longer on this pull request");
+  }
+};
+
+/**
+ * Opens the conversation pane for a failed conversation comment and focuses its composer.
+ */
+export const jumpToFailedConversationComment = (pr: PrRefPayload): void => {
+  if (!isActive(pr)) openTab(pr);
+  focusConversationReply();
+};
+
+/**
  * Resolves a thread from the inbox and auto-advances the cursor to the next
  * unresolved thread in queue order (the design's one non-negotiable trick).
  * `setThreadResolved` never throws — failure (offline included: resolves
@@ -4110,7 +4312,16 @@ const replyFromInboxOn = async (
   body: string,
   options: { resolve?: boolean },
 ): Promise<boolean> => {
-  const review = await replyToThreadOn(pr, thread.id, body);
+  const line = thread.line ?? thread.originalLine;
+  const fallback =
+    line !== null && line !== undefined
+      ? {
+          path: thread.path,
+          side: thread.side,
+          line,
+        }
+      : undefined;
+  const review = await replyToThreadOn(pr, thread.id, body, fallback);
   if (!review) return false;
   if (!options.resolve) return true;
   if (review.offline) {

@@ -953,6 +953,7 @@ export const CommentEditor = ({
     <>
       <MarkdownEditor
         defaultValue={draft.initial || initial}
+        readOnly={busy}
         onBlur={draft.onBlur}
         autoFocus
         mentionRef={mention.ref}
@@ -1157,6 +1158,7 @@ const ReplyBox = ({ threadId }: { threadId: string }): ReactNode => {
       <MarkdownEditor
         placeholder="Reply…"
         autoFocus
+        readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
         mentionRef={mention.ref}
@@ -1531,11 +1533,18 @@ export const useComposerDraft = (
   const finish = (): void => {
     done.current = true;
     saveText("");
+    if (textareaRef.current) {
+      textareaRef.current.value = "";
+      done.current = false;
+    }
   };
   return {
     initial: initialRef.current,
     onBlur: save,
-    submitting: saveText,
+    submitting: (body: string) => {
+      textareaRef.current?.blur();
+      saveText(body);
+    },
     sent: finish,
     discard: finish,
   };
@@ -1700,6 +1709,7 @@ const Composer = ({ target }: { target: ComposerTarget }): ReactNode => {
       <MarkdownEditor
         placeholder="Leave a comment…"
         autoFocus
+        readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
         mentionRef={mention.ref}
@@ -1831,7 +1841,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
       const outcome = await addFileComment(path, body, chosen);
       if (outcome.posted) {
         draft.sent();
-        closeFileComposer();
+        closeFileComposer(path);
       } else {
         setFailure(outcome.reason);
       }
@@ -1847,6 +1857,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
       <MarkdownEditor
         placeholder="Leave a comment on the whole file…"
         autoFocus
+        readOnly={busy}
         defaultValue={draft.initial}
         onBlur={draft.onBlur}
         mentionRef={mention.ref}

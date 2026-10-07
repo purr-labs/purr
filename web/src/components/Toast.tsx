@@ -13,7 +13,7 @@ export const Toast = (): ReactNode => {
   if (current === null) return null;
   const { message, action } = current;
   return createPortal(
-    <div className="toast">
+    <div className="toast" role="status">
       {message}
       {action && (
         <button

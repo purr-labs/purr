@@ -34,6 +34,7 @@ import {
   EditControls,
   LocalCommentChip,
   Reactions,
+  useComposerDraft,
   useEditing,
 } from "./DiffPane.tsx";
 import { UserHoverTrigger } from "./Hovercard.tsx";
@@ -46,7 +47,7 @@ import { Tooltip } from "./Tooltip.tsx";
 import { conversationCommentKey, editCommentKey, useInflight } from "../lib/inflight.ts";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
 import { useReview, useSession } from "../queries.ts";
-import { prTabKey, toggleConversation, useUi } from "../store.ts";
+import { conversationDraftKey, prTabKey, toggleConversation, useUi } from "../store.ts";
 
 const ConversationComment = ({ comment }: { comment: ConversationCommentPayload }): ReactNode => {
   const [editing, setEditing] = useEditing(comment.id);
@@ -590,23 +591,31 @@ const ConversationReply = (): ReactNode => {
   const attach = useAttachmentPaste(mention.textareaRef);
   const pr = useUi((state) => state.pr);
   const busy = useInflight(pr ? conversationCommentKey(pr) : null) || attach.uploading;
+  const draft = useComposerDraft(conversationDraftKey(), mention.textareaRef);
+  const focusRequested = useUi((state) => state.conversationReplyFocusRequest);
+  const textareaNode = mention.textareaRef.current;
+
+  useEffect(() => {
+    if (focusRequested && textareaNode) {
+      useUi.setState({ conversationReplyFocusRequest: false });
+      textareaNode.focus();
+    }
+  }, [focusRequested, textareaNode]);
   const send = async (): Promise<void> => {
     const body = mention.textareaRef.current?.value.trim() ?? "";
     if (!body) return;
-    // Only clear on success — a failed post leaves the draft in place, exactly
-    // like the sibling `ReplyBox` (`replyToThreadOn`'s own "a failure keeps the
-    // text in place" comment in actions.ts): an hour of careful prose must
-    // survive a 500, not vanish with the error toast. The action reports that
-    // directly; this used to infer it from the cached conversation list growing,
-    // which any overlapping mutation's whole-payload write could fake.
-    if ((await addConversationComment(body)) && mention.textareaRef.current) {
-      mention.textareaRef.current.value = "";
+    draft.submitting(body);
+    if (await addConversationComment(body)) {
+      draft.sent();
     }
   };
   return (
     <div className="reply-box conversation-reply">
       <MarkdownEditor
         placeholder="Leave a comment on the conversation…"
+        defaultValue={draft.initial}
+        readOnly={busy}
+        onBlur={draft.onBlur}
         mentionRef={mention.ref}
         after={mention.popup}
         {...attach.handlers}
@@ -694,6 +703,7 @@ const PrDescription = (): ReactNode => {
           <MarkdownEditor
             defaultValue={session.pr.body ?? ""}
             autoFocus
+            readOnly={busy}
             mentionRef={mention.ref}
             after={mention.popup}
             {...attach.handlers}

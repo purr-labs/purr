@@ -37,6 +37,12 @@ if (!query && stdin) {
   }
 }
 const body = `${query}\n${stdin}`;
+if (dir) {
+  fs.appendFileSync(
+    path.join(dir, "gh.log"),
+    `[${new Date().toISOString()}] ARGS: ${JSON.stringify(args)} BODY: ${body.slice(0, 300)}\n`,
+  );
+}
 /**
  * `--slurp` (gh's paginated form) answers with an ARRAY of pages, not one object —
  * purr's `prTimeline`/`reviewThreads` readers `flatMap` over it. Answering the
@@ -240,6 +246,56 @@ if (body.includes("deleteRef")) {
   const current = readState();
   writeState({ ...current, headRefDeleted: true });
   return out({ data: { deleteRef: { clientMutationId: null } } });
+}
+
+/* ----------------------------------------------------------- comment post */
+
+if (
+  body.includes("addPullRequestReview(") ||
+  body.includes("addPullRequestReviewThread(") ||
+  body.includes("addPullRequestReviewComment(") ||
+  body.includes("addComment(")
+) {
+  const st = readState();
+  if (st.commentPostDelayMs) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, st.commentPostDelayMs);
+  }
+  if (st.failCommentPost) {
+    process.stderr.write("GraphQL: Simulated comment post failure\n");
+    process.exit(1);
+  }
+  if (body.includes("addPullRequestReviewThread(")) {
+    return out({
+      data: {
+        addPullRequestReviewThread: {
+          thread: { id: "PRRT_smoke" },
+        },
+      },
+    });
+  }
+  return out({
+    data: {
+      addPullRequestReview: {
+        pullRequestReview: { id: "PRR_smoke", body: "" },
+      },
+    },
+  });
+}
+
+if (
+  args[0] === "api" &&
+  args.includes("--method") &&
+  args.some((a) => typeof a === "string" && a.includes("/reviews"))
+) {
+  const st = readState();
+  if (st.commentPostDelayMs) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, st.commentPostDelayMs);
+  }
+  if (st.failCommentPost) {
+    process.stderr.write("REST: Simulated comment post failure\n");
+    process.exit(1);
+  }
+  return out({ id: 12345, body: "" });
 }
 
 /* ------------------------------------------------------------ the merge box */

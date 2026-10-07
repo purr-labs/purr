@@ -15,6 +15,7 @@ import {
 import {
   beginLineSelection,
   closeActiveModal,
+  closeFileComposer,
   closePanelById,
   closeTab,
   dragLineSelection,
@@ -479,6 +480,23 @@ describe("gutter line selection scoping", () => {
       anchor: 2,
       head: 5,
     });
+  });
+});
+
+describe("closeFileComposer", () => {
+  it("scoped closeFileComposer(path) only closes when matching", () => {
+    useUi.setState({ fileComposerPath: "src/a.ts" });
+    closeFileComposer("src/b.ts");
+    expect(useUi.getState().fileComposerPath).toBe("src/a.ts");
+
+    closeFileComposer("src/a.ts");
+    expect(useUi.getState().fileComposerPath).toBeNull();
+  });
+
+  it("unscoped closeFileComposer() closes unconditionally", () => {
+    useUi.setState({ fileComposerPath: "src/a.ts" });
+    closeFileComposer();
+    expect(useUi.getState().fileComposerPath).toBeNull();
   });
 });
 

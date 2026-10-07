@@ -40,6 +40,7 @@ import {
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { closeTab, setActivePanel, showLanding, useUi } from "./store.ts";
+import { openComposer } from "./components/DiffPane.tsx";
 import {
   App,
   columnBudget,
@@ -2643,5 +2644,127 @@ describe("a commit scope a force-push dropped", () => {
 
     await waitFor(() => expect(useUi.getState().scope).toBe("head"));
     expect(useUi.getState().path).toBe("README.md");
+  });
+});
+
+describe("composer submit keyboard flow", () => {
+  const DIFF_FIXTURE = {
+    revs: { left: "base-sha", right: "head-sha" },
+    whitespaceOnly: false,
+    files: [
+      {
+        oldPath: "src/widget.ts",
+        path: "src/widget.ts",
+        displayPath: "src/widget.ts",
+        status: "modified",
+        binary: false,
+        additions: 1,
+        deletions: 1,
+        hunks: [
+          {
+            header: "",
+            oldStart: 4,
+            newStart: 6,
+            lines: [
+              { type: "del", oldNumber: 4, newNumber: null, text: "gone" },
+              { type: "context", oldNumber: 5, newNumber: 7, text: "unchanged" },
+              { type: "add", oldNumber: null, newNumber: 8, text: "fresh" },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, booted: false, path: "src/widget.ts" });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("after ⌘↵ in the line composer with the POST still pending, pressing 'r' toggles reviewed for the current file and inserts no text", async () => {
+    let resolvePost: ((value: unknown) => void) | undefined;
+    const postPromise = new Promise((resolve) => {
+      resolvePost = resolve;
+    });
+
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        calls.push(url);
+        if (url.includes("/review/comments")) {
+          return postPromise;
+        }
+        if (url.includes("/diff")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(DIFF_FIXTURE),
+          });
+        }
+        if (url.includes("/reviewed")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                path: "src/widget.ts",
+                reviewed: true,
+                headChanged: false,
+                summary: makeSession().summary,
+                views: [],
+                transactionId: "t1",
+                blocked: [],
+              }),
+          });
+        }
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({}),
+        });
+      }),
+    );
+
+    renderApp({ initialPr: fixtureRef });
+    await waitFor(() => expect(useUi.getState().booted).toBe(true));
+    await waitFor(() => expect(useUi.getState().path).toBe("src/widget.ts"));
+
+    act(() => openComposer("RIGHT", 7));
+    const textarea = await waitFor(() => {
+      const el = document.querySelector<HTMLTextAreaElement>(".comment-card.draft textarea");
+      expect(el).not.toBeNull();
+      return el!;
+    });
+
+    fireEvent.change(textarea, { target: { value: "Careful review comment" } });
+    expect(textarea.value).toBe("Careful review comment");
+
+    // Press ⌘↵ to submit
+    fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
+
+    // POST is now in flight
+    expect(calls.some((u) => u.includes("/review/comments"))).toBe(true);
+
+    // Textarea is readOnly and focus moved away
+    expect(textarea.readOnly).toBe(true);
+    expect(document.activeElement).not.toBe(textarea);
+
+    // Press 'r' immediately while still in flight
+    fireEvent.keyDown(document.activeElement ?? document.body, { key: "r" });
+
+    // 'r' toggled reviewed!
+    await waitFor(() => expect(calls.some((u) => u.includes("/reviewed"))).toBe(true));
+
+    // Textarea has no 'r' typed into it
+    expect(textarea.value).toBe("Careful review comment");
+
+    // Clean up in-flight promise
+    if (resolvePost) {
+      resolvePost({
+        ok: true,
+        json: () => Promise.resolve({ ...emptyReview, offline: false }),
+      });
+    }
   });
 });

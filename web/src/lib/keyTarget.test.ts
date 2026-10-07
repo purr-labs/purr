@@ -35,6 +35,20 @@ describe("isTypingTarget", () => {
     expect(isTypingTarget({ tagName: "BUTTON", type: "button" })).toBe(false);
   });
 
+  it("is false for readOnly textareas and inputs, so shortcuts work on locked fields", () => {
+    expect(isTypingTarget({ tagName: "TEXTAREA", readOnly: true })).toBe(false);
+    expect(isTypingTarget({ tagName: "INPUT", readOnly: true })).toBe(false);
+    expect(isTypingTarget({ tagName: "INPUT", type: "text", readOnly: true })).toBe(false);
+
+    const area = document.createElement("textarea");
+    area.readOnly = true;
+    expect(isTypingTarget(area)).toBe(false);
+
+    const input = document.createElement("input");
+    input.readOnly = true;
+    expect(isTypingTarget(input)).toBe(false);
+  });
+
   it("reads a real element the same way", () => {
     const box = document.createElement("input");
     box.type = "checkbox";

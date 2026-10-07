@@ -53,6 +53,8 @@ import {
   jumpToPendingComment,
   jumpToSearchResult,
   jumpToAnnotation,
+  jumpToFailedLineComment,
+  jumpToFailedReply,
   jumpToThread,
   jumpToChangesSince,
   jumpToOriginalCommit,
@@ -64,6 +66,7 @@ import {
   refresh,
   removeReviewer,
   resetFileReview,
+  replyToThread,
   replyToThreadFromInbox,
   resolveCommentAnchor,
   commentAnchorQuery,
@@ -147,12 +150,15 @@ import { anchorSource } from "./lib/threadPlacement.ts";
 import { installViewReaction } from "./lib/viewReaction.ts";
 import {
   closePanelById,
+  conversationDraftKey,
   effectiveContext,
   fileDraftKey,
   lineDraftKey,
   openSplitPanel,
   openTab,
   prTabKey,
+  replyDraftKey,
+  saveDraft,
   setActivePanel,
   toast,
   useUi,
@@ -3224,12 +3230,54 @@ describe("mid-flight tab switch", () => {
       line: 9,
     });
   });
+
+  it("posting on line A, then opening a composer on line B before A resolves: A's success leaves B's composer open", async () => {
+    const release = deferredFetch(emptyReview);
+
+    useUi.setState({
+      path: "src/widget.ts",
+      composer: { path: "src/widget.ts", side: "RIGHT", line: 3 },
+    });
+    const pending = addComment({ side: "RIGHT", line: 3, body: "note on line 3" });
+
+    // While line 3 post is in flight, user opens a composer on line 9:
+    useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 9 } });
+
+    release();
+    await pending;
+
+    // Line 9's composer is still open!
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 9,
+    });
+  });
+
+  it("posting reply on thread A, then opening reply on thread B before A resolves: A's success leaves B's reply box open", async () => {
+    const release = deferredFetch(emptyReview);
+
+    useUi.setState({ replyTo: "thread-A" });
+    const pending = replyToThread("thread-A", "reply to A");
+
+    // While thread A reply is in flight, user opens reply on thread B:
+    useUi.setState({ replyTo: "thread-B" });
+
+    release();
+    await pending;
+
+    // Thread B's reply box is still open!
+    expect(useUi.getState().replyTo).toBe("thread-B");
+  });
 });
 
 describe("mutation failure surfacing", () => {
+  const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
+
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
     seedSession(queryClient, fixtureRef, makeSession());
+    seedSession(queryClient, otherRef, makeSession({ repo: "octo/widgets" }));
   });
 
   afterEach(() => vi.unstubAllGlobals());
@@ -3250,6 +3298,240 @@ describe("mutation failure surfacing", () => {
       side: "RIGHT",
       line: 3,
     });
+  });
+
+  it("failure toast has a 'Show' action that reopens the composer at the right anchor with the draft (incl. after switching to another file/PR)", async () => {
+    saveDraft(lineDraftKey("src/widget.ts", "RIGHT", 3), "saved line draft text");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: () => Promise.resolve({ error: "connection refused" }),
+      }),
+    );
+
+    await addComment({ side: "RIGHT", line: 3, body: "saved line draft text" });
+    const failedToast = useUi.getState().toast;
+    expect(failedToast?.message).toMatch(/Comment failed: .*connection refused/);
+    expect(failedToast?.action?.label).toBe("Show");
+
+    // Switch to another PR and close composer
+    openTab(otherRef);
+    expect(useUi.getState().pr).toEqual(otherRef);
+    useUi.setState({ composer: null, path: null });
+
+    // Click "Show"
+    failedToast?.action?.run();
+
+    // Reopened composer on original PR at right anchor with draft intact
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 3,
+    });
+    expect(useUi.getState().drafts[lineDraftKey("src/widget.ts", "RIGHT", 3)]).toBe(
+      "saved line draft text",
+    );
+  });
+
+  it("failure toast for whole-file comment has a 'Show' action that reopens the file composer with the draft after switching PR", async () => {
+    saveDraft(fileDraftKey("src/widget.ts"), "saved file draft text");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: () => Promise.resolve({ error: "server error" }),
+      }),
+    );
+
+    await addFileComment("src/widget.ts", "saved file draft text");
+    const failedToast = useUi.getState().toast;
+    expect(failedToast?.message).toMatch(/Comment failed: .*server error/);
+    expect(failedToast?.action?.label).toBe("Show");
+
+    // Switch to another PR
+    openTab(otherRef);
+    expect(useUi.getState().pr).toEqual(otherRef);
+    useUi.setState({ fileComposerPath: null });
+
+    // Click "Show"
+    failedToast?.action?.run();
+
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+    expect(useUi.getState().fileComposerPath).toBe("src/widget.ts");
+    expect(useUi.getState().drafts[fileDraftKey("src/widget.ts")]).toBe("saved file draft text");
+  });
+
+  it("failure toast for reply has a 'Show' action that reopens the thread reply box with the draft after switching PR", async () => {
+    const thread = openThread();
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [thread] }));
+    saveDraft(replyDraftKey(thread.id), "saved thread reply text");
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: () => Promise.resolve({ error: "reply error" }),
+      }),
+    );
+
+    await replyToThread(thread.id, "saved thread reply text");
+    const failedToast = useUi.getState().toast;
+    expect(failedToast?.message).toMatch(/Reply failed: .*reply error/);
+    expect(failedToast?.action?.label).toBe("Show");
+
+    // Switch to another PR
+    openTab(otherRef);
+    expect(useUi.getState().pr).toEqual(otherRef);
+    useUi.setState({ replyTo: null });
+
+    // Click "Show"
+    failedToast?.action?.run();
+
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+    expect(useUi.getState().replyTo).toBe(thread.id);
+    expect(useUi.getState().drafts[replyDraftKey(thread.id)]).toBe("saved thread reply text");
+  });
+
+  it("failure toast for conversation reply has a 'Show' action that opens the conversation pane and focuses its composer after switching PR", async () => {
+    saveDraft(conversationDraftKey(), "saved convo text");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: false,
+        json: () => Promise.resolve({ error: "convo error" }),
+      }),
+    );
+
+    await addConversationComment("saved convo text");
+    const failedToast = useUi.getState().toast;
+    expect(failedToast?.message).toMatch(/Comment failed: .*convo error/);
+    expect(failedToast?.action?.label).toBe("Show");
+
+    // Switch to another PR
+    openTab(otherRef);
+    expect(useUi.getState().pr).toEqual(otherRef);
+    useUi.setState({ conversationOpen: false, conversationReplyFocusRequest: false });
+
+    // Click "Show"
+    failedToast?.action?.run();
+
+    expect(useUi.getState().pr).toEqual(fixtureRef);
+    expect(useUi.getState().conversationOpen).toBe(true);
+    expect(useUi.getState().conversationReplyFocusRequest).toBe(true);
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBe("saved convo text");
+  });
+
+  it("jumpToFailedReply waits for review to load if not in cache yet", async () => {
+    const thread = openThread();
+    queryClient.removeQueries({ queryKey: reviewKey(fixtureRef) });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ threads: [thread] })),
+      }),
+    );
+
+    await jumpToFailedReply(fixtureRef, thread.id);
+    expect(useUi.getState().replyTo).toBe(thread.id);
+  });
+
+  it("jumpToFailedReply falls back to file and line if thread is gone", async () => {
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [] }));
+    await jumpToFailedReply(fixtureRef, "T_gone", {
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 4,
+    });
+    expect(useUi.getState().toast?.message).toBe(
+      "That thread is no longer on this pull request — showing its line",
+    );
+    expect(useUi.getState().path).toBe("src/widget.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:4");
+  });
+
+  it("jumpToFailedReply toasts when thread is gone and no fallback is known", async () => {
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [] }));
+    await jumpToFailedReply(fixtureRef, "T_gone");
+    expect(useUi.getState().toast?.message).toBe("That thread is no longer on this pull request");
+  });
+
+  it("jumpToFailedReply skips line fallback and toasts when thread is gone and line is unknown", async () => {
+    queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [] }));
+    useUi.setState({ path: null });
+    await jumpToFailedReply(fixtureRef, "T_gone", { path: "src/widget.ts" });
+    expect(useUi.getState().toast?.message).toBe("That thread is no longer on this pull request");
+    expect(useUi.getState().path).toBeNull();
+  });
+
+  it("jumpToFailedLineComment falls back to head with toast if scope is unknown", async () => {
+    await jumpToFailedLineComment(fixtureRef, "deadbeef00", "src/widget.ts", "RIGHT", 3);
+    expect(useUi.getState().toast?.message).toBe(
+      "Commit deadbee is no longer in this PR — showing All changes",
+    );
+    expect(useUi.getState().scope).toBe("head");
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "RIGHT",
+      line: 3,
+    });
+  });
+
+  it("Show for a comment drafted in since:<oid> after a refresh dropped cached ranges stays in that scope without toast", async () => {
+    const session = makeSession({
+      commits: [makeCommit({ oid: "cafe11", short: "cafe110" })],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    useUi.setState({ toast: null, scope: "head" });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            makeRangeView({
+              files: [makeFile("src/widget.ts")],
+            }),
+          ),
+      }),
+    );
+
+    await jumpToFailedLineComment(fixtureRef, "since:cafe11", "src/widget.ts", "LEFT", 3);
+    expect(useUi.getState().scope).toBe("since:cafe11");
+    expect(useUi.getState().toast).toBeNull();
+    expect(useUi.getState().composer).toEqual({
+      path: "src/widget.ts",
+      side: "LEFT",
+      line: 3,
+    });
+  });
+
+  it("dismisses lingering failure toast for same anchor on successful post", async () => {
+    const key = lineDraftKey("src/widget.ts", "RIGHT", 3);
+    useUi.setState({
+      path: "src/widget.ts",
+      composer: { path: "src/widget.ts", side: "RIGHT", line: 3 },
+      toast: {
+        message: "Comment failed: previous error",
+        action: { label: "Show", key, run: () => {} },
+      },
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(makeReview({ pending: { id: "PRR_1", body: "" } })),
+      }),
+    );
+
+    // In review mode, post doesn't toast a success message, but must dismiss the failure toast
+    await addComment({ side: "RIGHT", line: 3, body: "success note", mode: "review" });
+    expect(useUi.getState().toast).toBeNull();
   });
 });
 
@@ -4553,7 +4835,10 @@ describe("offline behavior", () => {
         json: () => Promise.resolve(offlineReview),
       }),
     );
-    useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 3 } });
+    useUi.setState({
+      path: "src/widget.ts",
+      composer: { path: "src/widget.ts", side: "RIGHT", line: 3 },
+    });
     await addComment({ side: "RIGHT", line: 3, body: "offline note" });
     expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(offlineReview);
     // The composer closed — the comment was accepted (into the outbox).

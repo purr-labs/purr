@@ -1162,7 +1162,8 @@ describe("DiffPane comment editing", () => {
     const save = screen.getByRole("button", { name: "Uploading…" });
     expect(save.hasAttribute("disabled")).toBe(true);
     fireEvent.click(save);
-    expect(fetchSpy).not.toHaveBeenCalled();
+    // Asserts only against review-comment writes; idle /diff/bulk prefetch calls can land concurrently.
+    expect(fetchSpy.mock.calls.some(isReviewCommentCall)).toBe(false);
 
     pending.resolve("https://x.test/a.png");
     await waitFor(() => {
@@ -4067,6 +4068,45 @@ describe("DiffPane composer drafts survive a scope switch", () => {
     ]);
     act(() => openComposer("RIGHT", 7));
     expect(composerTextarea().value).toBe("about line seven");
+  });
+
+  it("the textarea is readOnly while posting and editable again after a failure, text intact", async () => {
+    let rejectPost: ((error: unknown) => void) | undefined;
+    const postPromise = new Promise((_resolve, reject) => {
+      rejectPost = reject;
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/review/comments")) {
+          return postPromise;
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    renderDiffPane(DIFF_WITH_CONTEXT);
+    typeInComposer("my careful comment text");
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+
+    // While posting, textarea is readOnly
+    await waitFor(() => expect(composerTextarea().readOnly).toBe(true));
+    expect(composerTextarea().value).toBe("my careful comment text");
+
+    // Fail the post
+    act(() => {
+      rejectPost!(new Error("Network disconnect"));
+    });
+
+    // After failure, textarea is editable again, and text is intact
+    await waitFor(() => expect(composerTextarea().readOnly).toBe(false));
+    expect(composerTextarea().value).toBe("my careful comment text");
+    expect(document.activeElement).not.toBe(composerTextarea());
+    expect(screen.getByRole("alert")).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Your comment is still here as a draft",
+    );
   });
 });
 

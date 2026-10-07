@@ -412,6 +412,7 @@ export interface LightboxImage {
 export interface ToastAction {
   label: string;
   run: () => void;
+  key?: string;
 }
 
 /** The toast on screen. */
@@ -535,6 +536,8 @@ export interface UiState extends PrSnapshot {
    * nonce-not-flag reasoning as above: a tab switch must not read as a request.
    */
   mergeFocusNonce: number;
+  /** Set by "Show" on a failed conversation comment; consumed and cleared on focus. */
+  conversationReplyFocusRequest: boolean;
   /** The Notes panel — global like the PR selector, not per-tab UI state. */
   notesPanelOpen: boolean;
   /** The diff-search panel — global like the Notes panel, not per-tab UI state. */
@@ -826,6 +829,7 @@ export const useUi = create<UiState>(() => ({
   modalOpenerFallback: null,
   conversationFocusNonce: 0,
   mergeFocusNonce: 0,
+  conversationReplyFocusRequest: false,
   notesPanelOpen: false,
   searchPanelOpen: false,
   sessionsMenuOpen: false,
@@ -1962,6 +1966,9 @@ export const replyDraftKey = (threadId: string): string => `reply|${threadId}`;
 /** The draft key of an edit to one comment (review or conversation), from any surface. */
 export const editDraftKey = (commentId: string): string => `edit|${commentId}`;
 
+/** The draft key of a conversation comment. */
+export const conversationDraftKey = (): string => "conversation";
+
 /** Records unsent composer text (blur, unmount); empty text clears the entry. */
 export const saveDraft = (key: string, text: string): void => {
   useUi.setState((state) => {
@@ -2036,7 +2043,10 @@ export const openFileComposer = (path: string, panelId?: string): void => {
   });
 };
 
-export const closeFileComposer = (): void => useUi.setState({ fileComposerPath: null });
+export const closeFileComposer = (path?: string): void =>
+  useUi.setState((state) =>
+    path === undefined || state.fileComposerPath === path ? { fileComposerPath: null } : {},
+  );
 
 /* ------------------------------------------------------ line selection */
 
@@ -2261,6 +2271,23 @@ export const focusMergeBox = (): void => {
       inboxOpen: false,
       notesPanelOpen: false,
       mergeFocusNonce: state.mergeFocusNonce + 1,
+    };
+  });
+};
+
+/**
+ * Opens the Conversation pane and puts the keyboard in its reply composer.
+ */
+export const focusConversationReply = (): void => {
+  useUi.setState(() => {
+    const nextInspector: InspectorState = { open: true, tab: "convo" };
+    persistGlobal({ inspectorDefault: nextInspector, conversationDefault: true });
+    return {
+      inspector: nextInspector,
+      conversationOpen: true,
+      inboxOpen: false,
+      notesPanelOpen: false,
+      conversationReplyFocusRequest: true,
     };
   });
 };
@@ -2520,6 +2547,14 @@ export const toast = (message: string, action?: ToastAction): void => {
 export const dismissToast = (): void => {
   clearTimeout(toastTimer);
   useUi.setState({ toast: null });
+};
+
+/** Dismisses the current toast if its action key matches `key`. */
+export const dismissToastFor = (key: string): void => {
+  const current = useUi.getState().toast;
+  if (current?.action?.key === key) {
+    dismissToast();
+  }
 };
 
 export const setView = (view: ViewMode): void => {

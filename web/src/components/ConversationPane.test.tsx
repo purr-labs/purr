@@ -32,7 +32,7 @@ import {
   makeTimelineReview,
   resetUi,
 } from "../test/fixtures.tsx";
-import { useUi } from "../store.ts";
+import { conversationDraftKey, useUi } from "../store.ts";
 import {
   ConversationPane,
   ConversationToggle,
@@ -279,6 +279,45 @@ describe("ConversationPane reply composer", () => {
     await waitFor(() => expect(textarea.value).toBe(""));
   });
 
+  it("a successful post clears the textarea even when it has trailing whitespace or newline", async () => {
+    const review = makeReview({ conversation: [] });
+    const posted = makeReview({
+      conversation: [makeConversationComment({ id: "IC_new", body: "ship it" })],
+    });
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({ ok: true, json: () => Promise.resolve(posted) }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    renderPane(review);
+    queryClient.setQueryData(reviewKey(fixtureRef), review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "ship it\n" } });
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
+    await waitFor(() => expect(textarea.value).toBe(""));
+  });
+
+  it("Show focuses reply composer, and request is consumed so remount does not steal focus", async () => {
+    const review = makeReview({ conversation: [] });
+    // Show requests focus on reply composer:
+    useUi.setState({ conversationReplyFocusRequest: true });
+
+    renderPane(review);
+    const textarea = conversationTextarea();
+    await waitFor(() => expect(document.activeElement).toBe(textarea));
+    // The request was consumed
+    expect(useUi.getState().conversationReplyFocusRequest).toBe(false);
+
+    // Now blur, unmount, and remount with no new Show:
+    textarea.blur();
+    cleanup();
+
+    renderPane(review);
+    const remountedTextarea = conversationTextarea();
+    // NOT focused!
+    expect(document.activeElement).not.toBe(remountedTextarea);
+  });
+
   it("⌘↵ posts the conversation comment and does not also open the review bar", async () => {
     const review = makeReview({ conversation: [] });
     const posted = makeReview({
@@ -295,6 +334,54 @@ describe("ConversationPane reply composer", () => {
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
     expect(useUi.getState().drawerOpen).toBe(false);
+  });
+
+  it("draft survives unmount and failure keeps text", async () => {
+    const review = makeReview({ conversation: [] });
+    renderPane(review);
+    const textarea = conversationTextarea();
+    fireEvent.change(textarea, { target: { value: "unmounted draft prose" } });
+    fireEvent.blur(textarea);
+
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBe("unmounted draft prose");
+
+    // Unmount the pane
+    cleanup();
+
+    // The draft is preserved in store across unmount
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBe("unmounted draft prose");
+
+    // Re-mount pane
+    renderPane(review);
+    expect(conversationTextarea().value).toBe("unmounted draft prose");
+
+    // A failed post keeps the draft in store and textarea
+    stubFailingFetch();
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(useUi.getState().toast?.message).toMatch(/Comment failed/i));
+    expect(conversationTextarea().value).toBe("unmounted draft prose");
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBe("unmounted draft prose");
+
+    // Unmount and remount again after failure
+    cleanup();
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBe("unmounted draft prose");
+    renderPane(review);
+    expect(conversationTextarea().value).toBe("unmounted draft prose");
+
+    // A successful post clears both the textarea and the stored draft
+    const posted = makeReview({
+      conversation: [makeConversationComment({ id: "IC_done", body: "unmounted draft prose" })],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve(posted),
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Comment" }));
+    await waitFor(() => expect(conversationTextarea().value).toBe(""));
+    expect(useUi.getState().drafts[conversationDraftKey()]).toBeUndefined();
   });
 
   it("Escape blurs the textarea instead of falling through to the global keymap", () => {

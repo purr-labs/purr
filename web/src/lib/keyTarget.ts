@@ -2,7 +2,12 @@
  * The parts of a key event's target the keyboard guards read. Any `HTMLElement`
  * fits, and tests can pass a plain object.
  */
-export type KeyTarget = { tagName?: string; type?: string; isContentEditable?: boolean };
+export type KeyTarget = {
+  tagName?: string;
+  type?: string;
+  isContentEditable?: boolean;
+  readOnly?: boolean;
+};
 
 /**
  * Input types that take no typed text. A click on one (a file's or hunk's
@@ -28,6 +33,7 @@ const NON_TEXT_INPUT_TYPES: ReadonlySet<string> = new Set([
  */
 export const isTypingTarget = (target: KeyTarget | null): boolean => {
   if (!target) return false;
+  if (target.readOnly) return false;
   if (target.isContentEditable === true) return true;
   const tag = target.tagName ?? "";
   if (tag === "TEXTAREA" || tag === "SELECT") return true;

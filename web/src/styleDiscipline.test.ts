@@ -246,7 +246,7 @@ const LEGACY_PX_ALLOWLIST = new Set([
 const CLASS_QUERY_ALLOWLIST = new Set([
   "web/src/App.tsx:1153",
   "web/src/App.tsx:1155",
-  "web/src/components/DiffPane.tsx:4158",
+  "web/src/components/DiffPane.tsx:4169",
   "web/src/components/FolderDiff.tsx:424",
   "web/src/components/FolderDiff.tsx:657",
 ]);
