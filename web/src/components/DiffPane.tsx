@@ -465,7 +465,11 @@ const RenderedMarkdown = ({
           const altText = target.alt ? ` "${target.alt}"` : "";
           const errorBox = document.createElement("div");
           errorBox.className = "comment-image-error-box";
-          errorBox.innerHTML = `<span>⚠️ Failed to load image${altText}</span>`;
+          // A DOM attribute reads back decoded, so `alt` must only ever reach
+          // the DOM as text.
+          const message = document.createElement("span");
+          message.textContent = `⚠️ Failed to load image${altText}`;
+          errorBox.append(message);
           target.parentNode?.insertBefore(errorBox, target.nextSibling);
           target.style.display = "none";
         }

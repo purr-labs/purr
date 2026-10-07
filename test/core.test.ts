@@ -162,6 +162,76 @@ void test("parseDiff records file modes for mode-only, modified, added and delet
   );
 });
 
+void test("parseDiff keeps added lines starting with ++ inside a hunk", () => {
+  const text = `diff --git a/evil.py b/evil.py
+new file mode 100644
+index 0000000..1111111
+--- /dev/null
++++ b/evil.py
+@@ -0,0 +1,2 @@
++++ 0
++payload()
+`;
+  const files = parseDiff(text);
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.ok(file);
+  assert.equal(file.path, "evil.py");
+  assert.equal(file.status, "added");
+  assert.equal(file.additions, 2);
+  const [hunk] = file.hunks;
+  assert.ok(hunk);
+  assert.equal(hunk.lines.length, 2);
+  const [line1, line2] = hunk.lines;
+  assert.ok(line1);
+  assert.ok(line2);
+  assert.equal(line1.type, "add");
+  assert.equal(line1.newNumber, 1);
+  assert.equal(line1.text, "++ 0");
+  assert.equal(line2.type, "add");
+  assert.equal(line2.newNumber, 2);
+  assert.equal(line2.text, "payload()");
+});
+
+void test("parseDiff keeps deleted lines starting with -- inside a hunk", () => {
+  const text = `diff --git a/q.sql b/q.sql
+index 1111111..2222222 100644
+--- a/q.sql
++++ b/q.sql
+@@ -1,3 +1,2 @@
+ select 1;
+--- old comment
+ select 2;
+`;
+  const files = parseDiff(text);
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.ok(file);
+  assert.equal(file.oldPath, "q.sql");
+  assert.equal(file.path, "q.sql");
+  assert.equal(file.deletions, 1);
+  const [hunk] = file.hunks;
+  assert.ok(hunk);
+  assert.equal(hunk.lines.length, 3);
+  const [context1, del, context2] = hunk.lines;
+  assert.ok(context1);
+  assert.ok(del);
+  assert.ok(context2);
+  assert.deepEqual(
+    { type: context1.type, old: context1.oldNumber, new: context1.newNumber },
+    { type: "context", old: 1, new: 1 },
+  );
+  assert.deepEqual(
+    { type: del.type, old: del.oldNumber, new: del.newNumber },
+    { type: "del", old: 2, new: null },
+  );
+  assert.deepEqual(
+    { type: context2.type, old: context2.oldNumber, new: context2.newNumber },
+    { type: "context", old: 3, new: 2 },
+  );
+  assert.equal(del.text, "-- old comment");
+});
+
 /* ----------------------------------------------------- state dir resolution */
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {

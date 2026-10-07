@@ -1389,6 +1389,51 @@ describe("DiffPane comment affordances", () => {
   });
 });
 
+describe("DiffPane comment image load errors", () => {
+  beforeEach(() => {
+    resetUi({
+      scope: "head",
+      path: "src/widget.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
+    seedSession(queryClient, fixtureRef, makeSession());
+  });
+
+  afterEach(() => {
+    queryClient.clear();
+  });
+
+  it("renders image error box with alt text strictly as text", () => {
+    const review = makeReview({
+      threads: [
+        makeThread({
+          line: 8,
+          originalLine: 8,
+          comments: [
+            makeComment({
+              body: '![<img src=x onerror="x">](https://nonexistent.invalid/a.png)',
+            }),
+          ],
+        }),
+      ],
+    });
+    renderDiffPane(DIFF_WITH_CONTEXT, review);
+
+    const img = document.querySelector<HTMLImageElement>("img.comment-image");
+    expect(img).not.toBeNull();
+    fireEvent.error(img!);
+
+    const errorBox = document.querySelector<HTMLDivElement>(".comment-image-error-box");
+    expect(errorBox).not.toBeNull();
+    expect(img!.nextElementSibling).toBe(errorBox);
+    expect(errorBox!.querySelector("img")).toBeNull();
+    expect(errorBox!.querySelectorAll("*")).toHaveLength(1);
+    expect(errorBox!.textContent).toContain("<img src=x onerror=");
+  });
+});
+
 /** The POST review/comments request body shape, for asserting what the composer sent. */
 interface ReviewCommentRequest {
   mode: string;

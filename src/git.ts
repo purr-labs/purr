@@ -2682,12 +2682,13 @@ export const parseDiff = (text: string): DiffFile[] => {
       }
       continue;
     }
-    if (line.startsWith("--- ")) {
+    // Header lines only: inside a hunk, "--- x"/"+++ x" are a deleted "-- x" / added "++ x".
+    if (hunk === null && line.startsWith("--- ")) {
       const target = decodeDiffPath(line.slice(4));
       file.oldPath = target === "/dev/null" ? null : target.replace(/^a\//, "");
       continue;
     }
-    if (line.startsWith("+++ ")) {
+    if (hunk === null && line.startsWith("+++ ")) {
       const target = decodeDiffPath(line.slice(4));
       file.path = target === "/dev/null" ? null : target.replace(/^b\//, "");
       continue;
