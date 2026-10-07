@@ -357,7 +357,14 @@ if (body.includes("reviewThreads(first:50")) {
     JSON.stringify(rawNodes)
       .replaceAll('"HEAD"', `"${HEAD}"`)
       .replaceAll('"C1"', `"${readState().c1Oid ?? ""}"`),
-  );
+  ).map((node) => ({
+    // GitHub always sends these (null for a single-line thread); a seeded
+    // thread that leaves them out would otherwise reach purr as undefined.
+    startLine: null,
+    originalLine: node.line ?? null,
+    originalStartLine: null,
+    ...node,
+  }));
   return out({
     data: { repository: { pullRequest: { reviewThreads: { pageInfo: {}, nodes } } } },
   });
