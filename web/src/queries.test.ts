@@ -28,6 +28,7 @@ import {
   resetTabIdentityAttempts,
   sessionKey,
   sessionQueryOptions,
+  useImageUrlResolver,
   useStackIdentityRefresh,
   useTabIdentities,
 } from "./queries.ts";
@@ -296,5 +297,22 @@ describe("diffQueryOptions", () => {
       3,
       false,
     ]);
+  });
+});
+
+describe("useImageUrlResolver", () => {
+  it("routes GitHub attachment and user-content hosts to proxy, but rejects subdomains of github.com", () => {
+    const { result } = renderHook(() => useImageUrlResolver());
+    const resolve = result.current;
+
+    expect(resolve("https://sub.github.com/user-attachments/assets/x")).toBe(
+      "https://sub.github.com/user-attachments/assets/x",
+    );
+    expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx",
+    );
+    expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx",
+    );
   });
 });

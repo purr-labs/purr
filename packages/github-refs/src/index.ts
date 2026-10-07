@@ -276,3 +276,22 @@ export const parseGithubLink = (href: string): GithubLink | null => {
   // releases) are out of scope for in-app navigation and fall through to external links.
   return null;
 };
+
+/** No credentials, no explicit port, https only: the shape every proxied asset URL must have. */
+export const isPlainHttps = (url: URL): boolean =>
+  url.protocol === "https:" && url.username === "" && url.password === "" && url.port === "";
+
+/**
+ * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
+ * (the only ones that need the user's token) and GitHub's user-content hosts.
+ * Everything else on github.com, api.github.com included, is refused, so the
+ * proxy is never a GitHub API client for whatever script runs in purr's page.
+ */
+export const assetProxyEntry = (url: URL): { sendToken: boolean } | null => {
+  if (!isPlainHttps(url)) return null;
+  if (url.hostname === "github.com" && url.pathname.startsWith("/user-attachments/assets/")) {
+    return { sendToken: true };
+  }
+  if (url.hostname.endsWith(".githubusercontent.com")) return { sendToken: false };
+  return null;
+};

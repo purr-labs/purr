@@ -59,6 +59,7 @@ import type {
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { notifyManager } from "@tanstack/react-query";
+import { assetProxyEntry } from "@purr/github-refs";
 
 import { MAX_DIFF_BULK_PATHS, MAX_HIGHLIGHT_BULK_SIDES } from "@purr/api-types";
 import { api, apiNdjson, post } from "./api.ts";
@@ -790,13 +791,14 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
   const pr = useRoutedPr();
   return useCallback(
     (url: string) => {
-      if (
-        /^https:\/\/(?:[a-zA-Z0-9-]+\.)?(?:github\.com\/user-attachments\/assets\/|githubusercontent\.com\/)/i.test(
-          url,
-        )
-      ) {
-        return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
-      }
+      const proxied = (() => {
+        try {
+          return assetProxyEntry(new URL(url)) !== null;
+        } catch {
+          return false;
+        }
+      })();
+      if (proxied) return `/api/asset-proxy?url=${encodeURIComponent(url)}`;
       if (/^https?:\/\//i.test(url)) return url;
       if (!pr) return url;
       const cleanPath = url.replace(/^\.?\//, "");

@@ -184,6 +184,12 @@ const makeScratchRepos = (
   // the second commit: its blob pair must map to NOTHING, never to garbage
   // hunks split on embedded 0x0A bytes.
   writeFileSync(join(cloneDir, "img.png"), pngLike(1));
+  writeFileSync(join(cloneDir, "page.html"), "<script>alert(1)</script>");
+  writeFileSync(
+    join(cloneDir, "pic.svg"),
+    '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
+  );
+  writeFileSync(join(cloneDir, "it's (1).html"), "<script>alert(1)</script>");
   git(cloneDir, "add", ".");
   git(cloneDir, "commit", "-qm", "add app.ts");
   const midOid = git(cloneDir, "rev-parse", "HEAD");
@@ -325,8 +331,32 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   assert.equal(rawHead.status, 200);
   assert.equal(rawHead.headers.get("content-type"), "image/png");
   assert.equal(rawHead.headers.get("x-content-type-options"), "nosniff");
+  assert.match(rawHead.headers.get("content-security-policy") ?? "", /sandbox/);
   const rawBytes = await rawHead.arrayBuffer();
   assert.ok(rawBytes.byteLength > 0);
+
+  const rawPage = await fetch(`${pr}/raw?path=page.html&rev=head`);
+  assert.equal(rawPage.status, 200);
+  assert.equal(rawPage.headers.get("content-type"), "application/octet-stream");
+  assert.equal(
+    rawPage.headers.get("content-disposition"),
+    "attachment; filename*=UTF-8''page.html",
+  );
+  assert.match(rawPage.headers.get("content-security-policy") ?? "", /sandbox/);
+
+  const rawSpecial = await fetch(`${pr}/raw?path=${encodeURIComponent("it's (1).html")}&rev=head`);
+  assert.equal(rawSpecial.status, 200);
+  assert.equal(rawSpecial.headers.get("content-type"), "application/octet-stream");
+  assert.equal(
+    rawSpecial.headers.get("content-disposition"),
+    "attachment; filename*=UTF-8''it%27s%20%281%29.html",
+  );
+  assert.match(rawSpecial.headers.get("content-security-policy") ?? "", /sandbox/);
+
+  const rawPic = await fetch(`${pr}/raw?path=pic.svg&rev=head`);
+  assert.equal(rawPic.status, 200);
+  assert.equal(rawPic.headers.get("content-type"), "image/svg+xml");
+  assert.match(rawPic.headers.get("content-security-policy") ?? "", /sandbox/);
 
   // Missing file at rev: 404
   const rawMissing = await fetch(`${pr}/raw?path=nonexistent.png&rev=head`);

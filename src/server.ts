@@ -21,8 +21,10 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
-import { extname, join, normalize } from "node:path";
+import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
@@ -217,6 +219,57 @@ const MIME: Record<string, string> = {
   ".webmanifest": "application/manifest+json",
 };
 
+/** Media types purr serves from PR or comment bytes as themselves: passive images only. */
+const PASSIVE_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/avif",
+  "image/bmp",
+  "image/x-icon",
+  "image/vnd.microsoft.icon",
+  "image/tiff",
+  "image/svg+xml",
+]);
+
+/**
+ * No script, no subresources, an opaque origin (the policy GitHub's own raw
+ * host uses). Bytes from a PR or a comment get it even when opened as a page
+ * of their own, so an SVG, or anything else, never runs in purr's origin.
+ */
+const UNTRUSTED_CONTENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
+
+/** RFC 8187 ext-value encoding: encodeURIComponent plus the five characters it leaves that attr-char forbids. */
+const encodeExtValue = (value: string): string =>
+  encodeURIComponent(value).replace(
+    /[!'()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+/** Sends bytes that came from a PR or a comment: passive images as themselves, everything else as a download. */
+const sendUntrustedBytes = (
+  res: ServerResponse,
+  buf: Buffer,
+  contentType: string,
+  cacheControl: string,
+  filename: string,
+): void => {
+  const mediaType = (contentType.split(";")[0] ?? "").trim().toLowerCase();
+  const passive = PASSIVE_MEDIA_TYPES.has(mediaType);
+  res.writeHead(200, {
+    "content-type": passive ? mediaType : "application/octet-stream",
+    ...(passive
+      ? {}
+      : { "content-disposition": `attachment; filename*=UTF-8''${encodeExtValue(filename)}` }),
+    "content-length": buf.length,
+    "x-content-type-options": "nosniff",
+    "content-security-policy": UNTRUSTED_CONTENT_CSP,
+    "cache-control": cacheControl,
+  });
+  res.end(buf);
+};
+
 /** A payload that is not a promise: a promise would serialize as `{}`. */
 type Settled<T> = T extends PromiseLike<unknown> ? never : T;
 
@@ -255,25 +308,156 @@ class OfflineError extends Error {
   }
 }
 
-/** Guards mutations that have no offline story (submit, resolve, reactions…). */
 /**
- * `host` is `domain` itself or a subdomain of it. A suffix test alone
- * (`endsWith("github.com")`) also admits `attacker-github.com`, which is how a
- * rendered image could once walk the user's GitHub token out through
- * `/api/asset-proxy`.
+ * GitHub's own attachment buckets. Exact names: S3 bucket names are global and
+ * anyone can create `github-<anything>`, so a pattern would admit attacker buckets.
  */
-const isDomainOrSubdomain = (host: string, domain: string): boolean =>
-  host === domain || host.endsWith(`.${domain}`);
+const GITHUB_ASSET_BUCKETS: ReadonlySet<string> = new Set([
+  "github-production-user-asset-6210df.s3.amazonaws.com",
+  "github-production-repository-file-5c1aeb.s3.amazonaws.com",
+  "github-cloud.s3.amazonaws.com",
+]);
 
-/** The hosts `/api/asset-proxy` fetches from: GitHub's attachment and avatar hosts, and the S3 they redirect to. */
-export const isAllowedAssetHost = (host: string): boolean =>
-  isDomainOrSubdomain(host, "github.com") ||
-  isDomainOrSubdomain(host, "githubusercontent.com") ||
-  host.endsWith(".amazonaws.com");
+/** Where a proxied asset may redirect to. Never github.com itself, so no later hop is a token host. */
+export const isAllowedAssetRedirect = (url: URL): boolean =>
+  isPlainHttps(url) &&
+  (url.hostname.endsWith(".githubusercontent.com") || GITHUB_ASSET_BUCKETS.has(url.hostname));
 
-/** The only hosts `/api/asset-proxy` may send the user's GitHub token to. */
-export const isGithubHost = (host: string): boolean => isDomainOrSubdomain(host, "github.com");
+/** Redirects the asset proxy follows before giving up. */
+const MAX_ASSET_REDIRECTS = 5;
 
+/** Maximum allowed asset size (25 MiB) to avoid exhausting memory. */
+const MAX_ASSET_BYTES = 25 * 1024 * 1024;
+
+/** Overall timeout (30 seconds) covering the asset fetch and body read. */
+const ASSET_TIMEOUT_MS = 30_000;
+
+let assetProxyTimeoutMs = ASSET_TIMEOUT_MS;
+
+/** Test hook to override the asset-proxy timeout. */
+export const setAssetProxyTimeoutForTests = (ms: number = ASSET_TIMEOUT_MS): void => {
+  assetProxyTimeoutMs = ms;
+};
+
+type AssetFailure = { ok: false; status: number; error: string };
+
+type AssetResult =
+  | { ok: true; bytes: Buffer; contentType: string; filename: string }
+  | AssetFailure;
+
+/** Follows redirects by hand, re-checking each hop; the token goes only on the first. Returns the final response, or why the walk stopped. */
+const walkAssetRedirects = async (
+  start: URL,
+  token: string | null,
+  signal: AbortSignal,
+): Promise<Response | AssetFailure> => {
+  let current = start;
+  // Redirects are followed by hand so every hop is checked, and only the
+  // first one (github.com/user-attachments) carries the token.
+  for (let hop = 0; ; hop++) {
+    const headers: Record<string, string> = { "User-Agent": "purr" };
+    if (hop === 0 && token) headers["Authorization"] = `Bearer ${token}`;
+    const response = await fetch(current.toString(), {
+      headers,
+      redirect: "manual",
+      signal,
+    });
+    const isRedirect = response.status >= 300 && response.status < 400;
+    const location = isRedirect ? response.headers.get("location") : null;
+    if (location === null) {
+      if (isRedirect) {
+        await response.body?.cancel();
+        return {
+          ok: false,
+          status: response.status,
+          error: `upstream returned ${String(response.status)}`,
+        };
+      }
+      return response;
+    }
+    await response.body?.cancel();
+    if (hop === MAX_ASSET_REDIRECTS) {
+      return { ok: false, status: 502, error: "too many upstream redirects" };
+    }
+    let next: URL;
+    try {
+      next = new URL(location, current);
+    } catch {
+      return { ok: false, status: 502, error: "invalid upstream redirect" };
+    }
+    if (!isAllowedAssetRedirect(next)) {
+      return { ok: false, status: 502, error: "disallowed upstream redirect" };
+    }
+    current = next;
+  }
+};
+
+/** Fetches a proxied asset hop by hop: every redirect re-checked, the token only on the first hop, the body capped. Throws only when `signal` aborts. */
+const fetchAsset = async (
+  start: URL,
+  token: string | null,
+  signal: AbortSignal,
+): Promise<AssetResult> => {
+  const segments = start.pathname.split("/").filter(Boolean);
+  const lastSegment = segments[segments.length - 1];
+  let filename = "download";
+  if (lastSegment) {
+    try {
+      filename = decodeURIComponent(lastSegment) || "download";
+    } catch {
+      filename = lastSegment;
+    }
+  }
+
+  const walked = await walkAssetRedirects(start, token, signal);
+  if (!(walked instanceof Response)) return walked;
+  const upstream = walked;
+  if (!upstream.ok) {
+    await upstream.body?.cancel();
+    return {
+      ok: false,
+      status: upstream.status,
+      error: `upstream returned ${String(upstream.status)}`,
+    };
+  }
+
+  const contentLengthHeader = upstream.headers.get("content-length");
+  if (contentLengthHeader !== null) {
+    const contentLength = Number(contentLengthHeader);
+    if (Number.isFinite(contentLength) && contentLength > MAX_ASSET_BYTES) {
+      await upstream.body?.cancel();
+      return { ok: false, status: 502, error: "upstream asset too large" };
+    }
+  }
+
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  if (upstream.body) {
+    const reader = upstream.body.getReader();
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) {
+          totalBytes += value.byteLength;
+          if (totalBytes > MAX_ASSET_BYTES) {
+            await reader.cancel();
+            return { ok: false, status: 502, error: "upstream asset too large" };
+          }
+          chunks.push(value);
+        }
+      }
+    } catch (error) {
+      await reader.cancel().catch(() => {});
+      throw error;
+    }
+  }
+  const bytes = Buffer.concat(chunks);
+  const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
+  return { ok: true, bytes, contentType, filename };
+};
+
+/** Guards mutations that have no offline story (submit, resolve, reactions…). */
 const requireOnline = (): void => {
   if (!connectivity.isOnline()) throw new OfflineError();
 };
@@ -5147,18 +5331,18 @@ export const startServer = async ({
     if (!isSameOrigin(req.headers.origin, req.headers.host)) {
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
+    // `close` fires on every request, successful or not; only a close with
+    // no response written is an abandoned request.
+    const abandoned = new AbortController();
+    req.on("close", () => {
+      if (!res.writableEnded) abandoned.abort();
+    });
     const url = new URL(req.url ?? "/", "http://localhost");
     try {
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       const body = hasBody ? await readBody(req) : null;
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
-        // `close` fires on every request, successful or not; only a close with
-        // no response written is an abandoned request.
-        const abandoned = new AbortController();
-        req.on("close", () => {
-          if (!res.writableEnded) abandoned.abort();
-        });
         const result = await route(url, body, abandoned.signal, req, res);
         if (res.headersSent || res.writableEnded) return;
         return sendJson(res, 200, result ?? { ok: true });
@@ -5166,38 +5350,37 @@ export const startServer = async ({
       if (req.method === "GET" && url.pathname === "/api/asset-proxy") {
         const targetUrl = url.searchParams.get("url");
         if (!targetUrl) throw new BadRequest("missing url parameter");
-        let parsed: URL;
+        let current: URL;
         try {
-          parsed = new URL(targetUrl);
+          current = new URL(targetUrl);
         } catch {
           throw new BadRequest("invalid url");
         }
-        if (parsed.protocol !== "https:" || !isAllowedAssetHost(parsed.hostname)) {
-          throw new BadRequest("disallowed asset host");
+        const entry = assetProxyEntry(current);
+        if (!entry) throw new BadRequest("disallowed asset url");
+        const token = entry.sendToken ? await github.ghTokenAsync() : null;
+
+        const signal = AbortSignal.any([
+          abandoned.signal,
+          AbortSignal.timeout(assetProxyTimeoutMs),
+        ]);
+
+        let result: AssetResult;
+        try {
+          result = await fetchAsset(current, token, signal);
+        } catch (error) {
+          if (!signal.aborted) throw error;
+          if (abandoned.signal.aborted) return; // the client hung up: nobody to answer
+          return sendJson(res, 504, { error: "upstream asset timed out" });
         }
-        const token = await github.ghTokenAsync();
-        const headers: Record<string, string> = { "User-Agent": "purr" };
-        if (token && isGithubHost(parsed.hostname)) {
-          headers["Authorization"] = `Bearer ${token}`;
-        }
-        const upstream = await fetch(parsed.toString(), {
-          headers,
-          redirect: "follow",
-        });
-        if (!upstream.ok) {
-          return sendJson(res, upstream.status, {
-            error: `upstream returned ${String(upstream.status)}`,
-          });
-        }
-        const contentType = upstream.headers.get("content-type") ?? "application/octet-stream";
-        const buf = Buffer.from(await upstream.arrayBuffer());
-        res.writeHead(200, {
-          "content-type": contentType,
-          "content-length": buf.length,
-          "x-content-type-options": "nosniff",
-          "cache-control": "private, max-age=86400",
-        });
-        return res.end(buf);
+        if (!result.ok) return sendJson(res, result.status, { error: result.error });
+        return sendUntrustedBytes(
+          res,
+          result.bytes,
+          result.contentType,
+          "private, max-age=86400",
+          result.filename,
+        );
       }
       const userMatch = req.method === "GET" ? USER_PATH.exec(url.pathname) : null;
       if (userMatch?.[1]) {
@@ -5584,15 +5767,15 @@ export const startServer = async ({
           if (buf === null) {
             return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
           }
-          const ext = extname(path).toLowerCase();
-          const mimeType = MIME[ext] ?? "application/octet-stream";
-          res.writeHead(200, {
-            "content-type": mimeType,
-            "content-length": buf.length,
-            "x-content-type-options": "nosniff",
-            "cache-control": "private, immutable, max-age=31536000",
-          });
-          return res.end(buf);
+          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+          sendUntrustedBytes(
+            res,
+            buf,
+            contentType,
+            "private, immutable, max-age=31536000",
+            posix.basename(path),
+          );
+          return;
         } catch (error) {
           if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
           throw error;

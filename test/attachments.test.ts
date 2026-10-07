@@ -11,6 +11,7 @@ import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import http from "node:http";
 
 import {
   ALLOWED_CONTENT_TYPES,
@@ -21,12 +22,13 @@ import {
 } from "../src/attachments.ts";
 import {
   asAttachmentBody,
-  isAllowedAssetHost,
-  isGithubHost,
+  isAllowedAssetRedirect,
   isKnownAttachmentRepo,
   OFFLINE_MESSAGE,
+  setAssetProxyTimeoutForTests,
   startServer,
 } from "../src/server.ts";
+import { assetProxyEntry } from "@purr/github-refs";
 import * as store from "../src/state.ts";
 import {
   isOnline,
@@ -416,17 +418,530 @@ void test("the asset-proxy route validates URL parameters and hosts", async (t) 
     );
     assert.equal(response.status, 400, lookalike);
   }
+
+  for (const disallowedUrl of [
+    "https://api.github.com/user",
+    "https://bkt.s3.amazonaws.com/x.html",
+  ]) {
+    const response = await fetch(
+      `${base}/api/asset-proxy?url=${encodeURIComponent(disallowedUrl)}`,
+    );
+    assert.equal(response.status, 400, disallowedUrl);
+  }
 });
 
-void test("asset hosts match by domain, never by suffix; only GitHub's own hosts get the token", () => {
-  for (const host of ["github.com", "uploads.github.com", "avatars.githubusercontent.com"]) {
-    assert.equal(isAllowedAssetHost(host), true, host);
+void test("asset proxy entry and redirect validation", () => {
+  // entry → { sendToken: true }
+  assert.deepEqual(assetProxyEntry(new URL("https://github.com/user-attachments/assets/abc")), {
+    sendToken: true,
+  });
+
+  // entry → { sendToken: false }
+  for (const url of [
+    "https://avatars.githubusercontent.com/u/1",
+    "https://private-user-images.githubusercontent.com/1/x.png?jwt=y",
+    "https://user-images.githubusercontent.com/1/x.png",
+  ]) {
+    assert.deepEqual(assetProxyEntry(new URL(url)), { sendToken: false }, url);
   }
-  for (const host of ["attacker-github.com", "github.com.evil.example", "xgithubusercontent.com"]) {
-    assert.equal(isAllowedAssetHost(host), false, host);
+
+  // entry → null
+  for (const url of [
+    "https://api.github.com/user/repos",
+    "https://github.com/settings/tokens",
+    "https://github.com/user-attachments/files/1/x.zip",
+    "https://uploads.github.com/user-attachments/assets",
+    "https://bkt.s3.amazonaws.com/x.html",
+    "https://github-production-user-asset-6210df.s3.amazonaws.com/x.png",
+    "http://github.com/user-attachments/assets/abc",
+    "https://github.com:444/user-attachments/assets/abc",
+    "https://u:p@github.com/user-attachments/assets/abc",
+    "https://attacker-github.com/user-attachments/assets/abc",
+    "https://evilgithubusercontent.com/x",
+    "https://githubusercontent.com.evil.example/x",
+  ]) {
+    assert.equal(assetProxyEntry(new URL(url)), null, url);
   }
-  assert.equal(isGithubHost("github.com"), true);
-  assert.equal(isGithubHost("api.github.com"), true);
-  assert.equal(isGithubHost("attacker-github.com"), false);
-  assert.equal(isGithubHost("avatars.githubusercontent.com"), false);
+
+  // redirect allowed
+  for (const url of [
+    "https://private-user-images.githubusercontent.com/x",
+    "https://github-production-user-asset-6210df.s3.amazonaws.com/x",
+  ]) {
+    assert.equal(isAllowedAssetRedirect(new URL(url)), true, url);
+  }
+
+  // redirect refused
+  for (const url of [
+    "https://github-attacker.s3.amazonaws.com/x",
+    "https://bkt.s3.amazonaws.com/x",
+    "https://github.com/user-attachments/assets/abc",
+    "https://api.github.com/user",
+    "https://127.0.0.1/x",
+    "http://private-user-images.githubusercontent.com/x",
+  ]) {
+    assert.equal(isAllowedAssetRedirect(new URL(url)), false, url);
+  }
+});
+
+void test("the asset-proxy route redirects and response policy", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+
+    if (urlString === "https://avatars.githubusercontent.com/a.html") {
+      return new Response("<script>1</script>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    }
+    if (urlString === "https://avatars.githubusercontent.com/a.png") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    if (urlString === "https://avatars.githubusercontent.com/r") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://evil.s3.amazonaws.com/x.html" },
+      });
+    }
+    if (urlString === "https://avatars.githubusercontent.com/r2") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://private-user-images.githubusercontent.com/ok.png" },
+      });
+    }
+    if (urlString === "https://private-user-images.githubusercontent.com/ok.png") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  // Case a
+  const resA = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/a.html")}`,
+  );
+  assert.equal(resA.status, 200);
+  assert.equal(resA.headers.get("content-type"), "application/octet-stream");
+  assert.equal(resA.headers.get("content-disposition"), "attachment; filename*=UTF-8''a.html");
+  assert.match(resA.headers.get("content-security-policy") ?? "", /sandbox/);
+
+  // Case b
+  const resB = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/a.png")}`,
+  );
+  assert.equal(resB.status, 200);
+  assert.equal(resB.headers.get("content-type"), "image/png");
+  assert.match(resB.headers.get("content-security-policy") ?? "", /sandbox/);
+  const bytesB = Buffer.from(await resB.arrayBuffer());
+  assert.deepEqual(bytesB, PNG);
+
+  // Case c
+  const recordedCountBeforeC = recordedCalls.length;
+  const resC = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/r")}`,
+  );
+  assert.equal(resC.status, 502);
+  const callsSinceC = recordedCalls.slice(recordedCountBeforeC);
+  assert.ok(
+    !callsSinceC.some((call) => call.url.includes("evil.s3.amazonaws.com")),
+    "recorded upstream calls do not include evil.s3.amazonaws.com",
+  );
+
+  // Case d
+  const recordedCountBeforeD = recordedCalls.length;
+  const resD = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/r2")}`,
+  );
+  assert.equal(resD.status, 200);
+  assert.equal(resD.headers.get("content-type"), "image/png");
+  const callsSinceD = recordedCalls.slice(recordedCountBeforeD);
+  assert.equal(callsSinceD.length, 2);
+  assert.equal(callsSinceD[0]?.url, "https://avatars.githubusercontent.com/r2");
+  assert.equal(callsSinceD[1]?.url, "https://private-user-images.githubusercontent.com/ok.png");
+});
+
+void test("the asset-proxy route rejects upstream responses exceeding content-length without reading body", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const originalFetch = globalThis.fetch;
+  let bodyRead = false;
+  let cancelCalled = false;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    if (urlString === "https://avatars.githubusercontent.com/oversized.png") {
+      const stream = new ReadableStream(
+        {
+          pull(controller) {
+            bodyRead = true;
+            controller.enqueue(new Uint8Array(1024));
+          },
+          cancel() {
+            cancelCalled = true;
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(stream, {
+        status: 200,
+        headers: {
+          "content-type": "image/png",
+          "content-length": "30000000",
+        },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/oversized.png")}`,
+  );
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.deepEqual(body, { error: "upstream asset too large" });
+  assert.equal(bodyRead, false, "expected body not to be read");
+  assert.equal(cancelCalled, true, "expected upstream body to be cancelled");
+});
+
+void test("the asset-proxy route sends token only on first hop and only for github.com attachments", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondAlways("auth token", "fake-gh-token\n");
+
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+
+    if (urlString === "https://github.com/user-attachments/assets/x") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+      });
+    }
+    if (urlString === "https://private-user-images.githubusercontent.com/x.png") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    if (urlString === "https://avatars.githubusercontent.com/u/1") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res1 = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/x")}`,
+  );
+  assert.equal(res1.status, 200);
+  assert.equal(recordedCalls.length, 2);
+  assert.equal(recordedCalls[0]?.url, "https://github.com/user-attachments/assets/x");
+  assert.equal(recordedCalls[0]?.headers.get("authorization"), "Bearer fake-gh-token");
+  assert.equal(recordedCalls[1]?.url, "https://private-user-images.githubusercontent.com/x.png");
+  assert.equal(recordedCalls[1]?.headers.get("authorization"), null);
+
+  const recordedCountBefore = recordedCalls.length;
+  const res2 = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/u/1")}`,
+  );
+  assert.equal(res2.status, 200);
+  const callsSince = recordedCalls.slice(recordedCountBefore);
+  assert.equal(callsSince.length, 1);
+  assert.equal(callsSince[0]?.url, "https://avatars.githubusercontent.com/u/1");
+  assert.equal(callsSince[0]?.headers.get("authorization"), null);
+});
+
+void test("the asset-proxy route enforces redirect cap", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+    if (recordedCalls.length > 20) {
+      throw new Error("redirect cap not enforced");
+    }
+
+    if (urlString === "https://avatars.githubusercontent.com/loop") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://avatars.githubusercontent.com/loop" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/loop")}`,
+  );
+  const body = await res.json();
+  assert.deepEqual(body, { error: "too many upstream redirects" });
+  assert.equal(res.status, 502);
+  assert.equal(recordedCalls.length, 6);
+});
+
+void test("the asset-proxy route cancels upstream body on non-OK response", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const originalFetch = globalThis.fetch;
+  let cancelCalled = false;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    if (urlString === "https://avatars.githubusercontent.com/missing.png") {
+      const stream = new ReadableStream({
+        cancel() {
+          cancelCalled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 404,
+        headers: { "content-type": "text/plain" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/missing.png")}`,
+  );
+  assert.equal(res.status, 404);
+  const body = await res.json();
+  assert.deepEqual(body, { error: "upstream returned 404" });
+  assert.equal(cancelCalled, true, "expected cancel to be called on upstream body");
+});
+
+void test("the asset-proxy route cancels and rejects upstream streaming body exceeding MAX_ASSET_BYTES", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const originalFetch = globalThis.fetch;
+  const oneMibChunk = new Uint8Array(1024 * 1024);
+  let cancelCalled = false;
+  let chunksSent = 0;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    if (urlString === "https://avatars.githubusercontent.com/stream.png") {
+      const stream = new ReadableStream({
+        pull(controller) {
+          chunksSent++;
+          if (chunksSent > 40) {
+            controller.error(new Error("stream exceeded limit without cap"));
+            return;
+          }
+          controller.enqueue(oneMibChunk);
+        },
+        cancel() {
+          cancelCalled = true;
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/stream.png")}`,
+  );
+  assert.equal(res.status, 502);
+  const body = await res.json();
+  assert.deepEqual(body, { error: "upstream asset too large" });
+  assert.equal(cancelCalled, true, "expected cancel to be called on upstream stream");
+});
+
+void test("the asset-proxy route returns 504 when upstream fetch times out", async (t) => {
+  setAssetProxyTimeoutForTests(50);
+  t.after(() => {
+    setAssetProxyTimeoutForTests();
+  });
+
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    if (urlString === "https://avatars.githubusercontent.com/slow.png") {
+      return new Promise<Response>((_, reject) => {
+        if (init?.signal?.aborted) {
+          reject(init.signal.reason);
+          return;
+        }
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason);
+        });
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const timeoutPromise = new Promise<{ kind: "timeout" }>((resolve) =>
+    setTimeout(() => resolve({ kind: "timeout" }), 1000),
+  );
+  const requestPromise = fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/slow.png")}`,
+  ).then(async (res) => ({ kind: "response" as const, res }));
+
+  const winner = await Promise.race([requestPromise, timeoutPromise]);
+  assert.equal(winner.kind, "response", "expected proxy to respond before timer");
+  assert.equal(winner.res.status, 504);
+  const body = await winner.res.json();
+  assert.deepEqual(body, { error: "upstream asset timed out" });
+});
+
+void test("the asset-proxy route silently handles client hang-up mid-fetch", async (t) => {
+  const server = await startServer({ port: 0, open: false });
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  let responseAttempted = false;
+  server.on("request", (_req, res) => {
+    t.mock.method(res, "writeHead", () => {
+      responseAttempted = true;
+    });
+  });
+
+  let upstreamStarted!: () => void;
+  const started = new Promise<void>((resolve) => {
+    upstreamStarted = resolve;
+  });
+  let upstreamAborted = false;
+
+  const originalFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith("http://127.0.0.1")) {
+      return originalFetch(input, init);
+    }
+    if (urlString === "https://avatars.githubusercontent.com/hangup.png") {
+      upstreamStarted();
+      return new Promise<Response>((_, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          upstreamAborted = true;
+          reject(init.signal?.reason);
+        });
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const req = http.get(
+    `http://127.0.0.1:${String(address.port)}/api/asset-proxy?url=${encodeURIComponent("https://avatars.githubusercontent.com/hangup.png")}`,
+  );
+  req.on("error", () => {});
+
+  await started;
+  req.destroy();
+
+  await new Promise<void>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("timed out waiting for upstream abort")), 1000);
+    const check = () => {
+      if (upstreamAborted) {
+        clearTimeout(timer);
+        resolve();
+      } else {
+        setTimeout(check, 5);
+      }
+    };
+    check();
+  });
+
+  assert.equal(upstreamAborted, true);
+  assert.equal(responseAttempted, false, "expected server not to write response after hang-up");
 });
