@@ -83,7 +83,11 @@ export interface CarryOverPlan {
   /** "content" when some old commit could not be read: those records carry by blob. */
   mode: "commits" | "content";
   reason?: "shallow" | "offline" | "fetch";
-  /** git failed placing some record: it stays stranded, and a later session build retries. */
+  /**
+   * git failed placing some record: a stranded mark or ack is retried by a later session build,
+   * while a stranded name observation waits for the next carry-over that has marks or acks to
+   * place (observations alone never trigger one; until then it relates by path).
+   */
   incomplete?: true;
   /** Old commits paired with a rewrite, and those left without one. */
   matched: number;
@@ -121,9 +125,12 @@ export const strandedRevisions = async (session: Session): Promise<string[]> => 
 /**
  * The stranded revisions a carry-over should run for, or null when there is
  * nothing to do: none is stranded, or the log holds an entry for this head
- * that covered them all. An entry git could not finish is retried by the next session build. A content-only entry made offline, or in a shallow
- * clone, does not count once that no longer holds: the retry can read the
- * old commits. A failed fetch is not retried at the same head.
+ * that covered them all. An entry git could not finish never settles: the
+ * next session build retries its stranded marks or acks, while a stranded
+ * observation waits for a carry-over with marks or acks to place. A
+ * content-only entry made offline, or in a shallow clone, does not count
+ * once that no longer holds: the retry can read the old commits. A failed
+ * fetch is not retried at the same head.
  */
 export const needsCarryOver = async (
   session: Session,

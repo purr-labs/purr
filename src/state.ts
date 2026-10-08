@@ -218,7 +218,11 @@ export const isNameObservationLike = (value: unknown): value is NameObservation 
 /** One carry-over as the log keeps it: the summary entry plus the revisions it handled. */
 export interface CarryOverLogEntry extends CarryOverEntry {
   revisions: string[];
-  /** git failed placing some record at this head: a later session build retries. */
+  /**
+   * git failed placing some record at this head: stranded marks or acks are
+   * retried by a later session build; a stranded observation waits for a
+   * carry-over with marks or acks (see `CarryOverPlan.incomplete`).
+   */
   incomplete?: true;
 }
 
