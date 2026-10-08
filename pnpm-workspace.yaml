@@ -2,3 +2,7 @@ packages: ["packages/*"]
 
 allowBuilds:
   esbuild: true
+
+overrides:
+  # Can be removed once oxfmt depends on a patched tinypool.
+  "oxfmt>tinypool": "^2.1.2"

@@ -27,6 +27,7 @@ import { fileURLToPath } from "node:url";
 import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
+import { terminalSafe } from "./terminalText.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
@@ -5904,7 +5905,7 @@ export const startServer = async ({
             ? `git exited ${String(error.status)}`
             : "command failed";
         const raw = stringifyStderr(error.stderr);
-        if (raw) console.error("purr: command failed:", raw);
+        if (raw) console.error("purr: command failed:", terminalSafe(raw));
         detail = git.describeGitFailure(error.stderr);
       } else if (github.isGhError(error)) {
         message = isRecord(error) ? commandExitMessage("gh", error) : "command failed";
@@ -5915,7 +5916,7 @@ export const startServer = async ({
         const raw =
           stringifyStderr(error.stderr) ||
           (error instanceof Error ? error.message : typeof error === "string" ? error : "");
-        if (raw) console.error("purr: command failed:", raw);
+        if (raw) console.error("purr: command failed:", terminalSafe(raw));
         detail = git.describeGitFailure(stringifyStderr(error.stderr) ?? "");
       } else {
         message =
@@ -6069,7 +6070,9 @@ export const startServer = async ({
   const address = `http://127.0.0.1:${serverAddress.port}`;
   if (initialEntry) {
     const { session } = initialEntry;
-    console.log(`purr — ${session.repo}#${session.pr.number}: ${session.pr.title}`);
+    console.log(
+      `purr — ${terminalSafe(session.repo)}#${session.pr.number}: ${terminalSafe(session.pr.title)}`,
+    );
   } else {
     console.log("purr — no PR open; pick one in the UI");
   }

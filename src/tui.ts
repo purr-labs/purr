@@ -12,24 +12,14 @@ import { ensureScope, resolvedScope } from "./scopeResolver.ts";
 import type { CommitView, FileStatus, FileView, ReviewSummary } from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
+import { style } from "./ansiStyle.ts";
+import { terminalSafe } from "./terminalText.ts";
 
 const ESC = "\x1b[";
 const ALT_ON = `${ESC}?1049h`;
 const ALT_OFF = `${ESC}?1049l`;
 const HIDE_CURSOR = `${ESC}?25l`;
 const SHOW_CURSOR = `${ESC}?25h`;
-
-const style = {
-  reset: "\x1b[0m",
-  dim: "\x1b[2m",
-  bold: "\x1b[1m",
-  inverse: "\x1b[7m",
-  green: "\x1b[32m",
-  red: "\x1b[31m",
-  yellow: "\x1b[33m",
-  blue: "\x1b[34m",
-  cyan: "\x1b[36m",
-};
 
 const STATUS_COLOR: Record<FileStatus, string> = {
   added: style.green,
@@ -48,7 +38,7 @@ const STATUS_LETTER: Record<FileStatus, string> = {
 };
 
 // oxlint-disable-next-line no-control-regex -- matches ANSI escape sequences (ESC) to measure visible width
-const visibleWidth = (text: string): number => text.replace(/\x1b\[[0-9;]*m/g, "").length;
+export const visibleWidth = (text: string): number => text.replace(/\x1b\[[0-9;]*m/g, "").length;
 
 const pad = (text: string, width: number): string => {
   const overflow = visibleWidth(text) - width;
@@ -68,14 +58,92 @@ const requireViewer = (name: string): Viewer => {
 };
 
 /** A pseudo-scope representing the cumulative diff, alongside the per-commit scopes. */
-interface AllChangesScope {
+export interface AllChangesScope {
   oid: null;
   label: string;
 }
 
-type Scope = AllChangesScope | CommitView;
+export type Scope = AllChangesScope | CommitView;
 
-type Pane = "files" | "commits";
+export type Pane = "files" | "commits";
+
+export interface RenderCommitLineOptions {
+  selected: boolean;
+  pane: Pane;
+  width: number;
+  summary: Pick<ReviewSummary, "reviewed" | "total">;
+}
+
+export const renderCommitLine = (entry: Scope, options: RenderCommitLineOptions): string => {
+  const { selected, pane, width, summary } = options;
+  const badge =
+    entry.oid !== null
+      ? `${entry.reviewedCount}/${entry.files.length}`
+      : `${summary.reviewed}/${summary.total}`;
+  const done =
+    entry.oid !== null
+      ? entry.reviewedCount === entry.files.length && entry.files.length > 0
+      : summary.reviewed === summary.total && summary.total > 0;
+  const label =
+    entry.oid !== null
+      ? `${entry.short} ${terminalSafe(entry.subject)}`
+      : terminalSafe(entry.label);
+  const body =
+    pad(` ${label}`, Math.max(width - badge.length - 3, 1)) +
+    " " +
+    (done ? style.green : style.dim) +
+    badge +
+    style.reset;
+  return selected
+    ? (pane === "commits" ? style.inverse : style.bold) + pad(body, width) + style.reset
+    : body;
+};
+
+export interface RenderFileLineOptions {
+  selected: boolean;
+  pane: Pane;
+  width: number;
+}
+
+export const renderFileLine = (file: FileView, options: RenderFileLineOptions): string => {
+  const { selected, pane, width } = options;
+  const mark = file.reviewed ? `${style.green}✓${style.reset}` : " ";
+  const letter = `${STATUS_COLOR[file.status] ?? ""}${STATUS_LETTER[file.status] ?? "M"}${style.reset}`;
+  const name = truncateLeft(terminalSafe(file.path), Math.max(width - 6, 10));
+  const body = ` ${mark} ${letter} ${file.reviewed ? style.dim : ""}${name}${style.reset}`;
+  return selected
+    ? (pane === "files" ? style.inverse : style.bold) + pad(body, width) + style.reset
+    : body;
+};
+
+export interface RenderHeaderFields {
+  repo: string;
+  pr: {
+    number: number;
+    title: string;
+    headRefName: string;
+    baseRefName: string;
+  };
+  summary: Pick<ReviewSummary, "reviewed" | "total">;
+}
+
+export const renderHeader = (fields: RenderHeaderFields, columns: number): string => {
+  const title = ` ${terminalSafe(fields.repo)}#${fields.pr.number} ${terminalSafe(fields.pr.title)}`;
+  const subtitle = ` ${fields.summary.reviewed}/${fields.summary.total} files reviewed at head · ${terminalSafe(fields.pr.headRefName)} → ${terminalSafe(fields.pr.baseRefName)}`;
+  return (
+    style.inverse +
+    pad(title, columns) +
+    style.reset +
+    "\n" +
+    style.dim +
+    pad(subtitle, columns) +
+    style.reset +
+    "\n"
+  );
+};
+
+export const renderStatus = (message: string, columns: number): string =>
+  style.dim + pad(` ${terminalSafe(message)}`, columns) + style.reset;
 
 /** Options for launching the full-screen TUI. */
 export interface RunTuiOptions {
@@ -131,50 +199,24 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     const bodyRows = rows - 4;
     const out = [`${ESC}H${ESC}2J`];
 
-    const title = ` ${session.repo}#${session.pr.number} ${session.pr.title}`;
-    out.push(style.inverse + pad(title, columns) + style.reset + "\n");
-    out.push(
-      style.dim +
-        pad(
-          ` ${summary.reviewed}/${summary.total} files reviewed at head · ${session.pr.headRefName} → ${session.pr.baseRefName}`,
-          columns,
-        ) +
-        style.reset +
-        "\n",
+    out.push(renderHeader({ repo: session.repo, pr: session.pr, summary }, columns));
+
+    const commitLines = scopes.map((entry, index) =>
+      renderCommitLine(entry, {
+        selected: index === scopeIndex,
+        pane,
+        width: left,
+        summary,
+      }),
     );
 
-    const commitLines = scopes.map((entry, index) => {
-      const selected = index === scopeIndex;
-      const badge =
-        entry.oid !== null
-          ? `${entry.reviewedCount}/${entry.files.length}`
-          : `${summary.reviewed}/${summary.total}`;
-      const done =
-        entry.oid !== null
-          ? entry.reviewedCount === entry.files.length && entry.files.length > 0
-          : summary.reviewed === summary.total && summary.total > 0;
-      const label = entry.oid !== null ? `${entry.short} ${entry.subject}` : entry.label;
-      const body =
-        pad(` ${label}`, Math.max(left - badge.length - 3, 1)) +
-        " " +
-        (done ? style.green : style.dim) +
-        badge +
-        style.reset;
-      return selected
-        ? (pane === "commits" ? style.inverse : style.bold) + pad(body, left) + style.reset
-        : body;
-    });
-
-    const fileLines = fileCache.map((file, index) => {
-      const selected = index === fileIndex;
-      const mark = file.reviewed ? `${style.green}✓${style.reset}` : " ";
-      const letter = `${STATUS_COLOR[file.status] ?? ""}${STATUS_LETTER[file.status] ?? "M"}${style.reset}`;
-      const name = truncateLeft(file.path, Math.max(right - 6, 10));
-      const body = ` ${mark} ${letter} ${file.reviewed ? style.dim : ""}${name}${style.reset}`;
-      return selected
-        ? (pane === "files" ? style.inverse : style.bold) + pad(body, right) + style.reset
-        : body;
-    });
+    const fileLines = fileCache.map((file, index) =>
+      renderFileLine(file, {
+        selected: index === fileIndex,
+        pane,
+        width: right,
+      }),
+    );
 
     const commitScroll = Math.max(0, scopeIndex - bodyRows + 2);
     const fileScroll = Math.max(0, fileIndex - bodyRows + 2);
@@ -184,7 +226,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
       out.push(`${leftCell}${style.dim}│${style.reset}${rightCell}\n`);
     }
 
-    out.push(style.dim + pad(` ${message}`, columns) + style.reset);
+    out.push(renderStatus(message, columns));
     process.stdout.write(out.join(""));
   };
 

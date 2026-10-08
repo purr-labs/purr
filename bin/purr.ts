@@ -11,6 +11,8 @@ import { runTui } from "../src/tui.ts";
 import { VIEWERS } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
+import { terminalSafe } from "../src/terminalText.ts";
+import { formatStatusLine, formatListLine } from "../src/cliLines.ts";
 import {
   HISTORY_POLICIES,
   createStorageJanitor,
@@ -89,7 +91,8 @@ let parsedArgs: ReturnType<
 try {
   parsedArgs = parseArgs({ allowPositionals: true, options: PARSE_OPTIONS });
 } catch (error) {
-  console.error(`purr: ${error instanceof Error ? error.message : String(error)}`);
+  const message = error instanceof Error ? error.message : String(error);
+  console.error(`purr: ${terminalSafe(message)}`);
   process.exit(1);
 }
 const { values: options, positionals } = parsedArgs;
@@ -103,8 +106,7 @@ const target = isCommand ? second : first;
 const printStatus = async (session: Session): Promise<void> => {
   const files = await review.headView(session);
   for (const file of files) {
-    const mark = file.reviewed ? "\x1b[32m✓\x1b[0m" : "\x1b[31m·\x1b[0m";
-    console.log(`${mark} ${file.path}`);
+    console.log(formatStatusLine(file));
   }
   const { reviewed, total } = await review.summary(session);
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
@@ -151,13 +153,11 @@ const main = async () => {
 
   if (command === "list") {
     for (const pr of await github.listPullRequests()) {
-      console.log(
-        `#${pr.number}\t${pr.changedFiles} files\t${pr.author?.login ?? ""}\t${pr.title}`,
-      );
+      console.log(formatListLine(pr));
     }
     const sessions = listSessions();
     console.log(`\nsaved sessions (${stateDir()}):`);
-    for (const entry of sessions) console.log(`  ${entry.repo}#${entry.pr}`);
+    for (const entry of sessions) console.log(`  ${terminalSafe(entry.repo)}#${entry.pr}`);
     if (sessions.length === 0) console.log("  none yet");
     const inventory = scanCache();
     console.log(
@@ -293,10 +293,10 @@ try {
   await main();
 } catch (error) {
   const message = error instanceof Error ? error.message : String(error);
-  console.error(`purr: ${message}`);
+  console.error(`purr: ${terminalSafe(message)}`);
   if (typeof error === "object" && error !== null && "stderr" in error) {
     const stderr = stringifyStderr(error.stderr);
-    if (stderr) console.error(stderr);
+    if (stderr) console.error(terminalSafe(stderr));
   }
   process.exit(1);
 }

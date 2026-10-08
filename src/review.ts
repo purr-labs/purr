@@ -22,6 +22,7 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
 import * as github from "./github.ts";
+import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
 import { realChangesOf, realignHidden, type RealChanges } from "./whitespaceAlign.ts";
@@ -2197,7 +2198,7 @@ export const migrateLocalDrafts = async (session: Session): Promise<void> => {
           // A bodyless pending review permanently rejects body edits; the
           // drafts still migrate, and the body is unrecoverable either way.
           console.log(
-            `could not carry the saved review body onto the existing pending review (${session.repo}#${session.pr.number})`,
+            `could not carry the saved review body onto the existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
           );
         }
       }
@@ -2210,12 +2211,12 @@ export const migrateLocalDrafts = async (session: Session): Promise<void> => {
     store.clearLegacyLocalDrafts(session.state);
     persist(session);
     console.log(
-      `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${session.repo}#${session.pr.number})`,
+      `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
     );
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.log(
-      `could not migrate local drafts for ${session.repo}#${session.pr.number} (kept locally): ${message}`,
+      `could not migrate local drafts for ${terminalSafe(session.repo)}#${session.pr.number} (kept locally): ${terminalSafe(message)}`,
     );
   }
 };
