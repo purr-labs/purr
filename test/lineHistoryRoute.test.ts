@@ -356,3 +356,124 @@ void test("a client leaving while the top is worked out cancels it and gets noth
     "wrote to a client that had gone",
   );
 });
+
+void test("a mid-stream repo-missing error produces a path-free end record and logs server-side", async (t) => {
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": "start();\nconst total = price * qty;\n" }, "base");
+  repo.commit({ "f.ts": "start();\nconst total = price * quantity;\n" }, "edit");
+  const head = repo.commit({ "f.ts": "start();\nconst total = price * quantity * 2;\n" }, "edit2");
+
+  const response = fakeResponse();
+  const logged: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+
+  const correspond = createCorrespondenceService();
+  t.after(() => correspond.terminate());
+
+  await serveLineHistory(
+    response.asResponse(),
+    { dir: repo.root, pr: { commits: [] } },
+    {
+      start: { rev: head, path: "f.ts", line: 2, side: "RIGHT" },
+      deep: false,
+      walk: null,
+      from: 0,
+      visible: 3,
+      ws: "show",
+      ignored: "collapse",
+    },
+    {
+      correspond: {
+        run: async (input, signal) => {
+          // Evict the repo directory mid-stream
+          rmSync(repo.root, { recursive: true, force: true });
+          return correspond.run(input, signal);
+        },
+        terminate: () => Promise.resolve(),
+      },
+    },
+  );
+
+  const end = JSON.parse(response.records.at(-1)!);
+  assert.equal(end.kind, "end");
+  assert.equal(end.reason, "error");
+  assert.ok(end.message, "end record must carry error message");
+
+  const rawJson = JSON.stringify(end);
+  assert.ok(!rawJson.includes("/"), `end record must not contain /: ${rawJson}`);
+  assert.ok(!rawJson.includes(repo.root), "end record must not contain local root path");
+
+  assert.ok(
+    logged.some(
+      (line) => line.includes("purr: command failed:") && line.includes("cannot change to"),
+    ),
+    "server log must contain the raw error message via terminalSafeLines",
+  );
+});
+
+void test("a mid-stream system error produces a path-free end record and logs server-side", async (t) => {
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": "start();\nconst total = price * qty;\n" }, "base");
+  repo.commit({ "f.ts": "start();\nconst total = price * quantity;\n" }, "edit");
+  const reformat = repo.commit({ "f.ts": "start();\nconst  total = price * quantity;\n" }, "fmt");
+  const head = repo.commit({ ".git-blame-ignore-revs": `${reformat}\n` }, "ignore the reformat");
+
+  const response = fakeResponse();
+  const logged: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+
+  const correspond = createCorrespondenceService();
+  t.after(() => correspond.terminate());
+
+  const systemError = Object.assign(
+    new Error("ENOENT: no such file or directory, open '/secret/system/path'"),
+    { syscall: "open", code: "ENOENT", path: "/secret/system/path" },
+  );
+
+  await serveLineHistory(
+    response.asResponse(),
+    { dir: repo.root, pr: { commits: [] } },
+    {
+      start: { rev: head, path: "f.ts", line: 2, side: "RIGHT" },
+      deep: false,
+      walk: null,
+      from: 0,
+      visible: 3,
+      ws: "show",
+      ignored: "collapse",
+    },
+    {
+      correspond: {
+        run: () => {
+          throw systemError;
+        },
+        terminate: () => Promise.resolve(),
+      },
+    },
+  );
+
+  const end = JSON.parse(response.records.at(-1)!);
+  assert.equal(end.kind, "end");
+  assert.equal(end.reason, "error");
+  assert.equal(end.message, "internal error");
+  const rawJson = JSON.stringify(end);
+  assert.ok(!rawJson.includes("/"), `end record must not contain /: ${rawJson}`);
+  assert.ok(
+    logged.some(
+      (line) => line.includes("purr: internal error:") && line.includes("secret/system/path"),
+    ),
+    "server log must contain raw system error message via terminalSafeLines",
+  );
+});

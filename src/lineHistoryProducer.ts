@@ -17,6 +17,7 @@ import { createHash } from "node:crypto";
 import type { LineHistoryEnding, LineHistoryEntry, LineHistoryStart } from "@purr/api-types";
 
 import type { CorrespondenceService } from "./correspondenceService.ts";
+import { responseErrorText } from "./responseErrors.ts";
 import { historyState, readIgnoreList, RepoMissingError, shallowRoots } from "./git.ts";
 import {
   step as defaultStep,
@@ -250,7 +251,7 @@ export const producerFor = async (
         if (!signal.aborted) {
           lastFailure = {
             kind: "error",
-            message: error instanceof Error ? error.message : String(error),
+            message: responseErrorText(error),
           };
         }
         if (error instanceof RepoMissingError) throw error;

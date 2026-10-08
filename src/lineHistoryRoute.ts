@@ -14,6 +14,7 @@ import type {
 } from "@purr/api-types";
 
 import type { CorrespondenceService } from "./correspondenceService.ts";
+import { responseErrorText } from "./responseErrors.ts";
 import {
   BlameConfigError,
   readIgnoreList,
@@ -151,7 +152,7 @@ export const serveLineHistory = async (
     } catch (error) {
       if (gone()) return;
       if (error instanceof BlameConfigError || error instanceof RepoMissingError) throw error;
-      blameFailure = error instanceof Error ? error.message : String(error);
+      blameFailure = responseErrorText(error);
     }
   }
   if (gone()) return;
@@ -261,7 +262,7 @@ export const serveLineHistory = async (
     }
   } catch (error) {
     if (gone()) return;
-    return end("error", params.from, error instanceof Error ? error.message : String(error));
+    return end("error", params.from, responseErrorText(error));
   }
 };
 

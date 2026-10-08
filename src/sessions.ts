@@ -254,7 +254,10 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
           const doRmdir = deps.rmdir ?? rmdirSync;
           doRmdir(dir);
         } catch (error) {
-          if (isRecord(error) && error.code === "ENOTEMPTY") {
+          if (isRecord(error) && error.code === "ENOENT") {
+            // Another process removed the empty slot in between; treat
+            // like a successful removal so slot stays empty/absent.
+          } else if (isRecord(error) && error.code === "ENOTEMPTY") {
             slotIsEmpty = false;
           } else {
             throw error;

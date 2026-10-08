@@ -15,3 +15,9 @@ export const terminalSafe = (text: string): string =>
     /[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu,
     (ch) => (ch === "\t" ? " " : "\uFFFD"),
   );
+
+/**
+ * Keeps line breaks, sanitizes each line for safe terminal output.
+ */
+export const terminalSafeLines = (text: string): string =>
+  text.split("\n").map(terminalSafe).join("\n");

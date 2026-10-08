@@ -191,6 +191,7 @@ const makeScratchRepos = (
     '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>',
   );
   writeFileSync(join(cloneDir, "it's (1).html"), "<script>alert(1)</script>");
+  writeFileSync(join(cloneDir, "hello!world.html"), "<script>alert(1)</script>");
   git(cloneDir, "add", ".");
   git(cloneDir, "commit", "-qm", "add app.ts");
   const midOid = git(cloneDir, "rev-parse", "HEAD");
@@ -354,6 +355,17 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
     "attachment; filename*=UTF-8''it%27s%20%281%29.html",
   );
   assert.match(rawSpecial.headers.get("content-security-policy") ?? "", /sandbox/);
+
+  const rawExclaim = await fetch(
+    `${pr}/raw?path=${encodeURIComponent("hello!world.html")}&rev=head`,
+  );
+  assert.equal(rawExclaim.status, 200);
+  assert.equal(rawExclaim.headers.get("content-type"), "application/octet-stream");
+  assert.equal(
+    rawExclaim.headers.get("content-disposition"),
+    "attachment; filename*=UTF-8''hello!world.html",
+  );
+  assert.match(rawExclaim.headers.get("content-security-policy") ?? "", /sandbox/);
 
   const rawPic = await fetch(`${pr}/raw?path=pic.svg&rev=head`);
   assert.equal(rawPic.status, 200);

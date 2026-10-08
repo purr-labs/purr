@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { writeFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
+import { writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { startServer } from "../src/server.ts";
 import { describeGitFailure } from "../src/git.ts";
@@ -157,7 +157,17 @@ void test("git process failure (missing repository) maps to fixed description an
 void test("git process failure fallback returns command failed without leaking paths", async (t) => {
   const { headOid } = setupTestRepo(t, "purr-git-fallback-test-");
   installFakeGit(t);
-  process.env.FAKE_GIT_STDERR = "fatal: unknown internal git failure occurred in /secret/path/repo";
+  process.env.FAKE_GIT_STDERR =
+    "fatal: unknown internal git failure occurred in /secret/path/repo\nfatal: second failure line";
+
+  const logged: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
 
   const server = await startServer({ initial: null, port: 0, open: false });
   t.after(() => server.close());
@@ -173,6 +183,14 @@ void test("git process failure fallback returns command failed without leaking p
   assert.equal(body.detail, "command failed");
   assert.equal(body.error, "git exited 128");
   assert.ok(!JSON.stringify(body).includes("/secret/path"));
+  assert.ok(
+    logged.some(
+      (entry) =>
+        entry.includes("unknown internal git failure") &&
+        entry.includes("\n") &&
+        entry.includes("second failure line"),
+    ),
+  );
 });
 
 void test("missing gh binary (ENOENT) reads gh not found", async (t) => {
@@ -206,6 +224,224 @@ void test("missing gh binary (ENOENT) reads gh not found", async (t) => {
   const body = (await res.json()) as { error?: string; detail?: string };
 
   assert.equal(body.error, "gh not found");
+});
+
+void test("missing git binary (spawn ENOENT) reads git not found", async (t) => {
+  const { headOid } = setupTestRepo(t, "purr-git-enoent-test-");
+  const emptyBinDir = tmpDir(t, "purr-empty-bin-");
+  const previousPath = process.env.PATH;
+  process.env.PATH = emptyBinDir;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    resetConnectivity();
+  });
+  resetConnectivity();
+
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+
+  assert.equal(body.error, "git not found");
+});
+
+void test("git process failure with string error code (spawn EACCES) reads git exited EACCES", async (t) => {
+  const { headOid } = setupTestRepo(t, "purr-git-eacces-test-");
+  const binDir = tmpDir(t, "purr-git-eacces-bin-");
+  const gitPath = join(binDir, "git");
+  writeFileSync(gitPath, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  const previousPath = process.env.PATH;
+  process.env.PATH = binDir;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    resetConnectivity();
+  });
+  resetConnectivity();
+
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+
+  assert.equal(body.error, "git exited EACCES");
+});
+
+void test("non-PR-scoped repos route with a session whose repo is missing returns repo-missing response without leaking paths", async (t) => {
+  const { root, repoDir, headOid } = setupTestRepo(t, "purr-repos-repo-missing-");
+
+  let openCalls = 0;
+  const server = await startServer({
+    initial: { owner: "octo", repo: "sec", number: 1 },
+    port: 0,
+    open: false,
+    openFn: async () => {
+      openCalls++;
+      return {
+        repo: "octo/sec",
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        pr: {
+          number: 1,
+          title: "test pr",
+          state: "OPEN",
+          headRefOid: headOid,
+          baseRefName: "main",
+          headRefName: "feature",
+          statusCheckRollup: [],
+          commits: [
+            {
+              oid: headOid,
+              messageHeadline: "test",
+              authoredDate: "",
+              committedDate: "",
+              authors: [],
+            },
+          ],
+          reviewRequests: [],
+          latestReviews: [],
+          files: [],
+        } as unknown as import("../src/github.ts").PullRequest,
+        head: headOid,
+        base: headOid,
+        state: { collapsed: [], notes: [], marks: [], acks: [] },
+        dir: repoDir,
+      };
+    },
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  // Evict the scratch clone so the live session's repo directory is gone
+  rmSync(repoDir, { recursive: true, force: true });
+
+  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  assert.equal(res.status, 503);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; code?: string };
+
+  assert.equal(body.code, "repo_missing");
+  assert.match(body.error ?? "", /clone is gone/);
+  const rawJson = JSON.stringify(body);
+  assert.ok(!rawJson.includes("/"), "body must not contain /");
+  assert.ok(!rawJson.includes(root), "body must not contain local root path");
+
+  assert.equal(openCalls, 1);
+  const sessionRes = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  assert.equal(sessionRes.status, 503);
+  assert.equal(openCalls, 2);
+});
+
+void test("route throwing real readFileSync ENOENT does not format as command not found", async (t) => {
+  const root = tmpDir(t, "purr-fs-enoent-test-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const stateFile = join(stateDir, "octo__secret-repo__7.json");
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+  resetConnectivity();
+
+  const logged: string[] = [];
+  const originalConsoleError = console.error;
+  console.error = (...args: unknown[]) => {
+    logged.push(args.map(String).join(" "));
+  };
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+
+  let rawError: unknown;
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    openFn: () => {
+      try {
+        readFileSync(stateFile, "utf8");
+        throw new Error("unreachable");
+      } catch (error) {
+        rawError = error;
+        throw error;
+      }
+    },
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/secret-repo/7/session`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+  const rawBody = JSON.stringify(body);
+
+  assert.ok(!rawBody.includes("/"), "body must not contain /");
+  assert.ok(!rawBody.includes("octo__secret-repo__7.json"), "body must not contain file name");
+  assert.ok(!rawBody.includes("ENOENT"), "body must not contain ENOENT");
+  assert.ok(!rawBody.includes("not found"), "body must not contain 'not found'");
+  assert.doesNotMatch(body.error ?? "", /not found/);
+  assert.equal(body.error, "internal error");
+  assert.equal(body.detail, undefined);
+
+  assert.ok(rawError instanceof Error);
+  const rawMessage = rawError.message;
+  assert.ok(rawMessage.length > 0);
+  assert.ok(
+    logged.some((line) => line.includes(rawMessage)),
+    "server log must contain the raw error message",
+  );
+});
+
+void test("gh process failure with string error code (EACCES) reads gh exited EACCES", async (t) => {
+  const root = tmpDir(t, "purr-gh-eacces-test-");
+  const cacheDir = join(root, "cache");
+  mkdirSync(cacheDir);
+  const binDir = join(root, "bin");
+  mkdirSync(binDir);
+  const ghPath = join(binDir, "gh");
+  writeFileSync(ghPath, "#!/bin/sh\nexit 0\n", { mode: 0o644 });
+  const realGit = execFileSync("which", ["git"]).toString().trim();
+  symlinkSync(realGit, join(binDir, "git"));
+  const previousCacheDir = process.env.PURR_CACHE_DIR;
+  const previousPath = process.env.PATH;
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PATH = binDir;
+  t.after(() => {
+    process.env.PURR_CACHE_DIR = previousCacheDir;
+    process.env.PATH = previousPath;
+    resetConnectivity();
+  });
+  resetConnectivity();
+
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/ghleak/1/session`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+
+  assert.equal(body.error, "gh exited EACCES");
 });
 
 void test("gh failure shapes error message without leaking paths, argv, or command-failed prefix", async (t) => {

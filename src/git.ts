@@ -1390,6 +1390,12 @@ export const treeOf = async (rev: string, dir?: string): Promise<string | null> 
 
 const BLOB_OID_RE = /^[0-9a-f]{40}$/;
 
+/**
+ * Resolves the blob oid for a path at a revision, or ABSENT_BLOB when absent.
+ * `path` must be canonical (as git prints it: no leading `./`, no trailing `/`),
+ * because this single lookup compares byte-exact while the batch normalises;
+ * every caller passes paths from git output or requireKnownPath.
+ */
 export const blobAt = async (rev: string, path: string, dir?: string): Promise<string> => {
   const result = await gitOrNull(
     ...inDir(
@@ -1426,6 +1432,8 @@ const breaksBatchLine = (path: string): boolean => path.includes("\n") || path.i
  * `rev-parse` per file — a 50-commit PR would otherwise spawn hundreds of gits.
  * Missing paths (deleted at this revision) come back as ABSENT_BLOB. Rejects
  * when git fails.
+ *
+ * paths must be canonical; see blobAt.
  */
 export const blobsAt = async (
   rev: string,
@@ -1446,6 +1454,8 @@ export const blobsAt = async (
  * was asked — rather than a map that reads every path as absent. For callers
  * that cache the answer. Paths without newlines or CRs run through
  * `cat-file --batch-check`, and the rest resolve individually.
+ *
+ * paths must be canonical; see blobAt.
  */
 export const blobsAtChecked = async (
   rev: string,

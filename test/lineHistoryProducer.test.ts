@@ -228,3 +228,31 @@ void test("walks left idle over the cap are evicted when their last page closes"
   assert.notEqual(await make(1, [ending(0)]), first);
   assert.notEqual(await make(2, [ending(1)]), second);
 });
+
+void test("a step error goes through responseErrorText and hides local paths", async (t) => {
+  const repo = historyRepo(t);
+  repo.commit({ "f.ts": "x\n" });
+  const originalConsoleError = console.error;
+  console.error = () => {};
+  t.after(() => {
+    console.error = originalConsoleError;
+  });
+  const systemError = Object.assign(
+    new Error("ENOENT: no such file or directory, open '/tmp/x/secret.json'"),
+    { code: "ENOENT", syscall: "open" },
+  );
+  const { step } = scripted([
+    async () => {
+      throw systemError;
+    },
+  ]);
+  const producer = await producerFor(
+    sessionOf(repo.root),
+    { start, deep: false },
+    deps(t, { step }),
+  );
+  const outcome = await producer.subscribe().at(0);
+  assert.equal(outcome.kind, "error");
+  assert.equal(outcome.message, "internal error");
+  assert.ok(!outcome.message.includes("/"));
+});

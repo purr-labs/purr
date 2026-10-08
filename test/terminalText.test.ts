@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { terminalSafe } from "../src/terminalText.ts";
+import { terminalSafe, terminalSafeLines } from "../src/terminalText.ts";
 
 void test("terminalSafe replaces C0 controls (except tab -> space), DEL, and C1 controls with U+FFFD", () => {
   // C0 controls: NUL, BEL, LF, CR, ESC
@@ -46,4 +46,12 @@ void test("terminalSafe strips bidirectional embedding, override, and isolate co
   assert.strictEqual(terminalSafe("a\u2067b"), "a\uFFFDb"); // RLI
   assert.strictEqual(terminalSafe("a\u2068b"), "a\uFFFDb"); // FSI
   assert.strictEqual(terminalSafe("a\u2069b"), "a\uFFFDb"); // PDI
+});
+
+void test("terminalSafeLines keeps line breaks and sanitizes each line", () => {
+  const input = "first line\x1b[31m colored\nsecond line\x1b[0m normal";
+  const output = terminalSafeLines(input);
+  assert.strictEqual(output.includes("\x1b"), false, "must contain no ESC");
+  assert.strictEqual((output.match(/\n/g) ?? []).length, 1, "must keep exactly one newline");
+  assert.strictEqual(output, "first line\uFFFD[31m colored\nsecond line\uFFFD[0m normal");
 });

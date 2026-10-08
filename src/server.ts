@@ -28,6 +28,7 @@ import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
+import { REPO_MISSING_MESSAGE, responseError } from "./responseErrors.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
@@ -243,10 +244,10 @@ const PASSIVE_MEDIA_TYPES: ReadonlySet<string> = new Set([
  */
 const UNTRUSTED_CONTENT_CSP = "default-src 'none'; style-src 'unsafe-inline'; sandbox";
 
-/** RFC 8187 ext-value encoding: encodeURIComponent plus the five characters it leaves that attr-char forbids. */
+/** RFC 8187 ext-value encoding: encodeURIComponent plus the four characters it leaves that attr-char forbids. */
 const encodeExtValue = (value: string): string =>
   encodeURIComponent(value).replace(
-    /[!'()*]/g,
+    /['()*]/g,
     (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
   );
 
@@ -1568,38 +1569,6 @@ const stringifyStderr = (value: unknown): string | undefined => {
   return undefined;
 };
 
-const commandNameOf = (err: Record<string, unknown>): string | undefined => {
-  const raw =
-    (typeof err.cmd === "string" ? err.cmd : "") ||
-    (typeof err.command === "string" ? err.command : "") ||
-    (typeof err.spawnfile === "string" ? err.spawnfile : "") ||
-    (typeof err.file === "string" ? err.file : "");
-  if (!raw.trim()) return undefined;
-  const first = raw.trim().split(/\s+/)[0];
-  if (!first) return undefined;
-  const base = first.split(/[/\\]/).pop();
-  return base || undefined;
-};
-
-const exitStatusOf = (err: Record<string, unknown>): number | undefined => {
-  if (typeof err.status === "number") return err.status;
-  if (typeof err.code === "number") return err.code;
-  return undefined;
-};
-
-const commandExitMessage = (cmdName: string | undefined, err: Record<string, unknown>): string => {
-  const code =
-    typeof err.code === "string" ? err.code : typeof err.status === "string" ? err.status : "";
-  if (code.toUpperCase() === "ENOENT") {
-    return cmdName ? `${cmdName} not found` : "command not found";
-  }
-  const status = exitStatusOf(err);
-  if (cmdName && status !== undefined) {
-    return `${cmdName} exited ${String(status)}`;
-  }
-  return "command failed";
-};
-
 /**
  * Whether `hostname` is one of the addresses that actually mean "this
  * machine, over loopback" — `localhost`, `127.0.0.0/8`, or `::1`.
@@ -2214,6 +2183,8 @@ export interface StartServerOptions {
    * real 90-second wait.
    */
   now?: () => number;
+  /** Custom session opener; defaults to defaultOpen. Used by route tests. */
+  openFn?: (ref: PrRef, previous?: Session) => Session | Promise<Session>;
 }
 
 /**
@@ -2937,6 +2908,7 @@ export const startServer = async ({
   annotationsCache: explicitAnnotationsCache,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
+  openFn: explicitOpenFn,
 }: StartServerOptions): Promise<Server> => {
   const annotationsCache = explicitAnnotationsCache ?? createAnnotationsCache();
   const eventBroker = explicitEventBroker ?? new EventBroker();
@@ -2953,13 +2925,14 @@ export const startServer = async ({
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
   const sessions = createSessionManager(
-    storage || deepen
-      ? createOpenFn({
-          ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
-          ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
-          ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
-        })
-      : undefined,
+    explicitOpenFn ??
+      (storage || deepen
+        ? createOpenFn({
+            ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
+            ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
+            ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
+          })
+        : undefined),
     useSessionCache
       ? {
           load: (ref) => sessionCache.loadSession(ref),
@@ -5441,6 +5414,53 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
+    const scoped = parsePrPath(url.pathname);
+    const invalidateRepoSessions = (owner: string, repo: string): void => {
+      for (const openRef of sessions.openRefs()) {
+        if (openRef.owner === owner && openRef.repo === repo) {
+          sessions.invalidate(openRef);
+          lastReviewPayloads.delete(refKey(openRef));
+          if (useSessionCache) {
+            sessionCache.deleteSession(openRef);
+          }
+        }
+      }
+    };
+    /**
+     * The clone a LIVE session's `dir` points at can vanish out from under
+     * it — evicted by this process's own janitor (past the grace floor,
+     * §2.2), or by `purr gc --all` from another terminal (which has no
+     * `SessionManager` of its own and so protects nothing at all — the
+     * accepted cross-instance gap, §6). Every git call below used to fold
+     * "the repo directory is gone" into the same empty/null answer as
+     * "git ran and legitimately found nothing", so a route hit after that
+     * happened served a silent 200 with an empty diff or line array —
+     * `git.RepoMissingError` (thrown by `gitOrNull` specifically for the
+     * gone-directory case) is what this route dispatch catches instead.
+     * Never a bare 500: 503 with a stable `code`, and the cached session is
+     * invalidated so the NEXT request for this PR rebuilds from scratch —
+     * `resolveRepoDir`'s own `exists()` check is false for the gone path,
+     * so that rebuild re-clones transparently, same as any first-ever open.
+     */
+    const repoMissingResponse = (
+      ref?: PrRef,
+      ownerRepo?: { owner: string; repo: string },
+    ): void => {
+      if (ref) {
+        sessions.invalidate(ref);
+        lastReviewPayloads.delete(refKey(ref));
+        if (useSessionCache) {
+          sessionCache.deleteSession(ref);
+        }
+      } else if (ownerRepo) {
+        invalidateRepoSessions(ownerRepo.owner, ownerRepo.repo);
+      }
+      moveService.clearCache();
+      sendJson(res, 503, {
+        error: REPO_MISSING_MESSAGE,
+        code: "repo_missing",
+      });
+    };
     try {
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       const body = hasBody ? await readBody(req) : null;
@@ -5760,7 +5780,6 @@ export const startServer = async ({
 
         return sendJson(res, 404, { error: `unknown route: ${tail}` });
       }
-      const scoped = parsePrPath(url.pathname);
       // Every PR-scoped request opens (or reuses) its session, then reports
       // that access to the poller via `touch` — marking the PR hot and
       // seeding its tracked baseline on a genuinely fresh (never-before-
@@ -5784,45 +5803,11 @@ export const startServer = async ({
         poller.touch(ref, statusBaseline(entry.session));
         return entry;
       };
-      /**
-       * The clone a LIVE session's `dir` points at can vanish out from under
-       * it — evicted by this process's own janitor (past the grace floor,
-       * §2.2), or by `purr gc --all` from another terminal (which has no
-       * `SessionManager` of its own and so protects nothing at all — the
-       * accepted cross-instance gap, §6). Every git call below used to fold
-       * "the repo directory is gone" into the same empty/null answer as
-       * "git ran and legitimately found nothing", so a route hit after that
-       * happened served a silent 200 with an empty diff or line array —
-       * `git.RepoMissingError` (thrown by `gitOrNull` specifically for the
-       * gone-directory case) is what this route dispatch catches instead.
-       * Never a bare 500: 503 with a stable `code`, and the cached session is
-       * invalidated so the NEXT request for this PR rebuilds from scratch —
-       * `resolveRepoDir`'s own `exists()` check is false for the gone path,
-       * so that rebuild re-clones transparently, same as any first-ever open.
-       */
-      const repoMissingResponse = (ref: PrRef): void => {
-        sessions.invalidate(ref);
-        lastReviewPayloads.delete(refKey(ref));
-        if (useSessionCache) {
-          sessionCache.deleteSession(ref);
-        }
-        moveService.clearCache();
-        sendJson(res, 503, {
-          error:
-            "This PR's local clone is gone — evicted from the cache, or removed by `purr gc` from elsewhere. Reopening it will re-clone automatically.",
-          code: "repo_missing",
-        });
-      };
       const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
       if (scoped && noteIdMatch?.[1] && (req.method === "PATCH" || req.method === "DELETE")) {
         const entry = await openTracked(scoped.ref);
         const id = decodeURIComponent(noteIdMatch[1]);
-        try {
-          return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
-        } catch (error) {
-          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
-          throw error;
-        }
+        return sendJson(res, 200, await noteIdRoute(req.method, entry, id, body));
       }
       if (scoped && scoped.tail === "line-history" && req.method === "GET") {
         const entry = await openTracked(scoped.ref);
@@ -5845,9 +5830,6 @@ export const startServer = async ({
             correspond: correspondenceService(),
           });
         } catch (error) {
-          if (error instanceof git.RepoMissingError && !res.headersSent) {
-            return repoMissingResponse(scoped.ref);
-          }
           // Blame can't run in this repository at all: the request's 400.
           if (error instanceof git.BlameConfigError && !res.headersSent) {
             throw new BadRequest(error.message);
@@ -5858,73 +5840,46 @@ export const startServer = async ({
       if (scoped && scoped.tail === "raw" && req.method === "GET") {
         const entry = await openTracked(scoped.ref);
         const path = requireRepoPath(url.searchParams.get("path"));
-        try {
-          await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
-          const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-          const buf = await git.rawBlob(rev, path, entry.session.dir);
-          if (buf === null) {
-            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
-          }
-          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-          sendUntrustedBytes(
-            res,
-            buf,
-            contentType,
-            "private, immutable, max-age=31536000",
-            posix.basename(path),
-          );
-          return;
-        } catch (error) {
-          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
-          throw error;
+        await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
+        const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+        const buf = await git.rawBlob(rev, path, entry.session.dir);
+        if (buf === null) {
+          return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
         }
+        const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+        sendUntrustedBytes(
+          res,
+          buf,
+          contentType,
+          "private, immutable, max-age=31536000",
+          posix.basename(path),
+        );
+        return;
       }
       const routeKey = scoped ? `${req.method} ${scoped.tail}` : "";
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
         const entry = await openTracked(scoped.ref);
-        try {
-          const scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
-          return sendJson(
-            res,
-            200,
-            (await prRoute(entry, scoped.ref, url, body, scopes)) ?? { ok: true },
-          );
-        } catch (error) {
-          if (error instanceof git.RepoMissingError) return repoMissingResponse(scoped.ref);
-          throw error;
-        }
+        const scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
+        return sendJson(
+          res,
+          200,
+          (await prRoute(entry, scoped.ref, url, body, scopes)) ?? { ok: true },
+        );
       }
       return await serveStatic(res, url.pathname, shell);
     } catch (error) {
-      let message: string;
-      let detail: string | undefined;
-      if (error instanceof git.GitError) {
-        message =
-          error.status !== undefined && error.status !== null
-            ? `git exited ${String(error.status)}`
-            : "command failed";
-        const raw = stringifyStderr(error.stderr);
-        if (raw) console.error("purr: command failed:", terminalSafe(raw));
-        detail = git.describeGitFailure(error.stderr);
-      } else if (github.isGhError(error)) {
-        message = isRecord(error) ? commandExitMessage("gh", error) : "command failed";
-        detail = github.describeGhFailure(error);
-      } else if (isRecord(error) && "stderr" in error) {
-        const cmdName = commandNameOf(error);
-        message = commandExitMessage(cmdName, error);
-        const raw =
-          stringifyStderr(error.stderr) ||
-          (error instanceof Error ? error.message : typeof error === "string" ? error : "");
-        if (raw) console.error("purr: command failed:", terminalSafe(raw));
-        detail = git.describeGitFailure(stringifyStderr(error.stderr) ?? "");
-      } else {
-        message =
-          error instanceof Error
-            ? error.message
-            : typeof error === "string"
-              ? error
-              : "internal error";
+      const { message, detail } = responseError(error);
+      if (error instanceof git.RepoMissingError) {
+        if (!res.headersSent) {
+          const reposMatch = REPOS_PATH.exec(url.pathname);
+          const ownerRepo =
+            reposMatch?.[1] && reposMatch[2]
+              ? { owner: reposMatch[1].toLowerCase(), repo: reposMatch[2].toLowerCase() }
+              : undefined;
+          return repoMissingResponse(scoped?.ref, ownerRepo);
+        }
+        return;
       }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });

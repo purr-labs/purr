@@ -34,6 +34,7 @@ import {
   walkEnv,
   type BlameLine,
 } from "./git.ts";
+import { responseErrorText } from "./responseErrors.ts";
 import type { CorrespondenceInput } from "./lineCorrespondence.ts";
 import { whitespaceSignificant } from "./whitespace.ts";
 
@@ -840,7 +841,7 @@ const outcome = async (ctx: StepContext, work: () => Promise<StepResult>): Promi
     if (error instanceof ObjectMissing) {
       return { kind: "retry", reason: "unavailable", message: error.message };
     }
-    return { kind: "error", message: error instanceof Error ? error.message : String(error) };
+    return { kind: "error", message: responseErrorText(error) };
   }
 };
 

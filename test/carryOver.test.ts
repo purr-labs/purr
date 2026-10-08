@@ -1378,7 +1378,10 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
 
-  // Retry after healing is not attempted because needsCarryOver does not revisit incomplete carry-overs whose only remainder is a name observation.
+  gits.heal();
+  const nextAfterHeal = sessionFor(root, [base, c_squash], state);
+  // docs/superpowers/specs/2026-10-01-renamed-since-review-design.md §2: a stranded observation alone does not trigger carry-over.
+  assert.equal(await needsCarryOver(nextAfterHeal, ONLINE), null);
 });
 
 void test("an observation follows its mark into a commit view", async (t) => {

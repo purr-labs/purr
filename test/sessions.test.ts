@@ -247,6 +247,22 @@ void test("cacheCloneAt falls through to not-empty check when empty-dir removal 
   assert.deepEqual(deps.cloned, [], "clone must not be called");
 });
 
+void test("cacheCloneAt proceeds to clone when empty-slot removal throws ENOENT", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = join(cache, "repos", "o", "r");
+  const enoent = Object.assign(new Error("no such file or directory"), { code: "ENOENT" });
+  const deps = makeDeps({
+    exists: (dir) => dir === slotDir,
+    isEmptyDir: (dir) => dir === slotDir,
+    rmdir: () => {
+      throw enoent;
+    },
+  });
+
+  await cacheCloneAt(slotDir, "o/r", deps);
+  assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`], "clone must be called");
+});
+
 void test("isPurrBareClone accurately identifies bare clone shape", (t) => {
   const dir = tmpDir(t, "purr-bare-shape-");
   // Empty dir
