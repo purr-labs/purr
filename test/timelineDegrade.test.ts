@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity, isOnline } from "../src/connectivity.ts";
 import type { ReviewPayload } from "@purr/api-types";
@@ -93,10 +94,7 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = installFakeGh(t);
   gh.respond(prJson(headOid)); // the session build's `gh pr view`

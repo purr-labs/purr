@@ -9,6 +9,7 @@ import { join } from "node:path";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import {
   asCommentDeleteBody,
@@ -534,10 +535,7 @@ const openOwnPrSession = async (
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });

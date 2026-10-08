@@ -15,6 +15,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -123,10 +124,11 @@ const withServer = async (
   });
   const { cloneDir, headOids } = makeScratchRepo(root);
   for (const number of [1, 2]) {
-    writeFileSync(
-      join(stateDir, `octo__smoke__${number}.json`),
-      JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-    );
+    writeStateFile(stateDir, "octo/smoke", number, {
+      collapsed: [],
+      notes: [],
+      repoPath: cloneDir,
+    });
   }
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });
@@ -265,10 +267,7 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
     resetConnectivity();
   });
   const { cloneDir, headOids } = makeScratchRepo(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = installFakeGh(t);
   const queueNext = makeQueueNext(gh);

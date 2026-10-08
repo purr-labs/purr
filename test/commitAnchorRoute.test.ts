@@ -17,6 +17,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
 import { startServer } from "../src/server.ts";
 import * as connectivity from "../src/connectivity.ts";
@@ -139,10 +140,11 @@ const setup = async (
     connectivity.resetForTests();
   });
   const repo = makeRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: repo.cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: repo.cloneDir,
+  });
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });
   t.after(() => server.close());

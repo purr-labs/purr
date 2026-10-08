@@ -47,6 +47,7 @@ import {
 import { EMPTY_TREE_SHA } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import { startServer } from "../src/server.ts";
@@ -331,10 +332,12 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   resetViewedSync();
 
   const { cloneDir, headOid, baseOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });

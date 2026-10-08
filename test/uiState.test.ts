@@ -22,6 +22,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { chmodSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import type { TestContext } from "node:test";
+import { writeStateFile } from "./helpers/stateFile.ts";
 
 import { startServer } from "../src/server.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
@@ -693,7 +694,7 @@ void test("only owner__repo__N.json is treated as a session file", (t) => {
   }
   assert.deepEqual(store.listSessions(), [], "none of these name a PR");
   // The positive form still works.
-  writeFileSync(join(dir, "octo__purr__7.json"), "{}");
+  writeStateFile(dir, "octo/purr", 7);
   assert.deepEqual(
     store.listSessions().map((entry) => `${entry.repo}#${entry.pr}`),
     ["octo/purr#7"],

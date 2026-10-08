@@ -17,6 +17,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -136,10 +137,11 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   // The fake answers its FIFO queue by GLOBAL call index, and every session
@@ -292,10 +294,11 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });
@@ -344,10 +347,11 @@ void test("GET status after an open answers from the poller's first check, not t
     resetConnectivity();
   });
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
   const gh = installFakeGh(t);
   // GitHub has moved on since the session's view of the PR.
   const moved = JSON.stringify({

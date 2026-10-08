@@ -1,7 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 
 import { join } from "node:path";
 
@@ -234,10 +235,13 @@ void test("HTTP route for replayed range", async (t) => {
   const cloneDir = join(root, "clone");
   execFileSync("git", ["clone", "-q", originDir, cloneDir]);
 
-  writeFileSync(
-    join(stateDir, "octo__prrel__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/prrel", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });

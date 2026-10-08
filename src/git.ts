@@ -695,11 +695,19 @@ export const mergeBasesAll = async (a: string, b: string, dir?: string): Promise
   }
 };
 
+/** Canonical GitHub host, defaulting to "github.com" or overridden by process.env.GH_HOST. */
+export const githubHost = (): string => process.env.GH_HOST || "github.com";
+
+const escapeRegExp = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
 export const remoteRepoOf = async (dir: string): Promise<string | null> => {
   const url = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
   if (!url) return null;
-  const match = /github\.com[/:]([^/]+)\/([^/]+?)(?:\.git)?\/?$/.exec(url);
+  const host = githubHost();
+  const hosts = host === "github.com" ? ["github\\.com"] : ["github\\.com", escapeRegExp(host)];
+  const pattern = new RegExp(`(?:${hosts.join("|")})[/:]([^/]+)\\/([^/]+?)(?:\\.git)?\\/?$`);
+  const match = pattern.exec(url);
   return match ? `${match[1]}/${match[2]}` : null;
 };
 
@@ -883,8 +891,7 @@ export const depthLimited = async (dir?: string): Promise<boolean> => {
 };
 
 /** The https URL purr writes into a cache clone's `remote.origin.url`. */
-export const remoteUrlFor = (repo: string): string =>
-  `https://${process.env.GH_HOST || "github.com"}/${repo}.git`;
+export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/${repo}.git`;
 
 /**
  * Creates the empty bare clone the shallow fast path fetches into — a few
@@ -1505,7 +1512,7 @@ const parseBlobs = (paths: string[], stdout: string): BlobMap | null => {
 export type ModeMap = Record<string, string>;
 
 const parseModes = (stdout: string): ModeMap => {
-  const result: ModeMap = {};
+  const result: ModeMap = Object.create(null);
   if (!stdout) return result;
   const entries = stdout.split("\0");
   for (const entry of entries) {
@@ -1531,7 +1538,7 @@ export const modesAt = async (
   paths: string[],
   dir?: string,
 ): Promise<ModeMap | null> => {
-  if (paths.length === 0) return {};
+  if (paths.length === 0) return Object.create(null);
   try {
     const { status, stdout } = await runGit(
       inDir(
@@ -1865,7 +1872,7 @@ export const checkAttrGenerated = async (
   dir?: string,
 ): Promise<Record<string, boolean | undefined>> =>
   paths.length === 0
-    ? {}
+    ? Object.create(null)
     : parseGeneratedAttrs(await gitText(inDir(dir, checkAttrArgs(rev)), checkAttrInput(paths)));
 
 const checkAttrArgs = (rev: string): string[] => [
@@ -1885,7 +1892,7 @@ const parseGeneratedAttrs = (stdout: string): Record<string, boolean | undefined
   // and must be kept, or every triplet after it shifts by one.
   const tokens = stdout.split("\0");
   if (tokens[tokens.length - 1] === "") tokens.pop();
-  const values: Record<string, boolean | undefined> = {};
+  const values: Record<string, boolean | undefined> = Object.create(null);
   // Each path emits exactly 3 tokens (path, attribute name, value) since
   // only one attribute was requested.
   for (let index = 0; index + 2 < tokens.length; index += 3) {

@@ -11,6 +11,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetEvents } from "../src/events.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -197,10 +198,12 @@ void test("Freshness: event published when head completed-run fingerprint change
   });
 
   const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   let queued = 0;
@@ -332,10 +335,12 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
   });
 
   const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   let queued = 0;
@@ -492,10 +497,12 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
   });
 
   const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
   const gh = installFakeGh(t);
   // Commit 1's run is still going, so every tick re-reads the per-commit rollups.
   gh.respondWhen(
@@ -579,10 +586,12 @@ void test("Freshness: nothing survives server.close()", async (t) => {
   });
 
   const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
 

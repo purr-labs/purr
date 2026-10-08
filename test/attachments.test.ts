@@ -23,11 +23,11 @@ import {
 import {
   asAttachmentBody,
   isAllowedAssetRedirect,
-  isKnownAttachmentRepo,
   OFFLINE_MESSAGE,
   setAssetProxyTimeoutForTests,
   startServer,
 } from "../src/server.ts";
+import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { assetProxyEntry } from "@purr/github-refs";
 import * as store from "../src/state.ts";
 import {

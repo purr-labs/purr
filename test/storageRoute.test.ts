@@ -15,6 +15,9 @@ import type { TestContext } from "node:test";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { makeBareSlot } from "./helpers/bareSlot.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath } from "../src/sessions.ts";
@@ -66,32 +69,35 @@ const makeSessionClone = (
   const originDir = join(cacheDir, "..", "github.com", owner, `${repo}.git`);
   mkdirSync(originDir, { recursive: true });
   execFileSync("git", ["init", "-q", "--bare", originDir]);
-  const cloneDir = cloneCachePath({ owner, repo });
-  mkdirSync(join(cloneDir, ".."), { recursive: true });
-  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+  const scratchDir = join(cacheDir, "..", "scratch", owner, repo);
+  mkdirSync(scratchDir, { recursive: true });
+  execFileSync("git", ["clone", "-q", originDir, scratchDir], {
     stdio: ["ignore", "ignore", "ignore"],
   });
-  git(cloneDir, "config", "user.email", "s@s");
-  git(cloneDir, "config", "user.name", "smoke");
-  writeFileSync(join(cloneDir, "file.txt"), "base\n");
-  git(cloneDir, "add", ".");
-  git(cloneDir, "commit", "-qm", "base");
-  const baseOid = git(cloneDir, "rev-parse", "HEAD");
-  writeFileSync(join(cloneDir, "file.txt"), "changed\n");
-  git(cloneDir, "commit", "-aqm", "pr change");
-  const headOid = git(cloneDir, "rev-parse", "HEAD");
-  git(cloneDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
-  git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
-  git(cloneDir, "checkout", "-qB", "main", baseOid);
+  git(scratchDir, "config", "user.email", "s@s");
+  git(scratchDir, "config", "user.name", "smoke");
+  writeFileSync(join(scratchDir, "file.txt"), "base\n");
+  git(scratchDir, "add", ".");
+  git(scratchDir, "commit", "-qm", "base");
+  const baseOid = git(scratchDir, "rev-parse", "HEAD");
+  writeFileSync(join(scratchDir, "file.txt"), "changed\n");
+  git(scratchDir, "commit", "-aqm", "pr change");
+  const headOid = git(scratchDir, "rev-parse", "HEAD");
+  git(scratchDir, "push", "-q", "origin", `${baseOid}:refs/heads/main`);
+  git(scratchDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
+  const cloneDir = cloneCachePath({ owner, repo });
+  mkdirSync(join(cloneDir, ".."), { recursive: true });
+  execFileSync("git", ["clone", "-q", "--bare", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
   const old = daysAgo(400);
   utimesSync(cloneDir, old, old);
   return { cloneDir, headOid };
 };
 
-/** An idle candidate with no session, no `gh` involved: just a directory with an old FETCH_HEAD. */
+/** An idle candidate with no session, no `gh` involved: just a directory with an old FETCH_HEAD and bare repo shape. */
 const makeIdleClone = (cacheDir: string, owner: string, repo: string): string => {
-  const dir = cloneCachePath({ owner, repo });
-  mkdirSync(dir, { recursive: true });
+  const dir = makeBareSlot(cloneCachePath({ owner, repo }));
   const fetchHead = join(dir, "FETCH_HEAD");
   writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
   const old = daysAgo(90);
@@ -175,8 +181,11 @@ void test("GET /api/storage reports inventory and evictable idle clones, before 
   const { stateDir, cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { cloneDir } = makeSessionClone(cacheDir, "octo", "smoke");
-  const statePath = join(stateDir, "octo__smoke__1.json");
-  writeFileSync(statePath, JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }));
+  const statePath = writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
   // Backdated like the clone itself: this state file's mtime is the
   // `lastInteractionAt` fallback `scanCache` reads (design §2.2) — left at
   // "just written" it would make the clone look freshly used regardless of
@@ -415,4 +424,32 @@ void test("POST /api/storage/gc requires an explicit dryRun boolean — a missin
   });
   assert.equal(emptyObject.status, 400);
   assert.ok(existsSync(idleDir));
+});
+
+void test("opening a PR whose cache slot is a non-bare directory answers 409 clone_unmanaged", async (t) => {
+  const root = initRepo(t, "purr-unmanaged-");
+  const base = commitFile(root, "file.txt", "base", "init");
+  const head = commitFile(root, "file.txt", "changed", "change");
+  const cache = tmpDir(t, "purr-cache-unmanaged-");
+  const prevCache = process.env.PURR_CACHE_DIR;
+  process.env.PURR_CACHE_DIR = cache;
+  t.after(() => {
+    process.env.PURR_CACHE_DIR = prevCache;
+  });
+
+  const slotDir = join(cache, "repos", "octo", "smoke");
+  mkdirSync(join(slotDir, ".git"), { recursive: true });
+
+  const { pr } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+    state: { repoPath: undefined },
+  });
+
+  const res = await fetch(`${pr}/session`);
+  assert.equal(res.status, 409);
+  const body = await json<{ error: string; code: string }>(res);
+  assert.equal(body.code, "clone_unmanaged");
 });

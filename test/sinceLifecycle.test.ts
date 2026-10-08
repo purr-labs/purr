@@ -23,6 +23,7 @@ import type {
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import {
   fullBareClone,
   makeScratchRemote,
@@ -90,10 +91,13 @@ const restoredServer = async (
   const stateDir = join(root, "state");
   mkdirSync(join(cacheDir, "sessions"), { recursive: true });
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(
-    join(stateDir, `${fixture.owner}__${fixture.repo}__${fixture.number}.json`),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: clone }),
-  );
+  writeStateFile(stateDir, `${fixture.owner}/${fixture.repo}`, fixture.number, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: clone,
+  });
   const snapshot: LastReviewPayload = {
     anchor: "anchor-snapshot",
     reviewedOid: reviewed,

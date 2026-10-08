@@ -726,17 +726,21 @@ const pendingBlobLookups = (
 /** Merges parseDiff blobs and looked-up blobs into each file. */
 const mergeFileBlobs = (
   files: DiffFileInput[],
-  headBlobMap: Record<string, string> = {},
-  baseBlobMap: Record<string, string> = {},
+  headBlobMap: Record<string, string> = Object.create(null),
+  baseBlobMap: Record<string, string> = Object.create(null),
 ): DiffFileInput[] =>
   files.map((f) => {
     const removed = f.status === "removed";
     const added = f.status === "added";
+    const headBlob =
+      (Object.hasOwn(headBlobMap, f.path!) ? headBlobMap[f.path!] : undefined) ?? ABSENT_BLOB;
+    const baseKey = (f.oldPath ?? f.path)!;
+    const baseBlob =
+      (Object.hasOwn(baseBlobMap, baseKey) ? baseBlobMap[baseKey] : undefined) ?? ABSENT_BLOB;
     return {
       ...f,
-      blob: f.blob ?? f.newBlob ?? (removed ? ABSENT_BLOB : (headBlobMap[f.path!] ?? ABSENT_BLOB)),
-      oldBlob:
-        f.oldBlob ?? (added ? ABSENT_BLOB : (baseBlobMap[(f.oldPath ?? f.path)!] ?? ABSENT_BLOB)),
+      blob: f.blob ?? f.newBlob ?? (removed ? ABSENT_BLOB : headBlob),
+      oldBlob: f.oldBlob ?? (added ? ABSENT_BLOB : baseBlob),
     };
   });
 
@@ -765,22 +769,24 @@ const pendingModeLookups = (
 /** Merges parseDiff modes and looked-up modes into each file. */
 const mergeFileModes = (
   files: DiffFileInput[],
-  headModeMap: Record<string, string> = {},
-  baseModeMap: Record<string, string> = {},
+  headModeMap: Record<string, string> = Object.create(null),
+  baseModeMap: Record<string, string> = Object.create(null),
 ): DiffFileInput[] =>
   files.map((f) => {
     const removed = f.status === "removed";
     const added = f.status === "added";
+    const oldKey = (f.oldPath ?? f.path)!;
     const oldMode = added
       ? null
       : f.oldMode !== undefined
         ? f.oldMode
-        : (baseModeMap[(f.oldPath ?? f.path)!] ?? null);
+        : ((Object.hasOwn(baseModeMap, oldKey) ? baseModeMap[oldKey] : undefined) ?? null);
+    const newKey = f.path!;
     const newMode = removed
       ? null
       : f.newMode !== undefined
         ? f.newMode
-        : (headModeMap[f.path!] ?? null);
+        : ((Object.hasOwn(headModeMap, newKey) ? headModeMap[newKey] : undefined) ?? null);
     return {
       ...f,
       oldMode,
@@ -802,17 +808,17 @@ const withBlobs = async (
   files: DiffFileInput[],
 ): Promise<{ files: DiffFileInput[]; complete: boolean }> => {
   const { headPaths, basePaths } = pendingBlobLookups(files);
-  let headBlobMap: Record<string, string> = {};
-  let baseBlobMap: Record<string, string> = {};
+  let headBlobMap: Record<string, string> = Object.create(null);
+  let baseBlobMap: Record<string, string> = Object.create(null);
   let complete = true;
   if (session.dir) {
     const [head, base] = await Promise.all([
       headPaths.length > 0
         ? git.blobsAtChecked(revs.head, headPaths, session.dir)
-        : Promise.resolve({}),
+        : Promise.resolve(Object.create(null)),
       basePaths.length > 0
         ? git.blobsAtChecked(revs.base, basePaths, session.dir)
-        : Promise.resolve({}),
+        : Promise.resolve(Object.create(null)),
     ]);
     if (head) headBlobMap = head;
     else complete = false;
@@ -822,20 +828,22 @@ const withBlobs = async (
   const filesWithBlobs = mergeFileBlobs(files, headBlobMap, baseBlobMap);
 
   const { headModePaths, baseModePaths } = pendingModeLookups(filesWithBlobs);
-  let headModeMap: Record<string, string> = {};
-  let baseModeMap: Record<string, string> = {};
+  let headModeMap: Record<string, string> = Object.create(null);
+  let baseModeMap: Record<string, string> = Object.create(null);
   if (session.dir) {
     const [headModes, baseModes] = await Promise.all([
       headModePaths.length > 0
         ? git.modesAt(revs.head, headModePaths, session.dir)
-        : Promise.resolve({}),
+        : Promise.resolve(Object.create(null)),
       baseModePaths.length > 0
         ? git.modesAt(revs.base, baseModePaths, session.dir)
-        : Promise.resolve({}),
+        : Promise.resolve(Object.create(null)),
     ]);
-    if (headModes && headModePaths.every((p) => p in headModes)) headModeMap = headModes;
+    if (headModes && headModePaths.every((p) => Object.hasOwn(headModes, p)))
+      headModeMap = headModes;
     else complete = false;
-    if (baseModes && baseModePaths.every((p) => p in baseModes)) baseModeMap = baseModes;
+    if (baseModes && baseModePaths.every((p) => Object.hasOwn(baseModes, p)))
+      baseModeMap = baseModes;
     else complete = false;
   }
   return {
@@ -1323,7 +1331,7 @@ const serializeSide = (
 export const serializeCoverage = (
   coverage: Map<string, ProjectedFile>,
 ): Record<string, FileCoveragePayload> => {
-  const obj: Record<string, FileCoveragePayload> = {};
+  const obj: Record<string, FileCoveragePayload> = Object.create(null);
   for (const [path, cov] of coverage.entries()) {
     const n = serializeSide(cov.newLines, cov.newOwners);
     const o = serializeSide(cov.oldLines, cov.oldOwners);

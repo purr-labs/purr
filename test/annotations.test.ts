@@ -26,6 +26,7 @@ import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 
 /** Captured live GraphQL wire response from faux-org/demo#200 at head 5b6cfef29a0f638956d997229dfee985dbe68064 */
 const REAL_PR_200_SUITES: CheckSuiteWire[] = [
@@ -890,10 +891,12 @@ void test("Route GET annotations: end-to-end with fake gh harness", async (t) =>
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   let queued = 0;
@@ -1008,10 +1011,12 @@ void test("Route GET annotations: returns empty without calling gh when no compl
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   let queued = 0;
@@ -1265,10 +1270,12 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
   git(cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`);
   git(cloneDir, "checkout", "-qB", "main", baseOid);
 
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   let queued = 0;

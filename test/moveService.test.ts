@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import type { Server } from "node:http";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import {
@@ -494,10 +495,12 @@ void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare
   });
 
   const { cloneDir, baseOid, c1Oid, c2Oid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__movesmoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/movesmoke", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });

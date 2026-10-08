@@ -19,9 +19,10 @@ import {
   chmodSync,
   renameSync,
 } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { makeBareSlot } from "./helpers/bareSlot.ts";
 
 import {
   scanCache,
@@ -42,6 +43,7 @@ import {
   loadLastSweepAt,
   saveLastSweepAt,
   DEFAULT_POLICY,
+  EVICTING_PREFIX,
   GRACE_FLOOR_MS,
   type StoragePolicy,
   type Plan,
@@ -76,10 +78,9 @@ const useTempDirs = (t: TestContext): { cache: string; state: string } => {
   return { cache, state };
 };
 
-/** A fake bare-clone slot: `repos/<owner>/<repo>/FETCH_HEAD`, backdated. */
+/** A fake bare-clone slot: `repos/<owner>/<repo>/FETCH_HEAD`, backdated, with bare repo shape. */
 const makeClone = (cache: string, owner: string, repo: string, fetchHeadAt: Date): string => {
-  const dir = join(cache, "repos", owner, repo);
-  mkdirSync(dir, { recursive: true });
+  const dir = makeBareSlot(join(cache, "repos", owner, repo));
   const fetchHead = join(dir, "FETCH_HEAD");
   writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
   utimesSync(fetchHead, fetchHeadAt, fetchHeadAt);
@@ -87,6 +88,15 @@ const makeClone = (cache: string, owner: string, repo: string, fetchHeadAt: Date
 };
 
 const daysAgo = (n: number): Date => new Date(Date.now() - n * 24 * 60 * 60 * 1000);
+
+/** A fake leftover from a crash mid-eviction: `.evicting-<repo>-<uuid>` with purr bare clone shape. */
+const makeEvictingLeftover = (cache: string, owner: string, repo: string): string => {
+  const dir = makeBareSlot(
+    join(cache, "repos", owner, `${EVICTING_PREFIX}${repo}-${randomUUID()}`),
+  );
+  writeFileSync(join(dir, "FETCH_HEAD"), "deadbeef\t\tbranch 'main' of https://github.com/x/y\n");
+  return dir;
+};
 
 /* ------------------------------------------------------------- scanCache */
 
@@ -107,8 +117,7 @@ void test("scanCache finds every repo two levels under repos/, sized and dated",
 void test("scanCache never treats an .evicting-* leftover as a candidate", (t) => {
   const { cache } = useTempDirs(t);
   makeClone(cache, "o", "r", daysAgo(1));
-  mkdirSync(join(cache, "repos", "o", ".evicting-stale-1234"), { recursive: true });
-  writeFileSync(join(cache, "repos", "o", ".evicting-stale-1234", "junk"), "x");
+  makeEvictingLeftover(cache, "o", "stale");
 
   const inventory = scanCache();
   assert.deepEqual(
@@ -120,8 +129,7 @@ void test("scanCache never treats an .evicting-* leftover as a candidate", (t) =
 void test("scanCache counts a leftover's bytes into totalBytes, even though it's never a repo candidate", (t) => {
   const { cache } = useTempDirs(t);
   makeClone(cache, "o", "r", daysAgo(1));
-  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
-  mkdirSync(stray, { recursive: true });
+  const stray = makeEvictingLeftover(cache, "o", "stale");
   writeFileSync(join(stray, "junk"), "x".repeat(4096));
 
   const inventory = scanCache();
@@ -259,8 +267,7 @@ void test("scanCache + planEviction, end to end: an unreaped leftover's real dis
   makeClone(cache, "o", "small", daysAgo(1));
   // A large leftover the cap must still see, even though it's never a
   // repo candidate itself.
-  const leftover = join(cache, "repos", "o", ".evicting-huge-0001");
-  mkdirSync(leftover, { recursive: true });
+  const leftover = makeEvictingLeftover(cache, "o", "huge");
   writeFileSync(join(leftover, "blob"), "x".repeat(1024 * 1024)); // 1 MB
 
   const inventory = scanCache();
@@ -432,6 +439,27 @@ void test("assertEvictable throws for repos/<owner> — a parent, not a direct g
   const { cache } = useTempDirs(t);
   makeClone(cache, "o", "r", daysAgo(1));
   assert.throws(() => assertEvictable(join(cache, "repos", "o"), new Set()), NotEvictableError);
+});
+
+void test("assertEvictable refuses a non-bare clone (with .git dir)", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeBareSlot(join(cache, "repos", "o", "nonbare"));
+  mkdirSync(join(dir, ".git"), { recursive: true });
+  assert.throws(() => assertEvictable(dir, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable refuses a dir containing a .git file (worktree/submodule)", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = makeBareSlot(join(cache, "repos", "o", "worktree"));
+  writeFileSync(join(dir, ".git"), "gitdir: /path/to/main/.git/worktrees/x\n");
+  assert.throws(() => assertEvictable(dir, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable allows an empty directory slot", (t) => {
+  const { cache } = useTempDirs(t);
+  const dir = join(cache, "repos", "o", "empty");
+  mkdirSync(dir, { recursive: true });
+  assert.doesNotThrow(() => assertEvictable(dir, new Set()));
 });
 
 void test("assertEvictable throws for a symlink", (t) => {
@@ -742,9 +770,7 @@ void test("applyPlan writes lastSweepAt on every real run, but lastRun only when
 
 void test("reapEvicting removes a stray .evicting-* leftover from a crash", (t) => {
   const { cache } = useTempDirs(t);
-  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
-  mkdirSync(stray, { recursive: true });
-  writeFileSync(join(stray, "junk"), "x");
+  const stray = makeEvictingLeftover(cache, "o", "stale");
   makeClone(cache, "o", "keep", daysAgo(1));
 
   const failed = reapEvicting();
@@ -758,9 +784,7 @@ void test("reapEvicting isolates an unreapable leftover — reports it failed, n
   if (isRoot) return; // chmod 555 doesn't restrict root
   const { cache } = useTempDirs(t);
   const brokenOwnerDir = join(cache, "repos", "broken");
-  const stray = join(brokenOwnerDir, ".evicting-stale-1234");
-  mkdirSync(stray, { recursive: true });
-  writeFileSync(join(stray, "junk"), "x");
+  const stray = makeEvictingLeftover(cache, "broken", "stale");
   chmodSync(brokenOwnerDir, 0o555); // rm inside it fails (EACCES)
   t.after(() => {
     // `useTempDirs`'s own tmpDir cleanup may already have removed this tree
@@ -770,13 +794,12 @@ void test("reapEvicting isolates an unreapable leftover — reports it failed, n
     if (existsSync(brokenOwnerDir)) chmodSync(brokenOwnerDir, 0o755);
   });
 
-  const okStray = join(cache, "repos", "ok", ".evicting-fine-5678");
-  mkdirSync(okStray, { recursive: true });
+  const okStray = makeEvictingLeftover(cache, "ok", "fine");
 
   const failed = reapEvicting();
 
   assert.equal(failed.length, 1);
-  assert.match(failed[0]?.repo ?? "", /broken\/\.evicting-stale-1234/);
+  assert.match(failed[0]?.repo ?? "", /broken\/\.evicting-stale-/);
   assert.equal(failed[0]?.reason, "reap");
   assert.ok(existsSync(stray), "the unreapable leftover is still there");
   assert.ok(!existsSync(okStray), "a leftover in a DIFFERENT, healthy owner dir is still reaped");
@@ -786,9 +809,7 @@ void test("createStorageJanitor.gc reports an unreapable leftover as failed (rea
   if (isRoot) return;
   const { cache } = useTempDirs(t);
   const brokenOwnerDir = join(cache, "repos", "broken");
-  const stray = join(brokenOwnerDir, ".evicting-stale-1234");
-  mkdirSync(stray, { recursive: true });
-  writeFileSync(join(stray, "junk"), "x");
+  makeEvictingLeftover(cache, "broken", "stale");
   chmodSync(brokenOwnerDir, 0o555);
   t.after(() => {
     // `useTempDirs`'s own tmpDir cleanup may already have removed this tree
@@ -813,7 +834,32 @@ void test("createStorageJanitor.gc reports an unreapable leftover as failed (rea
   );
   assert.equal(result.failed.length, 1);
   assert.equal(result.failed[0]?.reason, "reap");
-  assert.match(result.failed[0]?.repo ?? "", /broken\/\.evicting-stale-1234/);
+  assert.match(result.failed[0]?.repo ?? "", /broken\/\.evicting-stale-/);
+});
+
+void test("a repo dir literally named .evicting-x is not reaped; a real eviction leftover is", (t) => {
+  const { cache } = useTempDirs(t);
+  // A repo literally named .evicting-x with bare clone shape
+  const repoDir = makeBareSlot(join(cache, "repos", "o", ".evicting-x"));
+  writeFileSync(join(repoDir, "FETCH_HEAD"), "deadbeef\n");
+
+  // A real eviction leftover: .evicting-<repo>-<uuid>
+  const leftoverDir = makeEvictingLeftover(cache, "o", "target");
+
+  const failed = reapEvicting();
+  assert.deepEqual(failed, []);
+  assert.ok(existsSync(repoDir), "repo dir literally named .evicting-x must NOT be reaped");
+  assert.ok(!existsSync(leftoverDir), "real eviction leftover MUST be reaped");
+});
+
+void test("reapEvicting reaps an eviction leftover that lost HEAD mid-eviction", (t) => {
+  const { cache } = useTempDirs(t);
+  const leftoverDir = join(cache, "repos", "o", `${EVICTING_PREFIX}target-${randomUUID()}`);
+  mkdirSync(join(leftoverDir, "objects"), { recursive: true });
+
+  const failed = reapEvicting();
+  assert.deepEqual(failed, []);
+  assert.ok(!existsSync(leftoverDir), "leftover that lost HEAD must be reaped");
 });
 
 /* -------------------------------------------------------- createStorageJanitor */
@@ -961,9 +1007,7 @@ void test("createStorageJanitor.gc restricts eviction to the confirmed repos lis
 
 void test("createStorageJanitor.gc reaps .evicting-* leftovers before planning", async (t) => {
   const { cache } = useTempDirs(t);
-  const stray = join(cache, "repos", "o", ".evicting-stale-1234");
-  mkdirSync(stray, { recursive: true });
-  writeFileSync(join(stray, "junk"), "x");
+  const stray = makeEvictingLeftover(cache, "o", "stale");
 
   const storage = createStorageJanitor();
   await storage.gc({ dryRun: true });

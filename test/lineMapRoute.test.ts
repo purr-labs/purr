@@ -12,6 +12,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { lineMap, lineMapFromDiff } from "../src/git.ts";
 import { blobLinesFor } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -265,10 +266,11 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   });
 
   const { cloneDir, midOid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__mapsmoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/mapsmoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });

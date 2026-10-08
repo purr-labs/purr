@@ -17,6 +17,7 @@ import {
   subtractInterval,
   unplacedReviewCount,
   updateMarksForBlobPair,
+  scopeDiffLoad,
 } from "../src/marks.ts";
 import {
   fileIncarnation,
@@ -26,12 +27,14 @@ import {
 } from "../src/incarnations.ts";
 import { asMarkBatchBody, asMarkBody, asMarkChange, startServer } from "../src/server.ts";
 import { ABSENT_BLOB, load, type ReviewState } from "../src/state.ts";
+import * as review from "../src/review.ts";
 import { type Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
+import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -332,6 +335,59 @@ void test("serializeCoverage lists each covered line's owners parallel to its li
     newOwners: [["all"], ["all", "pair:x..y"]],
     oldOwners: [["since:z"]],
   });
+});
+
+void test("marks for files named __proto__ and constructor appear in serializeCoverage output", () => {
+  const coverage = new Map([
+    [
+      "__proto__",
+      {
+        newLines: new Set([1]),
+        oldLines: new Set<number>(),
+        newOwners: new Map([[1, new Set(["all"] as const)]]),
+        oldOwners: new Map<number, Set<"all">>(),
+      },
+    ],
+    [
+      "constructor",
+      {
+        newLines: new Set([2]),
+        oldLines: new Set<number>(),
+        newOwners: new Map([[2, new Set(["all"] as const)]]),
+        oldOwners: new Map<number, Set<"all">>(),
+      },
+    ],
+  ]);
+
+  const payload = serializeCoverage(coverage);
+
+  // Own-property semantics on the returned Record:
+  assert.equal(Object.hasOwn(payload, "__proto__"), true, "__proto__ must be an own property");
+  assert.equal(Object.hasOwn(payload, "constructor"), true, "constructor must be an own property");
+  assert.deepEqual(payload["__proto__"], {
+    newLines: [1],
+    oldLines: [],
+    newOwners: [["all"]],
+    oldOwners: [],
+  });
+  assert.deepEqual(payload["constructor"], {
+    newLines: [2],
+    oldLines: [],
+    newOwners: [["all"]],
+    oldOwners: [],
+  });
+
+  // JSON round-trip must include both files:
+  const jsonStr = JSON.stringify(payload);
+  const parsed: unknown = JSON.parse(jsonStr);
+  assert.ok(
+    typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "__proto__"),
+    "JSON.stringify/parse must contain __proto__",
+  );
+  assert.ok(
+    typeof parsed === "object" && parsed !== null && Object.hasOwn(parsed, "constructor"),
+    "JSON.stringify/parse must contain constructor",
+  );
 });
 
 void test("stage-1 unmark removes the line from every owner", async () => {
@@ -1317,10 +1373,12 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   execFileSync("git", ["-C", cloneDir, "push", "-q", "origin", `${headOid}:refs/pull/1/head`]);
   execFileSync("git", ["-C", cloneDir, "checkout", "-qB", "main", baseOid]);
 
-  writeFileSync(
-    join(stateDirectory, "octo__renamesmoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDirectory, "octo/renamesmoke", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });
@@ -1832,4 +1890,56 @@ void test("unmarking a commit view's last covering record reports zero head cove
   assert.equal(unmarked.files[0]?.headChanged, true);
   assert.equal(unmarked.files[0]?.headReviewed, false);
   assert.deepEqual(unmarked.files[0]?.headCoverage, { covered: 0, total: 3 });
+});
+
+void test("PR files named __proto__ and constructor keep their churn counts, blobs and modes", async (t) => {
+  const root = initRepo(t, "purr-proto-ctor-");
+  commitFile(root, ".gitattributes", "__proto__ linguist-generated=true\n", "add attrs");
+  commitFile(root, "__proto__", "p1\n", "base proto");
+  const base = commitFile(root, "constructor", "c1\n", "base constructor");
+  commitFile(root, "__proto__", "p1\np2\np3\n", "modify proto");
+  const head = commitFile(root, "constructor", "c1\nc2\nc3\n", "modify constructor");
+
+  const state = freshState();
+  const session = sessionFor(root, [base.oid, head.oid], state);
+
+  // 1. Churn payload: headView, summary, and churnBreakdown
+  const headFiles = await review.headView(session);
+  const protoView = headFiles.find((f) => f.path === "__proto__");
+  const ctorView = headFiles.find((f) => f.path === "constructor");
+
+  assert.ok(protoView, "headFiles must include __proto__");
+  assert.equal(protoView.additions, 2);
+  assert.notEqual(protoView.blob, ABSENT_BLOB);
+  assert.equal(protoView.generated, true, "__proto__ must be recognized as generated");
+
+  assert.ok(ctorView, "headFiles must include constructor");
+  assert.equal(ctorView.additions, 2);
+  assert.notEqual(ctorView.blob, ABSENT_BLOB);
+  assert.equal(ctorView.generated, false, "constructor must not be recognized as generated");
+
+  const churn = await review.churnBreakdown(session);
+  assert.equal(churn.generated.totalFiles, 1, "__proto__ must be in generatedFiles");
+  assert.equal(churn.handwritten.additions, 2, "handwritten additions must only count constructor");
+
+  // 2. Blob and mode merges: scopeDiffLoad -> withBlobs -> mergeFileBlobs & mergeFileModes
+  const { files: diffFiles } = await scopeDiffLoad(session, { base: base.oid, head: head.oid });
+  const protoDiff = diffFiles.find((f) => f.path === "__proto__");
+  const ctorDiff = diffFiles.find((f) => f.path === "constructor");
+
+  assert.ok(protoDiff, "diffFiles must include __proto__");
+  assert.equal(typeof protoDiff.blob, "string");
+  assert.notEqual(protoDiff.blob, ABSENT_BLOB);
+  assert.equal(typeof protoDiff.oldBlob, "string");
+  assert.notEqual(protoDiff.oldBlob, ABSENT_BLOB);
+  assert.equal(protoDiff.newMode, "100644");
+  assert.equal(protoDiff.oldMode, "100644");
+
+  assert.ok(ctorDiff, "diffFiles must include constructor");
+  assert.equal(typeof ctorDiff.blob, "string");
+  assert.notEqual(ctorDiff.blob, ABSENT_BLOB);
+  assert.equal(typeof ctorDiff.oldBlob, "string");
+  assert.notEqual(ctorDiff.oldBlob, ABSENT_BLOB);
+  assert.equal(ctorDiff.newMode, "100644");
+  assert.equal(ctorDiff.oldMode, "100644");
 });

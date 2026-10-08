@@ -2,7 +2,15 @@
 // review from (cwd → saved session path → bare auto-clone cache), and caching
 // one open Session per `owner/repo#number`.
 
-import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  lstatSync,
+  readdirSync,
+  realpathSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 
@@ -54,37 +62,100 @@ export const cacheDir = (): string =>
 export const cloneCachePath = ({ owner, repo }: Pick<PrRef, "owner" | "repo">): string =>
   join(cacheDir(), "repos", owner, repo);
 
-/** Whether `dir/.git` exists and is not a directory — a worktree or a gitfile link. */
-const hasGitFile = (dir: string): boolean => {
+/**
+ * Saved sessions count, not only open ones: the server restarts independently of
+ * the browser, and pasting an image as the first action afterwards must not fail
+ * merely because that PR's session hasn't been re-opened yet.
+ */
+export const isKnownAttachmentRepo = (
+  repo: string,
+  openRefs: readonly PrRef[],
+  saved: readonly { repo: string }[],
+): boolean => {
+  const wanted = repo.toLowerCase();
+  return (
+    openRefs.some((ref) => `${ref.owner}/${ref.repo}`.toLowerCase() === wanted) ||
+    saved.some((entry) => entry.repo.toLowerCase() === wanted)
+  );
+};
+
+/** Whether `dir` is a real directory (not a symlink) that is empty. */
+export const isEmptyDir = (dir: string): boolean => {
   try {
-    return !lstatSync(join(dir, ".git")).isDirectory();
+    const dirStat = lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+    return readdirSync(dir).length === 0;
   } catch {
-    return false; // no `.git` entry: a bare repo, which is what purr creates
+    return false;
   }
 };
 
 /**
+ * Whether `dir` is a real directory (lstat, not a symlink) with the bare-repo
+ * shape purr creates: NO `.git` entry of any kind, AND a `HEAD` file and
+ * an `objects` directory.
+ */
+export const isPurrBareClone = (dir: string): boolean => {
+  try {
+    const dirStat = lstatSync(dir);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) return false;
+
+    // NO `.git` entry of any kind (neither file, directory, nor symlink).
+    try {
+      lstatSync(join(dir, ".git"));
+      return false;
+    } catch {
+      // Expected: `.git` does not exist.
+    }
+
+    // Must have a `HEAD` regular file.
+    try {
+      const headStat = statSync(join(dir, "HEAD"));
+      if (!headStat.isFile()) return false;
+    } catch {
+      return false;
+    }
+
+    // Must have an `objects` directory.
+    try {
+      const objectsStat = statSync(join(dir, "objects"));
+      if (!objectsStat.isDirectory()) return false;
+    } catch {
+      return false;
+    }
+
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Thrown when a cache slot exists but is not a bare clone purr owns, or its
+ * remote origin is unknown. Mapped to HTTP 409 clone_unmanaged.
+ */
+export class UnmanagedCloneError extends Error {
+  readonly code = "clone_unmanaged";
+  constructor(dir: string, reason?: string) {
+    super(reason ?? `${dir} is not a bare clone purr created`);
+    this.name = "UnmanagedCloneError";
+  }
+}
+
+/**
  * Whether `dir` is a clone purr itself created — i.e. it resolves to
- * something under `cacheDir()/repos`. The same containment test
- * `storage.ts#assertEvictable` performs, and for the same reason: purr only
- * ever deletes, or runs a background fetch job in, a directory it owns. A
- * cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
+ * something under `cacheDir()/repos` and matches purr's bare clone shape.
+ * A cwd clone, a saved `repoPath`, and a cache slot the user symlinked to their
  * own clone all answer false.
  */
 export const isManagedCloneDir = (dir: string): boolean => {
   try {
+    if (lstatSync(dir).isSymbolicLink()) return false;
     const real = realpathSync(dir);
     const root = realpathSync(join(cacheDir(), "repos"));
     const rel = relative(root, real);
     if (rel === "" || rel.startsWith("..") || isAbsolute(rel)) return false;
-    // Containment is not ownership. `git worktree add <cache slot>` puts a
-    // directory INSIDE the cache whose `.git` is a FILE
-    // (`gitdir: /home/you/repo/.git/worktrees/x`) — every git command run there
-    // reads and writes the USER's object store, so a deepen would fetch
-    // gigabytes into their repository and `purr gc` would delete their
-    // worktree. purr's own cache clones are bare and have no `.git` entry at
-    // all, so anything that does is not one of ours.
-    return !hasGitFile(real);
+    return isPurrBareClone(real);
   } catch {
     // Either doesn't exist yet — in which case nothing purr owns is there.
     return false;
@@ -112,6 +183,9 @@ export interface ResolveDeps {
    * successfully. The clone is real; the sweep is best-effort housekeeping.
    */
   onCloneComplete?: (dir: string) => void | Promise<void>;
+  isPurrBareClone?: (dir: string) => boolean;
+  isEmptyDir?: (dir: string) => boolean;
+  rmdir?: (dir: string) => void;
 }
 
 const defaultResolveDeps: ResolveDeps = {
@@ -123,11 +197,17 @@ const defaultResolveDeps: ResolveDeps = {
   remove: (dir) => {
     rmSync(dir, { recursive: true, force: true });
   },
+  rmdir: rmdirSync,
+  isPurrBareClone,
+  isEmptyDir,
 };
 
 /** GitHub owner/repo names are case-insensitive. */
 const sameRepo = (a: string | null, b: string): boolean =>
   a !== null && a.toLowerCase() === b.toLowerCase();
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
 
 /**
  * Picks the clone to review `ref` from, in priority order: the cwd when it is
@@ -160,15 +240,46 @@ export const resolveRepoDir = async (
  */
 const cacheClones = new Map<string, Promise<void>>();
 
-const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<void> => {
+export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<void> => {
   const running = cacheClones.get(dir);
   if (running) return running;
   const work = (async () => {
     if (deps.exists(dir)) {
-      if (sameRepo(await deps.remoteRepoOf(dir), repo)) return;
-      // A partial or interrupted clone would otherwise poison this repo's
-      // cache forever; validate like the saved-session branch and rebuild.
-      deps.remove(dir);
+      const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
+      let slotIsEmpty = checkEmpty(dir);
+      if (slotIsEmpty) {
+        try {
+          // Non-recursive: if another process started cloning into the slot
+          // in between, rmdir fails with ENOTEMPTY instead of deleting its files.
+          const doRmdir = deps.rmdir ?? rmdirSync;
+          doRmdir(dir);
+        } catch (error) {
+          if (isRecord(error) && error.code === "ENOTEMPTY") {
+            slotIsEmpty = false;
+          } else {
+            throw error;
+          }
+        }
+      }
+      if (!slotIsEmpty) {
+        const checkBare = deps.isPurrBareClone ?? isPurrBareClone;
+        if (!checkBare(dir)) {
+          throw new UnmanagedCloneError(
+            dir,
+            `${dir} is not a bare clone purr created — refusing to overwrite`,
+          );
+        }
+        const remote = await deps.remoteRepoOf(dir);
+        if (sameRepo(remote, repo)) return;
+        if (remote === null) {
+          throw new UnmanagedCloneError(
+            dir,
+            `remote origin of ${dir} could not be determined — refusing to overwrite`,
+          );
+        }
+        // A purr bare clone whose origin is definitely a different GitHub repo; replace it.
+        deps.remove(dir);
+      }
     }
     await deps.clone(repo, dir);
     try {

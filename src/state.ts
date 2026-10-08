@@ -91,6 +91,10 @@ export interface ReviewState {
    * real interaction sets this explicitly.
    */
   lastInteractionAt?: string;
+  /** Canonical "owner/repo" slug identifying the repository this review belongs to. */
+  repo?: string;
+  /** Pull request number this review belongs to. */
+  pr?: number;
 }
 
 /** One saved session, as surfaced by `listSessions`. */
@@ -344,23 +348,22 @@ export const forgetLoadedStates = (): void => loaded.clear();
 
 export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => {
   mkdirSync(stateDir(), { recursive: true });
+  const repoSlug = normalizeRepo(repo);
+  state.repo = repoSlug;
+  state.pr = pr;
   writeFileSync(fileFor(repo, pr), JSON.stringify(state, null, 2));
 };
 
 /**
  * The exact filename `fileFor` writes: `owner__repo__<number>.json`. The scan
- * below MUST match on this rather than on ".json", because the state dir is a
+ * below filters on this prefix rather than on ".json", because the state dir is a
  * SHARED directory — purr also keeps `<pr>.outbox.json` files there, and used to
- * keep `ui-state.json` — and every non-matching name reverse-parsed into a
- * session summary invents a PR. `"ui-state".split("__")` yielded
- * `owner="ui-state"`, `repo=undefined`, `pr=NaN`, which `isValidRepoSegment`
- * happily accepted and the PR selector rendered as a top recents row
- * (`ui-state/undefined#`) — top, because that file is rewritten on every UI-state
- * flush and so was always the newest thing in the directory. An outbox file
- * misparses the same way (`pr = Number("7.outbox")` = NaN).
+ * keep `ui-state.json`.
  *
  * A shared directory needs a POSITIVE filter: anything new dropped in here is
- * then ignored by default instead of becoming a phantom PR.
+ * then ignored by default instead of becoming a phantom PR. Identity is NEVER
+ * reverse-parsed from the filename (which is ambiguous when repo names contain "__");
+ * it is read directly from the file contents.
  */
 const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
 
@@ -392,9 +395,19 @@ export const listSessions = (): SessionSummary[] => {
       let repoPath: string | undefined;
       let title: string | undefined;
       let sortKey = mtimeMs;
+      let repo: string | undefined;
+      let pr: number | undefined;
       try {
         const parsed: unknown = JSON.parse(readFileSync(path, "utf8"));
         if (typeof parsed === "object" && parsed !== null) {
+          if ("repo" in parsed && typeof parsed.repo === "string" && parsed.repo.includes("/")) {
+            repo = parsed.repo.toLowerCase();
+          }
+
+          if ("pr" in parsed && typeof parsed.pr === "number" && Number.isInteger(parsed.pr)) {
+            pr = parsed.pr;
+          }
+
           if ("repoPath" in parsed && typeof parsed.repoPath === "string") {
             repoPath = parsed.repoPath;
           }
@@ -407,16 +420,18 @@ export const listSessions = (): SessionSummary[] => {
           }
         }
       } catch {
-        // An unreadable state file still lists as a session; its fields are hints only.
+        // An unreadable state file cannot provide identity; drop it.
       }
-      return [{ name, sortKey, repoPath, title }];
+      // If old or foreign files lack identity fields, skip them (never guess or reverse-parse).
+      if (!repo || pr === undefined) return [];
+
+      return [{ repo, pr, sortKey, repoPath, title }];
     })
     .toSorted((a, b) => b.sortKey - a.sortKey)
-    .map(({ name, repoPath, title, sortKey }) => {
-      const [owner, repo, pr] = name.replace(/\.json$/, "").split("__");
+    .map(({ repo, pr, repoPath, title, sortKey }) => {
       const summary: SessionSummary = {
-        repo: `${owner}/${repo}`.toLowerCase(),
-        pr: Number(pr),
+        repo,
+        pr,
         lastInteractionAt: new Date(sortKey).toISOString(),
       };
       if (repoPath !== undefined) summary.repoPath = repoPath;

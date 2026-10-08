@@ -15,6 +15,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity, reportGhFailure } from "../src/connectivity.ts";
 import type { PrChecksPayload } from "@purr/api-types";
@@ -102,10 +103,7 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });

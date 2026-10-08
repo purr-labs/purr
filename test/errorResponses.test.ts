@@ -7,6 +7,7 @@ import { startServer } from "../src/server.ts";
 import { describeGitFailure } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 
 const setupTestRepo = (
@@ -36,10 +37,7 @@ const setupTestRepo = (
     .toString()
     .trim();
 
-  writeFileSync(
-    join(stateDir, "octo__sec__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: repoDir }),
-  );
+  writeStateFile(stateDir, "octo/sec", 1, { collapsed: [], notes: [], repoPath: repoDir });
 
   return { root, repoDir, headOid, treeOid, stateDir };
 };

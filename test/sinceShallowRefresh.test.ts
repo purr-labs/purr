@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 
 import { shallowP2 } from "./helpers/shallowP2.ts";
@@ -122,10 +123,13 @@ const startShallowServer = async (t: TestContext) => {
 
   const stateDir = join(root, "state");
   mkdirSync(stateDir, { recursive: true });
-  writeFileSync(
-    join(stateDir, `${fixture.owner}__${fixture.repo}__${fixture.number}.json`),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: clone }),
-  );
+  writeStateFile(stateDir, `${fixture.owner}/${fixture.repo}`, fixture.number, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: clone,
+  });
   const previousStateDir = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = stateDir;
   resetConnectivity();

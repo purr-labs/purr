@@ -13,6 +13,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 import { startServer, requireKnownRev, requireKnownPath, requireLineRange } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -248,10 +249,11 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   });
 
   const { cloneDir, midOid, headOid } = makeScratchRepos(root);
-  writeFileSync(
-    join(stateDir, "octo__blamesmoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/blamesmoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server: Server = await startServer({ initial: null, port: 0, open: false });

@@ -10,6 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpDir } from "./tmp.ts";
 import { installFakeGh } from "./fakeGh.ts";
+import { writeStateFile } from "./stateFile.ts";
 import { startServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
@@ -108,17 +109,15 @@ export const startPrServer = async (
   resetConnectivity();
   resetViewedSync();
   if (!opts.stateDirectory) {
-    mkdirSync(stateDirectory);
-    writeFileSync(
-      join(stateDirectory, "octo__smoke__1.json"),
-      JSON.stringify({
-        collapsed: [],
-        notes: [],
-        marks: [],
-        ...opts.state,
-        repoPath: opts.repoDir,
-      }),
-    );
+    // A caller's state.repoPath overrides repoDir.
+    const stateExtra: Record<string, unknown> = {
+      collapsed: [],
+      notes: [],
+      marks: [],
+      repoPath: opts.repoDir,
+      ...opts.state,
+    };
+    writeStateFile(stateDirectory, "octo/smoke", 1, stateExtra);
   }
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });

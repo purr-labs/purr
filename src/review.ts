@@ -297,16 +297,18 @@ const churnInfoByPath = async (
     numstats.map((file) => file.path),
     dir,
   );
-  return Object.fromEntries(
-    numstats.map((file) => [
-      file.path,
-      {
-        additions: file.additions,
-        deletions: file.deletions,
-        generated: isGeneratedFile(file.path, attrs[file.path]),
-      },
-    ]),
-  );
+  const result: Record<string, FileChurnInfo> = Object.create(null);
+  for (const file of numstats) {
+    result[file.path] = {
+      additions: file.additions,
+      deletions: file.deletions,
+      generated: isGeneratedFile(
+        file.path,
+        Object.hasOwn(attrs, file.path) ? attrs[file.path] : undefined,
+      ),
+    };
+  }
+  return result;
 };
 
 /** The most generated-file entries `churnBreakdown` puts in the payload. */
@@ -328,7 +330,7 @@ const buildChurnPayload = (
   const handwritten = { additions: 0, deletions: 0 };
   const generatedFiles: ChurnFileEntry[] = [];
   for (const file of numstats) {
-    const info = churnInfo[file.path];
+    const info = Object.hasOwn(churnInfo, file.path) ? churnInfo[file.path] : undefined;
     if (info?.generated) {
       generatedFiles.push(file);
     } else {

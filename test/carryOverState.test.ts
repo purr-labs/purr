@@ -4,13 +4,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import * as store from "../src/state.ts";
 import * as review from "../src/review.ts";
 import { REVIEW_HEADS_LIMIT, withHead } from "../src/reviewWrites.ts";
 import { initRepo, commitFile, sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 
 for (const k of ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"]) delete process.env[k];
 
@@ -29,7 +29,6 @@ const entry = (over: Partial<store.CarryOverLogEntry> = {}): store.CarryOverLogE
 
 void test("load keeps well-formed carry-over entries and drops malformed ones", (t) => {
   const dir = join(tmpDir(t, "purr-carry-state-"), "state");
-  mkdirSync(dir);
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {
@@ -38,32 +37,32 @@ void test("load keeps well-formed carry-over entries and drops malformed ones", 
   });
   const good = entry();
   const content = entry({ mode: "content", reason: "offline" });
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({
-      marks: [],
-      acks: [],
-      notes: [],
-      collapsed: [],
-      carryOvers: [
-        good,
-        content,
-        { ...good, mode: "sideways" },
-        { ...good, reason: "because" },
-        { ...good, keptLines: "5" },
-        { ...good, revisions: [1] },
-        { ...good, oldTips: "x" },
-        { ...good, head: undefined },
-        null,
-      ],
-    }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, {
+    marks: [],
+    acks: [],
+    notes: [],
+    collapsed: [],
+    carryOvers: [
+      good,
+      content,
+      { ...good, mode: "sideways" },
+      { ...good, reason: "because" },
+      { ...good, keptLines: "5" },
+      { ...good, revisions: [1] },
+      { ...good, oldTips: "x" },
+      { ...good, head: undefined },
+      null,
+    ],
+  });
   assert.deepEqual(store.load("octo/smoke", 1).carryOvers, [good, content]);
 
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ marks: [], acks: [], notes: [], collapsed: [], carryOvers: "nope" }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, {
+    marks: [],
+    acks: [],
+    notes: [],
+    collapsed: [],
+    carryOvers: "nope",
+  });
   assert.equal("carryOvers" in store.load("octo/smoke", 1), false);
 });
 
@@ -88,23 +87,24 @@ void test("the summary names the newest carry-over for the current head that cou
 
 void test("load keeps a heads list of strings and drops anything else", (t) => {
   const dir = join(tmpDir(t, "purr-heads-state-"), "state");
-  mkdirSync(dir);
   const prev = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = dir;
   t.after(() => {
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
   });
-  const file = join(dir, "octo__smoke__1.json");
   const heads = ["a".repeat(40), "b".repeat(40)];
-  writeFileSync(file, JSON.stringify({ marks: [], acks: [], notes: [], collapsed: [], heads }));
+  writeStateFile(dir, "octo/smoke", 1, { marks: [], acks: [], notes: [], collapsed: [], heads });
   assert.deepEqual(store.load("octo/smoke", 1).heads, heads);
 
   for (const bad of ["nope", [1], null]) {
-    writeFileSync(
-      file,
-      JSON.stringify({ marks: [], acks: [], notes: [], collapsed: [], heads: bad }),
-    );
+    writeStateFile(dir, "octo/smoke", 1, {
+      marks: [],
+      acks: [],
+      notes: [],
+      collapsed: [],
+      heads: bad,
+    });
     assert.equal("heads" in store.load("octo/smoke", 1), false);
   }
 });

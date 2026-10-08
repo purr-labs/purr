@@ -35,7 +35,7 @@ import type {
   StorageRepoStatus,
 } from "@purr/api-types";
 
-import { cacheDir, protectedCacheDirs } from "./sessions.ts";
+import { cacheDir, protectedCacheDirs, isPurrBareClone, isEmptyDir } from "./sessions.ts";
 import type { SessionManager } from "./sessions.ts";
 import { stateDir, listSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
@@ -86,6 +86,14 @@ export const GRACE_FLOOR_MS = 24 * 60 * 60 * 1000;
 
 /** Directories renamed here mid-eviction are skipped by every scan (§2.4) and reaped by `reapEvicting`. */
 export const EVICTING_PREFIX = ".evicting-";
+
+/**
+ * Exact shape of directories created by `applyPlan` during eviction:
+ * `.evicting-<repo>-<uuid v4>`. Reaping matches this exact shape rather than
+ * any `.evicting-*` prefix, protecting repos legitimately named `.evicting-x`.
+ */
+export const EVICTING_LEFTOVER_PATTERN =
+  /^\.evicting-.+-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** The on-disk shape of `$XDG_STATE_HOME/purr/storage.json` (§2.3). */
 export type LastRun = StorageLastRun;
@@ -338,7 +346,7 @@ export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
     const ownerDir = join(root, ownerEntry.name);
     for (const repoEntry of deps.readdir(ownerDir)) {
       if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
-      if (repoEntry.name.startsWith(EVICTING_PREFIX)) {
+      if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
         totalBytes += deps.sizeOfDir(join(ownerDir, repoEntry.name));
         continue;
       }
@@ -508,12 +516,16 @@ export interface AssertDeps {
   cacheDir: () => string;
   realpath: (path: string) => string;
   lstat: (path: string) => { isSymbolicLink(): boolean };
+  isPurrBareClone?: (path: string) => boolean;
+  isEmptyDir?: (path: string) => boolean;
 }
 
 const defaultAssertDeps: AssertDeps = {
   cacheDir,
   realpath: realpathSync,
   lstat: lstatSync,
+  isPurrBareClone,
+  isEmptyDir,
 };
 
 /** Everything `assertEvictable`'s state-dir containment check touches, injectable for tests. */
@@ -626,6 +638,11 @@ export const assertEvictable = (
     throw new NotEvictableError(
       `not evictable — not a direct grandchild of the clone cache root: ${path}`,
     );
+  }
+  const checkBare = deps.isPurrBareClone ?? isPurrBareClone;
+  const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
+  if (!checkBare(real) && !checkEmpty(real)) {
+    throw new NotEvictableError(`not evictable — not a bare clone purr created: ${path}`);
   }
 };
 
@@ -775,12 +792,18 @@ export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
   const failed: GcFailure[] = [];
   const root = join(deps.cacheDir(), "repos");
   for (const ownerEntry of deps.readdir(root)) {
-    if (!ownerEntry.isDirectory()) continue;
+    if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) continue;
     const ownerDir = join(root, ownerEntry.name);
     for (const entry of deps.readdir(ownerDir)) {
-      if (!entry.isDirectory() || !entry.name.startsWith(EVICTING_PREFIX)) continue;
+      if (
+        !entry.isDirectory() ||
+        entry.isSymbolicLink() ||
+        !EVICTING_LEFTOVER_PATTERN.test(entry.name)
+      )
+        continue;
+      const targetDir = join(ownerDir, entry.name);
       try {
-        deps.rm(join(ownerDir, entry.name));
+        deps.rm(targetDir);
       } catch (error) {
         failed.push({
           repo: `${ownerEntry.name}/${entry.name}`,

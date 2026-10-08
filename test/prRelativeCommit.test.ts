@@ -9,6 +9,7 @@ const sh = (cwd: string, c: string): string =>
   execFileSync("/bin/sh", ["-c", c], { cwd, encoding: "utf8" }).trim();
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { warmMergeCommits, commitViews, diffFor } from "../src/review.ts";
@@ -275,10 +276,13 @@ void test("GET diff?commit=<merge> returns 200 and zero files for clean merge", 
   const cloneDir = join(root, "clone");
   execFileSync("git", ["clone", "-q", originDir, cloneDir]);
 
-  writeFileSync(
-    join(stateDir, "octo__prrel__1.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/prrel", 1, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });
@@ -357,10 +361,13 @@ void test("GET diff?commit=<merge> returns conflict resolution files", async (t)
   const cloneDir = join(root, "clone");
   execFileSync("git", ["clone", "-q", originDir, cloneDir]);
 
-  writeFileSync(
-    join(stateDir, "octo__prrel8__8.json"),
-    JSON.stringify({ approved: {}, collapsed: [], notes: [], marks: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/prrel8", 8, {
+    approved: {},
+    collapsed: [],
+    notes: [],
+    marks: [],
+    repoPath: cloneDir,
+  });
 
   const gh = installFakeGh(t);
   const server = await startServer({ initial: null, port: 0, open: false });

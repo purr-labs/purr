@@ -10,12 +10,13 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 import type { TestContext } from "node:test";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import {
   addSecondPr,
   fullBareClone,
@@ -497,12 +498,15 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
     { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
   );
   assert.equal(await isShallowRepository(ownDir), true);
-  writeFileSync(
-    join(
-      process.env.PURR_STATE_DIR ?? "",
-      `${h.fixture.owner}__${h.fixture.repo}__${h.fixture.number}.json`,
-    ),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: ownDir }),
+  writeStateFile(
+    process.env.PURR_STATE_DIR ?? "",
+    `${h.fixture.owner}/${h.fixture.repo}`,
+    h.fixture.number,
+    {
+      collapsed: [],
+      notes: [],
+      repoPath: ownDir,
+    },
   );
 
   const session = await openSession(h);
@@ -620,12 +624,15 @@ void test("under on-demand, a blame on a clone purr did NOT create starts no dow
     },
     { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
   );
-  writeFileSync(
-    join(
-      process.env.PURR_STATE_DIR ?? "",
-      `${h.fixture.owner}__${h.fixture.repo}__${h.fixture.number}.json`,
-    ),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: ownDir }),
+  writeStateFile(
+    process.env.PURR_STATE_DIR ?? "",
+    `${h.fixture.owner}/${h.fixture.repo}`,
+    h.fixture.number,
+    {
+      collapsed: [],
+      notes: [],
+      repoPath: ownDir,
+    },
   );
 
   const session = await openSession(h);

@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, writeFileSync } from "node:fs";
+import { chmodSync } from "node:fs";
 import { join } from "node:path";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { coverageCounts, scopeCoverage, type FileCoverage } from "../src/coverage.ts";
 import { mapLine, mapRange, projectMarks, scopeDiffFiles, scopeKeyOf } from "../src/marks.ts";
 import { blobAt, commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
@@ -117,10 +118,12 @@ void test("a legacy blob approval covers nothing: approvals are retired", async 
   t.after(() => {
     process.env.PURR_STATE_DIR = prev;
   });
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: { "a.ts": [c1.blob] }, collapsed: [], notes: [], marks: [] }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, {
+    approved: { "a.ts": [c1.blob] },
+    collapsed: [],
+    notes: [],
+    marks: [],
+  });
   const session = sessionFor(root, [base.oid, c1.oid], load("octo/smoke", 1));
   assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed ?? false, false);
 });

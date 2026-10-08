@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, mkdirSync, utimesSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { execFileSync } from "node:child_process";
 import { ALL_CONTEXT } from "@purr/scope";
 
@@ -328,10 +329,7 @@ void test("save and load accept { owner, repo } objects interchangeably with own
 void test("load fills acks: [] for a state file with no acks key", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [] }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [] });
 
   const state = load("octo/smoke", 1);
   assert.deepEqual(state.acks, []);
@@ -340,10 +338,12 @@ void test("load fills acks: [] for a state file with no acks key", (t) => {
 void test("load ignores legacy approved and fills acks", (t) => {
   const dir = tmpDir(t, "purr-legacy-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ approved: { "a.ts": ["x"] }, collapsed: [], notes: [], marks: [] }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, {
+    approved: { "a.ts": ["x"] },
+    collapsed: [],
+    notes: [],
+    marks: [],
+  });
   const state = load("octo/smoke", 1);
   assert.equal("approved" in state, false);
   assert.deepEqual(state.acks, []);
@@ -366,10 +366,7 @@ void test("load preserves a valid acks array", (t) => {
       context: ALL_CONTEXT,
     },
   ];
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [], acks }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [], acks });
 
   const state = load("octo/smoke", 1);
   assert.deepEqual(state.acks, acks);
@@ -378,15 +375,12 @@ void test("load preserves a valid acks array", (t) => {
 void test("load discards a non-array acks value", (t) => {
   const dir = tmpDir(t, "purr-state-");
   withEnv(t, { PURR_STATE_DIR: dir });
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({
-      collapsed: [],
-      notes: [],
-      marks: [],
-      acks: { not: "an array" },
-    }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: { not: "an array" },
+  });
 
   const state = load("octo/smoke", 1);
   assert.deepEqual(state.acks, []);
@@ -426,10 +420,7 @@ void test("load filters out malformed ack entries, keeping only the structurally
     valid,
     { ...valid, id: "ack-6", markedAt: "c".repeat(40) },
   ];
-  writeFileSync(
-    join(dir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], marks: [], acks }),
-  );
+  writeStateFile(dir, "octo/smoke", 1, { collapsed: [], notes: [], marks: [], acks });
 
   const state = load("octo/smoke", 1);
   assert.deepEqual(state.acks, [valid, { ...valid, id: "ack-6", markedAt: "c".repeat(40) }]);

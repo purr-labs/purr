@@ -17,6 +17,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import type { Server } from "node:http";
 
 import { startServer } from "../src/server.ts";
@@ -182,10 +183,7 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   });
 
   const { cloneDir, headOid } = makeScratchRepo(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
   const MUTATION_MS = 250;
   installSlowFakeGh(binDir, markerPath, headOid, MUTATION_MS);
 
@@ -385,10 +383,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   });
 
   const { cloneDir, headOid } = makeScratchRepo(root);
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
   const MUTATION_MS = 250;
   installSlowMergeGh(binDir, markerPath, headOid, MUTATION_MS);
 

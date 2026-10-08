@@ -20,6 +20,7 @@ import type { Server } from "node:http";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
@@ -112,10 +113,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   const { cloneDir, headOid } = makeScratchRepos(root);
   // A saved session records the clone, so resolveRepoDir picks it (the test
   // process's own cwd is purr's repo, which is not octo/smoke).
-  writeFileSync(
-    join(stateDir, "octo__smoke__1.json"),
-    JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
-  );
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = installFakeGh(t);
   // The fake answers its FIFO queue by GLOBAL call index, and every session

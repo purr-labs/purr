@@ -3,17 +3,21 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
+  cacheCloneAt,
   cacheDir,
   cloneCachePath,
   createSessionManager,
+  isPurrBareClone,
   mergeRecentPrs,
   parsePrRef,
   protectedCacheDirs,
   refKey,
   resolveRepoDir,
+  UnmanagedCloneError,
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
@@ -22,6 +26,7 @@ import type { Session } from "../src/review.ts";
 import * as store from "../src/state.ts";
 import type { Mark } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { makeBareSlot } from "./helpers/bareSlot.ts";
 
 /* ---------------------------------------------------------- PR ref parsing */
 
@@ -135,6 +140,9 @@ const makeDeps = (
     remove: (dir) => {
       removed.push(dir);
     },
+    rmdir: (dir) => {
+      removed.push(dir);
+    },
     cloned,
     removed,
     ...overrides,
@@ -181,6 +189,7 @@ void test("resolveRepoDir reuses a healthy cache clone without recloning", async
   const expected = join("/tmp/cache", "repos", "o", "r");
   const deps = makeDeps({
     exists: (dir) => dir === expected,
+    isPurrBareClone: (dir) => dir === expected,
     remoteRepoOf: (dir) => (dir === expected ? "o/r" : null),
   });
   assert.equal(await resolveRepoDir(REF, deps), expected);
@@ -188,15 +197,174 @@ void test("resolveRepoDir reuses a healthy cache clone without recloning", async
   assert.deepEqual(deps.removed, []);
 });
 
-void test("resolveRepoDir removes and re-clones a poisoned cache entry", async (t) => {
+void test("resolveRepoDir removes and re-clones when a bare clone belongs to a different repo", async (t) => {
   withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
   const expected = join("/tmp/cache", "repos", "o", "r");
-  // The dir exists but is not a readable clone of o/r — e.g. an interrupted
-  // clone left an empty directory. It must self-heal, not fail forever.
-  const deps = makeDeps({ exists: (dir) => dir === expected });
+  // The dir is a purr bare clone but its origin is definitely a different GitHub repo.
+  const deps = makeDeps({
+    exists: (dir) => dir === expected,
+    isPurrBareClone: (dir) => dir === expected,
+    remoteRepoOf: (dir) => (dir === expected ? "other/repo" : null),
+  });
   assert.equal(await resolveRepoDir(REF, deps), expected);
   assert.deepEqual(deps.removed, [expected]);
   assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
+});
+
+void test("resolveRepoDir removes and re-clones when cache entry is an empty directory", async (t) => {
+  withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
+  const expected = join("/tmp/cache", "repos", "o", "r");
+  const deps = makeDeps({
+    exists: (dir) => dir === expected,
+    isEmptyDir: (dir) => dir === expected,
+  });
+  assert.equal(await resolveRepoDir(REF, deps), expected);
+  assert.deepEqual(deps.removed, [expected]);
+  assert.deepEqual(deps.cloned, [`o/r -> ${expected}`]);
+});
+
+void test("cacheCloneAt falls through to not-empty check when empty-dir removal fails with ENOTEMPTY", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = join(cache, "repos", "o", "r");
+  const enotempty = Object.assign(new Error("directory not empty"), { code: "ENOTEMPTY" });
+  const deps = makeDeps({
+    exists: (dir) => dir === slotDir,
+    isEmptyDir: (dir) => dir === slotDir,
+    rmdir: () => {
+      throw enotempty;
+    },
+    isPurrBareClone: () => false,
+  });
+
+  await assert.rejects(
+    () => cacheCloneAt(slotDir, "o/r", deps),
+    (err: unknown) => {
+      assert.ok(err instanceof UnmanagedCloneError);
+      assert.match(err.message, /not a bare clone/);
+      return true;
+    },
+  );
+  assert.deepEqual(deps.cloned, [], "clone must not be called");
+});
+
+void test("isPurrBareClone accurately identifies bare clone shape", (t) => {
+  const dir = tmpDir(t, "purr-bare-shape-");
+  // Empty dir
+  assert.equal(isPurrBareClone(dir), false, "empty dir is not a bare clone");
+
+  // Non-bare clone (with .git directory)
+  const nonBareDir = tmpDir(t, "purr-non-bare-");
+  mkdirSync(join(nonBareDir, ".git"), { recursive: true });
+  makeBareSlot(nonBareDir);
+  assert.equal(isPurrBareClone(nonBareDir), false, "dir with .git dir is not bare");
+
+  // Dir with .git file (worktree)
+  const wtDir = makeBareSlot(tmpDir(t, "purr-wt-"));
+  writeFileSync(join(wtDir, ".git"), "gitdir: /some/path\n");
+  assert.equal(isPurrBareClone(wtDir), false, "dir with .git file is not bare");
+
+  // Real bare clone
+  const bareDir = makeBareSlot(tmpDir(t, "purr-bare-"));
+  assert.equal(isPurrBareClone(bareDir), true, "real bare clone is recognized");
+});
+
+void test("cacheCloneAt refuses a non-bare clone (with .git dir) and the dir still exists", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
+  mkdirSync(join(slotDir, ".git"), { recursive: true });
+  const deps = makeDeps({
+    exists: (dir) => existsSync(dir),
+  });
+
+  await assert.rejects(
+    () => cacheCloneAt(slotDir, "o/r", deps),
+    (err: unknown) => {
+      assert.ok(err instanceof UnmanagedCloneError);
+      assert.equal(err.code, "clone_unmanaged");
+      return true;
+    },
+  );
+  assert.equal(existsSync(slotDir), true, "dir must still exist");
+  assert.equal(existsSync(join(slotDir, ".git")), true, ".git dir must still exist");
+  assert.deepEqual(deps.removed, [], "remove must not be called");
+  assert.deepEqual(deps.cloned, [], "clone must not be called");
+});
+
+void test("cacheCloneAt refuses a dir containing a .git file and the dir still exists", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
+  writeFileSync(join(slotDir, ".git"), "gitdir: /path/to/repo/.git/worktrees/x\n");
+  const deps = makeDeps({
+    exists: (dir) => existsSync(dir),
+  });
+
+  await assert.rejects(
+    () => cacheCloneAt(slotDir, "o/r", deps),
+    (err: unknown) => {
+      assert.ok(err instanceof UnmanagedCloneError);
+      assert.equal(err.code, "clone_unmanaged");
+      return true;
+    },
+  );
+  assert.equal(existsSync(slotDir), true, "dir must still exist");
+  assert.equal(existsSync(join(slotDir, ".git")), true, ".git file must still exist");
+  assert.deepEqual(deps.removed, [], "remove must not be called");
+  assert.deepEqual(deps.cloned, [], "clone must not be called");
+});
+
+void test("cacheCloneAt refuses when existing slot is bare clone but remoteRepoOf is null (unknown origin)", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
+  const deps = makeDeps({
+    exists: (dir) => existsSync(dir),
+    remoteRepoOf: () => null, // unknown / unparseable origin
+  });
+
+  await assert.rejects(
+    () => cacheCloneAt(slotDir, "o/r", deps),
+    (err: unknown) => {
+      assert.ok(err instanceof UnmanagedCloneError);
+      assert.equal(err.code, "clone_unmanaged");
+      return true;
+    },
+  );
+  assert.equal(existsSync(slotDir), true, "dir must still exist");
+  assert.deepEqual(deps.removed, [], "remove must not be called");
+  assert.deepEqual(deps.cloned, [], "clone must not be called");
+});
+
+void test("cacheCloneAt replaces real purr bare clone when remote is definitely a different GitHub repo", async (t) => {
+  const cache = tmpDir(t, "purr-cache-");
+  const slotDir = makeBareSlot(join(cache, "repos", "o", "r"));
+  const deps = makeDeps({
+    exists: (dir) => existsSync(dir),
+    remoteRepoOf: () => "other/repo",
+  });
+
+  await cacheCloneAt(slotDir, "o/r", deps);
+  assert.deepEqual(deps.removed, [slotDir]);
+  assert.deepEqual(deps.cloned, [`o/r -> ${slotDir}`]);
+});
+
+void test("GH_HOST round-trip: initCacheClone origin is recognized by remoteRepoOf and reused by cacheCloneAt", async (t) => {
+  withEnv(t, { GH_HOST: "ghe.example.com" });
+  const cache = tmpDir(t, "purr-cache-ghe-");
+  const slotDir = join(cache, "repos", "myowner", "myrepo");
+  mkdirSync(join(cache, "repos", "myowner"), { recursive: true });
+
+  const { initCacheClone, remoteRepoOf } = await import("../src/git.ts");
+  await initCacheClone("myowner/myrepo", slotDir);
+
+  assert.equal(await remoteRepoOf(slotDir), "myowner/myrepo");
+
+  const deps = makeDeps({
+    exists: (dir) => existsSync(dir),
+    remoteRepoOf: (dir) => remoteRepoOf(dir),
+  });
+
+  await cacheCloneAt(slotDir, "myowner/myrepo", deps);
+  assert.deepEqual(deps.removed, [], "slot must not be removed");
+  assert.deepEqual(deps.cloned, [], "slot must not be re-cloned");
 });
 
 void test("two opens of one repo wait for the cache clone being made, never delete it", async (t) => {
@@ -269,6 +437,7 @@ void test("onCloneComplete never fires for a healthy cache hit — no new bytes 
   const completed: string[] = [];
   const deps = makeDeps({
     exists: (dir) => dir === expected,
+    isPurrBareClone: (dir) => dir === expected,
     remoteRepoOf: (dir) => (dir === expected ? "o/r" : null),
     onCloneComplete: (dir) => void completed.push(dir),
   });
@@ -276,12 +445,14 @@ void test("onCloneComplete never fires for a healthy cache hit — no new bytes 
   assert.deepEqual(completed, []);
 });
 
-void test("onCloneComplete fires again after a poisoned cache entry is rebuilt", async (t) => {
+void test("onCloneComplete fires again after a different-origin cache entry is replaced", async (t) => {
   withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
   const expected = join("/tmp/cache", "repos", "o", "r");
   const completed: string[] = [];
   const deps = makeDeps({
     exists: (dir) => dir === expected,
+    isPurrBareClone: (dir) => dir === expected,
+    remoteRepoOf: (dir) => (dir === expected ? "other/repo" : null),
     onCloneComplete: (dir) => void completed.push(dir),
   });
   assert.equal(await resolveRepoDir(REF, deps), expected);
@@ -727,7 +898,6 @@ const restoreHarness = (
 
 const p2CachedSession = async (t: import("node:test").TestContext) => {
   const root = "./test-tmp-cache-load-merge";
-  const { rmSync, mkdirSync } = await import("node:fs");
   mkdirSync(root, { recursive: true });
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const { buildShapes } = await import("./helpers/prRelativeScenarios.ts");
@@ -747,7 +917,6 @@ const p2CachedSession = async (t: import("node:test").TestContext) => {
 
 const sessionWithUnwarmableMerge = async (t: import("node:test").TestContext) => {
   const { session, p2, root } = await p2CachedSession(t);
-  const { rmSync } = await import("node:fs");
   const { commitParents } = await import("../src/git.ts");
   const parents = await commitParents(p2.merge, root);
   rmSync(`${root}/.git/objects/${parents[0]!.slice(0, 2)}/${parents[0]!.slice(2)}`, {

@@ -14,8 +14,7 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync } from "node:fs";
 
 import type { PrIdentitiesPayload } from "@purr/api-types";
 
@@ -23,6 +22,7 @@ import * as connectivity from "../src/connectivity.ts";
 import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
 import { installFakeGh, type RecordedCall } from "./helpers/fakeGh.ts";
+import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -53,10 +53,7 @@ const useTempStateDir = (t: TestContext): string => {
 /** One saved review-state file — what `state.savedIdentity` reads for the
  * offline/first-boot fallback (§3.4). */
 const writeSavedState = (dir: string, repo: string, number: number, title: string): void => {
-  writeFileSync(
-    join(dir, `${repo.replace("/", "__")}__${number}.json`),
-    JSON.stringify({ collapsed: [], notes: [], title }),
-  );
+  writeStateFile(dir, repo, number, { collapsed: [], notes: [], title });
 };
 
 const startTestServer = async (t: TestContext): Promise<string> => {

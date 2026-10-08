@@ -73,11 +73,13 @@ import {
   cloneCachePath,
   createOpenFn,
   createSessionManager,
+  isKnownAttachmentRepo,
   isManagedCloneDir,
   isValidRepoSegment,
   mergeRecentPrs,
   parsePrRef,
   refKey,
+  UnmanagedCloneError,
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
@@ -2366,22 +2368,7 @@ export const asAttachmentBody = (body: unknown): AttachmentRequest => {
  * attachment against any such repo, which is wider than the client ever needs
  * (it always sends the open PR's own repo). Not a boundary — the API is
  * loopback-only and same-origin-guarded — just least privilege.
- *
- * Saved sessions count, not only open ones: the server restarts independently of
- * the browser, and pasting an image as the first action afterwards must not fail
- * merely because that PR's session hasn't been re-opened yet.
  */
-export const isKnownAttachmentRepo = (
-  repo: string,
-  openRefs: readonly PrRef[],
-  saved: readonly { repo: string }[],
-): boolean => {
-  const wanted = repo.toLowerCase();
-  return (
-    openRefs.some((ref) => `${ref.owner}/${ref.repo}`.toLowerCase() === wanted) ||
-    saved.some((entry) => entry.repo.toLowerCase() === wanted)
-  );
-};
 
 /**
  * Saved purr sessions plus the cwd repo's open PRs, scoped by gh's base-repo
@@ -5974,6 +5961,9 @@ export const startServer = async ({
           ...(error.gate !== undefined && { gate: error.gate }),
         };
         return sendJson(res, 409, payload);
+      }
+      if (error instanceof UnmanagedCloneError) {
+        return sendJson(res, 409, { error: message, code: error.code });
       }
       // Network-shaped failures — a guarded route's fast OfflineError, or a
       // gh/git call that just discovered the network is gone — all map to one
