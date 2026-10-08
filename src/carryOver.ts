@@ -692,7 +692,7 @@ export const planCarryOver = async (
     const m = strandedMarks[i]!;
     if (!m.nameId || coupledDestinations.has(m.nameId)) continue;
     const src = markSources[i];
-    if (src && src.pieces.length > 0 && src.pieces[0]!.markedAt === head) {
+    if (src && src.pieces.length > 0) {
       const p = src.pieces[0]!;
       coupledDestinations.set(m.nameId, {
         sourceId: m.id,
@@ -709,7 +709,7 @@ export const planCarryOver = async (
     const a = strandedAcks[j]!;
     if (!a.nameId || coupledDestinations.has(a.nameId)) continue;
     const src = ackSources[j];
-    if (src && src.acks.length > 0 && src.acks[0]!.markedAt === head) {
+    if (src && src.acks.length > 0) {
       const ack = src.acks[0]!;
       coupledDestinations.set(a.nameId, {
         sourceId: a.id,

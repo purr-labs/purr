@@ -1224,10 +1224,10 @@ void test("renamed-since §6 test 16: carry-over failure leaves observations unc
   gits.heal();
   await carry(next);
 
-  // Placed!
+  // Placed! Coupled to the mark in c1b's commit view
   assert.equal(state.names?.[0]?.seen, "a.ts");
-  assert.equal(state.names?.[0]?.path, "b.ts");
-  assert.equal(state.names?.[0]?.markedAt, c2b);
+  assert.equal(state.names?.[0]?.path, "a.ts");
+  assert.equal(state.names?.[0]?.markedAt, c1b);
 
   const signalAfter = await changedSinceReview(next);
   assert.equal(signalAfter.entries.length, 1);
@@ -1295,10 +1295,11 @@ void test("renamed-since §6 test 22: head absence keeps evidence, second force-
   const s2 = sessionFor(root, [base, Pprime, Dprime], state);
   await carry(s2);
 
-  // The observation's path is absent at head and it stays as it is (kept, not removed)
+  // The observation follows its mark into Pprime's commit view
   assert.equal(state.names?.length, 1);
   assert.equal(state.names?.[0]?.id, obsP.id);
-  assert.equal(state.names?.[0]?.markedAt, P);
+  assert.equal(state.names?.[0]?.markedAt, Pprime);
+  assert.equal(state.names?.[0]?.path, "a.ts");
 
   // Second force-push replaces history with reviewed edit P'' plus a->b (commit R)
   const [Ppp = "", R = ""] = rebuild(
@@ -1310,9 +1311,10 @@ void test("renamed-since §6 test 22: head absence keeps evidence, second force-
   const s3 = sessionFor(root, [base, Ppp, R], state);
   await carry(s3);
 
-  // After second carry-over, observation moved to b.ts, seen stays a.ts
+  // After second carry-over, observation follows its mark into Ppp, seen stays a.ts
   assert.equal(state.names?.length, 1);
-  assert.equal(state.names?.[0]?.path, "b.ts");
+  assert.equal(state.names?.[0]?.path, "a.ts");
+  assert.equal(state.names?.[0]?.markedAt, Ppp);
   assert.equal(state.names?.[0]?.seen, "a.ts");
 
   // The rename item stands!
@@ -1377,6 +1379,151 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
 
   // Retry after healing is not attempted because needsCarryOver does not revisit incomplete carry-overs whose only remainder is a name observation.
+});
+
+void test("an observation follows its mark into a commit view", async (t) => {
+  const root = setup(t, "purr-carry-obs-commit-view-");
+  const base = commitTree(root, { "init.txt": "init\n" }, "base");
+  const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "c1: add a");
+  const c2 = commitTree(root, { "a.ts": null, "b.ts": "line 1\nline 2\n" }, "c2: rename a to b");
+  const state = fresh();
+  const s1 = sessionFor(root, [base, c1, c2], state);
+  await check(s1, c1, "a.ts");
+  const obs = state.names?.[0];
+  assert.ok(obs);
+  const m = state.marks[0];
+  assert.ok(m);
+  assert.equal(m.nameId, obs.id);
+
+  // Rebase / rewrite so the commits are stranded
+  const [c1b = "", c2b = ""] = rebuild(
+    root,
+    base,
+    [{ "a.ts": "line 1\nline 2\n" }, { "a.ts": null, "b.ts": "line 1\nline 2\n" }],
+    ["c1b: add a", "c2b: rename a to b"],
+  );
+  const next = sessionFor(root, [base, c1b, c2b], state);
+
+  const { plan } = await carry(next);
+  const namePlan = plan.names.find((n) => n.id === obs.id);
+  assert.ok(namePlan);
+  assert.equal(namePlan.sourceId, m.id);
+  assert.notEqual(namePlan.destination, "keep");
+  if (namePlan.destination !== "keep") {
+    assert.equal(namePlan.destination.markedAt, c1b);
+    assert.equal(namePlan.destination.path, "a.ts");
+    assert.equal(namePlan.destination.identityAt, c1b);
+  }
+
+  const obsAfter = state.names?.find((n) => n.id === obs.id);
+  assert.ok(obsAfter);
+  assert.equal(obsAfter.path, "a.ts");
+  assert.equal(obsAfter.markedAt, c1b);
+  assert.equal(obsAfter.identityAt, c1b);
+  assert.equal(obsAfter.seen, "a.ts");
+});
+
+void test("a commit-view review keeps its rename item when the observation's own lookup would fail", async (t) => {
+  const root = setup(t, "purr-carry-obs-commit-flaky-");
+  const base = commitTree(root, { "init.txt": "init\n" }, "base");
+  const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "c1: add a");
+  const c2 = commitTree(root, { "a.ts": null, "b.ts": "line 1\nline 2\n" }, "c2: rename a to b");
+  const state = fresh();
+  const s1 = sessionFor(root, [base, c1, c2], state);
+  await check(s1, c1, "a.ts");
+  const obs = state.names?.[0];
+  assert.ok(obs);
+  const m = state.marks[0];
+  assert.ok(m);
+  assert.equal(m.nameId, obs.id);
+
+  // Rebase / rewrite so the commits are stranded
+  const [c1b = "", c2b = ""] = rebuild(
+    root,
+    base,
+    [{ "a.ts": "line 1\nline 2\n" }, { "a.ts": null, "b.ts": "line 1\nline 2\n" }],
+    ["c1b: add a", "c2b: rename a to b"],
+  );
+  const next = sessionFor(root, [base, c1b, c2b], state);
+
+  const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname) %(objecttype)");
+  gits.fail();
+
+  const plan = await planCarryOver(next, ONLINE);
+  assert.ok(plan);
+  // With coupling the own lookup shouldn't even be needed for this observation
+  assert.equal(gits.failures(), 0, "own lookup was not reached due to coupling");
+  const namePlan = plan.names.find((n) => n.id === obs.id);
+  assert.ok(namePlan);
+  assert.equal(namePlan.sourceId, m.id, "observation was coupled instead");
+  assert.notEqual(namePlan.destination, "keep");
+  if (namePlan.destination !== "keep") {
+    assert.equal(namePlan.destination.markedAt, c1b);
+    assert.equal(namePlan.destination.path, "a.ts");
+  }
+
+  await applyCarryOver(next, plan);
+  assert.ok(gits.failures() > 0, "cat-file was failed during carry");
+
+  // After the carry assert, in All changes, the renamed file b.ts has a rename item
+  const signal = await changedSinceReview(next);
+  assert.equal(signal.entries.length, 1);
+  assert.equal(signal.entries[0]?.headPath, "b.ts");
+  assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
+});
+
+void test("an observation follows its ack into a commit view, so a rename after the carry-over raises the item", async (t) => {
+  const root = setup(t, "purr-carry-obs-ack-commit-view-");
+  const base = commitTree(root, { "init.txt": "init\n" }, "base");
+  const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "c1: add a");
+  const c2 = commitTree(root, { "a.ts": null, "b.ts": "line 1\nline 2\n" }, "c2: rename a to b");
+  const D = commitTree(root, { "b.ts": null }, "D: delete b");
+  const state = fresh();
+  const s1 = sessionFor(root, [base, c1, c2, D], state);
+  // The pure rename a -> b is acked in c2's commit view: the reviewer saw the file as b.ts
+  await check(s1, c2, "b.ts");
+  assert.equal(state.marks.length, 0);
+  const ack = state.acks[0];
+  assert.ok(ack);
+  const obs = state.names?.[0];
+  assert.ok(obs);
+  assert.equal(obs.seen, "b.ts");
+  assert.equal(ack.nameId, obs.id);
+
+  // A reword rebases all three; the file is still gone at head, so the
+  // observation's own lookup finds nothing and only coupling can place it
+  const [c1p = "", c2p = "", Dp = ""] = rebuild(
+    root,
+    base,
+    [
+      { "a.ts": "line 1\nline 2\n" },
+      { "a.ts": null, "b.ts": "line 1\nline 2\n" },
+      { "b.ts": null },
+    ],
+    ["c1 reworded", "c2 reworded", "D reworded"],
+  );
+  const s2 = sessionFor(root, [base, c1p, c2p, Dp], state);
+  const { plan } = await carry(s2);
+  const namePlan = plan.names.find((n) => n.id === obs.id);
+  assert.ok(namePlan);
+  assert.equal(namePlan.sourceId, ack.id);
+  assert.equal(state.acks[0]?.markedAt, c2p);
+  assert.equal(state.names?.[0]?.markedAt, c2p);
+  assert.equal(state.names?.[0]?.identityAt, c2p);
+  assert.equal(state.names?.[0]?.path, "b.ts");
+
+  // The deletion alone is replaced by a rename b -> c; the ack's commit stays,
+  // so nothing is stranded and no carry-over runs
+  run(root, "reset", "-q", "--hard", c2p);
+  const R = commitTree(root, { "b.ts": null, "c.ts": "line 1\nline 2\n" }, "R: rename b to c");
+  const s3 = sessionFor(root, [base, c1p, c2p, R], state);
+  assert.equal(await planCarryOver(s3, ONLINE), null);
+
+  // In All changes c.ts is renamed since the ack saw it as b.ts
+  const signal = await changedSinceReview(s3);
+  assert.equal(signal.entries.length, 1);
+  assert.equal(signal.entries[0]?.headPath, "c.ts");
+  assert.equal(signal.entries[0]?.renamedFrom, "b.ts");
 });
 
 const runTest24 = async (t: TestContext, reverseOrder: boolean) => {
