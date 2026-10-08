@@ -649,6 +649,22 @@ const requireString = (value: unknown, field: string): string => {
   return value;
 };
 
+/**
+ * Validates and normalizes a repo-relative file path from query/request parameters.
+ * Strips leading '/', rejects empty strings, NUL bytes, and '..' path segments.
+ */
+export const requireRepoPath = (raw: unknown, name = "path"): string => {
+  const str = requireString(raw, name);
+  const stripped = str.replace(/^\/+/, "");
+  if (stripped.length === 0) {
+    throw new BadRequest(`${name} must not be empty`);
+  }
+  if (stripped.includes("\0") || stripped.split("/").includes("..")) {
+    throw new BadRequest(`invalid ${name}: ${stripped}`);
+  }
+  return stripped;
+};
+
 const optionalString = (value: unknown, field: string): string | undefined => {
   if (value === undefined) return undefined;
   return requireString(value, field);
@@ -855,7 +871,7 @@ export const requireKnownPath = async (
   entry: SessionEntry,
   raw: string | null,
 ): Promise<string> => {
-  const path = requireString(raw, "path");
+  const path = requireRepoPath(raw);
   if (!(await review.isKnownPath(entry.session, await entry.commitViews(), path))) {
     throw new BadRequest(`path is not part of this pull request: ${path}`);
   }
@@ -881,7 +897,7 @@ const requireExpectedHead = (value: unknown): string => {
 export const asReviewedBody = (body: unknown): ReviewedBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
-    path: requireString(body.path, "path"),
+    path: requireRepoPath(body.path, "path"),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
     expectedHead: requireExpectedHead(body.expectedHead),
@@ -899,7 +915,7 @@ interface ReviewedBulkBody {
 const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return {
-    paths: requireStringArray(body.paths, "paths"),
+    paths: requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths")),
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
     expectedHead: requireExpectedHead(body.expectedHead),
@@ -956,7 +972,7 @@ const optionalFileSubjectType = (value: unknown): "FILE" | undefined => {
 export const asReviewCommentBody = (body: unknown): ReviewCommentBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   const subjectType = optionalFileSubjectType(body.subjectType);
-  const path = requireString(body.path, "path");
+  const path = requireRepoPath(body.path, "path");
   const text = requireString(body.body, "body");
   const mode = optionalCommentMode(body.mode, "mode");
   if (subjectType === "FILE") {
@@ -1354,8 +1370,7 @@ const MAX_MARK_CHANGES = 1000;
 export const asMarkChange = (item: unknown, index?: number): MarkChange => {
   const prefix = index !== undefined ? `changes[${index}].` : "";
   if (!isRecord(item)) throw new BadRequest(`${prefix}must be an object`);
-  const path = requireString(item.path, `${prefix}path`).trim();
-  if (!path) throw new BadRequest(`${prefix}path must not be empty`);
+  const path = requireRepoPath(item.path, `${prefix}path`);
   const side = requireSide(item.side, `${prefix}side`);
   const start = requirePositiveInteger(item.start, `${prefix}start`);
   const end = requirePositiveInteger(item.end, `${prefix}end`);
@@ -1429,7 +1444,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     for (let i = 0; i < body.files.length; i++) {
       const item = body.files[i];
       if (!isRecord(item)) throw new BadRequest(`files[${i}] must be an object`);
-      const path = requireString(item.path, `files[${i}].path`);
+      const path = requireRepoPath(item.path, `files[${i}].path`);
       const reviewed = requireBoolean(item.reviewed, `files[${i}].reviewed`);
       files.push({ path, reviewed });
     }
@@ -1444,8 +1459,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     for (let i = 0; i < body.names.length; i++) {
       const item = body.names[i];
       if (!isRecord(item)) throw new BadRequest(`names[${i}] must be an object`);
-      const path = requireString(item.path, `names[${i}].path`);
-      if (!path) throw new BadRequest(`names[${i}].path must not be empty`);
+      const path = requireRepoPath(item.path, `names[${i}].path`);
       names.push({ path });
     }
   }
@@ -1551,6 +1565,38 @@ const stringifyStderr = (value: unknown): string | undefined => {
   return undefined;
 };
 
+const commandNameOf = (err: Record<string, unknown>): string | undefined => {
+  const raw =
+    (typeof err.cmd === "string" ? err.cmd : "") ||
+    (typeof err.command === "string" ? err.command : "") ||
+    (typeof err.spawnfile === "string" ? err.spawnfile : "") ||
+    (typeof err.file === "string" ? err.file : "");
+  if (!raw.trim()) return undefined;
+  const first = raw.trim().split(/\s+/)[0];
+  if (!first) return undefined;
+  const base = first.split(/[/\\]/).pop();
+  return base || undefined;
+};
+
+const exitStatusOf = (err: Record<string, unknown>): number | undefined => {
+  if (typeof err.status === "number") return err.status;
+  if (typeof err.code === "number") return err.code;
+  return undefined;
+};
+
+const commandExitMessage = (cmdName: string | undefined, err: Record<string, unknown>): string => {
+  const code =
+    typeof err.code === "string" ? err.code : typeof err.status === "string" ? err.status : "";
+  if (code.toUpperCase() === "ENOENT") {
+    return cmdName ? `${cmdName} not found` : "command not found";
+  }
+  const status = exitStatusOf(err);
+  if (cmdName && status !== undefined) {
+    return `${cmdName} exited ${String(status)}`;
+  }
+  return "command failed";
+};
+
 /**
  * Whether `hostname` is one of the addresses that actually mean "this
  * machine, over loopback" — `localhost`, `127.0.0.0/8`, or `::1`.
@@ -1598,6 +1644,19 @@ const isSameOrigin = (
     return false;
   }
   return isLoopbackHostname(origin.hostname) && origin.host === hostHeader;
+};
+
+/**
+ * Browsers send no Origin on cross-site <img> and other no-cors GETs, and
+ * PR-scoped GETs clone, fetch and poll, so /api requests also need the fetch
+ * metadata check: anything but same-origin or a user's own navigation ("none")
+ * is refused. A missing header (curl, tests, old browsers) behaves as before.
+ */
+const isCrossSiteApiFetch = (secFetchSite: string | undefined, pathname: string): boolean => {
+  if (pathname !== "/api" && !pathname.startsWith("/api/")) return false;
+  if (!secFetchSite) return false;
+  const site = secFetchSite.trim().toLowerCase();
+  return site !== "same-origin" && site !== "none";
 };
 
 /**
@@ -3878,7 +3937,9 @@ export const startServer = async ({
     "GET diff": ({ session }, ref, url, body, scopes) =>
       review.diffFor(session, {
         scope: scopeFor(session, scopes, "query.commit"),
-        path: url.searchParams.get("path") || undefined,
+        path: url.searchParams.get("path")
+          ? requireRepoPath(url.searchParams.get("path"))
+          : undefined,
         context: requireContext(url.searchParams.get("context")),
         ignoreWhitespace: isWhitespaceHidden(url.searchParams.get("ws")),
       }),
@@ -3895,7 +3956,7 @@ export const startServer = async ({
     // path exactly what GET diff?path= answers, from one git diff.
     "POST diff/bulk": async (entry, ref, url, body, scopes): Promise<DiffBulkPayload> => {
       if (!isRecord(body)) throw new BadRequest("expected { paths, context }");
-      const paths = requireStringArray(body.paths, "paths");
+      const paths = requireStringArray(body.paths, "paths").map((p) => requireRepoPath(p, "paths"));
       if (paths.length > MAX_DIFF_BULK_PATHS) {
         throw new BadRequest(`at most ${MAX_DIFF_BULK_PATHS} paths per request`);
       }
@@ -4113,7 +4174,7 @@ export const startServer = async ({
     },
 
     "GET blob": async (entry, ref, url): Promise<BlobPayload> => {
-      const path = requireString(url.searchParams.get("path"), "path");
+      const path = requireRepoPath(url.searchParams.get("path"));
       const rev = requireString(url.searchParams.get("rev"), "rev");
       const resolved = await resolveRev(entry.session.dir, rev);
       if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
@@ -4170,7 +4231,9 @@ export const startServer = async ({
         )
       )?.trim();
       if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-      const path = url.searchParams.get("path") || undefined;
+      const path = url.searchParams.get("path")
+        ? requireRepoPath(url.searchParams.get("path"))
+        : undefined;
       const context = requireContext(url.searchParams.get("context"));
       const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
       return review.commitDiffFor(entry.session.dir, resolved, {
@@ -5370,7 +5433,18 @@ export const startServer = async ({
   };
 
   const handleRequest = async (req: IncomingMessage, res: ServerResponse) => {
-    if (!isSameOrigin(req.headers.origin, req.headers.host)) {
+    let url: URL;
+    try {
+      url = new URL(req.url ?? "/", "http://localhost");
+    } catch {
+      return sendJson(res, 400, { error: "bad request url" });
+    }
+    const secFetchSite =
+      typeof req.headers["sec-fetch-site"] === "string" ? req.headers["sec-fetch-site"] : undefined;
+    if (
+      !isSameOrigin(req.headers.origin, req.headers.host) ||
+      isCrossSiteApiFetch(secFetchSite, url.pathname)
+    ) {
       return sendJson(res, 403, { error: "cross-origin request rejected" });
     }
     // `close` fires on every request, successful or not; only a close with
@@ -5379,7 +5453,6 @@ export const startServer = async ({
     req.on("close", () => {
       if (!res.writableEnded) abandoned.abort();
     });
-    const url = new URL(req.url ?? "/", "http://localhost");
     try {
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
       const body = hasBody ? await readBody(req) : null;
@@ -5550,7 +5623,7 @@ export const startServer = async ({
         }
 
         if (tail === "blob") {
-          const path = requireString(url.searchParams.get("path"), "path");
+          const path = requireRepoPath(url.searchParams.get("path"));
           const rev = requireString(url.searchParams.get("rev"), "rev");
           const resolved = await resolveRev(dir, rev);
           if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
@@ -5573,10 +5646,7 @@ export const startServer = async ({
         if (tail === "line-before") {
           const controller = new AbortController();
           res.on("close", () => controller.abort(new Error("the request closed")));
-          const path = requireString(url.searchParams.get("path"), "path");
-          if (path.includes("\0") || path.startsWith("/") || path.split("/").includes("..")) {
-            throw new BadRequest(`invalid path: ${path}`);
-          }
+          const path = requireRepoPath(url.searchParams.get("path"));
           const rev = requireString(url.searchParams.get("rev"), "rev");
           const line = Number(url.searchParams.get("line"));
           if (!Number.isSafeInteger(line) || line < 1) throw new BadRequest("line must be ≥ 1");
@@ -5604,7 +5674,7 @@ export const startServer = async ({
         }
 
         if (tail === "blame") {
-          const path = requireString(url.searchParams.get("path"), "path");
+          const path = requireRepoPath(url.searchParams.get("path"));
           const rev = requireString(url.searchParams.get("rev"), "rev");
           const resolved = await resolveRev(dir, rev);
           if (!resolved) throw new BadRequest(`unknown revision: ${rev}`);
@@ -5649,7 +5719,9 @@ export const startServer = async ({
             await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", `${oid}^{commit}`]))
           )?.trim();
           if (!resolved) throw new BadRequest(`unknown commit: ${oid}`);
-          const path = url.searchParams.get("path") || undefined;
+          const path = url.searchParams.get("path")
+            ? requireRepoPath(url.searchParams.get("path"))
+            : undefined;
           const context = requireContext(url.searchParams.get("context"));
           const ignoreWhitespace = isWhitespaceHidden(url.searchParams.get("ws"));
           return sendJson(
@@ -5797,11 +5869,7 @@ export const startServer = async ({
       }
       if (scoped && scoped.tail === "raw" && req.method === "GET") {
         const entry = await openTracked(scoped.ref);
-        const rawPath = url.searchParams.get("path");
-        const path = requireString(rawPath, "path").replace(/^\/+/, "");
-        if (path.includes("..")) {
-          throw new BadRequest(`invalid path: ${path}`);
-        }
+        const path = requireRepoPath(url.searchParams.get("path"));
         try {
           await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
           const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
@@ -5841,13 +5909,35 @@ export const startServer = async ({
       }
       return await serveStatic(res, url.pathname, shell);
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      const detail =
-        isRecord(error) && "stderr" in error
-          ? github.isGhError(error)
-            ? github.describeGhFailure(error)
-            : stringifyStderr(error.stderr)
-          : undefined;
+      let message: string;
+      let detail: string | undefined;
+      if (error instanceof git.GitError) {
+        message =
+          error.status !== undefined && error.status !== null
+            ? `git exited ${String(error.status)}`
+            : "command failed";
+        const raw = stringifyStderr(error.stderr);
+        if (raw) console.error("purr: command failed:", raw);
+        detail = git.describeGitFailure(error.stderr);
+      } else if (github.isGhError(error)) {
+        message = isRecord(error) ? commandExitMessage("gh", error) : "command failed";
+        detail = github.describeGhFailure(error);
+      } else if (isRecord(error) && "stderr" in error) {
+        const cmdName = commandNameOf(error);
+        message = commandExitMessage(cmdName, error);
+        const raw =
+          stringifyStderr(error.stderr) ||
+          (error instanceof Error ? error.message : typeof error === "string" ? error : "");
+        if (raw) console.error("purr: command failed:", raw);
+        detail = git.describeGitFailure(stringifyStderr(error.stderr) ?? "");
+      } else {
+        message =
+          error instanceof Error
+            ? error.message
+            : typeof error === "string"
+              ? error
+              : "internal error";
+      }
       if (error instanceof NotFound || error instanceof MoveNotFoundError) {
         return sendJson(res, 404, { error: message });
       }

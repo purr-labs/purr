@@ -24,7 +24,9 @@ import {
   asThreadBody,
   asThreadReplyBody,
   asUndoBody,
+  BadRequest,
   eventBlockedReason,
+  requireRepoPath,
   startServer,
 } from "../src/server.ts";
 
@@ -44,6 +46,86 @@ void test("asReviewedBody carries the head the client saw, and rejects a malform
   );
   assert.throws(() => asReviewedBody({ path: "a.ts" }), /reviewed/);
   assert.throws(() => asReviewedBody(null), /object body/);
+});
+
+void test("requireRepoPath strips leading slashes and rejects empty, traversal, and NUL bytes", () => {
+  // Strips leading slash
+  assert.equal(requireRepoPath("/foo/bar.ts"), "foo/bar.ts");
+  assert.equal(requireRepoPath("///foo/bar.ts"), "foo/bar.ts");
+  assert.equal(requireRepoPath("foo/bar.ts"), "foo/bar.ts");
+
+  // Allows non-traversal names containing dots
+  assert.equal(requireRepoPath("foo/..bar/baz.ts"), "foo/..bar/baz.ts");
+
+  // Rejects empty string or slashes only
+  assert.throws(() => requireRepoPath(""), BadRequest);
+  assert.throws(() => requireRepoPath("/"), BadRequest);
+  assert.throws(() => requireRepoPath("///"), BadRequest);
+  assert.throws(() => requireRepoPath(null), BadRequest);
+
+  // Rejects NUL
+  assert.throws(() => requireRepoPath("foo\0bar"), BadRequest);
+  assert.throws(() => requireRepoPath("/foo\0bar"), BadRequest);
+
+  // Rejects .. path segments
+  assert.throws(() => requireRepoPath("../etc/passwd"), BadRequest);
+  assert.throws(() => requireRepoPath("a/../b"), BadRequest);
+  assert.throws(() => requireRepoPath("/a/b/.."), BadRequest);
+  assert.throws(() => requireRepoPath(".."), BadRequest);
+});
+
+void test("asReviewedBody rejects paths with NUL bytes or traversal", () => {
+  assert.throws(
+    () => asReviewedBody({ path: "a/../b", commit: "head", reviewed: true, expectedHead: "abc" }),
+    BadRequest,
+  );
+  assert.throws(
+    () =>
+      asReviewedBody({
+        path: "file.txt\0evil",
+        commit: "head",
+        reviewed: true,
+        expectedHead: "abc",
+      }),
+    BadRequest,
+  );
+  assert.throws(
+    () => asReviewedBody({ path: "", commit: "head", reviewed: true, expectedHead: "abc" }),
+    BadRequest,
+  );
+});
+
+void test("POST reviewed rejects request body with path traversal or NUL with 400", async (t) => {
+  const { pr } = await openOwnPrSession(t);
+  const traversalRes = await fetch(`${pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "a/../b",
+      commit: "head",
+      reviewed: true,
+      expectedHead: "abc",
+    }),
+  });
+  assert.equal(traversalRes.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const traversalBody = (await traversalRes.json()) as { error?: string };
+  assert.equal(traversalBody.error, "invalid path: a/../b");
+
+  const nulRes = await fetch(`${pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "file.txt\0evil",
+      commit: "head",
+      reviewed: true,
+      expectedHead: "abc",
+    }),
+  });
+  assert.equal(nulRes.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
+  const nulBody = (await nulRes.json()) as { error?: string };
+  assert.equal(nulBody.error, "invalid path: file.txt\0evil");
 });
 
 void test("asUndoBody takes an optional transactionId string", () => {

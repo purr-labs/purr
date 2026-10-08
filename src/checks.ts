@@ -44,6 +44,20 @@ export const checkKeyOf = (
 };
 
 /**
+ * Only http: and https: URLs survive for check details_url and status target_url.
+ * Non-http/https URLs (javascript:, data:, relative /api/ paths) are dropped to null.
+ */
+export const sanitizeCheckUrl = (url: string | null | undefined): string | null => {
+  if (!url) return null;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:" ? url : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
  * One `statusCheckRollup` entry, normalized: a Checks-API `CheckRun` already
  * matches the target shape almost exactly (just uppercasing for safety); a
  * legacy `StatusContext` (pre-Checks-API commit status) maps `context`/
@@ -62,7 +76,7 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
       workflowName: null,
       status: completed ? "COMPLETED" : "IN_PROGRESS",
       conclusion: completed ? (state === "SUCCESS" ? "SUCCESS" : "FAILURE") : null,
-      url: asString(item.targetUrl) ?? null,
+      url: sanitizeCheckUrl(asString(item.targetUrl)),
       startedAt: asString(item.createdAt) ?? null,
       completedAt: completed ? (asString(item.createdAt) ?? null) : null,
     };
@@ -76,7 +90,7 @@ export const normalizeCheck = (item: StatusCheckRollupItem): CheckStatusPayload 
     workflowName,
     status: status === "COMPLETED" || status === "IN_PROGRESS" ? status : "QUEUED",
     conclusion: item.conclusion ? asString(item.conclusion)!.toUpperCase() : null,
-    url: asString(item.detailsUrl) ?? null,
+    url: sanitizeCheckUrl(asString(item.detailsUrl)),
     startedAt: asString(item.startedAt) ?? null,
     completedAt: asString(item.completedAt) ?? null,
   };

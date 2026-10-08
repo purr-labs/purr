@@ -156,3 +156,29 @@ void test("checkKeyOf distinguishes CheckRun from legacy StatusContext with same
   assert.ok(statusKey.startsWith("status:"));
   assert.ok(runKey.startsWith("check:"));
 });
+
+void test("normalizeCheck drops javascript:, data:, and relative URLs while keeping http: and https:", () => {
+  assert.equal(normalizeCheck(checkRun({ detailsUrl: "javascript:alert(1)" })).url, null);
+  assert.equal(normalizeCheck(checkRun({ detailsUrl: "/api/x" })).url, null);
+  assert.equal(normalizeCheck(checkRun({ detailsUrl: "data:text/html,evil" })).url, null);
+  assert.equal(
+    normalizeCheck(checkRun({ detailsUrl: "http://ci.internal/run/1" })).url,
+    "http://ci.internal/run/1",
+  );
+  assert.equal(
+    normalizeCheck(checkRun({ detailsUrl: "https://github.com/octo/widgets/actions/runs/1" })).url,
+    "https://github.com/octo/widgets/actions/runs/1",
+  );
+
+  assert.equal(normalizeCheck(statusContext({ targetUrl: "javascript:alert(1)" })).url, null);
+  assert.equal(normalizeCheck(statusContext({ targetUrl: "/api/x" })).url, null);
+  assert.equal(normalizeCheck(statusContext({ targetUrl: "data:text/html,evil" })).url, null);
+  assert.equal(
+    normalizeCheck(statusContext({ targetUrl: "http://ci.internal/run/1" })).url,
+    "http://ci.internal/run/1",
+  );
+  assert.equal(
+    normalizeCheck(statusContext({ targetUrl: "https://ci.example/build/1" })).url,
+    "https://ci.example/build/1",
+  );
+});

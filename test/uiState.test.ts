@@ -806,7 +806,10 @@ void test("a session build that fails on a missing ref answers 404 through the r
 
   const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
   assert.equal(response.status, 404, "a gone PR is a verdict on the PR, not a server fault");
-  assert.match(await errorOf(response), /couldn't find remote ref/);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const payload = (await response.json()) as { error?: string; detail?: string };
+  assert.equal(payload.error, "gh exited 1");
+  assert.match(payload.detail ?? "", /couldn't find remote ref/);
 });
 
 void test("a session build that fails on an unreachable GitHub still answers 503", async (t) => {

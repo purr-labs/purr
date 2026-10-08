@@ -257,6 +257,34 @@ export class GitError extends Error {
 }
 
 /**
+ * Maps known actionable git stderr patterns to fixed, path-free descriptions.
+ * Falls back to "command failed" so raw paths, argv, and internal details
+ * are never leaked to clients.
+ */
+export const describeGitFailure = (stderr: string): string => {
+  const lower = stderr.toLowerCase();
+  if (
+    lower.includes("could not read username") ||
+    lower.includes("authentication failed") ||
+    lower.includes("terminal prompts disabled")
+  ) {
+    return "GitHub authentication failed — run `gh auth login`";
+  }
+  if (lower.includes("not a git repository")) {
+    return "the repository clone is missing or damaged";
+  }
+  if (
+    lower.includes("bad object") ||
+    lower.includes("unable to read tree") ||
+    lower.includes("did not match any file(s)") ||
+    lower.includes("unknown revision")
+  ) {
+    return "a commit or file purr needs is missing from the local clone";
+  }
+  return "command failed";
+};
+
+/**
  * Thrown by `git`/`gitOrNull` when git couldn't even START the operation because
  * the repo directory itself is gone — evicted from the cache mid-session
  * (`storage.ts`'s janitor, or a `purr gc` from another process/terminal,

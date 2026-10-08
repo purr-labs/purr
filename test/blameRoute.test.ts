@@ -347,6 +347,18 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
   const repoBlob = await json<BlobPayload>(repoBlobRes);
   assert.equal(repoBlob.lines[1], "CHANGED");
 
+  // Path traversal, NUL, and empty paths in blob route are rejected with 400
+  const nulBlob = await fetch(
+    `${base}/api/repos/octo/blamesmoke/blob?path=src%2Fapp.ts%00evil&rev=${headOid}`,
+  );
+  assert.equal(nulBlob.status, 400);
+  const traversalBlob = await fetch(
+    `${base}/api/repos/octo/blamesmoke/blob?path=a%2F..%2Fb&rev=${headOid}`,
+  );
+  assert.equal(traversalBlob.status, 400);
+  const emptyBlob = await fetch(`${base}/api/repos/octo/blamesmoke/blob?path=&rev=${headOid}`);
+  assert.equal(emptyBlob.status, 400);
+
   const repoCommitRes = await fetch(`${base}/api/repos/octo/blamesmoke/commits/${headOid}`);
   assert.equal(repoCommitRes.status, 200);
   const repoCommit = await json<CommitDetailPayload>(repoCommitRes);

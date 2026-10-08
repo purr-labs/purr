@@ -18,6 +18,7 @@ import {
   useTooltipNesting,
 } from "../lib/tooltipNesting.ts";
 import { markdown } from "../markdown.ts";
+import { useImageUrlResolver } from "../queries.ts";
 import { Surface } from "../ui/Surface/Surface.tsx";
 import { positionStyle } from "../ui/surface.ts";
 import styles from "./ChecksIndicator.module.css";
@@ -69,8 +70,8 @@ interface ChecksIndicatorProps {
 
 /**
  * A check run's `output.summary` / `output.text`, as collapsed markdown. Same
- * renderer as comment bodies (`markdown()` sanitises last), minus the
- * mention/attachment resolvers: this is tool output, not a person's comment.
+ * renderer as comment bodies (`markdown()` sanitises last), with the image URL
+ * resolver to prevent relative /api side-effecting GETs, minus mention resolvers.
  */
 const CheckRunDetails = ({
   summary,
@@ -82,7 +83,11 @@ const CheckRunDetails = ({
   const content = [summary, text]
     .filter((part): part is string => part !== null && part.trim() !== "")
     .join("\n\n");
-  const html = useMemo(() => ({ __html: markdown(content) }), [content]);
+  const resolveImageUrl = useImageUrlResolver();
+  const html = useMemo(
+    () => ({ __html: markdown(content, undefined, resolveImageUrl) }),
+    [content, resolveImageUrl],
+  );
   if (!content) return null;
   return (
     <details className={styles["checks-details"]}>

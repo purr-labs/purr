@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { act, fireEvent, render, screen } from "@testing-library/react";
-import type { CheckStatusPayload, ChecksRollupPayload } from "@purr/api-types";
+import type {
+  CheckAnnotationsPayload,
+  CheckStatusPayload,
+  ChecksRollupPayload,
+} from "@purr/api-types";
 
+import { useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
 
 const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload => {
@@ -174,5 +179,43 @@ describe("ChecksIndicator", () => {
     expect(screen.queryByRole("tooltip")).toBeNull();
     expect(document.activeElement).toBe(textarea);
     textarea.remove();
+  });
+
+  it("resolves relative images in check summary via useImageUrlResolver rather than hitting /api directly", () => {
+    useUi.setState({ pr: { owner: "o", repo: "r", number: 1 }, routeSettled: true });
+    const checkItem = check({ name: "test-run", checkKey: "test-run" });
+    const rollup: ChecksRollupPayload = { overall: "failure", checks: [checkItem] };
+    const annotationsData: CheckAnnotationsPayload = {
+      scope: "head",
+      view: "head0000",
+      head: "head0000",
+      items: [],
+      runs: [
+        {
+          checkKey: "test-run",
+          checkName: "test-run",
+          workflowName: null,
+          checkUrl: "https://github.com/o/r/actions/runs/1",
+          conclusion: "FAILURE",
+          title: null,
+          summary: '<img src="/api/pr/o/r/1/history?path=x">',
+          text: null,
+          annotationCount: 0,
+        },
+      ],
+      truncated: [],
+    };
+    const { container } = render(
+      <ChecksIndicator rollup={rollup} annotationsData={annotationsData} />,
+    );
+    fireEvent.mouseEnter(findChip(container));
+    const img = container.querySelector<HTMLImageElement>("img");
+    expect(img).not.toBeNull();
+    const src = img?.getAttribute("src");
+    expect(src).not.toBe("/api/pr/o/r/1/history?path=x");
+    expect(src).not.toContain("/api/pr/o/r/1/history");
+    expect(src).toContain(
+      "/api/pr/o/r/1/raw?path=api%2Fpr%2Fo%2Fr%2F1%2Fhistory%3Fpath%3Dx&rev=head",
+    );
   });
 });

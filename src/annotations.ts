@@ -12,7 +12,7 @@ import type {
   PrChecksPayload,
 } from "@purr/api-types";
 
-import { checkKeyOf, computeChecksRollup, normalizeCheck } from "./checks.ts";
+import { checkKeyOf, computeChecksRollup, normalizeCheck, sanitizeCheckUrl } from "./checks.ts";
 import type { CheckRunAnnotationsWire, CheckSuiteWire, StatusCheckRollupItem } from "./github.ts";
 
 const isAnnotationLevel = (level: string): level is CheckAnnotationLevel =>
@@ -157,7 +157,7 @@ export const mapCheckSuites = (
       checkKey: key,
       checkName: latest.name,
       workflowName,
-      checkUrl: latest.detailsUrl ?? null,
+      checkUrl: sanitizeCheckUrl(latest.detailsUrl),
       conclusion:
         latest.conclusion && latest.conclusion.length > 0 ? latest.conclusion.toUpperCase() : null,
       title: latest.title && latest.title.length > 0 ? latest.title : null,
@@ -189,7 +189,7 @@ export const mapCheckSuites = (
         checkKey: key,
         checkName: latest.name,
         workflowName,
-        checkUrl: latest.detailsUrl ?? null,
+        checkUrl: sanitizeCheckUrl(latest.detailsUrl),
         path: node.path,
         startLine: node.location?.start?.line ?? 1,
         endLine: node.location?.end?.line ?? node.location?.start?.line ?? 1,
