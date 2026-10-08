@@ -1325,12 +1325,19 @@ void test("renamed-since §6 test 22: head absence keeps evidence, second force-
 void test("renamed-since §6 test 23: coupled carry-over when own lookup fails", async (t) => {
   const root = setup(t, "purr-rename-c23-");
   const base = commitTree(root, { "init.txt": "init\n" }, "base");
-  const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n" }, "add a");
+  const c1 = commitTree(root, { "a.ts": "line 1\nline 2\n", "c.ts": "c\n" }, "add a");
   const state = fresh();
   const s1 = sessionFor(root, [base, c1], state);
   await check(s1, "head", "a.ts");
   const obs = state.names?.[0];
   assert.ok(obs);
+  await applyReviewWrite(s1, {
+    scope: "head",
+    expectedBase: base,
+    expectedHead: c1,
+    changes: [],
+    names: [{ path: "c.ts" }],
+  });
 
   // Rename a to b in c2
   commitTree(root, { "a.ts": null, "b.ts": "line 1\nline 2\n" }, "rename to b");
@@ -1338,17 +1345,22 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   const [c_squash = ""] = rebuild(
     root,
     base,
-    [{ "b.ts": "line 1\nline 2\n" }],
+    [{ "b.ts": "line 1\nline 2\n", "c.ts": "c\n" }],
     ["add b (squashed)"],
   );
   const next = sessionFor(root, [base, c_squash], state);
 
-  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname)
-  // which is only called by own placement (blobsAtChecked)
-  const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname)");
+  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname) %(objecttype)
+  // which, in this carry-over, only own placement reaches
+  const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname) %(objecttype)");
   gits.fail();
 
-  await carry(next);
+  const { plan } = await carry(next);
+  assert.ok(gits.failures() > 0, "the cat-file lookup must actually have been failed");
+  assert.equal(plan.incomplete, true);
+  const cBefore = state.names?.find((n) => n.path === "c.ts");
+  assert.ok(cBefore);
+  assert.equal(cBefore.markedAt, c1);
 
   // The marks are placed at b
   assert.equal(state.marks[0]?.path, "b.ts");
@@ -1363,6 +1375,8 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
+
+  // Retry after healing is not attempted because needsCarryOver does not revisit incomplete carry-overs whose only remainder is a name observation.
 });
 
 const runTest24 = async (t: TestContext, reverseOrder: boolean) => {
@@ -1602,14 +1616,15 @@ void test("mode-since §5 test 16: seenMode survives coupled placement and own p
 
   const next = sessionFor(root, [base2, c1bHead], state);
 
-  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname)
+  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname) %(objecttype)
   // (the same failure-injection approach as test 23)
-  const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname)");
+  const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname) %(objecttype)");
   gits.fail();
 
   // Planning with own lookup failing: coupled destination resolved, own destination kept
   const plan1 = await planCarryOver(next, ONLINE);
   assert.ok(plan1);
+  assert.ok(gits.failures() > 0, "the cat-file lookup must actually have been failed");
   const coupledPlan1 = plan1.names.find((n) => n.id === obsCoupled.id);
   assert.ok(coupledPlan1 && coupledPlan1.destination !== "keep");
   const ownPlan1 = plan1.names.find((n) => n.id === obsOwn.id);
