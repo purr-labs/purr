@@ -13,7 +13,7 @@ import {
   parseDiff,
   filesInCommit,
   blobsAt,
-  rawDiff,
+  rawDiffOrNull,
   fileContentAt,
   commitMeta,
   grepAtRev,
@@ -754,13 +754,16 @@ with a blank line inside it'`,
   );
 });
 
-void test("rawDiff scopes to a single commit", async (t) => {
+void test("rawDiffOrNull scopes to a single commit", async (t) => {
   const { root, base, head, first } = buildFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  const single = parseDiff(await rawDiff({ base, head, commit: first }));
+  const rawSingle = await rawDiffOrNull({ base, head, commit: first });
+  assert.notEqual(rawSingle, null);
+  assert.ok(rawSingle !== null);
+  const single = parseDiff(rawSingle);
   assert.deepEqual(
     single
       .map((file) => file.displayPath)
@@ -768,7 +771,10 @@ void test("rawDiff scopes to a single commit", async (t) => {
     ["src/churn.ts", "src/stable.ts"],
   );
 
-  const scoped = parseDiff(await rawDiff({ base, head, commit: first, path: "src/churn.ts" }));
+  const rawScoped = await rawDiffOrNull({ base, head, commit: first, path: "src/churn.ts" });
+  assert.notEqual(rawScoped, null);
+  assert.ok(rawScoped !== null);
+  const scoped = parseDiff(rawScoped);
   assert.deepEqual(
     scoped.map((file) => file.displayPath),
     ["src/churn.ts"],
@@ -841,32 +847,45 @@ const buildWhitespaceFixture = (t: TestContext) => {
   return { root, base, head };
 };
 
-void test("rawDiff -w drops a whitespace-only change entirely", async (t) => {
+void test("rawDiffOrNull -w drops a whitespace-only change entirely", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  const withWhitespace = parseDiff(await rawDiff({ base, head, path: "a.ts" }));
+  const rawWithWhitespace = await rawDiffOrNull({ base, head, path: "a.ts" });
+  assert.notEqual(rawWithWhitespace, null);
+  assert.ok(rawWithWhitespace !== null);
+  const withWhitespace = parseDiff(rawWithWhitespace);
   assert.equal(withWhitespace.length, 1, "the reindent shows up as a normal change");
 
-  const ignoringWhitespace = parseDiff(
-    await rawDiff({ base, head, path: "a.ts", ignoreWhitespace: true }),
-  );
+  const rawIgnoringWhitespace = await rawDiffOrNull({
+    base,
+    head,
+    path: "a.ts",
+    ignoreWhitespace: true,
+  });
+  assert.notEqual(rawIgnoringWhitespace, null);
+  assert.ok(rawIgnoringWhitespace !== null);
+  const ignoringWhitespace = parseDiff(rawIgnoringWhitespace);
   assert.deepEqual(ignoringWhitespace, [], "-w hides the file entirely: no textual diff remains");
 });
 
-void test("rawDiff -w leaves a genuinely unchanged file's empty diff empty", async (t) => {
+void test("rawDiffOrNull -w leaves a genuinely unchanged file's empty diff empty", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const cwd = process.cwd();
   process.chdir(root);
   t.after(() => process.chdir(cwd));
 
-  assert.deepEqual(parseDiff(await rawDiff({ base, head, path: "b.ts" })), []);
-  assert.deepEqual(
-    parseDiff(await rawDiff({ base, head, path: "b.ts", ignoreWhitespace: true })),
-    [],
-  );
+  const rawB = await rawDiffOrNull({ base, head, path: "b.ts" });
+  assert.notEqual(rawB, null);
+  assert.ok(rawB !== null);
+  assert.deepEqual(parseDiff(rawB), []);
+
+  const rawBWs = await rawDiffOrNull({ base, head, path: "b.ts", ignoreWhitespace: true });
+  assert.notEqual(rawBWs, null);
+  assert.ok(rawBWs !== null);
+  assert.deepEqual(parseDiff(rawBWs), []);
 });
 
 /* --------------------------------------------- gitOrNull: gone vs. empty */
@@ -879,9 +898,10 @@ void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found 
   // folding into null, never RepoMissingError.
   assert.equal(await gitOrNull("-C", root, "rev-parse", "not-a-real-rev"), null);
   // And a real command that legitimately diffs to nothing.
-  const realChange = parseDiff(
-    await rawDiff({ base, head: first, path: "src/stable.ts", dir: root }),
-  );
+  const rawReal = await rawDiffOrNull({ base, head: first, path: "src/stable.ts", dir: root });
+  assert.notEqual(rawReal, null);
+  assert.ok(rawReal !== null);
+  const realChange = parseDiff(rawReal);
   assert.deepEqual(
     realChange.map((file) => file.displayPath),
     ["src/stable.ts"],
@@ -895,7 +915,7 @@ void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found 
   shell("/", `rm -rf '${root}'`);
   await assert.rejects(() => gitOrNull("-C", root, "rev-parse", "HEAD"), RepoMissingError);
   await assert.rejects(
-    () => rawDiff({ base, head, path: "src/stable.ts", dir: root }),
+    () => rawDiffOrNull({ base, head, path: "src/stable.ts", dir: root }),
     RepoMissingError,
   );
   await assert.rejects(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);

@@ -19,6 +19,7 @@ import { openCommitSession } from "../actions.ts";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import styles from "./BlobPane.module.css";
+import { Notice } from "../styles/notice.tsx";
 
 export interface BlobPaneProps {
   panelId: string;
@@ -269,10 +270,10 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
         </div>
       </header>
 
-      {place.notice && <div className={styles.notice}>{place.notice}</div>}
-      {note && <div className={styles.notice}>{note}</div>}
+      {place.notice && <Notice>{place.notice}</Notice>}
+      {note && <Notice>{note}</Notice>}
       {blameOn && blame.isError && (
-        <div className={styles.notice}>
+        <Notice>
           <span>Couldn't load blame: {blame.error.message}</span>{" "}
           <button
             type="button"
@@ -281,12 +282,12 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
           >
             Retry
           </button>
-        </div>
+        </Notice>
       )}
       {blameOn &&
         blame.data &&
         (blame.data.ignoredRevs > 0 || blame.data.ignoredUnavailable > 0 || showIgnored) && (
-          <div className={styles.notice}>
+          <Notice>
             {showIgnored ? (
               <span>Showing changes ignored by .git-blame-ignore-revs</span>
             ) : (
@@ -304,7 +305,7 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             >
               {showIgnored ? "Hide ignored changes" : "Show ignored changes"}
             </button>
-          </div>
+          </Notice>
         )}
       <div className={styles.scrollArea}>
         {query.isPending && (

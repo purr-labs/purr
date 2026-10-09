@@ -189,6 +189,95 @@ describe("DiffPane whitespace-only empty state", () => {
   });
 });
 
+describe("DiffPane error state", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true });
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.restoreAllMocks();
+  });
+
+  it("shows error notice with Retry when diff route answers 500, and renders diff on Retry", async () => {
+    let failDiff = true;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/diff?")) {
+        if (failDiff) {
+          return new Response(JSON.stringify({ error: "git diff failed" }), {
+            status: 500,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                path: "src/widget.ts",
+                displayPath: "src/widget.ts",
+                oldPath: null,
+                oldBlob: "b1",
+                newBlob: "b2",
+                status: "modified",
+                binary: false,
+                hunks: [
+                  {
+                    oldStart: 1,
+                    oldLines: 1,
+                    newStart: 1,
+                    newLines: 1,
+                    header: "test hunk",
+                    lines: [{ type: "add", text: "const x = 1;", newNumber: 1, oldNumber: null }],
+                  },
+                ],
+                additions: 1,
+                deletions: 0,
+              },
+            ],
+            revs: { left: "base-sha", right: "head-sha" },
+            whitespaceOnly: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    seedSession(client, fixtureRef, makeSession());
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+
+    // The pane shows the error text and a Retry button, not "No textual diff for this file"
+    const notice = await screen.findByText(/Couldn't load this diff: git diff failed/i);
+    expect(notice).toBeTruthy();
+    const retryBtn = screen.getByRole("button", { name: "Retry" });
+    expect(retryBtn).toBeTruthy();
+    expect(screen.queryByText("No textual diff for this file")).toBeNull();
+
+    // Clicking Retry refetches and, when the route then answers, the diff renders
+    failDiff = false;
+    await act(async () => {
+      fireEvent.click(retryBtn);
+    });
+
+    await screen.findByText("const x = 1;");
+    expect(screen.queryByText(/Couldn't load this diff/i)).toBeNull();
+    expect(screen.queryByText("No textual diff for this file")).toBeNull();
+  });
+});
+
 describe("DiffPane mode changes", () => {
   beforeEach(() => {
     resetUi({ scope: "head", path: "bin/script.sh", hideWhitespace: true, booted: true });

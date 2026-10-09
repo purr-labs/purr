@@ -135,6 +135,7 @@ import { ShallowNoteText, Tooltip, useShallowNote } from "./BaselineNote.tsx";
 import { BASELINE_REASON_TEXT, PrRelativeIcon } from "./CommitRail.tsx";
 import { markdown } from "../markdown.ts";
 import { isPrAuthor } from "../lib/author.ts";
+import { Notice } from "../styles/notice.tsx";
 import { hunkLayout, whitespaceMarks, splitPairs } from "../lib/diff.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { fileInScope } from "../lib/files.ts";
@@ -5774,6 +5775,28 @@ export const FileDiffBody = memo(function FileDiffBody({
       </>
     );
   if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
+  if (diff.isError && !diff.isPlaceholderData) {
+    return (
+      <PlacementsProvider file={bareFile} revs={rowRevs}>
+        {banner}
+        {moveStatusBanner}
+        {fileThreads}
+        <Notice>
+          <span>
+            Couldn't load this diff:{" "}
+            {diff.error instanceof Error ? diff.error.message : String(diff.error)}
+          </span>{" "}
+          <button
+            type="button"
+            className="btn btn-xs btn-ghost"
+            onClick={() => void diff.refetch()}
+          >
+            Retry
+          </button>
+        </Notice>
+      </PlacementsProvider>
+    );
+  }
   // `file` is only ever from `diff.data`; the second test narrows it for `diffRevs`.
   if (!file || !diff.data) {
     return (

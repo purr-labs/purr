@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { flakyGit } from "./helpers/flakyGit.ts";
 import { execFileSync } from "node:child_process";
 
 import {
@@ -315,4 +316,15 @@ void test("runSearch caps results at MAX_RESULTS and flags truncation", async (t
   );
   assert.equal(results.length, MAX_RESULTS);
   assert.equal(truncated, true);
+});
+
+void test("runSearch mode=diff throws when git diff fails", async (t: TestContext) => {
+  const { root, base, head } = buildFixture(t);
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  await assert.rejects(
+    () => runSearch({ base, head, dir: root }, { q: "before", mode: "diff", ctx: null }),
+    /git diff failed/i,
+  );
 });

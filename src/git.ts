@@ -1921,7 +1921,7 @@ const parseGeneratedAttrs = (stdout: string): Record<string, boolean | undefined
  * cumulative range. A failed diff reads as empty — use `rawDiffOrNull` to
  * tell the two apart.
  */
-/** `git diff`'s arguments for `options`, and those of its root-commit fallback (see `rawDiff`). */
+/** `git diff`'s arguments for `options`, and those of its root-commit fallback (see `rawDiffOrNull`). */
 const rawDiffArgs = ({
   base,
   head,
@@ -1963,7 +1963,7 @@ const rawDiffArgs = ({
   };
 };
 
-/** `rawDiff`, or null when git failed (as opposed to succeeding with no changes). */
+/** Raw unified diff text, or null when git failed (as opposed to succeeding with no changes). */
 export const rawDiffOrNull = async (options: RawDiffOptions): Promise<string | null> => {
   const { dir, commit } = options;
   const { args, rootArgs } = rawDiffArgs(options);
@@ -1981,9 +1981,6 @@ export const rawDiffOrNull = async (options: RawDiffOptions): Promise<string | n
   }
   return null;
 };
-
-export const rawDiff = async (options: RawDiffOptions): Promise<string> =>
-  (await rawDiffOrNull(options)) ?? "";
 
 /**
  * The changed regions of a unified diff, from its hunk headers alone. With

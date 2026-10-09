@@ -336,13 +336,17 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     await ensureScope(session, rawScope);
     const { left: base, right: head } = await resolvedScope(session, rawScope);
     const range = [base, head];
-    const diff = await git.rawDiff({
+    const diff = await git.rawDiffOrNull({
       base,
       head,
       paths: [file.oldPath ?? file.path, file.path],
       context: 3,
       dir: session.dir,
     });
+    if (diff === null) {
+      message = "failed to read diff";
+      return;
+    }
     if (!diff.trim()) {
       message = "no textual diff (binary or empty)";
       return;

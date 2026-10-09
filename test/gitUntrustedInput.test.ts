@@ -57,7 +57,7 @@ void test("gitArgv orders options, revisions, pathspecs, and literal paths safel
   );
 });
 
-void test("rawDiff with pathspec magic in file name diffs as itself and includes modified sibling", async (t) => {
+void test("rawDiffOrNull with pathspec magic in file name diffs as itself and includes modified sibling", async (t) => {
   const dir = tmpDir(t, "purr-diff-magic-");
   sh(dir, "git init -q -b main && git config user.email t@t && git config user.name t");
 
@@ -75,12 +75,14 @@ void test("rawDiff with pathspec magic in file name diffs as itself and includes
   sh(dir, "git add . && git commit -qm 'add exploit and modify'");
   const head = sh(dir, "git rev-parse HEAD");
 
-  const diff = await git.rawDiff({
+  const diff = await git.rawDiffOrNull({
     base,
     head,
     paths: [":(exclude)src/backdoor.js", "src/backdoor.js"],
     dir,
   });
+  assert.notEqual(diff, null);
+  assert.ok(diff !== null);
 
   assert.match(diff, /diff --git a\/src\/backdoor\.js b\/src\/backdoor\.js/);
   assert.match(diff, /\+\/\/ modification/);
@@ -341,7 +343,7 @@ void test("fetchPullRequest validates baseRefName via check-ref-format and fetch
   assert.equal(dashFetches.length, 0, "must not fetch branch starting with dash");
 });
 
-void test("rawDiff output does not invoke external textconv driver or diff driver", async (t) => {
+void test("rawDiffOrNull output does not invoke external textconv driver or diff driver", async (t) => {
   const dir = tmpDir(t, "purr-textconv-");
   sh(dir, "git init -q -b main && git config user.email t@t && git config user.name t");
 
@@ -357,12 +359,14 @@ void test("rawDiff output does not invoke external textconv driver or diff drive
   sh(dir, "git config diff.evil.textconv \"sh -c 'echo PWNED'\"");
   sh(dir, "git config diff.evil.command \"sh -c 'echo EXTPWNED'\"");
 
-  const diff = await git.rawDiff({
+  const diff = await git.rawDiffOrNull({
     base,
     head,
     path: "file.txt",
     dir,
   });
+  assert.notEqual(diff, null);
+  assert.ok(diff !== null);
 
   assert.ok(
     !diff.includes("EXTPWNED"),

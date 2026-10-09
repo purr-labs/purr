@@ -1646,31 +1646,20 @@ const diffFiles = async (
   groups: string[][] | undefined,
   hide: boolean | undefined,
   crossing: readonly (readonly string[])[] = [],
-  { strict = false }: { strict?: boolean } = {},
 ): Promise<DiffFile[]> => {
   const run = async (
     paths: readonly string[] | undefined,
     ignoreWhitespace: boolean | "eol",
     pathspecs?: readonly string[],
   ): Promise<DiffFile[]> => {
-    if (strict) {
-      const raw = await git.rawDiffOrNull({
-        ...options,
-        paths: paths ? [...new Set(paths)] : undefined,
-        pathspecs: pathspecs ? [...new Set(pathspecs)] : undefined,
-        ignoreWhitespace,
-      });
-      if (raw === null) throw new Error("git diff failed");
-      return git.parseDiff(raw);
-    }
-    return git.parseDiff(
-      await git.rawDiff({
-        ...options,
-        paths: paths ? [...new Set(paths)] : undefined,
-        pathspecs: pathspecs ? [...new Set(pathspecs)] : undefined,
-        ignoreWhitespace,
-      }),
-    );
+    const raw = await git.rawDiffOrNull({
+      ...options,
+      paths: paths ? [...new Set(paths)] : undefined,
+      pathspecs: pathspecs ? [...new Set(pathspecs)] : undefined,
+      ignoreWhitespace,
+    });
+    if (raw === null) throw new Error("git diff failed");
+    return git.parseDiff(raw);
   };
   if (hide !== true) return run(groups?.flat(), false);
   const significant = groups?.filter((names) => names.some(whitespaceSignificant));
@@ -1785,7 +1774,6 @@ export const hiddenScopeFiles = async (
         undefined,
         true,
         crossing,
-        { strict: true },
       );
     } catch {
       return null;
@@ -2125,13 +2113,11 @@ export const commitDiffPosition = async (
   path: string,
   side: Side,
   line: number,
-): Promise<{ position: number; row: DiffLine } | null> =>
-  diffPosition(
-    git.parseDiff(await git.rawDiff({ base: session.base, head: commit, dir: session.dir })),
-    path,
-    side,
-    line,
-  );
+): Promise<{ position: number; row: DiffLine } | null> => {
+  const raw = await git.rawDiffOrNull({ base: session.base, head: commit, dir: session.dir });
+  if (raw === null) throw new Error("git diff failed");
+  return diffPosition(git.parseDiff(raw), path, side, line);
+};
 
 /** A commit's renames between the two whitespace sides (see `crossingIn`). */
 const crossingInCommit = async (
@@ -2190,19 +2176,18 @@ export const commitDiffFor = async (
     [base, oid],
     dir,
   );
-  const whitespaceOnly =
-    ignoreWhitespace === true &&
-    files.length === 0 &&
-    path !== undefined &&
-    git.parseDiff(
-      await git.rawDiff({
-        base,
-        head: oid,
-        paths,
-        context,
-        dir,
-      }),
-    ).length > 0;
+  let whitespaceOnly = false;
+  if (ignoreWhitespace === true && files.length === 0 && path !== undefined) {
+    const raw = await git.rawDiffOrNull({
+      base,
+      head: oid,
+      paths,
+      context,
+      dir,
+    });
+    if (raw === null) throw new Error("git diff failed");
+    whitespaceOnly = git.parseDiff(raw).length > 0;
+  }
   return { revs: revsOf([base, oid]), files, whitespaceOnly };
 };
 

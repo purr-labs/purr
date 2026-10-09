@@ -1,0 +1,212 @@
+import { test } from "node:test";
+import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { flakyGit } from "./helpers/flakyGit.ts";
+
+void test("GET /diff when git diff fails answers 500 error, not 200 with empty files", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-plain-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/diff?path=f.ts`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+// Guards hiddenScopeFiles' existing strictness.
+void test("GET /diff?ws=hide when git diff fails answers 500 error, not 200 with empty files", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-ws-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/diff?path=f.ts&ws=hide`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+void test("GET /commit/diff when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-commit-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/commit/diff?oid=${head.oid}`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+void test("POST /diff/bulk when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-bulk-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  // Warm known paths so requireKnownPath succeeds from cache
+  const warm = await fetch(`${server.pr}/session`);
+  assert.equal(warm.status, 200);
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/diff/bulk`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ paths: ["f.ts"], context: 3 }),
+  });
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+void test("GET /shape when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-shape-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/shape`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+// Guards hiddenScopeFiles' existing strictness.
+void test("GET /shape?ws=hide when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-shape-ws-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/shape?ws=hide`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+void test("GET /search?q=foo&mode=diff when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-search-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/search?q=a&mode=diff`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
+void test("an honest empty diff for a mode flip answers 200", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-honest-mode-");
+  const base = commitFile(repo, "script.sh", "#!/bin/sh\necho hi\n", "base");
+  // Change file mode to 755
+  execFileSync("chmod", ["+x", `${repo}/script.sh`]);
+  execFileSync("git", ["-C", repo, "add", "script.sh"]);
+  execFileSync("git", ["-C", repo, "commit", "-qm", "chmod"]);
+  const headOid = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid,
+    commits: [{ oid: headOid, headline: "chmod" }],
+  });
+
+  const res = await fetch(`${server.pr}/diff?path=script.sh`);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- diff payload
+  const data = (await res.json()) as {
+    files: Array<{ oldMode?: string; newMode?: string; hunks: unknown[] }>;
+  };
+  assert.equal(data.files.length, 1);
+  assert.equal(data.files[0]?.hunks.length, 0);
+  assert.equal(data.files[0]?.oldMode, "100644");
+  assert.equal(data.files[0]?.newMode, "100755");
+});
+
+void test("an honest empty diff for whitespace-only with ws=hide answers 200", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-honest-ws-");
+  const base = commitFile(repo, "ind.ts", "function f() {\n  return 1;\n}\n", "base");
+  const head = commitFile(repo, "ind.ts", "function f() {\n    return 1;\n}\n", "indent");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "indent" }],
+  });
+
+  const res = await fetch(`${server.pr}/diff?path=ind.ts&ws=hide`);
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- diff payload
+  const data = (await res.json()) as { files: unknown[]; whitespaceOnly: boolean };
+  assert.deepEqual(data.files, []);
+  assert.equal(data.whitespaceOnly, true);
+});

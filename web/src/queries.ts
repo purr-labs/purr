@@ -1826,11 +1826,17 @@ export const fetchBulkDiff = async (
   scope: string,
   context: number,
   hideWhitespace: boolean,
-): Promise<DiffResponse> => {
-  const response = await queryClient.ensureQueryData({
-    queryKey: bulkDiffKey(pr, scope, context, hideWhitespace),
-    queryFn: () => api<DiffResponse>(diffUrl(pr, scope, null, context, hideWhitespace)),
-  });
+): Promise<DiffResponse | null> => {
+  let response: DiffResponse;
+  try {
+    response = await queryClient.ensureQueryData({
+      queryKey: bulkDiffKey(pr, scope, context, hideWhitespace),
+      queryFn: () => api<DiffResponse>(diffUrl(pr, scope, null, context, hideWhitespace)),
+    });
+  } catch {
+    // Each file's own diff query owns and shows the error.
+    return null;
+  }
   const prTab = prKey(pr);
   // One notification pass for the whole seed, not one per file: an F-file PR
   // was F separate cache writes, each waking its own observers.

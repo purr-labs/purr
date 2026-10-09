@@ -19,7 +19,14 @@ void test("a modified file's blobs come from its diff's index line, with no blob
   const revs = { base: base.oid, head: head.oid };
 
   // Baseline from parseDiff directly
-  const raw = await git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
+  const raw = await git.rawDiffOrNull({
+    base: revs.base,
+    head: revs.head,
+    context: 0,
+    dir: session.dir,
+  });
+  assert.notEqual(raw, null);
+  assert.ok(raw !== null);
   const [parsed] = git.parseDiff(raw);
   assert.ok(parsed);
   assert.ok(parsed.oldBlob, "parseDiff should populate oldBlob from index line");
@@ -57,7 +64,14 @@ void test("a pure rename, which has no index line, gets its blobs from a lookup"
   const revs = { base: base.oid, head: headOid };
 
   // Verify that parseDiff has NO oldBlob/newBlob for pure rename
-  const raw = await git.rawDiff({ base: revs.base, head: revs.head, context: 0, dir: session.dir });
+  const raw = await git.rawDiffOrNull({
+    base: revs.base,
+    head: revs.head,
+    context: 0,
+    dir: session.dir,
+  });
+  assert.notEqual(raw, null);
+  assert.ok(raw !== null);
   const [parsed] = git.parseDiff(raw);
   assert.ok(parsed);
   assert.equal(parsed.oldBlob, null);

@@ -8,6 +8,7 @@ import { createElement } from "react";
 import type { ReactElement, ReactNode } from "react";
 import type {
   CarryOverEntry,
+  DiffResponse,
   PrActivityPayload,
   PrIdentitiesPayload,
   PrIdentity,
@@ -22,6 +23,7 @@ import { makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
 import {
   activityKey,
   diffQueryOptions,
+  fetchBulkDiff,
   identityQueryKey,
   identityRequestParam,
   marksKey,
@@ -588,5 +590,74 @@ describe("useImageUrlResolver", () => {
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
       "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx",
     );
+  });
+});
+
+describe("fetchBulkDiff", () => {
+  beforeEach(() => {
+    queryClient.clear();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("produces no unhandled rejection when route answers 500 and per-file diffs still load", async () => {
+    const singleDiff: DiffResponse = {
+      files: [
+        {
+          path: "a.ts",
+          displayPath: "a.ts",
+          oldPath: null,
+          oldBlob: "b1",
+          newBlob: "b2",
+          status: "modified",
+          binary: false,
+          hunks: [],
+          additions: 0,
+          deletions: 0,
+        },
+      ],
+      revs: { left: "base", right: "head" },
+      whitespaceOnly: false,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      // Bulk diff route (no path param) answers 500
+      if (url.includes("/diff?") && !url.includes("path=")) {
+        return new Response(JSON.stringify({ error: "git diff failed" }), {
+          status: 500,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      // Per-file diff route answers 200
+      if (url.includes("/diff?") && url.includes("path=a.ts")) {
+        return new Response(JSON.stringify(singleDiff), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    let unhandled = false;
+    const onUnhandled = () => {
+      unhandled = true;
+    };
+    process.on("unhandledRejection", onUnhandled);
+
+    try {
+      const result = await fetchBulkDiff(prA, "head", 3, false);
+      expect(result).toBeNull();
+      expect(unhandled).toBe(false);
+
+      const perFileResult = await queryClient.fetchQuery(
+        diffQueryOptions(prA, "head", "a.ts", 3, false),
+      );
+      expect(perFileResult).toEqual(singleDiff);
+    } finally {
+      process.off("unhandledRejection", onUnhandled);
+    }
   });
 });

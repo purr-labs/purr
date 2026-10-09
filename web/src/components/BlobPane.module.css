@@ -137,14 +137,6 @@
   font-size: var(--fs-small);
 }
 
-/* A note under the header: how this revision was reached, or what blame ignored. */
-.notice {
-  padding: 6px 12px;
-  font-size: var(--fs-small);
-  color: var(--text-muted);
-  border-bottom: 1px solid var(--border-muted);
-}
-
 /* The blame gutter: each block's commit on its first line. */
 .blameCell {
   width: 1%;

@@ -265,22 +265,21 @@ export const runSearch = async (
   const parsedMode = parseMode(mode);
   const parsedCtx = parseCtx(ctx);
 
-  const results =
-    parsedMode === "repo"
-      ? await searchRepo(query, { rev: scope.head, dir: scope.dir })
-      : searchDiff(
-          git.parseDiff(
-            await git.rawDiff({
-              base: scope.base,
-              head: scope.head,
-              dir: scope.dir,
-              context: parsedMode === "context" ? parsedCtx : 0,
-            }),
-          ),
-          query,
-          parsedMode,
-          parsedCtx,
-        );
+  if (parsedMode === "repo") {
+    const results = await searchRepo(query, { rev: scope.head, dir: scope.dir });
+    const truncated = results.length > MAX_RESULTS;
+    return { results: results.slice(0, MAX_RESULTS), truncated };
+  }
+
+  const raw = await git.rawDiffOrNull({
+    base: scope.base,
+    head: scope.head,
+    dir: scope.dir,
+    context: parsedMode === "context" ? parsedCtx : 0,
+  });
+  if (raw === null) throw new Error("git diff failed");
+
+  const results = searchDiff(git.parseDiff(raw), query, parsedMode, parsedCtx);
 
   const truncated = results.length > MAX_RESULTS;
   return { results: results.slice(0, MAX_RESULTS), truncated };
