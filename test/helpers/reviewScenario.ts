@@ -64,6 +64,8 @@ export interface Scenario {
   session: () => Promise<SessionPayload>;
   records: () => { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
   push: (files: Commit) => Promise<void>;
+  /** A push the running server learns of by Refresh (what it keeps in memory stays). */
+  pushInPlace: (files: Commit) => Promise<void>;
   /**
    * Rewrites the PR: `commits[0]` is a new base, committed on the current
    * one; each later entry is one PR commit on it (named `c1`, `c2`, …, so
@@ -142,7 +144,15 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
     },
     push: async (files) => {
       oids.push(commitTree(root, files, `c${oids.length}`));
+      await server.close();
       server = await boot(server.stateDirectory);
+    },
+    pushInPlace: async (files) => {
+      oids.push(commitTree(root, files, `c${oids.length}`));
+      await server.refresh(
+        oids.at(-1)!,
+        oids.slice(1).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
+      );
     },
     rewrite: async (nextCommits) => {
       git(root, "reset", "-q", "--hard", oids[0]!);
@@ -150,6 +160,7 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
         commitTree(root, files, i === 0 ? "base2" : `c${i}`),
       );
       oids.splice(0, oids.length, ...next);
+      await server.close();
       server = await boot(server.stateDirectory);
     },
     events: () => `${new URL(server.pr).origin}/api/events`,

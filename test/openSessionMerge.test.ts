@@ -11,6 +11,7 @@ import { execFileSync } from "node:child_process";
 import { commitViews, openSession } from "../src/review.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { testOwners } from "./helpers/ledger.ts";
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -85,7 +86,7 @@ void test("openSession resolves merge commits, so a PR that merged its base list
   process.chdir(clone);
   t.after(() => process.chdir(cwd));
 
-  const session = await openSession("1");
+  const session = await openSession("1", testOwners());
   const views = await commitViews(session);
   assert.deepEqual(
     views.map((view) => view.oid),

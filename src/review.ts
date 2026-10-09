@@ -30,6 +30,8 @@ import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
+import { createReadOnlyLedger, type Ledger } from "./ledger.ts";
+import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, fileReviewedAt, scopeCoverage, type FileCoverage } from "./coverage.ts";
 import { unplacedReviewCount } from "./marks.ts";
@@ -72,6 +74,11 @@ export interface Session {
   head: string;
   base: string;
   state: ReviewState;
+  /**
+   * The PR's ledger for this ownership (review-revision spec §2.5): `state`
+   * is its canonical state, and every save goes through it.
+   */
+  ledger: Ledger;
   /** The local clone (possibly bare) every git command for this session runs in. */
   dir: string;
   /**
@@ -151,6 +158,7 @@ const buildSession = async (
   pr: github.PullRequest,
   dir: string,
   managed: boolean,
+  ledger: Ledger,
   laneBusyWhen?: () => boolean,
 ): Promise<Session> => {
   // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
@@ -181,8 +189,17 @@ const buildSession = async (
       ? {}
       : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
   });
-  const state = store.stateFor(repo, pr.number);
-  const session: Session = { repo, pr, head, base, state, dir, clone: { managed, history } };
+  const state = ledger.state;
+  const session: Session = {
+    repo,
+    pr,
+    head,
+    base,
+    state,
+    ledger,
+    dir,
+    clone: { managed, history },
+  };
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
   // the PR's current title — the ONLY place purr ever learns a PR's title
   // for a repo that isn't the cwd's, so it's also the only place a saved
@@ -191,33 +208,59 @@ const buildSession = async (
   //
   // This is METADATA, not a review interaction — merely opening a PR (or its
   // title drifting upstream since the last open) must never promote it in
-  // the recents MRU order, so this writes through `store.save` directly,
-  // NOT `persist` (which stamps `lastInteractionAt` — see its own doc). A
+  // the recents MRU order, so this saves with `interaction: false`, which
+  // leaves `lastInteractionAt` alone (see `persist`). A
   // state file from before `lastInteractionAt` existed has no explicit stamp
   // yet, and this write itself still touches the file's mtime like any
   // write does; seed the stamp from that file's CURRENT (pre-write) mtime
   // the first time, so `listSessions`' fallback keeps reading a stable value
   // instead of the fresh mtime this write is about to produce.
-  if (state.repoPath !== dir || state.title !== pr.title) {
+  // A PR another process owns is only read here: that process records it.
+  if (!ledger.readOnly && (state.repoPath !== dir || state.title !== pr.title)) {
     if (state.lastInteractionAt === undefined) {
       state.lastInteractionAt = store.currentInteractionStamp(repo, pr.number);
     }
     state.repoPath = dir;
     state.title = pr.title;
-    store.save(repo, pr.number, state);
+    ledger.persist({ interaction: false });
   }
   return session;
 };
 
+/**
+ * The ledger a CLI command reads `repo#number` through: this process's own
+ * when the PR is free, or a read-only one over the state file when another
+ * process owns it (spec §2.5: `status` and `sync` read without persisting
+ * unless they hold the lock; the TUI then writes through the owner).
+ */
+export const ledgerForCli = async (
+  owners: PrOwners,
+  repo: string,
+  number: number,
+): Promise<Ledger> => {
+  try {
+    return await owners.acquire(repo, number);
+  } catch (error) {
+    if (error instanceof OwnedElsewhereError) {
+      return createReadOnlyLedger(repo, number, store.load(repo, number));
+    }
+    throw error;
+  }
+};
+
 /** Opens a PR resolved from the cwd's repo (the classic `purr [pr]` path). */
-export const openSession = async (target?: string): Promise<Session> => {
+export const openSession = async (
+  target: string | undefined,
+  owners: PrOwners,
+): Promise<Session> => {
   const pr = await github.pullRequest(target);
   const repo = await github.currentRepo();
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = (await git.gitOrNull("rev-parse", "--show-toplevel"))?.trim() || process.cwd();
   // The cwd is the user's own clone by construction — never purr's cache, so
   // never a directory purr will run a fetch job in.
-  const session = await buildSession(repo, pr, dir, false);
+  const ledger = await ledgerForCli(owners, repo, pr.number);
+  const session = await buildSession(repo, pr, dir, false, ledger);
   // `commitViews` reads every merge commit's resolved scope from the cache.
   // `sessions.ts` warms beside its GitHub calls; this caller has none.
   await warmMergeCommits(session);
@@ -244,6 +287,8 @@ export interface OpenSessionForOptions {
    * multi-minute fetches", and the wait is then never cut short.
    */
   laneBusyWhen?: () => boolean;
+  /** The PR's acquired ledger: the session serves its state. */
+  ledger: Ledger;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
@@ -253,16 +298,18 @@ export const openSessionFor = async ({
   dir,
   managed = false,
   laneBusyWhen,
+  ledger,
 }: OpenSessionForOptions): Promise<Session> =>
-  buildSession(repo, await github.pullRequestFor(repo, number), dir, managed, laneBusyWhen);
+  buildSession(repo, await github.pullRequestFor(repo, number), dir, managed, ledger, laneBusyWhen);
 
 /**
- * Persists a session's state AND stamps `lastInteractionAt` — the explicit
- * MRU signal `listSessions` sorts recents by (see its doc in `state.ts`).
- * Every call site here is a REAL review interaction (a viewed toggle, a
- * note, a migrated draft); `buildSession`'s metadata-only repoPath/title
- * write deliberately calls `store.save` directly instead, so opening a PR
- * (or its title merely drifting upstream) never promotes it in that order.
+ * Persists a session's state through its ledger AND stamps
+ * `lastInteractionAt` — the explicit MRU signal `listSessions` sorts recents
+ * by (see its doc in `state.ts`). Every call site here is a REAL review
+ * interaction (a viewed toggle, a note, a migrated draft); `buildSession`'s
+ * metadata-only repoPath/title write passes `interaction: false` instead, so
+ * opening a PR (or its title merely drifting upstream) never promotes it in
+ * that order. Throws once the ledger is closing (another owner may follow).
  */
 export const persist = (
   session: Session,
@@ -270,8 +317,7 @@ export const persist = (
 ): void => {
   // A background write (the Viewed import) is not the reviewer acting, so it
   // leaves the interaction stamp — and the recents order — alone.
-  if (interaction) session.state.lastInteractionAt = new Date().toISOString();
-  store.save(session.repo, session.pr.number, session.state);
+  session.ledger.persist({ interaction });
 };
 
 /** Per-file churn + generated-status, keyed by path — `churnBreakdown`'s and the
@@ -2175,6 +2221,8 @@ const asThread = (draft: store.LegacyDraft): github.DraftReviewThreadInput => ({
  * local drafts for the next open and never fails the open itself.
  */
 export const migrateLocalDrafts = async (session: Session): Promise<void> => {
+  // Drafts can only be cleared by the PR's owner: a read-only view leaves them.
+  if (session.ledger.readOnly) return;
   const legacy = store.legacyLocalDrafts(session.state);
   if (!legacy) return;
   try {

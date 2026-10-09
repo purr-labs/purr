@@ -10,7 +10,7 @@ import {
   cacheCloneAt,
   cacheDir,
   cloneCachePath,
-  createSessionManager,
+  createSessionManager as createManager,
   isPurrBareClone,
   mergeRecentPrs,
   parsePrRef,
@@ -23,10 +23,46 @@ import {
 } from "../src/sessions.ts";
 import { parsePrPath } from "../src/server.ts";
 import type { Session } from "../src/review.ts";
+import type { Ledger } from "../src/ledger.ts";
+import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
+import { tryLock } from "../src/prLock.ts";
 import * as store from "../src/state.ts";
 import type { Mark } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
+
+/** The manager under test, on its own owner registry (a temp state directory, no file locks). */
+const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+  createManager(
+    async (ref, ledger, previous) => adopt(await openFn!(ref, ledger, previous), ledger),
+    cache?.load
+      ? {
+          ...cache,
+          load: async (ref, ledger) => {
+            const found = await cache.load!(ref, ledger);
+            if (!found) return found;
+            if ("session" in found) return { ...found, session: adopt(found.session, ledger) };
+            return adopt(found, ledger);
+          },
+        }
+      : cache,
+    owners ?? testOwners(),
+  );
+
+/**
+ * Doubles that build a session up front, or keep one in a cache, move it
+ * onto the ledger the manager acquired, as a real build or restore would
+ * have used it. In place, so a test's reference to it stays the served one.
+ */
+function adopt(session: Session, ledger: Ledger): Session {
+  if (session.ledger !== ledger) {
+    Object.assign(ledger.state, session.state);
+    session.state = ledger.state;
+    session.ledger = ledger;
+  }
+  return session;
+}
 
 /* ---------------------------------------------------------- PR ref parsing */
 
@@ -502,22 +538,27 @@ void test("a rejecting (async) onCloneComplete never fails the open either", asy
 
 /* --------------------------------------------------------- session manager */
 
-const fakeSession = (ref: PrRef): Session => ({
+/** A cached session as the session cache restores it: on the PR's acquired ledger. */
+const rehomed = (session: Session | undefined, ledger: Ledger): Session | null =>
+  session ? adopt(session, ledger) : null;
+
+const fakeSession = (ref: PrRef, ledger = testLedger(emptyReviewState())): Session => ({
   repo: `${ref.owner}/${ref.repo}`,
   // Only identity matters to the manager; the PR body is never read here.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
   head: "head",
   base: "base",
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  state: ledger.state,
+  ledger,
   dir: "/tmp/fake",
 });
 
 void test("the session manager opens once per ref and reopens after invalidate", async () => {
   let opens = 0;
-  const manager = createSessionManager((ref) => {
+  const manager = createSessionManager((ref, ledger) => {
     opens += 1;
-    return fakeSession(ref);
+    return fakeSession(ref, ledger);
   });
 
   const a = await manager.open({ owner: "o", repo: "r", number: 1 });
@@ -538,7 +579,7 @@ void test("the session manager opens once per ref and reopens after invalidate",
 
 void test("protectedCacheDirs covers a session mid-open, before any bytes land", async (t) => {
   withEnv(t, { PURR_CACHE_DIR: "/tmp/cache" });
-  const manager = createSessionManager((ref) => fakeSession(ref));
+  const manager = createSessionManager((ref, ledger) => fakeSession(ref, ledger));
   const ref: PrRef = { owner: "o", repo: "r", number: 1 };
   const opening = manager.open(ref);
   // `open` registers the ref BEFORE the (possibly minutes-long) build starts
@@ -557,9 +598,9 @@ void test("protectedCacheDirs covers a session mid-open, before any bytes land",
 
 void test("rebuild swaps in the fresh session on success", async () => {
   let opens = 0;
-  const manager = createSessionManager((ref) => {
+  const manager = createSessionManager((ref, ledger) => {
     opens += 1;
-    return fakeSession(ref);
+    return fakeSession(ref, ledger);
   });
   const ref: PrRef = { owner: "o", repo: "r", number: 1 };
   const original = await manager.open(ref);
@@ -575,8 +616,8 @@ void test("a gesture the old session makes while a rebuild is pending is in the 
   const ref: PrRef = { owner: "o", repo: "r", number: 1 };
   let gate: Promise<void> | null = null;
   // Like `buildSession`: the state is read once, at the start of the build.
-  const manager = createSessionManager(async (r) => {
-    const session = { ...fakeSession(r), state: store.stateFor("o/r", r.number) };
+  const manager = createSessionManager(async (r, ledger) => {
+    const session = { ...fakeSession(r, ledger), state: ledger.state, ledger };
     // The build's own metadata write (`buildSession` records the title).
     session.state.title = gate ? "rebuilt title" : "opened title";
     if (gate) await gate;
@@ -616,9 +657,9 @@ void test("a gesture the old session makes while a rebuild is pending is in the 
 
 void test("a failed rebuild keeps the cached session serving (refresh-while-offline)", async () => {
   let fail = false;
-  const manager = createSessionManager((ref) => {
+  const manager = createSessionManager((ref, ledger) => {
     if (fail) throw new Error("dial tcp: lookup api.github.com: no such host");
-    return fakeSession(ref);
+    return fakeSession(ref, ledger);
   });
   const ref: PrRef = { owner: "o", repo: "r", number: 1 };
   const original = await manager.open(ref);
@@ -633,9 +674,9 @@ void test("a failed rebuild keeps the cached session serving (refresh-while-offl
 
 void test("a failed COLD open (no cached session) still errors cleanly and retries fresh", async () => {
   let fail = true;
-  const manager = createSessionManager((ref) => {
+  const manager = createSessionManager((ref, ledger) => {
     if (fail) throw new Error("dial tcp: connect: connection refused");
-    return fakeSession(ref);
+    return fakeSession(ref, ledger);
   });
   const ref: PrRef = { owner: "o", repo: "r", number: 9 };
   await assert.rejects(manager.open(ref), /connection refused/);
@@ -647,9 +688,9 @@ void test("a failed COLD open (no cached session) still errors cleanly and retri
 
 void test("case-variant refs share one session", async () => {
   let opens = 0;
-  const manager = createSessionManager((ref) => {
+  const manager = createSessionManager((ref, ledger) => {
     opens += 1;
-    return fakeSession(ref);
+    return fakeSession(ref, ledger);
   });
   const lower = await manager.open({ owner: "faux-org", repo: "demo", number: 1 });
   const mixed = await manager.open({ owner: "Faux-Org", repo: "Demo", number: 1 });
@@ -660,8 +701,10 @@ void test("case-variant refs share one session", async () => {
 void test("concurrent opens of one ref single-flight through one build", async () => {
   let opens = 0;
   let release!: (session: Session) => void;
-  const manager = createSessionManager(() => {
+  let built: Ledger | undefined;
+  const manager = createSessionManager((_ref, ledger) => {
     opens += 1;
+    built = ledger;
     return new Promise<Session>((resolve) => {
       release = resolve;
     });
@@ -671,7 +714,7 @@ void test("concurrent opens of one ref single-flight through one build", async (
   const first = manager.open(REF);
   const second = manager.open(REF);
   await new Promise((resolve) => setImmediate(resolve)); // let the deferred openFn start
-  release(fakeSession(REF));
+  release(fakeSession(REF, built));
   const [a, b] = await Promise.all([first, second]);
   assert.equal(a, b, "one clone/fetch serves both requests");
   assert.equal(opens, 1);
@@ -679,10 +722,10 @@ void test("concurrent opens of one ref single-flight through one build", async (
 
 void test("a failed open is evicted, so the next open retries", async () => {
   let opens = 0;
-  const manager = createSessionManager(() => {
+  const manager = createSessionManager((_ref, ledger) => {
     opens += 1;
     if (opens === 1) throw new Error("clone failed");
-    return fakeSession(REF);
+    return fakeSession(REF, ledger);
   });
 
   await assert.rejects(manager.open(REF), /clone failed/);
@@ -698,12 +741,12 @@ void test("session manager serves from cache when available without calling open
   const cacheMap = new Map<string, Session>([[refKey(REF), cached]]);
 
   const manager = createSessionManager(
-    () => {
+    (_ref, ledger) => {
       opens += 1;
-      return fakeSession(REF);
+      return fakeSession(REF, ledger);
     },
     {
-      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
       save: (ref, s) => {
         cacheMap.set(refKey(ref), s);
       },
@@ -724,12 +767,12 @@ void test("session manager calls openFn and saves to cache on cache miss", async
   let saved = 0;
 
   const manager = createSessionManager(
-    () => {
+    (_ref, ledger) => {
       opens += 1;
-      return fakeSession(REF);
+      return fakeSession(REF, ledger);
     },
     {
-      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
       save: (ref, s) => {
         saved += 1;
         cacheMap.set(refKey(ref), s);
@@ -757,7 +800,7 @@ void test("rebuild bypasses cache, calls openFn, and updates cache", async () =>
       return fakeSession({ ...REF, number: 999 });
     },
     {
-      load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+      load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
       save: (ref, s) => {
         cacheMap.set(refKey(ref), s);
       },
@@ -776,8 +819,8 @@ void test("invalidate removes session from in-memory entries and deletes from ca
   const cacheMap = new Map<string, Session>([[refKey(REF), fakeSession(REF)]]);
   let deletes = 0;
 
-  const manager = createSessionManager(() => fakeSession(REF), {
-    load: (ref) => cacheMap.get(refKey(ref)) ?? null,
+  const manager = createSessionManager((_ref, ledger) => fakeSession(REF, ledger), {
+    load: (ref, ledger) => rehomed(cacheMap.get(refKey(ref)), ledger),
     save: (ref, s) => {
       cacheMap.set(refKey(ref), s);
     },
@@ -972,4 +1015,75 @@ void test("a disk-restored session serves a merge commit's replayed view", async
   const merge = views.find((v) => v.oid === p2.merge)!;
 
   assert.equal(merge.baseline, "replayed");
+});
+
+void test("open acquires the PR before building, and the session serves the state read under the lock", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
+  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 2, title: "disk" });
+  let built: Ledger | undefined;
+  const manager = createManager(
+    (ref, ledger) => {
+      built = ledger;
+      return fakeSession(ref, ledger);
+    },
+    undefined,
+    createPrOwners({ tryLock }),
+  );
+  const entry = await manager.open({ owner: "octo", repo: "smoke", number: 1 });
+  assert.equal(built?.epoch, 3);
+  assert.equal(entry.session.state.title, "disk");
+  assert.equal(entry.session.ledger, built);
+  assert.equal(built?.admitted, 0, "the build's own admission ended with it");
+});
+
+void test("a session restored from the disk cache serves the freshly acquired state", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
+  const owners = createPrOwners({ tryLock });
+  const manager = createManager(
+    () => assert.fail("a cache hit builds nothing"),
+    { load: (ref, ledger) => fakeSession(ref, ledger) },
+    owners,
+  );
+  const entry = await manager.open({ owner: "octo", repo: "smoke", number: 1 });
+  assert.equal(entry.session.state, owners.get("octo/smoke", 1)?.state);
+});
+
+void test("a session built on another ledger is refused, not served", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
+  const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }));
+  await assert.rejects(
+    manager.open({ owner: "octo", repo: "smoke", number: 1 }),
+    /built on another ledger/,
+  );
+});
+
+void test("a rebuild reuses the PR's ledger", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
+  const ledgers: Ledger[] = [];
+  const manager = createManager(
+    (ref, ledger) => (ledgers.push(ledger), fakeSession(ref, ledger)),
+    undefined,
+    createPrOwners({ tryLock }),
+  );
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  await manager.open(ref);
+  await manager.rebuild(ref);
+  assert.equal(ledgers.length, 2);
+  assert.equal(ledgers[0], ledgers[1]);
+});
+
+void test("a PR another process owns fails to open, naming that owner", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
+  const elsewhere = createPrOwners({ tryLock, info: () => ({ port: 4999, cwd: "/elsewhere" }) });
+  await elsewhere.acquire("octo/smoke", 1);
+  t.after(() => elsewhere.closeAll());
+  const manager = createManager(
+    (ref, ledger) => fakeSession(ref, ledger),
+    undefined,
+    createPrOwners({ tryLock }),
+  );
+  await assert.rejects(
+    manager.open({ owner: "octo", repo: "smoke", number: 1 }),
+    (error: unknown) => error instanceof OwnedElsewhereError && error.owner?.port === 4999,
+  );
 });

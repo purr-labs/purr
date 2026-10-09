@@ -1,0 +1,51 @@
+// A ledger for tests that build a Session by hand: no lock, and saves through
+// the real store, so a test that reads the state file back still sees them.
+// One ledger per state object, like one owner per PR: two sessions built on
+// the same state (a test's "rebuild") share it.
+import { createLedger, type Ledger, type LedgerInit } from "../../src/ledger.ts";
+import { processTmpDir } from "./tmp.ts";
+import { createPrOwners, type PrOwners, type PrOwnersOptions } from "../../src/prOwners.ts";
+import type { ReviewState } from "../../src/state.ts";
+
+const ledgers = new WeakMap<ReviewState, Ledger>();
+
+export const testLedger = (state: ReviewState, init: Partial<LedgerInit> = {}): Ledger => {
+  let ledger = ledgers.get(state);
+  if (!ledger) {
+    ledger = createLedger({ repo: "octo/smoke", number: 1, epoch: 1, state, ...init });
+    ledgers.set(state, ledger);
+  }
+  return ledger;
+};
+
+/** `{ state, ledger }` for a Session literal whose state is an expression. */
+export const withLedger = (
+  state: ReviewState,
+  init: Partial<LedgerInit> = {},
+): { state: ReviewState; ledger: Ledger } => ({ state, ledger: testLedger(state, init) });
+
+/**
+ * An owner registry for tests: its own lock table (no files are locked, so
+ * registries never refuse each other) over a fresh temp state directory,
+ * unless the test already set PURR_STATE_DIR.
+ */
+export const testOwners = (options: PrOwnersOptions = {}): PrOwners => {
+  process.env.PURR_STATE_DIR ||= processTmpDir("purr-test-owners-");
+  const taken = new Set<string>();
+  return createPrOwners({
+    tryLock: (path) => {
+      if (taken.has(path)) return Promise.resolve(null);
+      taken.add(path);
+      return Promise.resolve({ close: () => void taken.delete(path) });
+    },
+    ...options,
+  });
+};
+
+export const emptyReviewState = (): ReviewState => ({
+  collapsed: [],
+  notes: [],
+  marks: [],
+  acks: [],
+  names: [],
+});

@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { installFakeGh } from "./helpers/fakeGh.ts";
-import { createSessionManager } from "../src/sessions.ts";
+import { createSessionManager as createManager } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
   isOnline,
@@ -39,6 +39,25 @@ import {
   validateScope,
   resolvedScope,
 } from "../src/scopeResolver.ts";
+import { withLedger, testOwners } from "./helpers/ledger.ts";
+
+/** The manager under test, on its own owner registry (a temp state directory, no file locks). */
+const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+  createManager(
+    async (ref, ledger, previous) => {
+      // These doubles build their sessions up front: move each onto the
+      // ledger the manager acquired, as a real build would have used it.
+      const session = await openFn!(ref, ledger, previous);
+      if (session.ledger !== ledger) {
+        Object.assign(ledger.state, session.state);
+        session.state = ledger.state;
+        session.ledger = ledger;
+      }
+      return session;
+    },
+    cache,
+    owners ?? testOwners(),
+  );
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -113,7 +132,7 @@ const fakeSession = (
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
   head,
   base,
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
 });
 

@@ -35,6 +35,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
+import { testLedger, withLedger } from "./helpers/ledger.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -535,6 +536,7 @@ const dummySession = (state: ReviewState): Session => ({
   base: "base_sha",
   head: "head_sha",
   state,
+  ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: "",
 });
 
@@ -1616,7 +1618,7 @@ void test("a file removed by a first commit whose parent is not the session base
     } as unknown as Session["pr"],
     base: baseTip,
     head: c1,
-    state: freshState(),
+    ...withLedger(freshState(), { repo: "octo/repo", number: 1 }),
     dir: root,
   };
   assert.equal(
@@ -1670,6 +1672,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     base: baseOid,
     head: c1,
     state,
+    ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
   };
 
@@ -1748,6 +1751,7 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
     base: baseOid,
     head: headOid,
     state,
+    ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
   };
 
@@ -1812,6 +1816,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     base: baseOid,
     head: c2Oid,
     state,
+    ledger: testLedger(state),
     dir: root,
   };
 

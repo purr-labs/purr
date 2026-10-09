@@ -7,6 +7,7 @@ import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { whitespaceSignificant } from "../src/whitespace.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" });
@@ -47,7 +48,10 @@ const sessionFor = async (root: string, base: string, head: string) => {
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [], names: [] },
+    ...withLedger(
+      { collapsed: [], notes: [], marks: [], acks: [], names: [] },
+      { repo: "o/r", number: 1 },
+    ),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

@@ -9,6 +9,7 @@ import { writeFileSync, appendFileSync } from "node:fs";
 import { join } from "node:path";
 
 import type { Session } from "../../src/review.ts";
+import { withLedger } from "./ledger.ts";
 
 export interface SinceScenario {
   name: string;
@@ -173,7 +174,7 @@ export const sessionFor = (
   pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
   head: s.head,
   base: s.base,
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
   reviewCommits,
 });

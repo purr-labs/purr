@@ -3,7 +3,16 @@
 // revision its identity was read at; coverage projects them onto any view at
 // read time (see `src/coverage.ts`).
 
-import { mkdirSync, readFileSync, writeFileSync, existsSync, readdirSync, statSync } from "node:fs";
+import {
+  mkdirSync,
+  readFileSync,
+  writeFileSync,
+  existsSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -91,6 +100,11 @@ export interface ReviewState {
    * real interaction sets this explicitly.
    */
   lastInteractionAt?: string;
+  /**
+   * Raised by one each time a process acquires this PR (review-revision spec
+   * §2.5): answers carry it, so a client can tell one owner from the next.
+   */
+  epoch?: number;
   /** Canonical "owner/repo" slug identifying the repository this review belongs to. */
   repo?: string;
   /** Pull request number this review belongs to. */
@@ -144,8 +158,17 @@ export const normalizeRepo = (target: RepoTarget): string => {
 
 // GitHub repo names are case-insensitive, so the filename is lowercased —
 // otherwise case-variant refs would split one PR's history across two files.
-const fileFor = (repo: RepoTarget, pr: number): string =>
-  join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}.json`);
+const baseFor = (repo: RepoTarget, pr: number): string =>
+  join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}`);
+
+const fileFor = (repo: RepoTarget, pr: number): string => `${baseFor(repo, pr)}.json`;
+
+/** The PR's ownership lock (`prLock.ts`), next to its state file. */
+export const lockFileFor = (repo: RepoTarget, pr: number): string => `${baseFor(repo, pr)}.lock`;
+
+/** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
+export const ownerFileFor = (repo: RepoTarget, pr: number): string =>
+  `${baseFor(repo, pr)}.owner.json`;
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 
@@ -316,6 +339,9 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
     delete state.carryOvers;
   }
   if (!isStringArray(state.heads)) delete state.heads;
+  if (!(typeof state.epoch === "number" && Number.isInteger(state.epoch) && state.epoch > 0)) {
+    delete state.epoch;
+  }
   if (!Array.isArray(state.names)) {
     state.names = [];
   } else {
@@ -328,34 +354,26 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
   return state;
 };
 
-/** Every PR's review state as loaded, by its state file: one object per PR. */
-const loaded = new Map<string, ReviewState>();
-
 /**
- * The review state every session of `pr` reads and writes: loaded from disk
- * the first time, then the same object. A session a Refresh builds aside
- * shares it with the session still serving the PR, so a gesture either
- * makes is in both, and whichever saves writes all of it.
+ * Writes `state` whole: to a temp file, renamed over the state file, so a
+ * failure (an unserializable state, a full disk) leaves the previous file as
+ * it was. The rename is the commit point.
  */
-export const stateFor = (repo: RepoTarget, pr: number): ReviewState => {
-  const path = fileFor(repo, pr);
-  let state = loaded.get(path);
-  if (!state) {
-    state = load(repo, pr);
-    loaded.set(path, state);
-  }
-  return state;
-};
-
-/** Forgets every loaded state (tests that rewrite state files on disk). */
-export const forgetLoadedStates = (): void => loaded.clear();
-
 export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => {
-  mkdirSync(stateDir(), { recursive: true });
   const repoSlug = normalizeRepo(repo);
   state.repo = repoSlug;
   state.pr = pr;
-  writeFileSync(fileFor(repo, pr), JSON.stringify(state, null, 2));
+  const text = JSON.stringify(state, null, 2);
+  mkdirSync(stateDir(), { recursive: true });
+  const file = fileFor(repo, pr);
+  const temp = `${file}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temp, text);
+    renameSync(temp, file);
+  } catch (error) {
+    rmSync(temp, { force: true });
+    throw error;
+  }
 };
 
 /**

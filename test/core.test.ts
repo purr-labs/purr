@@ -31,6 +31,7 @@ import {
   normalizeRepo,
 } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 /* ------------------------------------------------------------ diff parsing */
 
@@ -789,7 +790,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -834,7 +835,7 @@ void test("shapeFor names each file's change regions and counts its changed line
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -877,7 +878,7 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -905,7 +906,7 @@ void test("diffsFor answers each path exactly as diffFor does for that path alon
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
@@ -956,7 +957,7 @@ void test("diffFor detects renames without changes and with changes when queried
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;

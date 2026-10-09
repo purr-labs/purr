@@ -24,8 +24,7 @@ import * as git from "./git.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import type { Session } from "./review.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
-import * as store from "./state.ts";
-import type { ReviewState } from "./state.ts";
+import type { Ledger } from "./ledger.ts";
 
 export const CACHE_VERSION = 2;
 
@@ -64,7 +63,6 @@ export interface SessionCacheDeps {
   mkdirSync: (path: string, options: { recursive: boolean }) => void;
   remoteRepoOf: (dir: string) => string | null | Promise<string | null>;
   hasCommit: (oid: string, dir: string) => boolean | Promise<boolean>;
-  loadReviewState: (repo: store.RepoIdentity, pr: number) => ReviewState;
 }
 
 const defaultDeps: SessionCacheDeps = {
@@ -77,7 +75,6 @@ const defaultDeps: SessionCacheDeps = {
   mkdirSync,
   remoteRepoOf: git.remoteRepoOf,
   hasCommit: git.hasCommit,
-  loadReviewState: (repo, pr) => store.stateFor(repo, pr),
 };
 
 const sameRepo = (a: string | null, b: string): boolean =>
@@ -147,6 +144,7 @@ const writeCacheFileAtomic = (
  */
 export const loadSession = async (
   ref: PrRef,
+  ledger: Ledger,
   deps: SessionCacheDeps = defaultDeps,
 ): Promise<RestoredSessionEntry | null> => {
   const data = readCacheFileRaw(ref, deps);
@@ -161,7 +159,9 @@ export const loadSession = async (
     return null;
   }
 
-  const state = deps.loadReviewState({ owner: ref.owner, repo: ref.repo }, data.pr.number);
+  // The review state is never cached here: the restored session serves the
+  // state its ledger read under the PR's lock (spec §2.5).
+  const state = ledger.state;
   const clone: SessionClonePayload = data.clone ?? {
     managed: isManagedCloneDir(dir),
     history: "full",
@@ -177,6 +177,7 @@ export const loadSession = async (
     head: data.head,
     base: data.base,
     state,
+    ledger,
     dir,
     clone,
     ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin ?? undefined } : {}),

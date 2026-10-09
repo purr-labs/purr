@@ -8,6 +8,7 @@ import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
+import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { VIEWERS } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
@@ -102,6 +103,16 @@ const [first, second] = positionals;
 const isCommand = first !== undefined && COMMANDS.has(first);
 const command = isCommand ? first : "web";
 const target = isCommand ? second : first;
+
+/** Runs a CLI command on its own owner registry, released (owner files removed) when it ends. */
+const withOwners = async <T>(run: (owners: PrOwners) => Promise<T>): Promise<T> => {
+  const owners = createPrOwners();
+  try {
+    return await run(owners);
+  } finally {
+    await owners.closeAll();
+  }
+};
 
 const printStatus = async (session: Session): Promise<void> => {
   const files = await review.headView(session);
@@ -199,9 +210,11 @@ const main = async () => {
     case "tui":
       return runTui({ target, viewer: options.viewer });
     case "status":
-      return printStatus(await review.openSession(target));
+      return withOwners((owners) => review.openSession(target, owners).then(printStatus));
     case "sync": {
-      const result = await review.syncViewed(await review.openSession(target));
+      const result = await withOwners(async (owners) =>
+        review.syncViewed(await review.openSession(target, owners)),
+      );
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
     default: {

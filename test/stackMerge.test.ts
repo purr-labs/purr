@@ -21,6 +21,7 @@ import { fileReviewedAt } from "../src/coverage.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { testOwners } from "./helpers/ledger.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -129,7 +130,12 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
 
   // First open: PR #2, based on layer-1, head at layer2C.
   gh.respond(prJson({ baseRefName: "layer-1", headRefOid: layer2C, commitOids: [layer2C] }));
-  const first = await openSessionFor({ repo: "octo/stack", number: 2, dir: cloneDir });
+  const first = await openSessionFor({
+    repo: "octo/stack",
+    number: 2,
+    dir: cloneDir,
+    ledger: await testOwners().acquire("octo/stack", 2),
+  });
   assert.equal(first.base, layer1B, "the merge base is layer-1's tip, not main's");
   assert.equal(first.head, layer2C);
 
@@ -170,7 +176,12 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   // and the new head, with exactly one PR commit (GitHub's own `commits`
   // for a retargeted PR is `rev-list <newBase>..<newHead>`).
   gh.respond(prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }));
-  const rebuilt = await openSessionFor({ repo: "octo/stack", number: 2, dir: cloneDir });
+  const rebuilt = await openSessionFor({
+    repo: "octo/stack",
+    number: 2,
+    dir: cloneDir,
+    ledger: await testOwners().acquire("octo/stack", 2),
+  });
   rebuilt.reviewCommits = [layer2C];
 
   // (b) the range is mergeBase(main, newHead)..newHead, exactly one commit.
@@ -270,6 +281,7 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     repo: "octo/stack",
     number: 2,
     dir: managedDir,
+    ledger: await testOwners().acquire("octo/stack", 2),
     managed: true,
   });
   assert.equal(first.base, layer1B);
@@ -304,6 +316,7 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     repo: "octo/stack",
     number: 2,
     dir: managedDir,
+    ledger: await testOwners().acquire("octo/stack", 2),
     managed: true,
   });
 

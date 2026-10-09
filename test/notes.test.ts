@@ -15,6 +15,7 @@ import type { ReviewState } from "../src/state.ts";
 import { asNoteCreateBody, asNotePatchBody } from "../src/server.ts";
 import { commitViews, resolveNotes } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import { testLedger } from "./helpers/ledger.ts";
 
 /* --------------------------------------------------------------- state CRUD */
 
@@ -225,6 +226,7 @@ const fakeSession = (
   head,
   base,
   state,
+  ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: root,
 });
 

@@ -14,6 +14,7 @@ import {
 } from "../src/server.ts";
 import { entryStateOf, resolvedScope } from "../src/scopeResolver.ts";
 import * as review from "../src/review.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 const url = (query: string) => new URL(`http://x/api/pr/o/r/1/diff?${query}`);
 
@@ -44,7 +45,10 @@ const p2Session = (t: import("node:test").TestContext) => {
   const session = {
     dir,
     repo: "owner/repo",
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger(
+      { collapsed: [], notes: [], marks: [], acks: [] },
+      { repo: "owner/repo", number: 1 },
+    ),
     base: p2.base,
     head: p2.change3,
     pr: { commits: p2.commits.map((oid) => ({ oid })) },

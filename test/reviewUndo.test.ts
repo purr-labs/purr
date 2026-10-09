@@ -172,7 +172,7 @@ void test("labels say what a write did; a write that changes nothing pushes noth
 void test("an undone line's location follows the line through a push, and drops it once the line is gone", async (t) => {
   const s = await scenario(t, [{ "a.ts": "1\n2\n3\n" }, { "a.ts": "1\nX\n3\n" }]);
   await txn(await s.lines("head", "a.ts", "RIGHT", 2, 2, true));
-  await s.push({ "a.ts": "0\n1\nX\n3\n" });
+  await s.pushInPlace({ "a.ts": "0\n1\nX\n3\n" });
   assert.deepEqual((await undo(s)).location, {
     scope: "head",
     path: "a.ts",
@@ -181,7 +181,7 @@ void test("an undone line's location follows the line through a push, and drops 
   });
 
   await txn(await s.lines("head", "a.ts", "RIGHT", 3, 3, true));
-  await s.push({ "a.ts": "0\n1\nY\n3\n" });
+  await s.pushInPlace({ "a.ts": "0\n1\nY\n3\n" });
   assert.deepEqual((await undo(s)).location, { scope: "head", path: "a.ts" });
 });
 

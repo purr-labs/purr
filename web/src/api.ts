@@ -65,6 +65,22 @@ export const isCloneBusyError = (error: unknown): boolean =>
  * "GitHub answered but rejected us" is no more a verdict on a PR than "GitHub is
  * unreachable" is.
  */
+/**
+ * The PR's state is another purr process's (`owned_elsewhere`), this server
+ * is letting it go (`owner_changed`), or it holds too many PRs to take one
+ * more (`owner_budget`): review-revision spec §2.5. None is a verdict on the
+ * PR, and each says what to do in its message.
+ */
+export const isOwnershipError = (error: unknown): boolean =>
+  error instanceof ApiError &&
+  (error.code === "owned_elsewhere" ||
+    error.code === "owner_changed" ||
+    error.code === "owner_budget");
+
+/** This server is letting the PR go: reading again acquires it afresh. */
+export const isOwnerChanged = (error: unknown): boolean =>
+  error instanceof ApiError && error.code === "owner_changed";
+
 export const isTransientError = (error: unknown): boolean =>
   error instanceof OfflineError ||
   error instanceof NetworkError ||

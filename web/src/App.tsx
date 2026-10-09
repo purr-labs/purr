@@ -29,7 +29,7 @@ import {
   toggleWhitespace,
   undoLastReview,
 } from "./actions.ts";
-import { isCloneBusyError, isTransientError } from "./api.ts";
+import { isCloneBusyError, isOwnershipError, isTransientError } from "./api.ts";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -211,7 +211,9 @@ const useSessionErrorEscape = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const failed = pr !== null && session.isError && session.data === undefined;
-  const transient = isTransientError(session.error);
+  // A PR another window owns (or one this server is letting go) is not a
+  // verdict on the PR either: the tab stays and names why.
+  const transient = isTransientError(session.error) || isOwnershipError(session.error);
   const message = session.error?.message ?? "unknown error";
   const escaped = useRef(new Set<string>());
   const closedInPass = useRef(false);
@@ -1193,9 +1195,11 @@ export const App = (): ReactNode => {
               // above is already watching for that to end, so this line explains
               // a wait rather than asking for anything.
               "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
-            : isTransientError(session.error)
-              ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
-              : (session.error?.message ?? "unknown error")}
+            : isOwnershipError(session.error)
+              ? (session.error?.message ?? "This PR is open in another purr window.")
+              : isTransientError(session.error)
+                ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+                : (session.error?.message ?? "unknown error")}
         </p>
         <button type="button" className="btn" onClick={() => void session.refetch()}>
           Try again

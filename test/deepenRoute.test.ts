@@ -282,6 +282,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     open: () => Promise.reject(new Error("not used")),
     rebuild: () => Promise.reject(new Error("not used")),
     invalidate: () => {},
+    drop: () => {},
     invalidateViews: () => {},
     openRefs: () => [],
     peek: () => undefined,

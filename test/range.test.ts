@@ -19,6 +19,7 @@ import type { Session } from "../src/review.ts";
 import { requireRange } from "../src/server.ts";
 import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
 import { blobAt } from "../src/git.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -88,7 +89,7 @@ const fakeSession = (
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
   head,
   base,
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
 });
 

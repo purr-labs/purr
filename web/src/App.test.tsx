@@ -1018,6 +1018,13 @@ const errorResponse = (status: number, error: string): Response =>
     headers: { "content-type": "application/json" },
   });
 
+/** An ownership answer (review-revision spec §2.5): a status, a code and the server's message. */
+const ownershipResponse = (status: number, code: string, error: string): Response =>
+  new Response(JSON.stringify({ error, code }), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
 /** A recorded PUT body as a plain record — UI-state patches are always JSON objects. */
 const asPatch = (body: string): Record<string, unknown> => {
   const parsed: unknown = JSON.parse(body);
@@ -1257,6 +1264,62 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
       await waitFor(() => expect(screen.getByRole("alert")).toBeDefined());
       expect(screen.getByText(/GitHub is unreachable/)).toBeDefined();
       expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a PR another purr window owns keeps its tab and names that window", async () => {
+    const message = "This PR is open in another purr window (port 4100, in /w).";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(ownershipResponse(409, "owned_elsewhere", message))),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByText(message)).toBeDefined());
+      expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      });
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("a PR this server is letting go is read again, and its tab stays", async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(ownershipResponse(409, "owner_changed", "read it again")),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      const sessionReads = (): number =>
+        fetchMock.mock.calls.filter((call: unknown[]) =>
+          String(call[0]).endsWith("/octo/widgets/3/session"),
+        ).length;
+      await waitFor(() => expect(sessionReads()).toBeGreaterThan(1), { timeout: 3000 });
+      expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("no room for another PR keeps the tab and says so, not that GitHub is unreachable", async () => {
+    const message = "purr has 32 PRs open across your purr windows; close a tab and try again";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve(ownershipResponse(503, "owner_budget", message))),
+    );
+    try {
+      resetUi({ pr: otherRef, tabs: [fixtureRef, otherRef], booted: false });
+      renderAppNoSessions();
+      await waitFor(() => expect(screen.getByText(message)).toBeDefined());
+      expect(screen.queryByText(/GitHub is unreachable/)).toBeNull();
       expect(useUi.getState().tabs).toEqual([fixtureRef, otherRef]);
     } finally {
       vi.unstubAllGlobals();

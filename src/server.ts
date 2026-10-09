@@ -1,3 +1,10 @@
+import { NotOwnerError, type Ledger } from "./ledger.ts";
+import {
+  createPrOwners,
+  OwnedElsewhereError,
+  OwnerBudgetError,
+  type PrOwners,
+} from "./prOwners.ts";
 import { formatScope } from "@purr/scope";
 import {
   dueScopes,
@@ -112,7 +119,12 @@ import * as sessionCache from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { HighlightService } from "./highlightService.ts";
 import { createHighlightSides } from "./highlightSides.ts";
-import { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated } from "./events.ts";
+import {
+  BOOT_ID,
+  EventBroker,
+  publishCheckAnnotationsUpdated,
+  publishMoveIndexUpdated,
+} from "./events.ts";
 export { EventBroker, publishCheckAnnotationsUpdated, publishMoveIndexUpdated };
 import {
   annotationRollupFor,
@@ -164,6 +176,7 @@ import type {
   MoveComparisonResponse,
   MovesResponse,
   OpenPrResult,
+  PresenceBody,
   PrActivityPayload,
   PrIdentitiesPayload,
   PrChecksPayload,
@@ -2166,6 +2179,12 @@ export interface StartServerOptions {
    */
   annotationsCache?: AnnotationsCache;
   /**
+   * Which PRs this server owns (review-revision spec §2.5). Defaults to a
+   * registry with the 32-lock budget, closed with the server; tests inject
+   * smaller budgets and clocks.
+   */
+  owners?: PrOwners;
+  /**
    * The clock the stacked-PR async merge poll loop (`POST .../merge`, §5.4)
    * waits on between `asyncMergeResult` calls. Defaults to a real
    * `setTimeout`-backed sleep; tests inject one that resolves immediately so
@@ -2184,7 +2203,7 @@ export interface StartServerOptions {
    */
   now?: () => number;
   /** Custom session opener; defaults to defaultOpen. Used by route tests. */
-  openFn?: (ref: PrRef, previous?: Session) => Session | Promise<Session>;
+  openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
 }
 
 /**
@@ -2210,6 +2229,26 @@ type PrRouteHandler = (
 interface OpenBody {
   ref: string;
 }
+
+/** `PUT /api/presence`'s body: a window id, its update counter, and its PR keys. */
+export const asPresenceBody = (body: unknown): PresenceBody => {
+  if (!isRecord(body)) throw new BadRequest("expected { window, seq, prs }");
+  const { window, seq, prs } = body;
+  if (typeof window !== "string" || window === "" || window.length > 100) {
+    throw new BadRequest("window must be a non-empty string of at most 100 characters");
+  }
+  if (typeof seq !== "number" || !Number.isInteger(seq) || seq < 0) {
+    throw new BadRequest("seq must be a non-negative integer");
+  }
+  if (
+    !Array.isArray(prs) ||
+    prs.length > 200 ||
+    !prs.every((pr): pr is string => typeof pr === "string" && pr.length <= 300)
+  ) {
+    throw new BadRequest("prs must be at most 200 strings");
+  }
+  return { window, seq, prs };
+};
 
 const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
@@ -2906,6 +2945,7 @@ export const startServer = async ({
   highlightService: explicitHighlightService,
   eventBroker: explicitEventBroker,
   annotationsCache: explicitAnnotationsCache,
+  owners: explicitOwners,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
@@ -2924,6 +2964,7 @@ export const startServer = async ({
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
+  const owners = explicitOwners ?? createPrOwners();
   const sessions = createSessionManager(
     explicitOpenFn ??
       (storage || deepen
@@ -2935,12 +2976,21 @@ export const startServer = async ({
         : undefined),
     useSessionCache
       ? {
-          load: (ref) => sessionCache.loadSession(ref),
+          load: (ref, ledger) => sessionCache.loadSession(ref, ledger),
           save: (ref, s) => sessionCache.saveSession(ref, s),
           delete: (ref) => sessionCache.deleteSession(ref),
         }
       : undefined,
+    owners,
   );
+  // A released PR drops its session here (spec §2.5 step 3): the next
+  // request acquires it again.
+  const stopOwnerReleases = owners.onRelease((ledger) => {
+    const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
+    const ref: PrRef = { owner, repo, number: ledger.number };
+    sessions.drop(ref);
+    lastReviewPayloads.delete(refKey(ref));
+  });
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
   // time, below — is enough for both the routes and
@@ -3048,6 +3098,23 @@ export const startServer = async ({
   /** Plans and writes one carry-over, then tells the client (rebase carry-over spec §2). */
   const runCarryOver = async (ref: PrRef, session: Session): Promise<void> => {
     if (!session.dir || !isLiveSession(ref, session)) return;
+    // The PR is in use while its carry-over runs, so it is not released
+    // for room meanwhile; one already being released is the next owner's.
+    let end: () => void;
+    try {
+      end = session.ledger.admit();
+    } catch (error) {
+      if (error instanceof NotOwnerError) return;
+      throw error;
+    }
+    try {
+      await carryOverOn(ref, session);
+    } finally {
+      end();
+    }
+  };
+
+  const carryOverOn = async (ref: PrRef, session: Session): Promise<void> => {
     const env = {
       online: connectivity.isOnline(),
       shallow: await git.isShallowRepository(session.dir),
@@ -3562,8 +3629,18 @@ export const startServer = async ({
     alwaysAvailable: loadWellKnownBots,
   });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
-  // the launch rather than a later request.
-  const initialEntry = initial ? await sessions.open(initial) : null;
+  // the launch rather than a later request. A PR another window owns (or no
+  // room for it) is not broken: the launch goes on, and the tab says why.
+  const refused: { message?: string } = {};
+  const initialEntry = initial
+    ? await sessions.open(initial).catch((error: unknown) => {
+        if (error instanceof OwnedElsewhereError || error instanceof OwnerBudgetError) {
+          refused.message = error.message;
+          return null;
+        }
+        throw error;
+      })
+    : null;
   if (initial && initialEntry) {
     seedFingerprints(initial, initialEntry.session);
     startCarryOver(initial, initialEntry.session);
@@ -5185,6 +5262,7 @@ export const startServer = async ({
       // is what the opening view's copy should say.
       historyPolicy: deepen ? effectiveHistoryPolicy() : "eager",
       ghVersion: await github.ghVersionAsync(),
+      bootId: BOOT_ID,
     }),
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
@@ -5197,8 +5275,23 @@ export const startServer = async ({
      * Server-Sent Events stream for push notifications (e.g. progressive move detection).
      * Spec: docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md
      */
-    "GET /api/events": (_url, _body, _signal, req, res): void => {
-      eventBroker.handleConnection(req, res);
+    "GET /api/events": (url, _body, _signal, req, res): void => {
+      // A window names itself, so its stream holds the leases on the PRs it
+      // shows (`PUT /api/presence`) for as long as it is open, and a minute
+      // after (review-revision spec §2.5).
+      const window = url.searchParams.get("window");
+      const disconnect =
+        window && window.length <= 100 && !eventBroker.isClosed
+          ? owners.connect(window)
+          : undefined;
+      eventBroker.handleConnection(req, res, disconnect);
+    },
+
+    /** The PRs a window shows a tab for: the PRs it leases (spec §2.5). */
+    "PUT /api/presence": (_url, body): { ok: true } => {
+      const { window, seq, prs } = asPresenceBody(body);
+      owners.lease(window, seq, prs);
+      return { ok: true };
     },
 
     /**
@@ -5798,6 +5891,14 @@ export const startServer = async ({
       // inside the route.
       const openTracked = async (ref: PrRef): Promise<SessionEntry> => {
         const entry = await sessions.open(ref);
+        // The request is admitted for the PR until its response is done
+        // (streams included): a release waits for it, and one that already
+        // began answers owner_changed here (spec §2.5).
+        const end = entry.session.ledger.admit();
+        // A client that went away while the PR was opening has already
+        // closed its response: nothing will end the request later.
+        if (res.closed || res.destroyed) end();
+        else res.on("close", end);
         seedFingerprints(ref, entry.session);
         startCarryOver(ref, entry.session);
         poller.touch(ref, statusBaseline(entry.session));
@@ -5939,6 +6040,18 @@ export const startServer = async ({
       // refresh and a second PR of the same repo, and only the client knows
       // which of those the user is looking at (`web/src/api.ts` keeps the
       // `code` for exactly that).
+      // Another process owns the PR (spec §2.5): the client names it and
+      // keeps the tab; this one is releasing it: read again; no idle PR to
+      // release for it: the open waits for a tab to close.
+      if (error instanceof OwnedElsewhereError) {
+        return sendJson(res, 409, { error: message, code: error.code, owner: error.owner });
+      }
+      if (error instanceof NotOwnerError) {
+        return sendJson(res, 409, { error: message, code: error.code });
+      }
+      if (error instanceof OwnerBudgetError) {
+        return sendJson(res, 503, { error: message, code: error.code });
+      }
       if (error instanceof LaneBusyError) {
         return sendJson(res, 503, {
           error:
@@ -5994,7 +6107,14 @@ export const startServer = async ({
     eventBroker.close();
     poller.stop();
     inFlightReviewRefreshes.clear();
-    return rawClose(callback);
+    // The PR locks go with the server, released before `callback` runs, so a
+    // server started after it (a test's restart, another worktree) owns them.
+    return rawClose((err) => {
+      void owners.closeAll().finally(() => {
+        stopOwnerReleases();
+        callback?.(err);
+      });
+    });
   };
 
   // Never leak debounced viewed-sync timers or stale cache maps past the server
@@ -6022,12 +6142,15 @@ export const startServer = async ({
   if (serverAddress === null || typeof serverAddress === "string") {
     throw new Error("server.address() did not return an AddressInfo");
   }
+  owners.setPort(serverAddress.port);
   const address = `http://127.0.0.1:${serverAddress.port}`;
   if (initialEntry) {
     const { session } = initialEntry;
     console.log(
       `purr — ${terminalSafe(session.repo)}#${session.pr.number}: ${terminalSafe(session.pr.title)}`,
     );
+  } else if (refused.message !== undefined) {
+    console.log(`purr — ${terminalSafe(refused.message)}`);
   } else {
     console.log("purr — no PR open; pick one in the UI");
   }

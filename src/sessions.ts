@@ -20,6 +20,8 @@ import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
+import type { Ledger } from "./ledger.ts";
+import { createPrOwners, type PrOwners } from "./prOwners.ts";
 import type {
   CommitView,
   HistoryPolicy,
@@ -325,6 +327,11 @@ export interface SessionManager {
   rebuild: (ref: PrRef) => Promise<SessionEntry>;
   /** Drops the cached session so the next `open` rebuilds it from scratch. */
   invalidate: (ref: PrRef) => void;
+  /**
+   * Forgets the in-memory session only (the PR was released: spec §2.5), so
+   * the next `open` acquires the PR again; the disk session cache stays.
+   */
+  drop: (ref: PrRef) => void;
   /** Resets only the memoized commit views (after a reviewed-state change). */
   invalidateViews: (ref: PrRef) => void;
   /** Refs with a live or opening session, in insertion order. */
@@ -397,7 +404,7 @@ export interface OpenFnOptions {
  */
 export const createOpenFn =
   ({ onCloneComplete, deepen, historyPolicy, cloneRemoteUrl }: OpenFnOptions = {}) =>
-  async (ref: PrRef, previous?: Session): Promise<Session> => {
+  async (ref: PrRef, ledger: Ledger, previous?: Session): Promise<Session> => {
     const repo = `${ref.owner}/${ref.repo}`;
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
@@ -423,6 +430,7 @@ export const createOpenFn =
       number: ref.number,
       dir,
       managed: isManagedCloneDir(dir),
+      ledger,
       // Read at WAIT time, inside the queue: a step that is running when this
       // fetch arrives is waited out however long it takes, and only the
       // finishing `--unshallow` — which has no next step to wait for — turns
@@ -516,8 +524,10 @@ const build = (
 };
 
 export interface SessionCacheOps {
+  /** Restores a session for `ref` on its acquired ledger, whose state it must serve. */
   load?: (
     ref: PrRef,
+    ledger: Ledger,
   ) =>
     | { session: Session; reviewPayload?: ReviewPayload }
     | Session
@@ -527,16 +537,79 @@ export interface SessionCacheOps {
   delete?: (ref: PrRef) => void | Promise<void>;
 }
 
+/** A session must serve its ledger's state: anything else was loaded before the lock. */
+const owned = (session: Session, ledger: Ledger): Session => {
+  if (session.ledger !== ledger || session.state !== ledger.state) {
+    throw new Error(`a session for ${ledger.key} was built on another ledger`);
+  }
+  return session;
+};
+
 export const createSessionManager = (
   /**
    * `previous` is the session being replaced on a rebuild, so a build step
    * whose data survives a failed refetch (the last-review lookup) can carry
    * the old answer over instead of dropping it.
    */
-  openFn: (ref: PrRef, previous?: Session) => Session | Promise<Session> = defaultOpen,
+  openFn: (
+    ref: PrRef,
+    ledger: Ledger,
+    previous?: Session,
+  ) => Session | Promise<Session> = defaultOpen,
   cache?: SessionCacheOps,
+  /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
+  owners: PrOwners = createPrOwners(),
 ): SessionManager => {
   const entries = new Map<string, OpenRecord>();
+  const acquire = (ref: PrRef): Promise<Ledger> =>
+    owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
+  /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
+  const openOn = async (ref: PrRef, ledger: Ledger): Promise<ManagedEntry> => {
+    if (cache?.load) {
+      try {
+        const cached = await cache.load(ref, ledger);
+        if (cached) {
+          const session = owned("session" in cached ? cached.session : cached, ledger);
+          const reviewPayload = "reviewPayload" in cached ? cached.reviewPayload : undefined;
+          await review.warmMergeCommits(session);
+          return build(session, reviewPayload, reviewPayload !== undefined);
+        }
+      } catch {
+        // A failed restore (unreadable cache, or a merge commit that won't resolve) builds fresh.
+      }
+    }
+    const session = owned(await openFn(ref, ledger), ledger);
+    if (cache?.save) {
+      try {
+        await cache.save(ref, session);
+      } catch {
+        // Best-effort cache save
+      }
+    }
+    return build(session);
+  };
+  /** Builds `ref`'s session aside on its ledger and swaps it in on success. */
+  const rebuildOn = async (ref: PrRef, key: string, ledger: Ledger): Promise<SessionEntry> => {
+    const session = owned(
+      await openFn(ref, ledger, entries.get(key)?.managed?.entry.session),
+      ledger,
+    );
+    // The serving session can learn of a newer last review while this one
+    // builds: the swap keeps it rather than reinstating the build's older read.
+    const serving = entries.get(key)?.managed?.entry.session;
+    if (serving) await review.adoptLastReview(session, serving);
+    if (cache?.save) {
+      try {
+        await cache.save(ref, session);
+      } catch {
+        // Best-effort cache save
+      }
+    }
+    const managed = build(session);
+    const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
+    entries.set(key, record);
+    return managed.entry;
+  };
 
   return {
     // Single-flight per ref: the record is registered before the (possibly
@@ -550,29 +623,14 @@ export const createSessionManager = (
         ref,
         promise: Promise.resolve()
           .then(async () => {
-            if (cache?.load) {
-              try {
-                const cached = await cache.load(ref);
-                if (cached) {
-                  const session = "session" in cached ? cached.session : cached;
-                  const reviewPayload =
-                    "reviewPayload" in cached ? cached.reviewPayload : undefined;
-                  await review.warmMergeCommits(session);
-                  return build(session, reviewPayload, reviewPayload !== undefined);
-                }
-              } catch {
-                // A failed restore (unreadable cache, or a merge commit that won't resolve) builds fresh.
-              }
+            const ledger = await acquire(ref);
+            // The PR is in use while it builds: never picked to make room.
+            const end = ledger.admit();
+            try {
+              return await openOn(ref, ledger);
+            } finally {
+              end();
             }
-            const session = await openFn(ref);
-            if (cache?.save) {
-              try {
-                await cache.save(ref, session);
-              } catch {
-                // Best-effort cache save
-              }
-            }
-            return build(session);
           })
           .then((managed) => (record.managed = managed)),
       };
@@ -588,22 +646,13 @@ export const createSessionManager = (
     // refresh semantics — the freshest successful build is the session.
     rebuild: async (ref) => {
       const key = refKey(ref);
-      const session = await openFn(ref, entries.get(key)?.managed?.entry.session);
-      // The serving session can learn of a newer last review while this one
-      // builds: the swap keeps it rather than reinstating the build's older read.
-      const serving = entries.get(key)?.managed?.entry.session;
-      if (serving) await review.adoptLastReview(session, serving);
-      if (cache?.save) {
-        try {
-          await cache.save(ref, session);
-        } catch {
-          // Best-effort cache save
-        }
+      const ledger = await acquire(ref);
+      const end = ledger.admit();
+      try {
+        return await rebuildOn(ref, key, ledger);
+      } finally {
+        end();
       }
-      const managed = build(session);
-      const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
-      entries.set(key, record);
-      return managed.entry;
     },
     invalidate: (ref) => {
       entries.delete(refKey(ref));
@@ -614,6 +663,9 @@ export const createSessionManager = (
           // Best-effort cache delete
         }
       }
+    },
+    drop: (ref) => {
+      entries.delete(refKey(ref));
     },
     invalidateViews: (ref) => {
       entries.get(refKey(ref))?.managed?.resetViews();

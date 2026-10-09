@@ -16,6 +16,8 @@ import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import type { Session } from "../../src/review.ts";
 import type { ReviewState } from "../../src/state.ts";
+import type { PrOwners } from "../../src/prOwners.ts";
+import { testLedger } from "./ledger.ts";
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -78,6 +80,7 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
   base: oids[0]!,
   head: oids.at(-1)!,
   state,
+  ledger: testLedger(state),
   dir: root,
 });
 
@@ -96,8 +99,16 @@ export const startPrServer = async (
     deletions?: number;
     changedFiles?: number;
     files?: { path: string; additions: number; deletions: number }[];
+    /** The server's owner registry (budgets, clocks); its own by default. */
+    owners?: PrOwners;
   },
-): Promise<{ pr: string; stateDirectory: string }> => {
+): Promise<{
+  pr: string;
+  stateDirectory: string;
+  close: () => Promise<void>;
+  refresh: (headOid: string, commits: { oid: string; headline: string }[]) => Promise<void>;
+  answerOpen: () => void;
+}> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
   git(opts.repoDir, "push", "-qf", "origin", `${opts.baseOid}:refs/heads/main`);
@@ -120,55 +131,92 @@ export const startPrServer = async (
     writeStateFile(stateDirectory, "octo/smoke", 1, stateExtra);
   }
   const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    ...(opts.owners ? { owners: opts.owners } : {}),
+  });
+  // One server owns the PR's state at a time (review-revision spec §2.5): a
+  // test that restarts on the same state directory closes this one first.
+  let closed: Promise<void> | null = null;
+  const close = (): Promise<void> =>
+    (closed ??= new Promise<void>((resolve) => server.close(() => resolve())));
   t.after(async () => {
     resetViewedSync();
     resetConnectivity();
     process.env.PURR_STATE_DIR = prev;
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await close();
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
-  gh.respondWhen(
-    "viewer",
-    JSON.stringify({
-      data: {
-        viewer: { login: "author" },
-        repository: { pullRequest: { reviews: { nodes: [] } } },
-      },
-    }),
-  );
-  gh.respond(
-    JSON.stringify({
-      id: "PR_smoke1",
-      number: 1,
-      title: "PR 1",
-      body: "",
-      url: "https://github.com/octo/smoke/pull/1",
-      author: { login: "author" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: opts.headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: opts.additions ?? 0,
-      deletions: opts.deletions ?? 0,
-      changedFiles: opts.changedFiles ?? 0,
-      commits: opts.commits.map((c, i) => ({
-        oid: c.oid,
-        messageHeadline: c.headline,
-        authoredDate: `2026-09-01T00:0${i}:00Z`,
-        committedDate: `2026-09-01T00:0${i}:00Z`,
-        authors: [{ login: "author" }],
-      })),
-      files: opts.files ?? [],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:09:00Z",
-    }),
-  );
-  return { pr: `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`, stateDirectory };
+  /** Answers one session build's gh calls for a PR at `headOid`. */
+  const answerBuild = (
+    headOid: string,
+    commits: { oid: string; headline: string }[],
+    byRule = false,
+  ): void => {
+    gh.respondWhen(
+      "viewer",
+      JSON.stringify({
+        data: {
+          viewer: { login: "author" },
+          repository: { pullRequest: { reviews: { nodes: [] } } },
+        },
+      }),
+    );
+    const answer = (payload: string): void =>
+      byRule ? gh.respondWhen("--json id,number,title", payload) : gh.respond(payload);
+    answer(
+      JSON.stringify({
+        id: "PR_smoke1",
+        number: 1,
+        title: "PR 1",
+        body: "",
+        url: "https://github.com/octo/smoke/pull/1",
+        author: { login: "author" },
+        baseRefName: "main",
+        headRefName: "feature",
+        headRefOid: headOid,
+        isDraft: false,
+        state: "OPEN",
+        additions: opts.additions ?? 0,
+        deletions: opts.deletions ?? 0,
+        changedFiles: opts.changedFiles ?? 0,
+        commits: commits.map((c, i) => ({
+          oid: c.oid,
+          messageHeadline: c.headline,
+          authoredDate: `2026-09-01T00:0${i}:00Z`,
+          committedDate: `2026-09-01T00:0${i}:00Z`,
+          authors: [{ login: "author" }],
+        })),
+        files: opts.files ?? [],
+        reviewDecision: null,
+        statusCheckRollup: [],
+        reviewRequests: [],
+        latestReviews: [],
+        assignees: [],
+        updatedAt: "2026-09-01T00:09:00Z",
+      }),
+    );
+  };
+  answerBuild(opts.headOid, opts.commits);
+  const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
+  /**
+   * A push the running server learns of by Refresh: the PR head moves to
+   * `headOid` in the same process, so what the server keeps in memory (the
+   * Undo stack) stays.
+   */
+  const refresh = async (
+    headOid: string,
+    commits: { oid: string; headline: string }[],
+  ): Promise<void> => {
+    git(opts.repoDir, "push", "-qf", "origin", `${headOid}:refs/pull/1/head`);
+    answerBuild(headOid, commits, true);
+    const res = await fetch(`${pr}/refresh`, { method: "POST" });
+    if (!res.ok) throw new Error(`refresh failed: ${res.status} ${await res.text()}`);
+  };
+  /** Answers one more session build of the PR as it stands (a reopen after a release). */
+  const answerOpen = (): void => answerBuild(opts.headOid, opts.commits, true);
+  return { pr, stateDirectory, close, refresh, answerOpen };
 };

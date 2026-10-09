@@ -62,7 +62,7 @@ import { notifyManager } from "@tanstack/react-query";
 import { assetProxyEntry } from "@purr/github-refs";
 
 import { MAX_DIFF_BULK_PATHS, MAX_HIGHLIGHT_BULK_SIDES } from "@purr/api-types";
-import { api, apiNdjson, post } from "./api.ts";
+import { api, apiNdjson, isOwnerChanged, post } from "./api.ts";
 import { emptyPage, reducePage, type PageState } from "./lib/lineHistory.ts";
 import type { CommentLinkContext } from "./lib/commentLinkTarget.ts";
 import { deriveCourt, type CourtVerdict } from "./lib/court.ts";
@@ -719,6 +719,10 @@ export const useCachedSession = (ref: PrRefPayload | null): SessionWithRanges | 
  */
 export const sessionQueryOptions = (ref: PrRefPayload) => ({
   queryKey: sessionKey(ref),
+  // The server was letting the PR go when this read came: read it again,
+  // which acquires it afresh, once the release has had a moment to finish.
+  retry: (failures: number, error: Error) => isOwnerChanged(error) && failures < 5,
+  retryDelay: (failures: number) => 250 * 2 ** failures,
   queryFn: async (): Promise<SessionPayload> => {
     const { value, current } = await guardedSessionRead(ref, () => fetchSession(ref));
     if (current) return value;

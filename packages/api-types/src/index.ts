@@ -1941,6 +1941,8 @@ export interface BootPayload {
   historyPolicy: HistoryPolicy;
   /** Installed GitHub CLI (gh) version string if available. */
   ghVersion?: string | null;
+  /** This server process's id: what a PR's owner file names (review-revision spec §2.5). */
+  bootId?: string;
 }
 
 /**
@@ -3228,4 +3230,14 @@ export interface MarksPayload {
   base: string;
   head: string;
   coverage: Record<string, FileCoveragePayload>;
+}
+
+/** `PUT /api/presence`: the PRs a window shows a tab for (review-revision spec §2.5). */
+export interface PresenceBody {
+  /** The window's id, stable for its page's lifetime. */
+  window: string;
+  /** Increases with every update from this window; an older one is ignored. */
+  seq: number;
+  /** Lowercased `owner/repo#n` keys of every PR the window shows a tab for. */
+  prs: string[];
 }

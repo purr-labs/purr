@@ -25,6 +25,8 @@ import type { PrRef } from "../src/sessions.ts";
 import * as store from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { withLedger } from "./helpers/ledger.ts";
+import { emptyReviewState, testLedger } from "./helpers/ledger.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const original = { ...process.env };
@@ -96,7 +98,7 @@ const makeFakeSession = (
   pr: fakePullRequest(repo, number),
   head: "1111111111111111111111111111111111111111",
   base: "0000000000000000000000000000000000000000",
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
   dir,
   clone: { managed: true, history: "full" },
   viewerLogin: "viewer",
@@ -149,7 +151,6 @@ void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
     mkdirSync,
     remoteRepoOf: () => "octocat/myrepo",
     hasCommit: () => true,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
@@ -198,20 +199,11 @@ void test("saveSession and loadSession round-trip session data and review payloa
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
-    loadReviewState: (repo, pr) => {
-      assert.deepEqual(
-        repo,
-        { owner: "octo", repo: "widget" },
-        "loadReviewState must receive owner and repo",
-      );
-      assert.equal(pr, 7);
-      return savedState;
-    },
   };
 
   sessionCache.saveSession(ref, session, fakeReview, deps);
 
-  const restored = await sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, testLedger(savedState), deps);
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.session.head, session.head);
@@ -241,12 +233,15 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
   sessionCache.saveSession(ref, session, undefined, deps);
-  assert.equal((await sessionCache.loadSession(ref, deps))?.session.reviewCommitsBefore, null);
+  assert.equal(
+    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps))?.session
+      .reviewCommitsBefore,
+    null,
+  );
 
   // Simulate a cache file written before `reviewCommitsBefore` existed: the
   // key is simply absent from the JSON, not present-and-null.
@@ -254,7 +249,11 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
   const raw: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
   delete raw.reviewCommitsBefore;
   writeFileSync(file, JSON.stringify(raw));
-  assert.equal((await sessionCache.loadSession(ref, deps))?.session.reviewCommitsBefore, undefined);
+  assert.equal(
+    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps))?.session
+      .reviewCommitsBefore,
+    undefined,
+  );
 });
 
 void test("loadSession returns null when clone directory does not exist", async (t) => {
@@ -272,11 +271,10 @@ void test("loadSession returns null when clone directory does not exist", async 
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = await sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
   assert.equal(restored, null);
 });
 
@@ -297,11 +295,10 @@ void test("loadSession returns null when local git repository is missing head or
     remoteRepoOf: () => "octo/widget",
     // Simulate commit missing locally (e.g. after branch rebase or prune)
     hasCommit: (oid) => oid !== session.head,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = await sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
   assert.equal(restored, null);
 });
 
@@ -318,27 +315,26 @@ void test("loadSession returns null for corrupt JSON or mismatched version", asy
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
 
   // 1. Missing file returns null
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
 
   // 2. Corrupt JSON returns null
   mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
   writeFileSync(file, "{ bad json");
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
 
   // 3. Version mismatch returns null
   writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
 
   // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
   assert.equal(sessionCache.CACHE_VERSION, 2);
   writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
 });
 
 void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", async (t) => {
@@ -357,7 +353,6 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: () => ({ collapsed: [], notes: [], marks: [], acks: [] }),
   };
 
   // Initially save session with no review payload
@@ -379,14 +374,14 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Session itself still loads
-  const restored = await sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.reviewPayload, undefined);
 
   // Delete session removes file completely
   sessionCache.deleteSession(ref, deps);
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
 });
 
 void test("loadSession restores review state saved before or after disk cache creation", async (t) => {
@@ -417,11 +412,10 @@ void test("loadSession restores review state saved before or after disk cache cr
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
-    loadReviewState: (repo, pr) => store.load(repo, pr),
   };
 
   // Case A: No cache file exists yet (PR opened for the first time in new version)
-  assert.equal(await sessionCache.loadSession(ref, deps), null);
+  assert.equal(await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), deps), null);
   // store.load directly loads the pre-existing state
   assert.deepEqual(store.load(ref, 7), preDiskCacheState);
 
@@ -429,7 +423,7 @@ void test("loadSession restores review state saved before or after disk cache cr
   const session = makeFakeSession("octo/widget", 7, cloneDir);
   sessionCache.saveSession(ref, session, undefined, deps);
 
-  const restored = await sessionCache.loadSession(ref, deps);
+  const restored = await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), deps);
   assert.ok(restored);
   assert.deepEqual(restored.session.state, preDiskCacheState);
   assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);

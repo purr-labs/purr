@@ -30,6 +30,7 @@ import { installViewReaction } from "./viewReaction.ts";
 import { parsePrRefKey } from "./prRef.ts";
 import { parseScope } from "./scope.ts";
 import { prTabKey, useUi } from "../store.ts";
+import { resendPresence, startPresence, windowId } from "./presence.ts";
 
 /**
  * Validates whether an incoming move-index-updated event matches the
@@ -541,11 +542,12 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
  * Subscribes to move-index-updated events and invalidates the moves query on match.
  * Reconnects automatically and refetches on connect/reconnect.
  */
-export const usePurrEvents = (url = "/api/events"): void => {
+export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
   useEffect(() => {
     if (typeof EventSource === "undefined") return undefined;
 
     const es = new EventSource(url);
+    const stopPresence = startPresence();
     const stopReaction = installViewReaction(queryClient, scopeViewMoved);
 
     const onMessage = (e: Event): void => {
@@ -586,6 +588,8 @@ export const usePurrEvents = (url = "/api/events"): void => {
 
     let opened = false;
     const onOpen = (): void => {
+      // A restarted server holds no leases: tell it again what this window shows.
+      if (opened) resendPresence();
       handleEventsOpen(queryClient, opened);
       opened = true;
     };
@@ -610,6 +614,7 @@ export const usePurrEvents = (url = "/api/events"): void => {
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);
       es.close();
+      stopPresence();
       stopReaction();
     };
   }, [url]);

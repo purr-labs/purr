@@ -29,6 +29,7 @@ import type {
 } from "@purr/api-types";
 import type { Session } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 /* ------------------------------------------------------------- validators */
 
@@ -58,7 +59,7 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     pr: { commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
   };
   assert.equal(await requireKnownRev(session, null), "head-oid");
@@ -78,7 +79,7 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     pr: { id: "PR_kwDO_fake", commits: [{ oid: "commit-oid" }] } as Session["pr"],
     base: "base-oid",
     head: "head-oid",
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
   };
   assert.equal(await requireKnownRev(session, "commit-oid^"), "commit-oid^");
@@ -133,7 +134,7 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
     pr: { id: "PR_kwDO_fake", commits: [] as { oid: string }[] } as Session["pr"],
     base: head,
     head,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
   };
   const entry: SessionEntry = {

@@ -5,11 +5,20 @@
 import { emitKeypressEvents } from "node:readline";
 
 import * as review from "./review.ts";
+import { createPrOwners, readOwner } from "./prOwners.ts";
+import { ownerClient, type OwnerClient } from "./ownerClient.ts";
+import * as store from "./state.ts";
 import { applyReviewWrite } from "./reviewWrites.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import * as git from "./git.ts";
 import { ensureScope, resolvedScope } from "./scopeResolver.ts";
-import type { CommitView, FileStatus, FileView, ReviewSummary } from "@purr/api-types";
+import type {
+  CommitView,
+  FileStatus,
+  FileView,
+  ReviewedBulkResult,
+  ReviewSummary,
+} from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
 import { style } from "./ansiStyle.ts";
@@ -159,8 +168,43 @@ interface KeypressKey {
   shift?: boolean;
 }
 
+/**
+ * A review write on a PR another purr window owns (spec §2.5): sent to that
+ * window's server, then the state file it saved is read back into this
+ * read-only session, so what the TUI draws next includes it.
+ */
+export const writeThroughOwner = async (
+  session: review.Session,
+  client: OwnerClient,
+  commit: string | null,
+  paths: string[],
+  reviewed: boolean,
+): Promise<ReviewedBulkResult> => {
+  const answer = await client.setReviewed(
+    commit ?? undefined,
+    paths,
+    reviewed,
+    commit ?? session.head,
+  );
+  Object.assign(session.state, store.load(session.repo, session.pr.number));
+  return answer;
+};
+
 export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
-  const session = await review.openSession(target);
+  // This process's own owner registry: released on quit, so the owner file
+  // goes with it (spec §2.5).
+  const owners = createPrOwners();
+  const session = await review.openSession(target, owners);
+  const [owner = "", repo = ""] = session.repo.toLowerCase().split("/");
+  // A PR another window owns: written through it, and leased there while shown.
+  const remote = session.ledger.readOnly
+    ? await ownerClient(readOwner(session.repo, session.pr.number), {
+        owner,
+        repo,
+        number: session.pr.number,
+      }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
+    : null;
+  const stopLease = remote && !(remote instanceof Error) ? remote.lease() : null;
   const commits = await review.commitViews(session);
   let viewer = await resolveViewer(requestedViewer);
   // What the screen draws from, read up front and after every write: drawing
@@ -271,12 +315,19 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
    */
   const writeReviewed = async (paths: string[], reviewed: boolean): Promise<void> => {
     const oid = scope().oid;
-    const { response } = await applyReviewWrite(session, {
-      scope: oid ?? HEAD_SCOPE,
-      expectedHead: oid ?? session.head,
-      changes: [],
-      files: paths.map((path) => ({ path, reviewed })),
-    });
+    if (remote instanceof Error) {
+      throw new Error(`${remote.message} Nothing was saved; restart the TUI once it closes.`);
+    }
+    const response = remote
+      ? await writeThroughOwner(session, remote, oid, paths, reviewed)
+      : (
+          await applyReviewWrite(session, {
+            scope: oid ?? HEAD_SCOPE,
+            expectedHead: oid ?? session.head,
+            changes: [],
+            files: paths.map((path) => ({ path, reviewed })),
+          })
+        ).response;
     for (const view of response.views) {
       const entry = commits.find((c) => c.oid === view.scope);
       const candidate = entry?.files.find((f) => f.path === view.path);
@@ -318,6 +369,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
   };
 
   const quit = (): void => {
+    stopLease?.();
     process.stdout.write(ALT_OFF + SHOW_CURSOR);
     process.stdin.setRawMode(false);
     process.stdin.pause();
@@ -352,13 +404,13 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     const name = key?.name;
     if (key?.ctrl && name === "c") {
       quit();
-      process.exit(0);
+      void owners.closeAll().finally(() => process.exit(0));
     }
     if (busy) return;
     switch (name) {
       case "q":
         quit();
-        process.exit(0);
+        void owners.closeAll().finally(() => process.exit(0));
         break;
       case "j":
       case "down":

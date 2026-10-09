@@ -16,7 +16,7 @@ import { flakyCatFile } from "./helpers/flakyGit.ts";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { stateFor } from "../src/state.ts";
+import * as store from "../src/state.ts";
 
 const byId = <T extends { id: string }>(a: T, b: T): number => a.id.localeCompare(b.id);
 
@@ -123,7 +123,7 @@ void test("undo survives a push: records are anchors, projection is read-time", 
   const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "2\n" }]);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const { transactionId } = (await (await s.check("a.ts", "head", true)).json()) as ReviewedResult;
-  await s.push({ "b.ts": "b\n" });
+  await s.pushInPlace({ "b.ts": "b\n" });
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const undo = (await (await s.write("review/undo", { transactionId })).json()) as UndoResult;
   assert.equal(undo.undone, true);
@@ -429,8 +429,9 @@ void test("every session of one PR shares its records: a write on the replaced s
   t.after(() => {
     process.env.PURR_STATE_DIR = prev;
   });
-  const replaced = sessionFor(root, [base, c1], stateFor("octo/smoke", 1));
-  const swappedIn = sessionFor(root, [base, c1], stateFor("octo/smoke", 1));
+  const state = store.load("octo/smoke", 1);
+  const replaced = sessionFor(root, [base, c1], state);
+  const swappedIn = sessionFor(root, [base, c1], state);
   assert.equal(replaced.state, swappedIn.state, "one state per PR");
   await applyReviewWrite(replaced, {
     scope: "head",

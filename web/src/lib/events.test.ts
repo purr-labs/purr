@@ -1,3 +1,4 @@
+import { windowId } from "./presence.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as actions from "../actions.ts";
 import { renderHook, waitFor } from "@testing-library/react";
@@ -99,7 +100,7 @@ describe("usePurrEvents EventSource client", () => {
 
     expect(MockEventSource.instances.length).toBe(1);
     const instance = MockEventSource.instances[0]!;
-    expect(instance.url).toBe("/api/events");
+    expect(instance.url).toBe(`/api/events?window=${windowId}`);
     expect(instance.close).not.toHaveBeenCalled();
 
     unmount();

@@ -1,0 +1,292 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { existsSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
+import * as store from "../src/state.ts";
+import { tryLock } from "../src/prLock.ts";
+import { createPrOwners, OwnedElsewhereError, OwnerBudgetError } from "../src/prOwners.ts";
+import { NotOwnerError } from "../src/ledger.ts";
+
+const withStateDir = (t: TestContext): string => {
+  const dir = tmpDir(t, "purr-owners-");
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = dir;
+  t.after(() => {
+    process.env.PURR_STATE_DIR = prev;
+  });
+  return dir;
+};
+
+/** A lock table shared by registries standing in for separate processes. */
+const fakeLocks = () => {
+  const taken = new Set<string>();
+  return {
+    taken,
+    tryLock: (path: string) => {
+      if (taken.has(path)) return Promise.resolve(null);
+      taken.add(path);
+      return Promise.resolve({ close: () => void taken.delete(path) });
+    },
+  };
+};
+
+void test("acquiring raises the stored epoch and serves the state read under the lock", async (t) => {
+  withStateDir(t);
+  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 6, title: "on disk" });
+  const owners = createPrOwners({
+    tryLock: fakeLocks().tryLock,
+    info: () => ({ port: 4100, cwd: "/w" }),
+  });
+  const ledger = await owners.acquire("octo/smoke", 1);
+  assert.equal(ledger.epoch, 7);
+  assert.equal(ledger.state.title, "on disk");
+  assert.equal(store.load("octo/smoke", 1).epoch, 7, "persisted before serving");
+  assert.equal(await owners.acquire("octo/smoke", 1), ledger, "a held PR answers its ledger");
+  const owner: unknown = JSON.parse(readFileSync(store.ownerFileFor("octo/smoke", 1), "utf8"));
+  assert.ok(typeof owner === "object" && owner !== null);
+  assert.equal("port" in owner && owner.port, 4100);
+  assert.equal("cwd" in owner && owner.cwd, "/w");
+});
+
+void test("a PR another process holds is refused, naming that owner", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  const a = createPrOwners({ tryLock: locks.tryLock, info: () => ({ port: 4100, cwd: "/a" }) });
+  const b = createPrOwners({ tryLock: locks.tryLock, info: () => ({ port: 4200, cwd: "/b" }) });
+  await a.acquire("octo/smoke", 1);
+  await assert.rejects(b.acquire("octo/smoke", 1), (error: unknown) => {
+    assert.ok(error instanceof OwnedElsewhereError);
+    assert.equal(error.owner?.port, 4100);
+    assert.match(error.message, /port 4100, in \/a/);
+    return true;
+  });
+  assert.ok(await b.acquire("octo/smoke", 2), "another PR opens as today");
+});
+
+void test("past the budget the least recently used PR without a lease is released, and reopening raises its epoch", async (t) => {
+  withStateDir(t);
+  const released: string[] = [];
+  let clock = 0;
+  const owners = createPrOwners({
+    budget: 2,
+    now: () => clock,
+    tryLock: fakeLocks().tryLock,
+    onRelease: (ledger) => released.push(ledger.key),
+  });
+  const one = await owners.acquire("o/r", 1);
+  clock = 1;
+  await owners.acquire("o/r", 2);
+  clock = 2;
+  one.admit()(); // PR 1 used last
+  clock = 3;
+  await owners.acquire("o/r", 3);
+  assert.deepEqual(released, ["o/r#2"]);
+  assert.deepEqual(owners.held().toSorted(), ["o/r#1", "o/r#3"]);
+  const two = await owners.acquire("o/r", 2);
+  assert.deepEqual(released, ["o/r#2", "o/r#1"]);
+  assert.equal(two.epoch, 2, "reopening raises the epoch");
+  assert.throws(() => one.persist(), NotOwnerError, "a save by the released owner is refused");
+  assert.equal(store.load("o/r", 1).epoch, 1);
+});
+
+void test("a leased PR is never released; with no idle PR the open is refused", async (t) => {
+  withStateDir(t);
+  let clock = 0;
+  const owners = createPrOwners({ budget: 1, now: () => clock, tryLock: fakeLocks().tryLock });
+  await owners.acquire("o/r", 1);
+  const disconnect = owners.connect("w1");
+  owners.lease("w1", 1, ["O/R#1"]);
+  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  disconnect();
+  clock = 59_999;
+  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  clock = 60_000;
+  assert.ok(await owners.acquire("o/r", 2), "the lease lapsed a minute after the stream dropped");
+  assert.deepEqual(owners.held(), ["o/r#2"]);
+});
+
+void test("a reload keeps the lease, and a reconnect within the minute keeps it too", (t) => {
+  withStateDir(t);
+  let clock = 0;
+  const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
+  const first = owners.connect("w1");
+  owners.lease("w1", 1, ["o/r#1"]);
+  const second = owners.connect("w1"); // the new stream opens before the old one closes
+  first();
+  clock = 120_000;
+  assert.ok(owners.leased("o/r#1"), "one stream is still open");
+  second();
+  clock = 150_000;
+  assert.ok(owners.leased("o/r#1"));
+  const third = owners.connect("w1");
+  clock = 500_000;
+  assert.ok(owners.leased("o/r#1"), "reconnected within the minute");
+  third();
+  clock = 560_001;
+  assert.equal(owners.leased("o/r#1"), false);
+});
+
+void test("an older lease update never replaces a newer one, and other windows still protect a PR", (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  owners.connect("a");
+  owners.connect("b");
+  owners.lease("a", 2, ["o/r#2"]);
+  owners.lease("a", 1, ["o/r#1"]);
+  assert.equal(owners.leased("o/r#1"), false);
+  assert.ok(owners.leased("o/r#2"));
+  owners.lease("b", 1, ["o/r#2"]);
+  owners.lease("a", 3, []);
+  assert.ok(owners.leased("o/r#2"));
+});
+
+void test("two opens at the budget release two different PRs and never hold more than the budget", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  let clock = 0;
+  let most = 0;
+  const owners = createPrOwners({
+    budget: 3,
+    now: () => ++clock,
+    tryLock: async (path) => {
+      const lock = await locks.tryLock(path);
+      most = Math.max(most, locks.taken.size);
+      return lock;
+    },
+  });
+  for (const n of [1, 2, 3]) await owners.acquire("o/r", n);
+  const [a, b] = await Promise.all([owners.acquire("o/r", 4), owners.acquire("o/r", 5)]);
+  assert.ok(a && b);
+  assert.deepEqual(owners.held().toSorted(), ["o/r#3", "o/r#4", "o/r#5"]);
+  assert.ok(most <= 3, `held at most ${most} locks`);
+});
+
+void test("release waits for admitted requests; a request arriving meanwhile is refused", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const ledger = await owners.acquire("o/r", 1);
+  const end = ledger.admit();
+  const releasing = owners.release("o/r#1");
+  assert.throws(() => ledger.admit(), NotOwnerError);
+  assert.equal(owners.get("o/r", 1), undefined);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(owners.held(), ["o/r#1"], "the lock is held until the request ends");
+  end();
+  await releasing;
+  assert.deepEqual(owners.held(), []);
+});
+
+void test("acquiring a PR that is being released waits for the release, then acquires it fresh", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ tryLock: fakeLocks().tryLock });
+  const first = await owners.acquire("o/r", 1);
+  const end = first.admit();
+  const releasing = owners.release("o/r#1");
+  const reopening = owners.acquire("o/r", 1);
+  end();
+  await releasing;
+  const second = await reopening;
+  assert.notEqual(second, first);
+  assert.equal(second.epoch, first.epoch + 1);
+});
+
+void test("with the real lock, two registries in one process get exactly one owner", async (t) => {
+  withStateDir(t);
+  const a = createPrOwners({ tryLock });
+  const b = createPrOwners({ tryLock });
+  const results = await Promise.allSettled([a.acquire("o/r", 1), b.acquire("o/r", 1)]);
+  assert.equal(results.filter((r) => r.status === "fulfilled").length, 1);
+  await a.closeAll();
+  await b.closeAll();
+  assert.ok(await createPrOwners({ tryLock }).acquire("o/r", 1), "closing released the lock");
+});
+
+void test("a PR with a request running is never released to make room; with no idle PR the open is refused", async (t) => {
+  withStateDir(t);
+  const owners = createPrOwners({ budget: 1, tryLock: fakeLocks().tryLock });
+  const busy = await owners.acquire("o/r", 1);
+  const end = busy.admit();
+  await assert.rejects(owners.acquire("o/r", 2), OwnerBudgetError);
+  assert.equal(busy.closing, false);
+  end();
+  assert.ok(await owners.acquire("o/r", 2), "idle once its request ended");
+});
+
+void test("closeAll covers an acquisition still waiting for its lock", async (t) => {
+  withStateDir(t);
+  const locks = fakeLocks();
+  let letLock: (() => void) | undefined;
+  const owners = createPrOwners({
+    tryLock: async (path) => {
+      await new Promise<void>((resolve) => (letLock = resolve));
+      return locks.tryLock(path);
+    },
+  });
+  const pending = owners.acquire("o/r", 1);
+  await new Promise((resolve) => setImmediate(resolve));
+  const closing = owners.closeAll();
+  letLock?.();
+  await assert.rejects(pending, NotOwnerError);
+  await closing;
+  assert.deepEqual(owners.held(), []);
+  assert.equal(locks.taken.size, 0, "the late lock was let go");
+  await assert.rejects(owners.acquire("o/r", 2), NotOwnerError);
+});
+
+void test("a presence update renews the leases of a window whose stream is not open", (t) => {
+  withStateDir(t);
+  let clock = 0;
+  const owners = createPrOwners({ now: () => clock, tryLock: fakeLocks().tryLock });
+  owners.lease("w1", 1, ["o/r#1"]);
+  clock = 50_000;
+  owners.lease("w1", 2, ["o/r#1"]);
+  clock = 70_000;
+  assert.ok(owners.leased("o/r#1"));
+  clock = 110_001;
+  assert.equal(owners.leased("o/r#1"), false);
+});
+
+void test("acquiring a state file from before lastInteractionAt keeps its recents position", async (t) => {
+  const dir = withStateDir(t);
+  const file = `${dir}/o__r__1.json`;
+  writeFileSync(file, JSON.stringify({ title: "old" }));
+  const then = new Date("2025-01-01T00:00:00Z");
+  utimesSync(file, then, then);
+  await createPrOwners({ tryLock: fakeLocks().tryLock }).acquire("o/r", 1);
+  assert.equal(store.listSessions()[0]?.lastInteractionAt, then.toISOString());
+});
+
+void test("opens racing at the budget fill it, and never more than it", async (t) => {
+  withStateDir(t);
+  const one = createPrOwners({ budget: 1, tryLock: fakeLocks().tryLock });
+  const pair = await Promise.allSettled([one.acquire("o/r", 1), one.acquire("o/r", 2)]);
+  assert.equal(pair.filter((r) => r.status === "fulfilled").length, 1);
+  const owners = createPrOwners({ budget: 32, tryLock: fakeLocks().tryLock });
+  const results = await Promise.allSettled(
+    Array.from({ length: 33 }, (_, i) => owners.acquire("o/r", i + 1)),
+  );
+  // The 33rd takes the place of an idle one, or is refused when none is idle
+  // yet; either way the 32 earlier opens all succeed and no more are held.
+  assert.ok(results.slice(0, 32).every((r) => r.status === "fulfilled"));
+  assert.equal(owners.held().length, 32);
+});
+
+void test("a held PR's lock file, owner file, and state file are protected from deletion and owner file is deleted only on release", async (t) => {
+  const dir = withStateDir(t);
+  const owners = createPrOwners({ tryLock });
+  await owners.acquire("octo/smoke", 1);
+  const lockPath = store.lockFileFor("octo/smoke", 1);
+  const ownerPath = store.ownerFileFor("octo/smoke", 1);
+  const statePath = join(dir, "octo__smoke__1.json");
+
+  assert.ok(existsSync(lockPath), "lock file must exist while owned");
+  assert.ok(existsSync(ownerPath), "owner file must exist while owned");
+  assert.ok(existsSync(statePath), "state file must exist while owned");
+
+  // Releasing the PR deletes the owner file, but leaves lock and state files intact
+  await owners.release("octo/smoke#1");
+  assert.ok(!existsSync(ownerPath), "owner file must be deleted on release");
+  assert.ok(existsSync(lockPath), "lock file must remain on release");
+  assert.ok(existsSync(statePath), "state file must remain on release");
+});

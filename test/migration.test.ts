@@ -14,6 +14,7 @@ import { load, legacyLocalDrafts, clearLegacyLocalDrafts, stateDir } from "../sr
 import type { ReviewState } from "../src/state.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { testLedger } from "./helpers/ledger.ts";
 
 const withStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-migrate-");
@@ -48,6 +49,7 @@ const sessionFor = (state: ReviewState): Session => ({
   head: "head-sha",
   base: "base-sha",
   state,
+  ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
   dir: "/nowhere",
 });
 

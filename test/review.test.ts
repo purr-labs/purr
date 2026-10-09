@@ -39,6 +39,7 @@ import { resolvedScope } from "../src/scopeResolver.ts";
 import * as git from "../src/git.ts";
 import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { DiffFile, LineMapPayload } from "@purr/api-types";
+import { testLedger, testOwners, withLedger } from "./helpers/ledger.ts";
 
 const dummySession = (state: ReviewState): Session => ({
   repo: "o/r",
@@ -47,6 +48,7 @@ const dummySession = (state: ReviewState): Session => ({
   base: "base_sha",
   head: "head_sha",
   state,
+  ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: "",
 });
 
@@ -114,7 +116,7 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   pr: { id: "PR_kwDO_fake", number: 1, commits: [] } as unknown as Session["pr"],
   head,
   base,
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
 });
 
@@ -629,7 +631,12 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     });
 
   gh.respond(prJson("Original title"));
-  await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: cloneDir,
+    ledger: await testOwners().acquire("octo/smoke", 1),
+  });
   const afterFirstOpen = load("octo/smoke", 1);
   assert.equal(afterFirstOpen.title, "Original title");
   const stampAfterFirstOpen = afterFirstOpen.lastInteractionAt;
@@ -653,7 +660,12 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   // Reopen with a DIFFERENT title — the exact shape of a PR renamed
   // upstream between two opens. Metadata updates; recents order must not.
   gh.respond(prJson("Renamed upstream"));
-  await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: cloneDir,
+    ledger: await testOwners().acquire("octo/smoke", 1),
+  });
   const afterSecondOpen = load("octo/smoke", 1);
   assert.equal(afterSecondOpen.title, "Renamed upstream", "the title itself still refreshes");
   assert.equal(
@@ -723,10 +735,11 @@ void test("openSessionFor shares one review state across sessions of the PR", as
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
+  const ledger = await testOwners().acquire("octo/smoke", 1);
   gh.respond(prJson);
-  const a = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  const a = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir, ledger });
   gh.respond(prJson);
-  const b = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir });
+  const b = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir, ledger });
   assert.equal(a.state, b.state, "one state per PR");
 });
 
@@ -839,7 +852,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
     pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
   };
 
@@ -908,7 +921,7 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
     pr: { id: "PR_1", number: 1, commits: [{ oid: head }] } as Session["pr"],
     head,
     base,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
   };
   const blob = (rev: string, path: string): string =>
@@ -1472,8 +1485,14 @@ void test("importViewedStates keeps a gesture the serving session makes during t
   const { root, base, head } = buildFixture(t);
   // Both sessions of the PR hold its one state, as `stateFor` gives it.
   const state = freshState();
-  const serving = { ...fakeSession(root, base, head), state };
-  const building = { ...fakeSession(root, base, head), state };
+  const serving = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
+  const building = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   await importWhile(gh, building, async () => {
     await check(serving, "churn.ts", true);
     addNote(serving.state, {
@@ -1500,8 +1519,14 @@ void test("importViewedStates does not re-check a file the serving session unche
   const gh = installFakeGh(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
-  const serving = { ...fakeSession(root, base, head), state };
-  const building = { ...fakeSession(root, base, head), state };
+  const serving = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
+  const building = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   await check(serving, "stable.ts", true);
   await importWhile(gh, building, async () => {
     await check(serving, "stable.ts", false);
@@ -1514,8 +1539,14 @@ void test("importViewedStates still checks a Viewed file nobody touched during t
   const gh = installFakeGh(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
-  const serving = { ...fakeSession(root, base, head), state };
-  const building = { ...fakeSession(root, base, head), state };
+  const serving = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
+  const building = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   await importWhile(gh, building, async () => {
     await check(serving, "churn.ts", true);
   });
@@ -1532,7 +1563,10 @@ void test("importViewedStates waiting behind an uncheck does not re-check the fi
   const gh = installFakeGh(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
-  const building = { ...fakeSession(root, base, head), state };
+  const building = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   // One reviewed line: the file isn't reviewed yet, so GitHub's Viewed would
   // check it.
   await applyReviewWrite(building, {
@@ -1542,7 +1576,10 @@ void test("importViewedStates waiting behind an uncheck does not re-check the fi
   });
   // A session that hasn't read the diff yet: its uncheck takes the PR's write
   // turn and holds it on that read.
-  const serving = { ...fakeSession(root, base, head), state };
+  const serving = {
+    ...fakeSession(root, base, head),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   const held = installGitBarrier(t, "*diff*");
   const unchecking = check(serving, "stable.ts", false);
   await held.captured();
@@ -1568,8 +1605,14 @@ void test("importViewedStates keeps an acknowledgement committed to disk during 
   const head = shell(root, "git rev-parse HEAD").trim();
   const commits = [{ oid: first }, { oid: second }, { oid: head }];
   const state = freshState();
-  const session = { ...fakeSessionWithCommits(root, base, head, commits), state };
-  const serving = { ...fakeSessionWithCommits(root, base, head, commits), state };
+  const session = {
+    ...fakeSessionWithCommits(root, base, head, commits),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
+  const serving = {
+    ...fakeSessionWithCommits(root, base, head, commits),
+    ...withLedger(state, { repo: "o/r", number: 1 }),
+  };
   await importWhile(gh, session, async () => {
     await check(serving, "churn.ts", true, head);
   });
@@ -1751,7 +1794,7 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
     } as unknown as Session["pr"],
     base: baseOid,
     head: headOid,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir: root,
   };
   const span: [string, string] = [c1Oid, headOid];

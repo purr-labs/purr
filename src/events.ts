@@ -79,7 +79,8 @@ export class EventBroker {
     return this.closed;
   }
 
-  handleConnection(req: IncomingMessage, res: ServerResponse): void {
+  /** Streams events to one client; `onClose` runs once when its stream ends. */
+  handleConnection(req: IncomingMessage, res: ServerResponse, onClose?: () => void): void {
     if (this.closed) {
       res.writeHead(503, { "content-type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ error: "server is shutting down" }));
@@ -103,6 +104,7 @@ export class EventBroker {
     const cleanup = (): void => {
       if (cleanedUp) return;
       cleanedUp = true;
+      onClose?.();
       if (heartbeatTimer !== null) {
         clearInterval(heartbeatTimer);
         heartbeatTimer = null;

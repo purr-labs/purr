@@ -23,6 +23,7 @@ import {
 import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import type { CommitView } from "@purr/api-types";
+import { withLedger } from "./helpers/ledger.ts";
 
 /** Standard blame's lines for `[from, to]` of `path` at `rev`. */
 const blameLines = async (
@@ -349,7 +350,7 @@ const fakeSession = (dir: string, base: string, head: string): Session => ({
   pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
   head,
   base,
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
   dir,
 });
 

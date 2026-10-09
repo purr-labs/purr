@@ -1,23 +1,60 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
+import { readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { stateFor, save, load, listSessions, type ReviewState } from "../src/state.ts";
+import type { TestContext } from "node:test";
+import * as store from "../src/state.ts";
+import { save, load, listSessions, type ReviewState } from "../src/state.ts";
 import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
-void test("stateFor is one object per PR and state directory", (t) => {
+const inStateDir = (t: TestContext): string => {
+  const dir = tmpDir(t, "purr-state-");
   const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, "purr-state-for-");
+  process.env.PURR_STATE_DIR = dir;
   t.after(() => {
     process.env.PURR_STATE_DIR = prev;
   });
-  const a = stateFor("o/r", 1);
-  assert.equal(stateFor("o/r", 1), a);
-  assert.equal(stateFor("O/R", 1), a, "repo names are case-insensitive");
-  assert.notEqual(stateFor("o/r", 2), a);
-  process.env.PURR_STATE_DIR = tmpDir(t, "purr-state-for-other-");
-  assert.notEqual(stateFor("o/r", 1), a, "another state directory is another file");
+  return dir;
+};
+
+void test("save replaces the state file whole, through a temp file", (t) => {
+  const dir = inStateDir(t);
+  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 3 });
+  assert.deepEqual(readdirSync(dir), ["octo__smoke__1.json"]);
+  assert.equal(store.load("octo/smoke", 1).epoch, 3);
+});
+
+void test("a save that fails leaves the previous state file intact", (t) => {
+  const dir = inStateDir(t);
+  store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 1 });
+  const cyclic: store.ReviewState & { self?: unknown } = {
+    ...store.load("octo/smoke", 1),
+    epoch: 2,
+  };
+  cyclic.self = cyclic;
+  assert.throws(() => store.save("octo/smoke", 1, cyclic));
+  assert.equal(store.load("octo/smoke", 1).epoch, 1);
+  assert.deepEqual(readdirSync(dir), ["octo__smoke__1.json"]);
+});
+
+void test("load drops an epoch that is not a positive integer", (t) => {
+  const dir = inStateDir(t);
+  for (const epoch of ["7", 0, -1, 1.5]) {
+    writeFileSync(join(dir, "octo__smoke__1.json"), JSON.stringify({ epoch }));
+    assert.equal(store.load("octo/smoke", 1).epoch, undefined);
+  }
+  writeFileSync(join(dir, "octo__smoke__1.json"), JSON.stringify({ epoch: 4 }));
+  assert.equal(store.load("octo/smoke", 1).epoch, 4);
+});
+
+void test("lock and owner files sit next to the state file and never list as sessions", (t) => {
+  const dir = inStateDir(t);
+  assert.equal(store.lockFileFor("Octo/Smoke", 1), join(dir, "octo__smoke__1.lock"));
+  assert.equal(store.ownerFileFor("octo/smoke", 1), join(dir, "octo__smoke__1.owner.json"));
+  writeFileSync(store.ownerFileFor("octo/smoke", 1), "{}");
+  writeFileSync(store.lockFileFor("octo/smoke", 1), "");
+  assert.deepEqual(store.listSessions(), []);
 });
 
 void test("state for a/b__c#1 round-trips to the right owner/repo and isKnownAttachmentRepo does not accept a/b", (t) => {

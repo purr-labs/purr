@@ -50,8 +50,27 @@ import {
 } from "../src/storage.ts";
 import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
-import { createSessionManager } from "../src/sessions.ts";
+import { createSessionManager as createManager } from "../src/sessions.ts";
 import type { Session } from "../src/review.ts";
+import { withLedger, testOwners } from "./helpers/ledger.ts";
+
+/** The manager under test, on its own owner registry (a temp state directory, no file locks). */
+const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+  createManager(
+    async (ref, ledger, previous) => {
+      // These doubles build their sessions up front: move each onto the
+      // ledger the manager acquired, as a real build would have used it.
+      const session = await openFn!(ref, ledger, previous);
+      if (session.ledger !== ledger) {
+        Object.assign(ledger.state, session.state);
+        session.state = ledger.state;
+        session.ledger = ledger;
+      }
+      return session;
+    },
+    cache,
+    owners ?? testOwners(),
+  );
 
 /** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
 const isRoot = process.getuid?.() === 0;
@@ -427,6 +446,17 @@ void test("assertEvictable throws for a path under the state dir", (t) => {
   const path = join(state, "owner__repo__1.json");
   writeFileSync(path, "{}");
   assert.throws(() => assertEvictable(path, new Set()), NotEvictableError);
+});
+
+void test("assertEvictable refuses lock files and owner files under the state dir", (t) => {
+  const { state } = useTempDirs(t);
+  mkdirSync(state, { recursive: true });
+  const lock = join(state, "owner__repo__1.lock");
+  const owner = join(state, "owner__repo__1.owner.json");
+  writeFileSync(lock, "");
+  writeFileSync(owner, "{}");
+  assert.throws(() => assertEvictable(lock, new Set()), NotEvictableError);
+  assert.throws(() => assertEvictable(owner, new Set()), NotEvictableError);
 });
 
 void test("assertEvictable throws for cacheDir() itself", (t) => {
@@ -949,7 +979,7 @@ const fakeSession = (dir: string): Session => ({
   pr: { number: 1 } as Session["pr"],
   head: "head",
   base: "base",
-  state: { collapsed: [], notes: [], marks: [], acks: [] },
+  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir,
 });
 

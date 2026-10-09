@@ -8,6 +8,7 @@ import { describeGitFailure } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { testLedger } from "./helpers/ledger.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 
 const setupTestRepo = (
@@ -20,7 +21,8 @@ const setupTestRepo = (
   const previousStateDir = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = stateDir;
   t.after(() => {
-    process.env.PURR_STATE_DIR = previousStateDir;
+    if (previousStateDir === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = previousStateDir;
     resetConnectivity();
   });
   resetConnectivity();
@@ -286,8 +288,9 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
     initial: { owner: "octo", repo: "sec", number: 1 },
     port: 0,
     open: false,
-    openFn: async () => {
+    openFn: async (_ref, ledger) => {
       openCalls++;
+      const state = { collapsed: [], notes: [], marks: [], acks: [] };
       return {
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -314,7 +317,8 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
         } as unknown as import("../src/github.ts").PullRequest,
         head: headOid,
         base: headOid,
-        state: { collapsed: [], notes: [], marks: [], acks: [] },
+        state: ledger?.state ?? state,
+        ledger: ledger ?? testLedger(state, { repo: "octo/sec", number: 1 }),
         dir: repoDir,
       };
     },
@@ -352,7 +356,8 @@ void test("route throwing real readFileSync ENOENT does not format as command no
   const previousStateDir = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = stateDir;
   t.after(() => {
-    process.env.PURR_STATE_DIR = previousStateDir;
+    if (previousStateDir === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = previousStateDir;
     resetConnectivity();
   });
   resetConnectivity();
@@ -373,6 +378,7 @@ void test("route throwing real readFileSync ENOENT does not format as command no
     open: false,
     openFn: () => {
       try {
+        rmSync(stateFile, { force: true });
         readFileSync(stateFile, "utf8");
         throw new Error("unreachable");
       } catch (error) {

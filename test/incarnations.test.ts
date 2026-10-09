@@ -15,6 +15,7 @@ import {
 } from "../src/incarnations.ts";
 import type { Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { withLedger } from "./helpers/ledger.ts";
 
 const C1 = "1".repeat(40),
   C2 = "2".repeat(40),
@@ -196,7 +197,10 @@ void test("a session whose history build fails is not cached as an empty chain",
     pr: { id: "pr_1", number: 1, commits: [{ oid: c1 }] } as unknown as Session["pr"],
     base,
     head: c1,
-    state: { collapsed: [], notes: [], marks: [], acks: [] },
+    ...withLedger(
+      { collapsed: [], notes: [], marks: [], acks: [] },
+      { repo: "octo/repo", number: 1 },
+    ),
     dir: join(root, "missing"),
   };
   await assert.rejects(() => sessionIncarnations(session));
