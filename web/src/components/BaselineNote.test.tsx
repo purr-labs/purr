@@ -3,7 +3,14 @@ import { screen } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import type { CloneHistoryState, ScopeBaselineReason } from "@purr/api-types";
 import { cloneKey } from "../queries.ts";
-import { emptyChurn, makeCommit, makeSession, renderWithData, resetUi } from "../test/fixtures.tsx";
+import {
+  emptyChurn,
+  makeCommit,
+  makeRangeView,
+  makeSession,
+  renderWithData,
+  resetUi,
+} from "../test/fixtures.tsx";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { CommitRail } from "./CommitRail.tsx";
 import { ScopeContextBanner } from "./DiffPane.tsx";
@@ -30,7 +37,7 @@ const renderBanner = ({
       clone: { managed: clone.managed, history: "shallow" },
     }),
     ranges: {
-      [scope]: {
+      [scope]: makeRangeView({
         from: RANGE_FROM,
         to: RANGE_TO,
         left: "left-sha",
@@ -39,7 +46,7 @@ const renderBanner = ({
         baselineReason: reason,
         files: [],
         churn: emptyChurn,
-      },
+      }),
     },
   };
   client.setQueryData(cloneKey("octo/purr"), {

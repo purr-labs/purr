@@ -270,23 +270,34 @@ void test("a background write that leaves the newest action's records as they we
 });
 
 void test("a background re-check after a push that left the file alone keeps an older Undo safe", async (t) => {
-  const { session, root, oids } = inProcess(t, "purr-undo-pushed-", [
+  resetUndo();
+  const root = initRepo(t, "purr-undo-pushed-");
+  const commits: Commit[] = [
     { "a.ts": "1\n2\n3\n" },
     { "a.ts": "1\nX\n3\nY\n" },
     { "a.ts": "1\nX\n3\nY\n", "b.ts": "b\n" },
-  ]);
-  const [base, c1, c2] = oids;
+  ];
+  const [base, c1, c2] = commits.map((files, i) =>
+    commitTree(root, files, i === 0 ? "base" : `c${i}`),
+  );
   assert.ok(base && c1 && c2);
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-undo-pushed-state-");
+  t.after(() => {
+    process.env.PURR_STATE_DIR = prev;
+  });
+  const state = { collapsed: [], notes: [], marks: [], acks: [] };
   // The reviewer checks a.ts at c1; c2 then lands without touching it, and
   // the Viewed import re-applies the same check there.
-  const atC1 = sessionFor(root, [base, c1], session.state);
+  const atC1 = sessionFor(root, [base, c1], state);
   await applyReviewWrite(atC1, {
     scope: "head",
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
   });
-  const marks = session.state.marks;
+  const marks = state.marks;
+  const session = sessionFor(root, [base, c1, c2], state);
   await applyReviewWrite(session, {
     scope: "head",
     expectedHead: c2,

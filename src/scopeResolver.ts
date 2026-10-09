@@ -11,6 +11,7 @@ import { formatScope, parseScope, type Scope } from "@purr/scope";
 import * as connectivity from "./connectivity.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
+import { publishOn, type Ledger } from "./ledger.ts";
 
 import * as git from "./git.ts";
 import {
@@ -35,6 +36,7 @@ export interface ScopeSession extends PrRelativeSession {
   head: string;
   pr: { commits: readonly { oid: string }[] };
   reviewCommits?: readonly string[];
+  ledger?: Ledger;
 }
 
 export interface ResolvedScope {
@@ -107,6 +109,7 @@ export interface ScopeDeps {
   isOnline: () => boolean;
   /** The clock for `FETCH_RETRY_MS`; `Date.now` when absent. */
   now?: () => number;
+  reviewCommits?: readonly string[];
 }
 
 export const defaultScopeDeps: ScopeDeps = {
@@ -154,7 +157,11 @@ export const recoverReviewed = async (
   if (await git.depthLimited(session.dir)) return { fetched: false, offline: false };
   if (!deps.isOnline()) return { fetched: false, offline: true };
   const fetched = await deps.fetchOid(reviewed, session.dir);
-  if (fetched) advanceHistoryGeneration(session);
+  if (fetched) {
+    await publishOn(session, () => {
+      advanceHistoryGeneration(session);
+    });
+  }
   return { fetched, offline: false };
 };
 
@@ -277,7 +284,7 @@ const toScope = (raw: Scope | string | null | undefined): Scope => {
 };
 
 /** Membership and canonical form; an abbreviated since oid expands to R. */
-export const validateScope = (session: ScopeSession, scope: Scope): Scope => {
+export const validateScope = (session: ScopeSession, scope: Scope, deps?: ScopeDeps): Scope => {
   const commits = session.pr.commits;
   switch (scope.kind) {
     case "head":
@@ -294,7 +301,7 @@ export const validateScope = (session: ScopeSession, scope: Scope): Scope => {
         session.head,
         scope.oid,
         session.base,
-        session.reviewCommits ?? [],
+        deps?.reviewCommits ?? session.reviewCommits ?? [],
       );
       if (!range) {
         throw new BadRequest(
@@ -372,6 +379,10 @@ const syncResolved = (scope: Scope, x: string, y: string): ResolvedScope => ({
 export const resolvedHeadScope = (session: ScopeSession): ResolvedScope =>
   syncResolved({ kind: "head" }, session.base, session.head);
 
+/** The projection identity of a view: its resolution token; head's over the session's resolved base and head. */
+export const identityOf = async (session: ScopeSession, scope?: Scope): Promise<string> =>
+  resolutionOf(scope ? await resolvedScope(session, scope) : resolvedHeadScope(session));
+
 const fromPair = (scope: Scope, pair: PrRelativeResolution): ResolvedScope => ({
   scope,
   left: pair.left,
@@ -399,7 +410,11 @@ const sinceRecord = async (
   let present = await git.hasCommit(reviewed, session.dir);
   if (!present && !shallow && deps.isOnline()) {
     present = await deps.fetchOid(reviewed, session.dir);
-    if (present) advanceHistoryGeneration(session);
+    if (present) {
+      await publishOn(session, () => {
+        advanceHistoryGeneration(session);
+      });
+    }
   }
   if (!present) {
     const reason: ScopeBaselineReason = shallow ? "shallow" : deps.isOnline() ? "fetch" : "offline";
@@ -458,8 +473,15 @@ const begin = (
 ): Promise<ResolvedScope> => {
   // The callbacks run after `entry` is initialized: `.then` never calls back synchronously.
   const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
-    (value) => {
-      if (map.get(key) === entry) entry.state = landed(value, nowOf(deps));
+    async (value) => {
+      try {
+        await publishOn(session, () => {
+          if (map.get(key) === entry) entry.state = landed(value, nowOf(deps));
+        });
+      } catch (error) {
+        if (map.get(key) === entry) map.delete(key);
+        throw error;
+      }
       return value;
     },
     (error: unknown) => {
@@ -488,8 +510,17 @@ const beginRetry = (
 ): Promise<ResolvedScope> => {
   const { scope, x, y } = entry;
   const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
-    (value) => {
-      if (map.get(key) === retrying) retrying.state = landed(value, nowOf(deps));
+    async (value) => {
+      try {
+        await publishOn(session, () => {
+          if (map.get(key) === retrying) retrying.state = landed(value, nowOf(deps));
+        });
+      } catch (error) {
+        if (map.get(key) === retrying) {
+          retrying.state = { kind: "settled", value: previous, at: nowOf(deps) };
+        }
+        throw error;
+      }
       return value;
     },
     (error: unknown) => {
@@ -514,7 +545,7 @@ export const ensureScope = (
   raw: Scope,
   deps: ScopeDeps = defaultScopeDeps,
 ): Promise<ResolvedScope> => {
-  const scope = validateScope(session, raw);
+  const scope = validateScope(session, raw, deps);
   const now = endpointsNow(session, scope);
   if (now) return ensureWith(session, scope, now, deps);
   return endpointsOf(session, scope).then((endpoints) =>
@@ -591,13 +622,17 @@ export const ensureScopes = async (
     if (!value || state.kind === "retrying" || state.kind === "pending") continue;
     const key = formatScope(entry.scope);
     if (value.baseline === "replayed" && missing.has(value.left)) {
-      dropPrRelative(session, entry.x, entry.y);
-      for (const [other, sibling] of map)
-        if (valueOf(sibling)?.left === value.left) map.delete(other);
+      await publishOn(session, () => {
+        dropPrRelative(session, entry.x, entry.y);
+        for (const [other, sibling] of map)
+          if (valueOf(sibling)?.left === value.left) map.delete(other);
+      });
       continue;
     }
     if (ownLeft(value) && missing.has(value.left)) {
-      map.delete(key);
+      await publishOn(session, () => {
+        map.delete(key);
+      });
       continue;
     }
     if (value.reviewed !== undefined && missing.has(value.reviewed)) {
@@ -630,10 +665,12 @@ const recoverMissingReviewed = (
 ): void => {
   const reviewed = value.reviewed!;
   const promise = recoverReviewed(session, reviewed, deps).then(
-    ({ fetched, offline }) => {
+    async ({ fetched, offline }) => {
       if (map.get(key) !== recovering) return valueOf(recovering)!;
       if (fetched) {
-        recovering.state = was;
+        await publishOn(session, () => {
+          if (map.get(key) === recovering) recovering.state = was;
+        });
         return value;
       }
       const leftCommits = new Map([...value.leftCommits].filter(([, oid]) => oid !== reviewed));
@@ -642,11 +679,19 @@ const recoverMissingReviewed = (
         leftCommit: value.leftCommit === reviewed ? null : value.leftCommit,
         leftCommits,
       };
-      recovering.state = { kind: "degraded", value: degraded, at: nowOf(deps), offline };
+      await publishOn(session, () => {
+        if (map.get(key) === recovering) {
+          recovering.state = { kind: "degraded", value: degraded, at: nowOf(deps), offline };
+        }
+      });
       return degraded;
     },
-    (error: unknown) => {
-      if (map.get(key) === recovering) recovering.state = was;
+    async (error: unknown) => {
+      if (map.get(key) === recovering) {
+        await publishOn(session, () => {
+          if (map.get(key) === recovering) recovering.state = was;
+        });
+      }
       throw error;
     },
   );
@@ -713,18 +758,24 @@ export const hasProvisionalScopes = (session: ScopeSession): boolean =>
  * settles as `approximate` with `reason`, so the "may update" note gives way
  * and the work isn't retried on every request. Returns the results that moved.
  */
-export const settleProvisionalAs = (
+export const settleProvisionalAs = async (
   session: ScopeSession,
   reason: ScopeBaselineReason,
   deps: ScopeDeps = defaultScopeDeps,
-): ResolvedScope[] => {
+): Promise<ResolvedScope[]> => {
+  const provisional = [...(entries.get(session)?.values() ?? [])].filter(
+    (entry) => entry.state.kind === "provisional",
+  );
+  if (provisional.length === 0) return [];
   const moved: ResolvedScope[] = [];
-  for (const entry of entries.get(session)?.values() ?? []) {
-    if (entry.state.kind !== "provisional") continue;
-    const value: ResolvedScope = { ...entry.state.value, baseline: "approximate", reason };
-    entry.state = { kind: "settled", value, at: nowOf(deps) };
-    moved.push(value);
-  }
+  await publishOn(session, () => {
+    for (const entry of provisional) {
+      if (entry.state.kind !== "provisional") continue;
+      const value: ResolvedScope = { ...entry.state.value, baseline: "approximate", reason };
+      entry.state = { kind: "settled", value, at: nowOf(deps) };
+      moved.push(value);
+    }
+  });
   return moved;
 };
 
@@ -744,7 +795,11 @@ export const reresolveScopes = async (
   // parents are read again. A history completion has usually advanced the
   // generation already (`reconcileOnce`); advancing again would only drop
   // every other cache a second time.
-  if (parentMapIsCurrent(session)) advanceHistoryGeneration(session);
+  if (parentMapIsCurrent(session)) {
+    await publishOn(session, () => {
+      advanceHistoryGeneration(session);
+    });
+  }
 
   const pairs = new Map<string, Promise<PrRelativeResolution>>();
   // Filled as each pair settles, so the swap below can install them without awaiting.
@@ -771,16 +826,18 @@ export const reresolveScopes = async (
     }),
   );
 
-  // The swap: nothing below awaits.
-  for (const { entry } of next) dropPrRelative(session, entry.x, entry.y);
-  for (const pair of settled.values()) putPrRelative(session, pair);
+  // The swap: all installed in one publishOn.
   const moved: ResolvedScope[] = [];
-  for (const { key, entry, x, y, value } of next) {
-    const before = valueOf(entry);
-    map.set(key, { scope: entry.scope, x, y, state: landed(value, nowOf(deps)) });
-    // A reason alone counts: a "shallow" note that becomes "conflict" at the
-    // same left must still clear the "may update" note wherever it shows.
-    if (!before || resolutionOf(value) !== resolutionOf(before)) moved.push(value);
-  }
+  await publishOn(session, () => {
+    for (const { entry } of next) dropPrRelative(session, entry.x, entry.y);
+    for (const pair of settled.values()) putPrRelative(session, pair);
+    for (const { key, entry, x, y, value } of next) {
+      const before = valueOf(entry);
+      map.set(key, { scope: entry.scope, x, y, state: landed(value, nowOf(deps)) });
+      // A reason alone counts: a "shallow" note that becomes "conflict" at the
+      // same left must still clear the "may update" note wherever it shows.
+      if (!before || resolutionOf(value) !== resolutionOf(before)) moved.push(value);
+    }
+  });
   return moved;
 };

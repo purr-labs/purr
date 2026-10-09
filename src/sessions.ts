@@ -22,6 +22,7 @@ import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import type { Ledger } from "./ledger.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
+import { createReadCollector, recordReadIncomplete, withReadCollector } from "./readCollector.ts";
 import type {
   CommitView,
   HistoryPolicy,
@@ -454,7 +455,6 @@ export const createOpenFn =
         previous?.reviewCommitsBefore,
       ),
       review.attachCommitChecks(session, previous?.commitChecks),
-      review.importViewedStates(session),
     ]);
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first
@@ -497,19 +497,39 @@ const build = (
   reviewPayload?: ReviewPayload,
   reviewPayloadStale?: boolean,
 ): ManagedEntry => {
-  let commits: Promise<CommitView[]> | null = null;
+  let memo: {
+    revision: number;
+    promise: Promise<{ views: CommitView[]; complete: boolean }>;
+  } | null = null;
   return {
     entry: {
       session,
-      commitViews: () => {
-        if (commits) return commits;
-        const pending = review.commitViews(session);
-        commits = pending;
-        // A failed build is not the answer: the next reader tries again.
-        pending.catch(() => {
-          if (commits === pending) commits = null;
+      commitViews: async (): Promise<CommitView[]> => {
+        const revision = session.ledger.revision;
+        if (memo && memo.revision === session.ledger.revision) {
+          const res = await memo.promise;
+          if (!res.complete) recordReadIncomplete();
+          return res.views;
+        }
+        const collector = createReadCollector();
+        const pending = withReadCollector(collector, async () => {
+          const views = await review.commitViews(session);
+          return { views, complete: !collector.incomplete };
         });
-        return pending;
+        memo = { revision, promise: pending };
+        pending.then(
+          (res) => {
+            if (!res.complete && memo?.promise === pending) {
+              memo = null;
+            }
+          },
+          () => {
+            if (memo?.promise === pending) memo = null;
+          },
+        );
+        const res = await pending;
+        if (!res.complete) recordReadIncomplete();
+        return res.views;
       },
       ...(reviewPayload ? { reviewPayload } : {}),
       ...(reviewPayloadStale !== undefined ? { reviewPayloadStale } : {}),
@@ -518,7 +538,7 @@ const build = (
       reviewAdoptedSeq: 0,
     },
     resetViews: () => {
-      commits = null;
+      memo = null;
     },
   };
 };
@@ -572,6 +592,7 @@ export const createSessionManager = (
           const session = owned("session" in cached ? cached.session : cached, ledger);
           const reviewPayload = "reviewPayload" in cached ? cached.reviewPayload : undefined;
           await review.warmMergeCommits(session);
+          ledger.attach(session);
           return build(session, reviewPayload, reviewPayload !== undefined);
         }
       } catch {
@@ -579,6 +600,10 @@ export const createSessionManager = (
       }
     }
     const session = owned(await openFn(ref, ledger), ledger);
+    ledger.attach(session);
+    // GitHub's Viewed checkboxes are imported once the session is the PR's
+    // current one, so the import publishes like any review write.
+    await review.importViewedStates(session);
     if (cache?.save) {
       try {
         await cache.save(ref, session);
@@ -607,7 +632,15 @@ export const createSessionManager = (
     }
     const managed = build(session);
     const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
-    entries.set(key, record);
+    // The swap is a publish (spec §2.1): the new session and the revision
+    // move together, and the session it replaces is retired.
+    await ledger.publish({
+      install: () => {
+        entries.set(key, record);
+        ledger.replace(session);
+      },
+    });
+    await review.importViewedStates(session);
     return managed.entry;
   };
 

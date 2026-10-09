@@ -10,6 +10,7 @@ import {
   makeCommit,
   makeFile,
   makeLastReview,
+  makeRangeView,
   makeSession,
   renderWithData,
   resetUi,
@@ -395,7 +396,7 @@ describe("CommitRail since-my-review entry", () => {
     ...(view ? { ranges: { "since:aaaa11": view } } : {}),
   });
 
-  const sinceView: RangeViewPayload = {
+  const sinceView: RangeViewPayload = makeRangeView({
     from: "aaaa11",
     to: "cccc33",
     left: "fake-left",
@@ -407,7 +408,7 @@ describe("CommitRail since-my-review entry", () => {
       generated: { additions: 1, deletions: 0, totalFiles: 1, files: [] },
       suffixes: [],
     },
-  };
+  });
 
   beforeEach(() => {
     resetUi({ scope: "head" });

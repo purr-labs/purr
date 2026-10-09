@@ -185,7 +185,7 @@ describe("the since scope (changes since my last review)", () => {
   });
 
   it("shares the fetched-view cache with range scopes", () => {
-    const view = {
+    const view = makeRangeView({
       from: "c1oid",
       to: "head-sha",
       left: "fake-left",
@@ -193,7 +193,7 @@ describe("the since scope (changes since my last review)", () => {
       resolution: "fixture-exact",
       files: [makeFile("b.ts")],
       churn: emptyChurn,
-    };
+    });
     const session = { ...makeSession(), ranges: { "since:c1oid": view } };
     expect(rangeViewOf(session, "since:c1oid")).toBe(view);
     expect(rangeFilesOf(session, "since:c1oid")).toEqual(view.files);
@@ -203,7 +203,7 @@ describe("the since scope (changes since my last review)", () => {
     const session: SessionWithRanges = {
       ...makeSession({ head: "h" }),
       ranges: {
-        "since:abcd12": {
+        "since:abcd12": makeRangeView({
           from: "tree00",
           to: "h",
           left: "fake-left",
@@ -211,7 +211,7 @@ describe("the since scope (changes since my last review)", () => {
           resolution: "fixture-exact",
           files: [],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     expect(scopeRevs(session, "since:abcd12")).toEqual({ base: "fake-left", head: "h" });
@@ -247,7 +247,7 @@ describe("the since scope (changes since my last review)", () => {
     const session: SessionWithRanges = {
       ...makeSession(),
       ranges: {
-        "since:abcd12": {
+        "since:abcd12": makeRangeView({
           from: "tree00",
           to: "h",
           left: "fake-left",
@@ -255,7 +255,7 @@ describe("the since scope (changes since my last review)", () => {
           resolution: "fixture-exact",
           files: [file],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     expect(leftCommitOf(session, "since:abcd12", "old.ts")).toBe("rrr");

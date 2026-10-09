@@ -8,22 +8,21 @@ import {
   resolveCanonicalFile,
 } from "./moveReview.ts";
 import * as actions from "../actions.ts";
-import { makeFile, makeSession } from "../test/fixtures.tsx";
+import { makeFile, makeMarks, makeSession } from "../test/fixtures.tsx";
+
+const marksOf = (coverage: MarksPayload["coverage"] = {}, base = "b", head = "h"): MarksPayload =>
+  makeMarks(coverage, { base, head });
 
 describe("moveReview", () => {
   it("getSideCoverage reads a reviewed file's own marks before its reviewed flag", () => {
     // The precedence the diff rows use (lib/reviewProgress.ts fileCoverage):
     // marks listing the file win; "every line" only when they list none.
     const session = makeSession({ headFiles: [makeFile("src/a.ts", { reviewed: true })] });
-    const listed: MarksPayload = {
-      base: "b",
-      head: "h",
-      coverage: { "src/a.ts": { newLines: [3], oldLines: [] } },
-    };
+    const listed = marksOf({ "src/a.ts": { newLines: [3], oldLines: [] } });
     expect([
       ...getSideCoverage(session, listed, "head", "src/a.ts", "RIGHT", 2, 4).coveredLines,
     ]).toEqual([3]);
-    const unlisted: MarksPayload = { base: "b", head: "h", coverage: {} };
+    const unlisted = marksOf({});
     expect(getSideCoverage(session, unlisted, "head", "src/a.ts", "RIGHT", 2, 4).coveredCount).toBe(
       3,
     );
@@ -87,16 +86,12 @@ describe("moveReview", () => {
       const session = makeSession({
         headFiles: [makeFile("src/utils.ts", { reviewed: false })],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/utils.ts": {
-            oldLines: [10, 12, 99], // 99 is out of range
-            newLines: [50, 51, 52],
-          },
+      const marks = marksOf({
+        "src/utils.ts": {
+          oldLines: [10, 12, 99], // 99 is out of range
+          newLines: [50, 51, 52],
         },
-      };
+      });
       const coverage = getSideCoverage(session, marks, "head", "src/utils.ts", "LEFT", 10, 12);
       expect(coverage.isFileReviewed).toBe(false);
       expect(coverage.totalLines).toBe(3);
@@ -111,16 +106,12 @@ describe("moveReview", () => {
       const session = makeSession({
         headFiles: [makeFile("src/utils.ts", { reviewed: false })],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/utils.ts": {
-            oldLines: [10],
-            newLines: [50, 52],
-          },
+      const marks = marksOf({
+        "src/utils.ts": {
+          oldLines: [10],
+          newLines: [50, 52],
         },
-      };
+      });
       const coverage = getSideCoverage(session, marks, "head", "src/utils.ts", "RIGHT", 50, 52);
       expect(coverage.isFileReviewed).toBe(false);
       expect(coverage.totalLines).toBe(3);
@@ -134,16 +125,12 @@ describe("moveReview", () => {
       const session = makeSession({
         headFiles: [makeFile("src/new-name.ts", { oldPath: "src/old-name.ts", reviewed: false })],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/new-name.ts": {
-            oldLines: [1, 2],
-            newLines: [10],
-          },
+      const marks = marksOf({
+        "src/new-name.ts": {
+          oldLines: [1, 2],
+          newLines: [10],
         },
-      };
+      });
       // Queried by old name:
       const coverage = getSideCoverage(session, marks, "head", "src/old-name.ts", "LEFT", 1, 3);
       expect(coverage.canonicalPath).toBe("src/new-name.ts");
@@ -156,16 +143,12 @@ describe("moveReview", () => {
       const session = makeSession({
         headFiles: [makeFile("src/utils.ts", { reviewed: false })],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/utils.ts": {
-            oldLines: [10, 11, 12],
-            newLines: [],
-          },
+      const marks = marksOf({
+        "src/utils.ts": {
+          oldLines: [10, 11, 12],
+          newLines: [],
         },
-      };
+      });
       // startColumn on startLine drops 10; endColumn on endLine drops 12. Only line 11 is in range.
       const coverage = getSideCoverage(
         session,
@@ -194,14 +177,10 @@ describe("moveReview", () => {
           makeFile("src/new.ts", { reviewed: false }),
         ],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
-          "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23, 24] },
-        },
-      };
+      const marks = marksOf({
+        "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
+        "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23, 24] },
+      });
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
       expect(result.totalLines).toBe(8); // 3 + 5
@@ -216,14 +195,10 @@ describe("moveReview", () => {
           makeFile("src/new.ts", { reviewed: false }),
         ],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
-          "src/new.ts": { oldLines: [], newLines: [] }, // target uncovered
-        },
-      };
+      const marks = marksOf({
+        "src/old.ts": { oldLines: [1, 2, 3], newLines: [] },
+        "src/new.ts": { oldLines: [], newLines: [] }, // target uncovered
+      });
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
       expect(result.totalLines).toBe(8);
@@ -238,11 +213,7 @@ describe("moveReview", () => {
           makeFile("src/new.ts", { reviewed: false }),
         ],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {},
-      };
+      const marks = marksOf({});
 
       const result = deriveMoveCoverage(moveCrossFile, session, marks, "head");
       expect(result.totalLines).toBe(8);
@@ -263,14 +234,10 @@ describe("moveReview", () => {
           makeFile("src/new.ts", { reviewed: false }),
         ],
       });
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/old.ts": { oldLines: [2, 3], newLines: [] }, // line 1 not marked
-          "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23] }, // line 24 not marked
-        },
-      };
+      const marks = marksOf({
+        "src/old.ts": { oldLines: [2, 3], newLines: [] }, // line 1 not marked
+        "src/new.ts": { oldLines: [], newLines: [20, 21, 22, 23] }, // line 24 not marked
+      });
 
       const result = deriveMoveCoverage(partialMove, session, marks, "head");
       // Shrunken total is 2 + 4 = 6 lines
@@ -302,21 +269,17 @@ describe("moveReview", () => {
       });
 
       // Source and destA are covered, but destB is NOT covered
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/shared.ts": {
-            oldLines: Array.from({ length: 11 }, (_, i) => 10 + i),
-            newLines: [],
-          },
-          "src/destA.ts": {
-            oldLines: [],
-            newLines: Array.from({ length: 11 }, (_, i) => 30 + i),
-          },
-          "src/destB.ts": { oldLines: [], newLines: [] },
+      const marks = marksOf({
+        "src/shared.ts": {
+          oldLines: Array.from({ length: 11 }, (_, i) => 10 + i),
+          newLines: [],
         },
-      };
+        "src/destA.ts": {
+          oldLines: [],
+          newLines: Array.from({ length: 11 }, (_, i) => 30 + i),
+        },
+        "src/destB.ts": { oldLines: [], newLines: [] },
+      });
 
       const result = deriveMoveCoverage(copyGroupA, session, marks, "head", [
         copyGroupA,
@@ -352,24 +315,20 @@ describe("moveReview", () => {
       });
 
       // All endpoints covered
-      const marks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/shared.ts": {
-            oldLines: Array.from({ length: 11 }, (_, i) => 10 + i),
-            newLines: [],
-          },
-          "src/destA.ts": {
-            oldLines: [],
-            newLines: Array.from({ length: 11 }, (_, i) => 30 + i),
-          },
-          "src/destB.ts": {
-            oldLines: [],
-            newLines: Array.from({ length: 11 }, (_, i) => 50 + i),
-          },
+      const marks = marksOf({
+        "src/shared.ts": {
+          oldLines: Array.from({ length: 11 }, (_, i) => 10 + i),
+          newLines: [],
         },
-      };
+        "src/destA.ts": {
+          oldLines: [],
+          newLines: Array.from({ length: 11 }, (_, i) => 30 + i),
+        },
+        "src/destB.ts": {
+          oldLines: [],
+          newLines: Array.from({ length: 11 }, (_, i) => 50 + i),
+        },
+      });
 
       const result = deriveMoveCoverage(copyGroupA, session, marks, "head", [
         copyGroupA,
@@ -409,21 +368,17 @@ describe("moveReview", () => {
       });
 
       // Partial marks: source A and target are covered, but source B is NOT covered
-      const partialMarks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/priority-a.ts": {
-            oldLines: Array.from({ length: 9 }, (_, i) => 3 + i),
-            newLines: [],
-          },
-          "src/priority-b.ts": { oldLines: [], newLines: [] },
-          "src/priority-shared.ts": {
-            oldLines: [],
-            newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
-          },
+      const partialMarks = marksOf({
+        "src/priority-a.ts": {
+          oldLines: Array.from({ length: 9 }, (_, i) => 3 + i),
+          newLines: [],
         },
-      };
+        "src/priority-b.ts": { oldLines: [], newLines: [] },
+        "src/priority-shared.ts": {
+          oldLines: [],
+          newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
+        },
+      });
 
       const partialResult = deriveMoveCoverage(fanInA, session, partialMarks, "head", [
         fanInA,
@@ -437,24 +392,20 @@ describe("moveReview", () => {
       expect(partialResult.targets).toHaveLength(1);
 
       // All covered
-      const allMarks: MarksPayload = {
-        base: "b",
-        head: "h",
-        coverage: {
-          "src/priority-a.ts": {
-            oldLines: Array.from({ length: 9 }, (_, i) => 3 + i),
-            newLines: [],
-          },
-          "src/priority-b.ts": {
-            oldLines: Array.from({ length: 9 }, (_, i) => 7 + i),
-            newLines: [],
-          },
-          "src/priority-shared.ts": {
-            oldLines: [],
-            newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
-          },
+      const allMarks = marksOf({
+        "src/priority-a.ts": {
+          oldLines: Array.from({ length: 9 }, (_, i) => 3 + i),
+          newLines: [],
         },
-      };
+        "src/priority-b.ts": {
+          oldLines: Array.from({ length: 9 }, (_, i) => 7 + i),
+          newLines: [],
+        },
+        "src/priority-shared.ts": {
+          oldLines: [],
+          newLines: Array.from({ length: 9 }, (_, i) => 4 + i),
+        },
+      });
 
       const allResult = deriveMoveCoverage(fanInA, session, allMarks, "head", [fanInA, fanInB]);
       expect(allResult.totalLines).toBe(27);

@@ -140,6 +140,7 @@ import {
   makeSession,
   makeThread,
   makeTimelineMerged,
+  makeMarks,
   makeRangeView,
   resetUi,
   seedRangeView,
@@ -506,7 +507,7 @@ describe("refresh in tree mode", () => {
     seedSession(queryClient, fixtureRef, {
       ...makeSession(),
       ranges: {
-        "since:c1c1c1": {
+        "since:c1c1c1": makeRangeView({
           from: "c1c1c1",
           to: "head-sha",
           left: "fake-left",
@@ -514,7 +515,7 @@ describe("refresh in tree mode", () => {
           resolution: "old",
           files: [makeFile("stale.ts")],
           churn: emptyChurn,
-        },
+        }),
       },
     } satisfies SessionWithRanges);
     const fresh = {
@@ -1114,15 +1115,16 @@ const widget = (overrides: Partial<ReturnType<typeof makeFile>> = {}) =>
   makeFile("src/widget.ts", { additions: 3, deletions: 1, ...overrides });
 
 /** A loaded range view over `files`. */
-const rangeView = (files: ReturnType<typeof makeFile>[]): RangeViewPayload => ({
-  from: "aaaa11",
-  to: "cccc33",
-  left: "aaaa11",
-  files,
-  churn: emptyChurn,
-  baseline: "exact",
-  resolution: "fixture-exact",
-});
+const rangeView = (files: ReturnType<typeof makeFile>[]): RangeViewPayload =>
+  makeRangeView({
+    from: "aaaa11",
+    to: "cccc33",
+    left: "aaaa11",
+    files,
+    churn: emptyChurn,
+    baseline: "exact",
+    resolution: "fixture-exact",
+  });
 
 const cachedSession = (): SessionWithRanges | undefined => readSession(fixtureRef);
 
@@ -1508,6 +1510,12 @@ describe("file checks apply the server's per-view updates", () => {
         label: "Marked 3 lines reviewed",
         location: { scope: "c1oid", path: "src/widget.ts", side: "RIGHT", line: 2 },
         remaining: 4,
+        views: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       } satisfies UndoResult,
       "/session": sessionWithViews(),
     });
@@ -1532,6 +1540,12 @@ describe("file checks apply the server's per-view updates", () => {
         label: "Marked src/widget.ts reviewed",
         location: { scope: "head", path: "src/widget.ts" },
         remaining: 0,
+        views: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       } satisfies UndoResult,
       "/session": sessionWithViews(),
     });
@@ -3538,15 +3552,16 @@ describe("mutation failure surfacing", () => {
 /** The cached session's merged range views, for asserting a fetch landed. */
 const getSessionRanges = () => readSession(fixtureRef)?.ranges;
 
-const loadedRange = () => ({
-  from: "aaaa11",
-  to: "cccc33",
-  left: "fake-left",
-  baseline: "exact" as const,
-  resolution: "fixture-exact",
-  files: [makeFile("src/a.ts", { reviewed: true }), makeFile("src/b.ts"), makeFile("src/c.ts")],
-  churn: emptyChurn,
-});
+const loadedRange = (): RangeViewPayload =>
+  makeRangeView({
+    from: "aaaa11",
+    to: "cccc33",
+    left: "fake-left",
+    baseline: "exact" as const,
+    resolution: "fixture-exact",
+    files: [makeFile("src/a.ts", { reviewed: true }), makeFile("src/b.ts"), makeFile("src/c.ts")],
+    churn: emptyChurn,
+  });
 
 const rangeCommit = (oid: string, path: string) => ({
   oid,
@@ -3870,7 +3885,7 @@ const sessionWithSinceView = ({
     head: "headoid",
   }),
   ranges: {
-    "since:cafe11": {
+    "since:cafe11": makeRangeView({
       from: "fake-from",
       to: "headoid",
       left,
@@ -3883,7 +3898,7 @@ const sessionWithSinceView = ({
         },
       ],
       churn: emptyChurn,
-    },
+    }),
   },
 });
 
@@ -6398,6 +6413,11 @@ describe("marks actions", () => {
       views: [],
       transactionId: "t1",
       blocked: [],
+      committed: 1,
+      at: 1,
+      epoch: 1,
+      undoTop: null,
+      identities: {},
     };
 
     let requestCaptured: any = null;
@@ -7058,7 +7078,7 @@ describe("marks actions", () => {
         headFiles: [makeFile("src/widget.ts", { additions: 10, deletions: 5, reviewed: false })],
       }),
       ranges: {
-        [SINCE]: {
+        [SINCE]: makeRangeView({
           from: "aaaa11",
           to: "head-sha",
           left: "fake-left",
@@ -7066,15 +7086,14 @@ describe("marks actions", () => {
           resolution: "fixture-exact",
           files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, reviewed: false })],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     seedSession(queryClient, fixtureRef, session);
-    queryClient.setQueryData(marksKey(fixtureRef, SINCE), {
-      base: "aaaa11",
-      head: "head-sha",
-      coverage: {},
-    });
+    queryClient.setQueryData(
+      marksKey(fixtureRef, SINCE),
+      makeMarks({}, { base: "aaaa11", head: "head-sha" }),
+    );
 
     vi.stubGlobal(
       "fetch",
@@ -7304,6 +7323,11 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -7341,6 +7365,11 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t2",
         blocked: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -7421,6 +7450,11 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);

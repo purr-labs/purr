@@ -6,6 +6,7 @@ import {
   emptyChurn,
   fixtureRef,
   makeFile,
+  makeRangeView,
   makeSession,
   renderWithData,
   resetUi,
@@ -867,7 +868,7 @@ describe("FilePane range-scope loading", () => {
     const session: SessionWithRanges = {
       ...makeSession(),
       ranges: {
-        [RANGE]: {
+        [RANGE]: makeRangeView({
           from: "aaaa11",
           to: "cccc33",
           left: "fake-left",
@@ -875,7 +876,7 @@ describe("FilePane range-scope loading", () => {
           resolution: "fixture-exact",
           files: [],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     renderWithData(<FilePane />, { session });

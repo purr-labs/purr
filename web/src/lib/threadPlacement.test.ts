@@ -10,6 +10,7 @@ import {
   emptyChurn,
   makeFile,
   makeFileThread,
+  makeRangeView,
   makeSession,
   makeThread,
   scopeDiffRevs,
@@ -352,7 +353,7 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
     const withView = {
       ...session,
       ranges: {
-        [`since:${C1}`]: {
+        [`since:${C1}`]: makeRangeView({
           from: "fake-from",
           to: HEAD,
           left: C1,
@@ -360,7 +361,7 @@ describe("H3 — outdated threads: originalCommit:originalLine, exact-only; `lin
           resolution: "fixture-exact",
           files: [],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     const sides = diffSides(scopeDiffRevs(withView, `since:${C1}`), sinceFile)!;

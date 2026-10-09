@@ -45,17 +45,19 @@ const diff = <T extends { id: string }>(
   };
 };
 
+/** A transaction prepared off the stack, pushed when its write publishes. */
+export type PreparedTransaction = Entry;
+
 /**
- * Pushes `before → after` onto the PR's stack and returns its id. A write
- * that changed no record pushes nothing and returns "": there is nothing to
- * revert, and an entry for it would make the next undo a silent no-op.
+ * The entry `before → after` would push, or null when no record changed:
+ * there is nothing to revert, and an entry for it would make the next undo
+ * a silent no-op.
  */
-export const pushTransaction = (
-  prKey: string,
+export const prepareTransaction = (
   before: RecordSet,
   after: RecordSet,
   meta: TransactionMeta,
-): string => {
+): PreparedTransaction | null => {
   const m = diff(before.marks, after.marks);
   const a = diff(before.acks, after.acks);
   const n = diff(before.names ?? [], after.names ?? []);
@@ -68,13 +70,16 @@ export const pushTransaction = (
       n.added.size ===
     0
   )
-    return "";
-  const entry: Entry = {
+    return null;
+  return {
     ...meta,
     id: randomUUID(),
     removed: { marks: m.removed, acks: a.removed, names: n.removed },
     added: { marks: m.added, acks: a.added, names: n.added },
   };
+};
+
+const push = (prKey: string, entry: Entry): void => {
   let stack = stacks.get(prKey);
   if (!stack) {
     stack = [];
@@ -82,7 +87,41 @@ export const pushTransaction = (
   }
   stack.push(entry);
   if (stack.length > UNDO_LIMIT) stack.splice(0, stack.length - UNDO_LIMIT);
+};
+
+/**
+ * Pushes `before → after` onto the PR's stack and returns its id ("" when no
+ * record changed). Outside a ledger publish only for callers with no ledger.
+ */
+export const pushTransaction = (
+  prKey: string,
+  before: RecordSet,
+  after: RecordSet,
+  meta: TransactionMeta,
+): string => {
+  const entry = prepareTransaction(before, after, meta);
+  if (!entry) return "";
+  push(prKey, entry);
   return entry.id;
+};
+
+/** A change to a PR's Undo stack, applied inside a ledger publish (review-revision spec §2.1). */
+export type UndoChange =
+  | { kind: "push"; entry: PreparedTransaction }
+  | { kind: "pop"; id: string }
+  | { kind: "clear" };
+
+/** Applies `change` to the PR's stack. Never throws. */
+export const applyUndoChange = (prKey: string, change: UndoChange): void => {
+  if (change.kind === "push") push(prKey, change.entry);
+  else if (change.kind === "pop") popTransaction(prKey, change.id);
+  else clearTransactions(prKey);
+};
+
+/** The transaction a plain Undo would undo now: what answers carry as `undoTop` (spec §2.4). */
+export const undoTop = (prKey: string): { id: string; label: string } | null => {
+  const top = stacks.get(prKey)?.at(-1);
+  return top ? { id: top.id, label: top.label } : null;
 };
 
 /** The id of the PR's newest transaction, or null when its stack is empty. */

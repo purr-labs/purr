@@ -20,6 +20,7 @@ import {
   makeComment,
   makeFile,
   makeFileThread,
+  makeRangeView,
   makeReview,
   makeSession,
   makeThread,
@@ -1051,7 +1052,7 @@ describe("FolderDiff range-scope loading", () => {
     const session: SessionWithRanges = {
       ...makeSession(),
       ranges: {
-        [RANGE]: {
+        [RANGE]: makeRangeView({
           from: "aaaa11",
           to: "cccc33",
           left: "fake-left",
@@ -1059,7 +1060,7 @@ describe("FolderDiff range-scope loading", () => {
           resolution: "fixture-exact",
           files: [],
           churn: emptyChurn,
-        },
+        }),
       },
     };
     renderFolderAt(session);

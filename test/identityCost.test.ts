@@ -108,9 +108,9 @@ void test("F6 triggers: invalidateCommitShapes and reconcileOnce advance history
 
   // 1. review.invalidateCommitShapes(s) advances historyGeneration(s)
   assert.equal(historyGeneration(s), 0);
-  review.invalidateCommitShapes(s);
+  await review.invalidateCommitShapes(s);
   assert.equal(historyGeneration(s), 1);
-  review.invalidateCommitShapes(s);
+  await review.invalidateCommitShapes(s);
   assert.equal(historyGeneration(s), 2);
 
   // 2. reconcileScopes with historyComplete returning true advances once and not again on next reconcile

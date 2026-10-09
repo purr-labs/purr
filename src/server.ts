@@ -1,4 +1,5 @@
-import { NotOwnerError, type Ledger } from "./ledger.ts";
+import { isDeepStrictEqual } from "node:util";
+import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
   createPrOwners,
   OwnedElsewhereError,
@@ -22,8 +23,12 @@ import {
   type ScopeDeps,
   resolvedScope,
   resolvedHeadScope,
+  identityOf,
+  ScopeNotResolvedError,
   type ResolvedScope,
 } from "./scopeResolver.ts";
+import { createReadCollector, withReadCollector } from "./readCollector.ts";
+import { undoTop } from "./reviewUndo.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
@@ -54,9 +59,13 @@ import {
   applyCarryOver,
   applyReviewWrite,
   prefetchWriteDiffs,
+  reviewKey,
   undoReviewWrite,
+  BusyError,
+  CommittedError,
   type ReviewWrite,
 } from "./reviewWrites.ts";
+import type { OperationRegistry } from "./operations.ts";
 import { planCarryOver, strandedRevisions } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveMergeBox, headRefIdOf, pullRequestIdOf } from "./mergeBox.ts";
@@ -135,6 +144,7 @@ import {
   selectAnnotationEvidence,
   type AnnotationsCache,
 } from "./annotations.ts";
+import { scopeCoverage } from "./coverage.ts";
 import type {
   AttachmentPayload,
   AttachmentRequest,
@@ -146,7 +156,9 @@ import type {
   CheckAnnotationsPayload,
   CheckStatusPayload,
   CommentMode,
+  CommitChecksPayload,
   CommitDetailPayload,
+  CommitView,
   NextCommitPayload,
   ConnectivityPayload,
   DeleteBranchResultPayload,
@@ -182,6 +194,7 @@ import type {
   PrChecksPayload,
   PrInfo,
   PrStatusPayload,
+  RangeViewPayload,
   ReactionContent,
   RecentPr,
   RecentPrsPayload,
@@ -1745,27 +1758,51 @@ const prInfo = (session: Session): PrInfo => ({
   assignees: (session.pr.assignees ?? []).map((user) => ({ login: user.login })),
 });
 
-const sessionPayload = async ({ session, commitViews }: SessionEntry): Promise<SessionPayload> => ({
-  repo: session.repo,
-  base: session.base,
-  head: session.head,
-  pr: prInfo(session),
-  commits: await commitViews(),
-  headFiles: await review.headView(session),
-  summary: await review.summary(session),
-  churn: await review.churnBreakdown(session),
-  sinceRevs: [...knownScopeRevs(session)],
-  // `undefined` (never successfully looked up) reads the same to the client as
-  // "no prior review": the scope simply isn't offered.
-  lastReview: session.lastReview ?? null,
-  // Same lookup, same `undefined`-reads-as-null convention: the reviewer
-  // pill falls back to its viewer-less wording.
-  viewerLogin: session.viewerLogin ?? null,
-  // A session built by hand (a test double) carries no snapshot; read that as
-  // an unmanaged, complete clone — the state that offers no download action
-  // and annotates nothing.
-  clone: session.clone ?? { managed: false, history: "full" },
-});
+const sessionPayloadOf = async (
+  session: Session,
+  commitViewsFn: () => Promise<CommitView[]>,
+): Promise<Omit<SessionPayload, "stamp">> => {
+  const collector = createReadCollector();
+  return withReadCollector(collector, async () => {
+    const commits = await commitViewsFn();
+    const headFiles = await review.headView(session);
+    const summary = await review.summary(session);
+    const churn = await review.churnBreakdown(session);
+    const headIdentity = resolutionOf(resolvedHeadScope(session));
+    const commitIdentities: Record<string, string> = {};
+    for (const c of commits) {
+      commitIdentities[c.oid] = resolutionOf(
+        await resolvedScope(session, { kind: "commit", oid: c.oid }),
+      );
+    }
+    const complete = !collector.incomplete;
+    const top = undoTop(reviewKey(session));
+    return {
+      repo: session.repo,
+      base: session.base,
+      head: session.head,
+      pr: prInfo(session),
+      commits,
+      headFiles,
+      summary,
+      churn,
+      sinceRevs: [...knownScopeRevs(session)],
+      // `undefined` (never successfully looked up) reads the same to the client as
+      // "no prior review": the scope simply isn't offered.
+      lastReview: session.lastReview ?? null,
+      // Same lookup, same `undefined`-reads-as-null convention: the reviewer
+      // pill falls back to its viewer-less wording.
+      viewerLogin: session.viewerLogin ?? null,
+      // A session built by hand (a test double) carries no snapshot; read that as
+      // an unmanaged, complete clone — the state that offers no download action
+      // and annotates nothing.
+      clone: session.clone ?? { managed: false, history: "full" },
+      identities: { head: headIdentity, commits: commitIdentities },
+      complete,
+      undoTop: top,
+    };
+  });
+};
 
 /**
  * Pending comments cannot exist without a pending review; when the payload
@@ -2224,6 +2261,7 @@ type PrRouteHandler = (
   url: URL,
   body: unknown,
   scopes: RequestScopes,
+  op?: { ops: OperationRegistry; id: string },
 ) => unknown;
 
 interface OpenBody {
@@ -2709,6 +2747,7 @@ const pageOlderReviews = (session: Session, before: string): Promise<boolean> =>
     } catch {
       return false;
     }
+    if (session.reviewCommitsBefore !== before) return false;
     olderReviewPagesFetched.set(session, fetched + 1);
     const known = new Set(session.reviewCommits ?? []);
     const merged = [...(session.reviewCommits ?? [])];
@@ -2718,8 +2757,17 @@ const pageOlderReviews = (session: Session, before: string): Promise<boolean> =>
         merged.push(commit);
       }
     }
-    session.reviewCommits = merged;
-    session.reviewCommitsBefore = older.before;
+    if (
+      isDeepStrictEqual(merged, session.reviewCommits) &&
+      older.before === session.reviewCommitsBefore
+    ) {
+      return true;
+    }
+    await publishOn(session, () => {
+      if (session.reviewCommitsBefore !== before) return;
+      session.reviewCommits = merged;
+      session.reviewCommitsBefore = older.before;
+    });
     return true;
   })();
   olderReviewsInFlight.set(session, run);
@@ -2855,7 +2903,9 @@ const reconcileOnce = async (
     (await historyComplete(session.dir))
   ) {
     historyCompletedSessions.add(session);
-    advanceHistoryGeneration(session);
+    await publishOn(session, () => {
+      advanceHistoryGeneration(session);
+    });
   }
   let moved: ResolvedScope[] = [];
   if (hasProvisionalScopes(session) && (await historyComplete(session.dir))) {
@@ -2866,9 +2916,9 @@ const reconcileOnce = async (
       console.error(
         `purr: re-resolving after history completed failed: ${error instanceof Error ? error.message : String(error)}`,
       );
-      moved = settleProvisionalAs(session, "git", deps);
+      moved = await settleProvisionalAs(session, "git", deps);
     }
-    if (moved.length > 0) review.invalidateCommitShapes(session);
+    if (moved.length > 0) await review.invalidateCommitShapes(session);
     for (const resolved of moved) publish(scopeChangedEvent(session, resolved));
   }
   // A since R that couldn't load and is due again (back online, or past the
@@ -2893,7 +2943,11 @@ const reconcileOnce = async (
     last.baseChanged,
     deps,
   );
-  session.lastReview = rebuilt;
+  if (!isDeepStrictEqual(rebuilt, session.lastReview)) {
+    await publishOn(session, () => {
+      session.lastReview = rebuilt;
+    });
+  }
   const changed =
     rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
   if (changed && !refreshed)
@@ -2931,6 +2985,25 @@ export const sessionsOf = (server: Server): import("./sessions.ts").SessionManag
 /** Returns the Poller instance for a running server (for test use only). */
 export const pollerOf = (server: Server): import("./poller.ts").Poller | undefined =>
   serverPollers.get(server);
+
+const runWithOp = async <T extends { committed: number }>(
+  op: { ops: OperationRegistry; id: string } | undefined,
+  fn: () => Promise<T>,
+): Promise<T> => {
+  if (!op) return await fn();
+  try {
+    const result = await fn();
+    op.ops.commit(op.id, result.committed);
+    return result;
+  } catch (error) {
+    if (error instanceof CommittedError) {
+      op.ops.commit(op.id, error.committed);
+    } else {
+      op.ops.refuse(op.id);
+    }
+    throw error;
+  }
+};
 
 export const startServer = async ({
   initial = null,
@@ -2990,6 +3063,17 @@ export const startServer = async ({
     const ref: PrRef = { owner, repo, number: ledger.number };
     sessions.drop(ref);
     lastReviewPayloads.delete(refKey(ref));
+  });
+  const stopOwnerAcquires = owners.onAcquire((ledger) => {
+    const [owner = "", repo = ""] = ledger.repo.toLowerCase().split("/");
+    ledger.onPublish((stamp) => {
+      eventBroker.publishReviewPublished({
+        owner,
+        repo,
+        number: ledger.number,
+        stamp,
+      });
+    });
   });
   // Storage's own methods read this reference lazily (at call time), so
   // attaching it here — before `sessions.open` can run for the very first
@@ -3123,7 +3207,6 @@ export const startServer = async ({
     if (plan === null || !isLiveSession(ref, session)) return;
     const result = await applyCarryOver(session, plan);
     if (!result.changed) return;
-    sessions.invalidateViews(ref);
     pushImplicitViewed(session, ref, result.headChanges);
     eventBroker.publishReviewRecordsUpdated({
       owner: ref.owner,
@@ -3941,7 +4024,6 @@ export const startServer = async ({
     // Refresh overtook is in the session it swapped in.
     await marks.prepareUntilStable(entry.session, () => prefetchWriteDiffs(entry.session, write));
     const { response, headChanges } = await applyReviewWrite(entry.session, write);
-    sessions.invalidateViews(ref);
     if (headChanges.length > 0) pushImplicitViewed(entry.session, ref, headChanges);
     return response;
   };
@@ -3969,8 +4051,16 @@ export const startServer = async ({
           ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
         ]),
       );
-      return sessionPayload(entry);
+      const { value, stamp } = await entry.session.ledger.read(async (s) =>
+        sessionPayloadOf(s, () =>
+          s === entry.session ? entry.commitViews() : review.commitViews(s),
+        ),
+      );
+      return { ...value, stamp };
     },
+
+    "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
+      review.commitChecksPayload(entry.session),
 
     "GET diff": ({ session }, ref, url, body, scopes) =>
       review.diffFor(session, {
@@ -4106,11 +4196,45 @@ export const startServer = async ({
     // One route for both multi-commit scopes: `?from=&to=` is the rail's
     // commit span (`from^..to`), `?since=` the last-review anchor
     // (`since..head`, exclusive) — same payload, same client-side cache.
-    "GET range": async ({ session }, ref, url, body, scopes) => {
-      const resolved = scopes.resolved["query.since"] ?? scopes.resolved["query.from+to"];
-      if (!resolved) throw new BadRequest("from and to are required");
-      await marks.prepareUntilStable(session, () => marks.prefetchLineMaps(session, [resolved]));
-      return review.rangeView(session, resolved);
+    "GET range": async (entry, ref, url, body, scopes): Promise<RangeViewPayload> => {
+      let currentScopes = scopes;
+      let preparedSession = entry.session;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const resolved =
+          currentScopes.resolved["query.since"] ?? currentScopes.resolved["query.from+to"];
+        if (!resolved) throw new BadRequest("from and to are required");
+        const scope = resolved.scope;
+        await marks.prepareUntilStable(preparedSession, () =>
+          marks.prefetchLineMaps(preparedSession, [resolved]),
+        );
+        try {
+          const { value, stamp } = await entry.session.ledger.read(async (s) => {
+            const collector = createReadCollector();
+            return withReadCollector(collector, async () => {
+              const r = await resolvedScope(s, scope);
+              const view = await review.rangeView(s, r);
+              const identity = await identityOf(s, scope);
+              return {
+                ...view,
+                identity,
+                complete: !collector.incomplete,
+              };
+            });
+          });
+          return { ...value, stamp };
+        } catch (error) {
+          if (
+            error instanceof ScopeNotResolvedError &&
+            entry.session.ledger.session !== preparedSession
+          ) {
+            preparedSession = entry.session.ledger.session;
+            currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET range");
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("retry limit reached");
     },
 
     "GET blame": async (entry, ref, url): Promise<BlamePayload> => {
@@ -4292,52 +4416,76 @@ export const startServer = async ({
         },
       ),
 
-    "POST reviewed": async (entry, ref, url, body): Promise<ReviewedResult> => {
-      const { path, commit, reviewed, expectedHead } = asReviewedBody(body);
-      const response = await runReviewWrite(entry, ref, {
-        scope: commit ?? HEAD_SCOPE,
-        expectedHead,
-        changes: [],
-        files: [{ path, reviewed }],
+    "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
+      return runWithOp(op, async () => {
+        const { path, commit, reviewed, expectedHead } = asReviewedBody(body);
+        const response = await runReviewWrite(entry, ref, {
+          scope: commit ?? HEAD_SCOPE,
+          expectedHead,
+          changes: [],
+          files: [{ path, reviewed }],
+        });
+        const file = response.files[0];
+        if (!file) throw new Error(`review write reported nothing for ${path}`);
+        return {
+          path: file.path,
+          reviewed: file.reviewed,
+          headChanged: file.headChanged,
+          summary: response.summary,
+          views: response.views,
+          transactionId: response.transactionId,
+          blocked: response.blocked,
+          committed: response.committed,
+          at: response.at,
+          epoch: response.epoch,
+          undoTop: response.undoTop,
+          ...(response.before ? { before: response.before } : {}),
+          identities: response.identities,
+        };
       });
-      const file = response.files[0];
-      if (!file) throw new Error(`review write reported nothing for ${path}`);
-      return {
-        path: file.path,
-        reviewed: file.reviewed,
-        headChanged: file.headChanged,
-        summary: response.summary,
-        views: response.views,
-        transactionId: response.transactionId,
-        blocked: response.blocked,
-      };
     },
 
-    "POST reviewed/bulk": async (entry, ref, url, body): Promise<ReviewedBulkResult> => {
-      const { paths, commit, reviewed, expectedHead } = asReviewedBulkBody(body);
-      const response = await runReviewWrite(entry, ref, {
-        scope: commit ?? HEAD_SCOPE,
-        expectedHead,
-        changes: [],
-        files: paths.map((path) => ({ path, reviewed })),
+    "POST reviewed/bulk": async (
+      entry,
+      ref,
+      url,
+      body,
+      scopes,
+      op,
+    ): Promise<ReviewedBulkResult> => {
+      return runWithOp(op, async () => {
+        const { paths, commit, reviewed, expectedHead } = asReviewedBulkBody(body);
+        const response = await runReviewWrite(entry, ref, {
+          scope: commit ?? HEAD_SCOPE,
+          expectedHead,
+          changes: [],
+          files: paths.map((path) => ({ path, reviewed })),
+        });
+        return {
+          summary: response.summary,
+          syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
+          views: response.views,
+          transactionId: response.transactionId,
+          blocked: response.blocked,
+          committed: response.committed,
+          at: response.at,
+          epoch: response.epoch,
+          undoTop: response.undoTop,
+          ...(response.before ? { before: response.before } : {}),
+          identities: response.identities,
+        };
       });
-      return {
-        summary: response.summary,
-        syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
-        views: response.views,
-        transactionId: response.transactionId,
-        blocked: response.blocked,
-      };
     },
 
-    "POST review/undo": async (entry, ref, url, body): Promise<UndoResult> => {
-      const { transactionId } = asUndoBody(body);
-      const { headChanges, ...outcome } = await undoReviewWrite(entry.session, transactionId);
-      if (outcome.undone) {
-        sessions.invalidateViews(ref);
-        pushImplicitViewed(entry.session, ref, headChanges);
-      }
-      return { ...outcome, summary: await review.summary(entry.session) };
+    "POST review/undo": async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
+      return runWithOp(op, async () => {
+        const { transactionId } = asUndoBody(body);
+        const { headChanges, ...outcome } = await undoReviewWrite(entry.session, transactionId);
+        if (outcome.undone) {
+          pushImplicitViewed(entry.session, ref, headChanges);
+        }
+        return outcome;
+      });
     },
 
     "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
@@ -4606,7 +4754,9 @@ export const startServer = async ({
         try {
           const liveViewer = await viewerLogin();
           if (liveViewer !== null && liveViewer !== viewer) {
-            session.viewerLogin = liveViewer;
+            await publishOn(session, () => {
+              session.viewerLogin = liveViewer;
+            });
             viewer = liveViewer;
             blocked = eventBlockedReason(
               viewer,
@@ -4782,7 +4932,12 @@ export const startServer = async ({
           ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
         ]),
       );
-      return sessionPayload(refreshed);
+      const { value, stamp } = await refreshed.session.ledger.read(async (s) =>
+        sessionPayloadOf(s, () =>
+          s === refreshed.session ? refreshed.commitViews() : review.commitViews(s),
+        ),
+      );
+      return { ...value, stamp };
     },
 
     "GET status": async (entry, ref): Promise<PrStatusPayload> => {
@@ -5196,37 +5351,72 @@ export const startServer = async ({
       return { notes: await review.resolveNotes(entry.session, await entry.commitViews()) };
     },
 
-    "GET marks": async ({ session }, ref, url, body, scopes): Promise<MarksPayload> => {
-      const resolved = scopeFor(session, scopes, "query.scope");
-      await marks.prepareUntilStable(session, () => marks.prefetchLineMaps(session, [resolved]));
-      const projected = await marks.projectMarks(session, resolved);
-      return {
-        base: resolved.left,
-        head: resolved.right,
-        coverage: marks.serializeCoverage(projected),
-      };
+    "GET marks": async (entry, ref, url, body, scopes): Promise<MarksPayload> => {
+      let currentScopes = scopes;
+      let preparedSession = entry.session;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const resolved = scopeFor(preparedSession, currentScopes, "query.scope");
+        const scope = resolved.scope;
+        await marks.prepareUntilStable(preparedSession, () =>
+          marks.prefetchLineMaps(preparedSession, [resolved]),
+        );
+        try {
+          const { value, stamp } = await entry.session.ledger.read(async (s) => {
+            const collector = createReadCollector();
+            return withReadCollector(collector, async () => {
+              const r = await resolvedScope(s, scope);
+              const projected = await marks.projectMarks(s, r);
+              await scopeCoverage(s, r);
+              const identity = await identityOf(s, scope);
+              return {
+                base: r.left,
+                head: r.right,
+                coverage: marks.serializeCoverage(projected),
+                identity,
+                complete: !collector.incomplete,
+              };
+            });
+          });
+          return { ...value, stamp };
+        } catch (error) {
+          if (
+            error instanceof ScopeNotResolvedError &&
+            entry.session.ledger.session !== preparedSession
+          ) {
+            preparedSession = entry.session.ledger.session;
+            currentScopes = await prepareScopes(ref, preparedSession, url, body, "GET marks");
+            continue;
+          }
+          throw error;
+        }
+      }
+      throw new Error("retry limit reached");
     },
 
-    "POST marks/batch": async (entry, ref, url, body): Promise<MarkBatchResponse> => {
-      const batch = asMarkBatchBody(body);
-      return await handleMarksBatch(entry, ref, batch);
+    "POST marks/batch": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
+      return runWithOp(op, async () => {
+        const batch = asMarkBatchBody(body);
+        return await handleMarksBatch(entry, ref, batch);
+      });
     },
 
-    "POST marks": async (entry, ref, url, body): Promise<MarkBatchResponse> => {
-      const single = asMarkBody(body);
-      return await handleMarksBatch(entry, ref, {
-        expectedBase: single.expectedBase,
-        expectedHead: single.expectedHead,
-        scope: single.scope,
-        changes: [
-          {
-            path: single.path,
-            side: single.side,
-            start: single.start,
-            end: single.end,
-            on: single.on,
-          },
-        ],
+    "POST marks": async (entry, ref, url, body, scopes, op): Promise<MarkBatchResponse> => {
+      return runWithOp(op, async () => {
+        const single = asMarkBody(body);
+        return await handleMarksBatch(entry, ref, {
+          expectedBase: single.expectedBase,
+          expectedHead: single.expectedHead,
+          scope: single.scope,
+          changes: [
+            {
+              path: single.path,
+              side: single.side,
+              start: single.start,
+              end: single.end,
+              on: single.on,
+            },
+          ],
+        });
       });
     },
   };
@@ -5237,6 +5427,8 @@ export const startServer = async ({
    * rather than growing that table a param syntax for one endpoint.
    */
   const NOTE_ID_TAIL = /^notes\/([^/]+)$/;
+  const OP_ID_TAIL = /^review\/ops\/([^/]+)$/;
+  const WRITE_TAILS = new Set(["reviewed", "reviewed/bulk", "marks", "marks/batch", "review/undo"]);
 
   const noteIdRoute = async (
     method: string,
@@ -5554,9 +5746,77 @@ export const startServer = async ({
         code: "repo_missing",
       });
     };
+
+    const opIdMatch = scoped && req.method === "GET" ? OP_ID_TAIL.exec(scoped.tail) : null;
+    if (scoped && opIdMatch?.[1]) {
+      const id = decodeURIComponent(opIdMatch[1]);
+      const epochParam = url.searchParams.get("epoch");
+      const epoch = epochParam !== null ? Number(epochParam) : null;
+      const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
+      if (!ledger || epoch === null || Number.isNaN(epoch) || ledger.epoch !== epoch) {
+        return sendJson(res, 200, { status: "unknown-owner" });
+      }
+      return sendJson(res, 200, ledger.ops.lookup(id));
+    }
+
+    const op = url.searchParams.get("op");
+    const epochParam = url.searchParams.get("epoch");
+    let writeOpContext: { ledger: Ledger; ops: OperationRegistry; id: string } | null = null;
+    if (
+      scoped &&
+      req.method === "POST" &&
+      WRITE_TAILS.has(scoped.tail) &&
+      op !== null &&
+      epochParam !== null
+    ) {
+      const ledger = owners.get(`${scoped.ref.owner}/${scoped.ref.repo}`, scoped.ref.number);
+      const epoch = Number(epochParam);
+      if (!ledger || Number.isNaN(epoch) || ledger.epoch !== epoch) {
+        return sendJson(res, 409, {
+          error: responseError("this PR has another owner now; read it again").message,
+          code: "stale_epoch",
+          epoch: ledger?.epoch ?? null,
+        });
+      }
+      const end = ledger.admit();
+      if (res.closed || res.destroyed) end();
+      else res.on("close", end);
+
+      const prior = ledger.ops.register(op);
+      if (prior) {
+        if (prior.status === "pending") {
+          return sendJson(res, 409, {
+            code: "pending",
+            error: responseError("this change is still being saved").message,
+          });
+        }
+        if (prior.status === "refused") {
+          return sendJson(res, 409, {
+            code: "refused",
+            error: responseError("this change was not saved").message,
+          });
+        }
+        return sendJson(res, 200, {
+          duplicate: true,
+          status: "committed",
+          committed: prior.committed,
+        });
+      }
+      writeOpContext = { ledger, ops: ledger.ops, id: op };
+    }
     try {
       const hasBody = ["POST", "PATCH", "PUT", "DELETE"].includes(req.method ?? "");
-      const body = hasBody ? await readBody(req) : null;
+      let body: unknown = null;
+      if (hasBody) {
+        try {
+          body = await readBody(req);
+        } catch (error) {
+          if (writeOpContext) {
+            writeOpContext.ops.refuse(writeOpContext.id);
+          }
+          throw error;
+        }
+      }
       const route = routes[`${req.method} ${url.pathname}`];
       if (route) {
         const result = await route(url, body, abandoned.signal, req, res);
@@ -5961,16 +6221,46 @@ export const startServer = async ({
       const prRoute = scoped && prRoutes[routeKey];
       if (scoped && prRoute) {
         const entry = await openTracked(scoped.ref);
+        if (writeOpContext && entry.session.ledger !== writeOpContext.ledger) {
+          writeOpContext.ops.refuse(writeOpContext.id);
+          return sendJson(res, 409, {
+            error: responseError("this PR has another owner now; read it again").message,
+            code: "stale_epoch",
+            epoch: entry.session.ledger.epoch,
+          });
+        }
         const scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
         return sendJson(
           res,
           200,
-          (await prRoute(entry, scoped.ref, url, body, scopes)) ?? { ok: true },
+          (await prRoute(entry, scoped.ref, url, body, scopes, writeOpContext ?? undefined)) ?? {
+            ok: true,
+          },
         );
       }
       return await serveStatic(res, url.pathname, shell);
     } catch (error) {
+      if (writeOpContext) {
+        writeOpContext.ops.refuse(writeOpContext.id);
+        if (error instanceof NotOwnerError) {
+          const current = owners.get(
+            `${scoped?.ref.owner}/${scoped?.ref.repo}`,
+            scoped?.ref.number ?? 0,
+          );
+          return sendJson(res, 409, {
+            error: responseError("this PR has another owner now; read it again").message,
+            code: "stale_epoch",
+            epoch: current?.epoch ?? null,
+          });
+        }
+      }
       const { message, detail } = responseError(error);
+      if (error instanceof BusyError) {
+        return sendJson(res, 409, { error: message, code: "busy" });
+      }
+      if (error instanceof CommittedError) {
+        return sendJson(res, 500, { error: message, committed: error.committed });
+      }
       if (error instanceof git.RepoMissingError) {
         if (!res.headersSent) {
           const reposMatch = REPOS_PATH.exec(url.pathname);
@@ -6112,6 +6402,7 @@ export const startServer = async ({
     return rawClose((err) => {
       void owners.closeAll().finally(() => {
         stopOwnerReleases();
+        stopOwnerAcquires();
         callback?.(err);
       });
     });

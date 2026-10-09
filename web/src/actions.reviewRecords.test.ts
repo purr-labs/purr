@@ -9,7 +9,7 @@ import { recheckReviewRecords, reviewRecordsUpdated, setReviewed } from "./actio
 import { bumpReviewWriteGen, marksKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
-import { fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import { fixtureRef, makeMarks, makeSession, resetUi } from "./test/fixtures.tsx";
 
 const CARRIED: CarryOverEntry = {
   oldTips: ["a".repeat(40)],
@@ -28,11 +28,10 @@ const withCarryOver = (entry: CarryOverEntry | null): SessionPayload => {
   return { ...base, summary: { ...base.summary, carryOver: entry } };
 };
 
-const staleMarks: MarksPayload = {
-  base: "base-sha",
-  head: "head-sha",
-  coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
-};
+const staleMarks: MarksPayload = makeMarks(
+  { "src/widget.ts": { newLines: [1], oldLines: [] } },
+  { base: "base-sha", head: "head-sha" },
+);
 
 type Answer = { ok: boolean; json: () => Promise<unknown> };
 

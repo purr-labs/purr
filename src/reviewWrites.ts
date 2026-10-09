@@ -14,12 +14,15 @@ import type {
   Mark,
   MarkBatchResponse,
   MarkChange,
+  ReviewSummary,
   Side,
   UndoLocation,
+  UndoTop,
 } from "@purr/api-types";
 import { formatScope, HEAD_SCOPE, parseScope, type Scope } from "@purr/scope";
 import { ackRelates, coverageCounts, fileReviewedAt, scopeCoverage } from "./coverage.ts";
 import * as git from "./git.ts";
+import { identityOf, resolutionOf, resolvedScope } from "./scopeResolver.ts";
 import {
   claimedPaths,
   fileIncarnation,
@@ -36,13 +39,15 @@ import type { DiffFileInput, ScopeArg, SideChange } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
+import type { RecordFields } from "./ledger.ts";
 import {
-  clearTransactions,
-  popTransaction,
+  prepareTransaction,
   prepareUndo,
-  pushTransaction,
   stackDepth,
   topTransactionId,
+  undoTop,
+  type PreparedTransaction,
+  type RecordSet,
   type TransactionMeta,
 } from "./reviewUndo.ts";
 import { BadRequest } from "./scope.ts";
@@ -50,6 +55,19 @@ import * as store from "./state.ts";
 import { viewContextOf } from "./viewContext.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import type { CarryOverPlan, CarryPiece } from "./carryOver.ts";
+
+export class CommittedError extends Error {
+  readonly committed: number;
+  override readonly cause: unknown;
+  constructor(committed: number, cause: unknown) {
+    super(`review write committed at revision ${committed} but failed to answer`, { cause });
+    this.name = "CommittedError";
+    this.committed = committed;
+    this.cause = cause;
+  }
+}
+
+export class BusyError extends BadRequest {}
 
 export interface ReviewWrite {
   /** The canonical scope string ("head" for All changes). */
@@ -81,6 +99,7 @@ export interface ReviewWriteResult {
   response: MarkBatchResponse;
   /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
   headChanges: ViewedChange[];
+  committed: number;
 }
 
 /** The key Undo transactions are held under: one per PR, stable across session rebuilds. */
@@ -243,6 +262,57 @@ const viewsOf = async (
         coverage: coverageCounts(cov, c.file),
       });
     }
+  }
+  return views;
+};
+
+/**
+ * Reports { scope, path, reviewed, coverage } for every head and commit
+ * candidate whose key is in paths. Used by Undo to report rows of restored files.
+ */
+const rowsForPaths = async (
+  session: Session,
+  paths: ReadonlySet<string>,
+): Promise<FileViewUpdate[]> => {
+  if (paths.size === 0) return [];
+  const candidates: {
+    scope: string;
+    scopeArg?: ScopeArg;
+    key: string;
+    file: { additions: number; deletions: number };
+  }[] = [];
+  const head = (await review.headShape(session)).files;
+  for (const file of head) {
+    const key = pathOf(file);
+    if (paths.has(key)) {
+      candidates.push({ scope: "head", scopeArg: undefined, key, file });
+    }
+  }
+  for (const shape of await review.commitShapes(session)) {
+    for (const file of shape.files) {
+      if (paths.has(file.path)) {
+        candidates.push({
+          scope: shape.oid,
+          scopeArg: { kind: "commit", oid: shape.oid },
+          key: file.path,
+          file,
+        });
+      }
+    }
+  }
+  const views: FileViewUpdate[] = [];
+  const seen = new Set<string>();
+  for (const c of candidates) {
+    const viewKey = `${c.scope}\x1f${c.key}`;
+    if (seen.has(viewKey)) continue;
+    seen.add(viewKey);
+    const cov = (await scopeCoverage(session, c.scopeArg)).get(c.key);
+    views.push({
+      scope: c.scope,
+      path: c.key,
+      reviewed: cov?.reviewed ?? false,
+      coverage: coverageCounts(cov, c.file),
+    });
   }
   return views;
 };
@@ -471,10 +541,62 @@ export const applyDecidedReviewWrite = (
 const runs = (lines: number[]): [number, number][] =>
   marks.mergeIntervals(lines.map((n): [number, number] => [n, n]));
 
-const applyReviewWriteNow = async (
-  session: Session,
-  write: ReviewWrite,
-): Promise<ReviewWriteResult> => {
+/** A write drafted against one revision of the records, not yet published. */
+interface PreparedWrite {
+  /** The revision the draft read: the publish installs it only there. */
+  base: number;
+  session: Session;
+  scope: Scope;
+  revs: { base: string; head: string };
+  diffFiles: DiffFileInput[];
+  inc: Incarnations;
+  head: HeadFiles;
+  affected: Map<string, Affected>;
+  headBefore: Map<string, boolean>;
+  /** The record fields to install; empty when the write changes no record. */
+  fields: Partial<RecordFields>;
+  transaction: PreparedTransaction | null;
+  /** Paths whose records the write added or removed. */
+  changedPaths: Set<string>;
+  /** The rows the answer reports, as they are before the write (spec §2.4 `before`). */
+  before: FileViewUpdate[];
+  preparedIdentities: Record<string, string>;
+}
+
+/** Whether two record lists hold the same ids in the same order. */
+const sameIds = (a: readonly { id: string }[], b: readonly { id: string }[]): boolean =>
+  a.length === b.length && a.every((r, i) => r.id === b[i]?.id);
+
+const markPaths = (m: Mark): string[] => (m.path ? [m.path] : []);
+const ackPaths = (a: FileAck): string[] =>
+  [a.change.oldPath, a.change.newPath].flatMap((p) => (p ? [p] : []));
+const namePaths = (n: store.NameObservation): string[] => (n.path ? [n.path] : []);
+
+/** Paths whose marks, acks or name observations `after` adds or removes relative to `before`. */
+const changedPathsOf = (before: RecordSet, after: RecordSet): Set<string> => {
+  const paths = new Set<string>();
+  const diffBy = <T extends { id: string }>(
+    x: readonly T[],
+    y: readonly T[],
+    of: (r: T) => string[],
+  ) => {
+    const yIds = new Set(y.map((r) => r.id));
+    const xIds = new Set(x.map((r) => r.id));
+    for (const r of x) if (!yIds.has(r.id)) for (const p of of(r)) paths.add(p);
+    for (const r of y) if (!xIds.has(r.id)) for (const p of of(r)) paths.add(p);
+  };
+  diffBy(before.marks, after.marks, markPaths);
+  diffBy(before.acks, after.acks, ackPaths);
+  diffBy(before.names ?? [], after.names ?? [], namePaths);
+  return paths;
+};
+
+/**
+ * Drafts a write against the session's records as they are now: every git
+ * read, the records it would install, the Undo entry it would push, and the
+ * rows it reports as they are before it. Changes nothing.
+ */
+const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise<PreparedWrite> => {
   const scope: Scope | null = parseScope(write.scope);
   if (!scope) throw new BadRequest(`invalid scope: ${write.scope}`);
   const revs = await marks.scopeRevs(session, scope);
@@ -512,16 +634,19 @@ const applyReviewWriteNow = async (
     );
     return paths.size > 0 ? [...paths] : [fallback];
   };
+  // The revision the draft reads (part 2 plan revision 10): after every git
+  // and resolver read above, before the first read of the records below.
+  const base = session.ledger.revision;
   const state = session.state;
   // The exact prior records: `updateMarksForBlobPair` and every write below
-  // assign new arrays rather than mutating these, so a failure hands them back
-  // untouched (and the coverage caches keyed on them stay valid).
+  // assign new arrays rather than mutating these.
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorHeads = state.heads;
   const priorNames = state.names ?? [];
+  let draftNames = priorNames;
 
-  try {
+  {
     const affected = new Map<string, Affected>();
     // The All-changes verdict is the file's, not the pathname's: a file
     // renamed by a later commit is judged (and pushed) under its head paths,
@@ -768,9 +893,8 @@ const applyReviewWriteNow = async (
       }): boolean => forgotten.some((target) => recordRelates(inc, record, target));
       draft.marks = draft.marks.filter((m) => !relatesToForgotten(m));
       acks = acks.filter((a) => !forgotten.some((target) => ackRelates(inc, a, target)));
-      const names = state.names ?? [];
-      const kept = names.filter((n) => !relatesToForgotten(n));
-      if (kept.length !== names.length) state.names = kept;
+      const kept = draftNames.filter((n) => !relatesToForgotten(n));
+      if (kept.length !== draftNames.length) draftNames = kept;
     }
     // For each item still standing on a checked file once its head lines
     // are drafted, the record that clears it under §5.5, written straight
@@ -836,149 +960,276 @@ const applyReviewWriteNow = async (
       }
       if (added.length > 0) draft.marks = [...draft.marks, ...added];
     }
-    state.marks = draft.marks;
-    if (acks !== state.acks) state.acks = acks;
-    for (const obs of fileObs.values()) {
-      if (!newNames.includes(obs)) newNames.push(obs);
-    }
-    if (newNames.length > 0) state.names = [...(state.names ?? []), ...newNames];
-
-    const projected = await marks.projectMarks(session, scope);
-    const scopeCov = await scopeCoverage(session, scope);
-    // Head coverage for every affected file that exists at head, from the
-    // head view itself — a file with no covering record reads as
-    // `{ covered: 0, total: <head churn> }` there, never as missing.
-    const headCoverageByPath = new Map(
-      (await review.headView(session)).map((f) => [f.path, f.coverage] as const),
-    );
-    // One transition per head path whose verdict flipped, whichever and
-    // however many affected files share it.
-    const headAfter = new Map<string, boolean>();
-    for (const headPath of headBefore.keys()) {
-      headAfter.set(headPath, await fileReviewedAt(session, undefined, headPath));
-    }
-    const headChanges: ViewedChange[] = [];
-    for (const [headPath, was] of headBefore) {
-      const now = headAfter.get(headPath) ?? false;
-      if (now !== was) headChanges.push({ path: headPath, reviewed: now });
-    }
-    const files: FileRollupResult[] = [];
-    for (const [path, { file, headPaths }] of affected) {
-      // The rollup's head fields follow the written path when it is one of
-      // the file's head paths, else its first head entry.
-      const headPath = headPaths.includes(path) ? path : headPaths[0]!;
-      const nowHeadReviewed = headAfter.get(headPath) ?? false;
-      const cov = scopeCov.get(path);
-      const headCoverage = headCoverageByPath.get(headPath);
-      files.push({
-        path,
-        reviewed: cov?.reviewed ?? false,
-        headReviewed: nowHeadReviewed,
-        coverage: coverageCounts(cov, file),
-        ...(headCoverage ? { headCoverage } : {}),
-        headChanged: headPaths.some((p) => headAfter.get(p) !== headBefore.get(p)),
-      });
-    }
-    const changedPaths = new Set<string>();
     const priorMarkIds = new Set(priorMarks.map((m) => m.id));
-    const currentMarkIds = new Set(state.marks.map((m) => m.id));
-    for (const m of priorMarks) {
-      if (!currentMarkIds.has(m.id) && m.path) changedPaths.add(m.path);
-    }
-    for (const m of state.marks) {
-      if (!priorMarkIds.has(m.id) && m.path) changedPaths.add(m.path);
-    }
     const priorAckIds = new Set(priorAcks.map((a) => a.id));
-    const currentAckIds = new Set(state.acks.map((a) => a.id));
-    for (const a of priorAcks) {
-      if (!currentAckIds.has(a.id)) {
-        if (a.change.oldPath) changedPaths.add(a.change.oldPath);
-        if (a.change.newPath) changedPaths.add(a.change.newPath);
+    const usedObsIds = new Set<string>();
+    for (const m of draft.marks) {
+      if (m.nameId && !priorMarkIds.has(m.id)) usedObsIds.add(m.nameId);
+    }
+    for (const a of acks) {
+      if (a.nameId && !priorAckIds.has(a.id)) usedObsIds.add(a.nameId);
+    }
+    for (const obs of fileObs.values()) {
+      if (usedObsIds.has(obs.id) && !newNames.some((n) => n.id === obs.id)) {
+        newNames.push(obs);
       }
     }
-    for (const a of state.acks) {
-      if (!priorAckIds.has(a.id)) {
-        if (a.change.oldPath) changedPaths.add(a.change.oldPath);
-        if (a.change.newPath) changedPaths.add(a.change.newPath);
-      }
-    }
-    const priorNameIds = new Set(priorNames.map((n) => n.id));
-    const currentNameIds = new Set((state.names ?? []).map((n) => n.id));
-    for (const n of priorNames) {
-      if (!currentNameIds.has(n.id) && n.path) changedPaths.add(n.path);
-    }
-    for (const n of state.names ?? []) {
-      if (!priorNameIds.has(n.id) && n.path) changedPaths.add(n.path);
-    }
-    const views = await viewsOf(session, inc, head, affected, changedPaths);
+    const names = newNames.length > 0 ? [...draftNames, ...newNames] : draftNames;
+    const prior: RecordSet = { marks: priorMarks, acks: priorAcks, names: priorNames };
+    const drafted: RecordSet = { marks: draft.marks, acks, names };
+    const changed =
+      !sameIds(priorMarks, draft.marks) || !sameIds(priorAcks, acks) || !sameIds(priorNames, names);
+    const changedPaths = changedPathsOf(prior, drafted);
+    // The records are still the prior ones: these are the rows the answer
+    // reports, as they were (what an Undo of this write restores).
+    const before = changed ? await viewsOf(session, inc, head, affected, changedPaths) : [];
+    return {
+      base,
+      session,
+      scope,
+      revs,
+      diffFiles,
+      inc,
+      head,
+      affected,
+      headBefore,
+      // `heads` moves only with the records (part 2 plan revision 12).
+      fields: changed
+        ? { marks: draft.marks, acks, names, heads: withHead(priorHeads, session.head) }
+        : {},
+      transaction:
+        write.undoable === false
+          ? null
+          : prepareTransaction(
+              prior,
+              drafted,
+              transactionMeta(write, scope, diffFiles, endpoints.values()),
+            ),
+      changedPaths,
+      before,
+      preparedIdentities: await (async () => {
+        const map: Record<string, string> = {};
+        const writtenScopeKey = marks.scopeKeyOf(scope);
+        map[writtenScopeKey] = await identityOf(session, scope);
+        for (const row of before) {
+          if (!map[row.scope]) {
+            const parsed = parseScope(row.scope);
+            if (parsed) {
+              map[row.scope] = await identityOf(session, parsed);
+            }
+          }
+        }
+        return map;
+      })(),
+    };
+  }
+};
 
-    state.heads = withHead(priorHeads, session.head);
-    review.persist(session, { interaction: write.undoable !== false });
-    const key = reviewKey(session);
-    const pushedId =
-      write.undoable === false
-        ? ""
-        : pushTransaction(
-            key,
-            { marks: priorMarks, acks: priorAcks, names: priorNames },
-            { marks: state.marks, acks: state.acks, names: state.names ?? [] },
-            transactionMeta(write, scope, diffFiles, endpoints.values()),
+const currentSession = (requested: Session): Session => {
+  const ledger = requested.ledger;
+  if (ledger.standing(requested) === "current") return requested;
+  try {
+    return ledger.session;
+  } catch {
+    ledger.attach(requested);
+    return requested;
+  }
+};
+
+const applyReviewWriteNow = async (
+  requested: Session,
+  write: ReviewWrite,
+): Promise<ReviewWriteResult> => {
+  for (let attempt = 0; ; attempt += 1) {
+    // #252: a write validates and projects against the PR's current session,
+    // never the one its request captured.
+    const session = currentSession(requested);
+    const attemptRevision = session.ledger.revision;
+    const prepared = await prepareReviewWrite(session, write);
+    if (session.ledger.standing(prepared.session) !== "current") {
+      if (attempt < 9) continue;
+      throw new BusyError("the review kept changing while this was saved; try again");
+    }
+    const outcome = await session.ledger.publish({
+      fields: prepared.fields,
+      interaction: write.undoable !== false,
+      expectRevision: attemptRevision,
+      expectCurrent: session,
+      ...(prepared.transaction && Object.keys(prepared.fields).length > 0
+        ? { undo: { kind: "push" as const, entry: prepared.transaction } }
+        : {}),
+    });
+    if (outcome.moved) {
+      if (attempt < 9) continue;
+      throw new BusyError("the review kept changing while this was saved; try again");
+    }
+    return answerReviewWrite(session, write, prepared, outcome.revision, outcome.published);
+  }
+};
+
+const answerReviewWrite = async (
+  session: Session,
+  write: ReviewWrite,
+  prepared: PreparedWrite,
+  committed: number,
+  published: boolean,
+): Promise<ReviewWriteResult> => {
+  try {
+    const { value, stamp } = await session.ledger.read(async (s) => {
+      if (s !== prepared.session) {
+        throw new CommittedError(
+          committed,
+          new Error("the session changed while the write was answered"),
+        );
+      }
+      const projected = await marks.projectMarks(s, prepared.scope);
+      const scopeCov = await scopeCoverage(s, prepared.scope);
+      // Head coverage for every affected file that exists at head, from the
+      // head view itself — a file with no covering record reads as
+      // `{ covered: 0, total: <head churn> }` there, never as missing.
+      const headCoverageByPath = new Map(
+        (await review.headView(s)).map((f) => [f.path, f.coverage] as const),
+      );
+      // One transition per head path whose verdict flipped, whichever and
+      // however many affected files share it.
+      const headAfter = new Map<string, boolean>();
+      for (const headPath of prepared.headBefore.keys()) {
+        headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath));
+      }
+      const headChanges: ViewedChange[] = [];
+      for (const [headPath, was] of prepared.headBefore) {
+        const now = headAfter.get(headPath) ?? false;
+        if (now !== was) headChanges.push({ path: headPath, reviewed: now });
+      }
+      const files: FileRollupResult[] = [];
+      for (const [path, { file, headPaths }] of prepared.affected) {
+        // The rollup's head fields follow the written path when it is one of
+        // the file's head paths, else its first head entry.
+        const headPath = headPaths.includes(path) ? path : headPaths[0]!;
+        const nowHeadReviewed = headAfter.get(headPath) ?? false;
+        const cov = scopeCov.get(path);
+        const headCoverage = headCoverageByPath.get(headPath);
+        files.push({
+          path,
+          reviewed: cov?.reviewed ?? false,
+          headReviewed: nowHeadReviewed,
+          coverage: coverageCounts(cov, file),
+          ...(headCoverage ? { headCoverage } : {}),
+          headChanged: headPaths.some((p) => headAfter.get(p) !== prepared.headBefore.get(p)),
+        });
+      }
+      const views = await viewsOf(
+        s,
+        prepared.inc,
+        prepared.head,
+        prepared.affected,
+        prepared.changedPaths,
+      );
+
+      const pushedId = published && prepared.transaction ? prepared.transaction.id : "";
+      const isNamesNoOp =
+        (write.names?.length ?? 0) > 0 &&
+        (write.files?.length ?? 0) === 0 &&
+        (write.changes?.length ?? 0) === 0 &&
+        pushedId === "";
+      const key = reviewKey(s);
+      const transactionId =
+        write.undoable === false
+          ? (topTransactionId(key) ?? "")
+          : pushedId !== ""
+            ? pushedId
+            : isNamesNoOp
+              ? (topTransactionId(key) ?? "")
+              : "";
+
+      const summary = await review.summary(s);
+      // The checked files a standing entry still blocks, by their All-changes
+      // paths: a known incarnation's own head entries only (none when it has
+      // none at head), a file of unknown identity its own path (spec §3.2).
+      const standing = new Set(
+        summary.changedSinceReview.flatMap((entry) =>
+          entry.headPath === null ? [] : [entry.headPath],
+        ),
+      );
+      const blocked = new Set<string>();
+      for (const entry of write.files ?? []) {
+        if (!entry.reviewed) continue;
+        const file = findFile(prepared.diffFiles, entry.path);
+        const path = file ? pathOf(file) : entry.path;
+        const incarnation = prepared.affected.get(path)?.target.incarnation ?? null;
+        const headPaths =
+          incarnation !== null
+            ? prepared.head.files
+                .filter((h) => h.incarnation === incarnation)
+                .map((h) => pathOf(h.file))
+            : [path];
+        for (const headPath of headPaths) if (standing.has(headPath)) blocked.add(headPath);
+      }
+
+      const top = undoTop(key);
+
+      for (const [scopeKey, expectedId] of Object.entries(prepared.preparedIdentities)) {
+        const parsed = parseScope(scopeKey);
+        const currentId = parsed ? await identityOf(s, parsed) : await identityOf(s, undefined);
+        if (currentId !== expectedId) {
+          throw new CommittedError(
+            committed,
+            new Error("a view moved while the write was answered"),
           );
-    const isNamesNoOp =
-      (write.names?.length ?? 0) > 0 &&
-      (write.files?.length ?? 0) === 0 &&
-      (write.changes?.length ?? 0) === 0 &&
-      pushedId === "";
-    const transactionId =
-      write.undoable === false
-        ? (topTransactionId(key) ?? "")
-        : pushedId !== ""
-          ? pushedId
-          : isNamesNoOp
-            ? (topTransactionId(key) ?? "")
-            : "";
+        }
+      }
 
-    const summary = await review.summary(session);
-    // The checked files a standing entry still blocks, by their All-changes
-    // paths: a known incarnation's own head entries only (none when it has
-    // none at head), a file of unknown identity its own path (spec §3.2).
-    const standing = new Set(
-      summary.changedSinceReview.flatMap((entry) =>
-        entry.headPath === null ? [] : [entry.headPath],
-      ),
-    );
-    const blocked = new Set<string>();
-    for (const entry of write.files ?? []) {
-      if (!entry.reviewed) continue;
-      const file = findFile(diffFiles, entry.path);
-      const path = file ? pathOf(file) : entry.path;
-      const incarnation = affected.get(path)?.target.incarnation ?? null;
-      const headPaths =
-        incarnation !== null
-          ? head.files.filter((h) => h.incarnation === incarnation).map((h) => pathOf(h.file))
-          : [path];
-      for (const headPath of headPaths) if (standing.has(headPath)) blocked.add(headPath);
-    }
+      const readScopeResolution = await resolvedScope(s, prepared.scope);
+      const readScopeIdentity = resolutionOf(readScopeResolution);
+
+      const identities: Record<string, string> = {};
+      identities.head = await identityOf(s, undefined);
+      identities[marks.scopeKeyOf(prepared.scope)] = readScopeIdentity;
+      for (const v of views) {
+        if (v.scope !== "head" && !identities[v.scope]) {
+          const parsed = parseScope(v.scope);
+          if (parsed) identities[v.scope] = await identityOf(s, parsed);
+        }
+      }
+      for (const v of prepared.before) {
+        if (v.scope !== "head" && !identities[v.scope]) {
+          const parsed = parseScope(v.scope);
+          if (parsed) identities[v.scope] = await identityOf(s, parsed);
+        }
+      }
+
+      return {
+        response: {
+          base: readScopeResolution.left,
+          head: readScopeResolution.right,
+          coverage: marks.serializeCoverage(projected),
+          files,
+          summary,
+          views,
+          transactionId,
+          blocked: [...blocked],
+          identities,
+        },
+        headChanges,
+        undoTop: top,
+      };
+    });
 
     return {
       response: {
-        base: revs.base,
-        head: revs.head,
-        coverage: marks.serializeCoverage(projected),
-        files,
-        summary,
-        views,
-        transactionId,
-        blocked: [...blocked],
+        ...value.response,
+        committed,
+        at: stamp.revision,
+        epoch: stamp.epoch,
+        undoTop: value.undoTop,
+        ...(published && prepared.before.length > 0 ? { before: prepared.before } : {}),
       },
-      headChanges,
+      headChanges: value.headChanges,
+      committed,
     };
-  } catch (err) {
-    state.marks = priorMarks;
-    state.acks = priorAcks;
-    state.heads = priorHeads;
-    state.names = priorNames;
-    throw err;
+  } catch (error) {
+    if (error instanceof CommittedError) throw error;
+    throw new CommittedError(committed, error);
   }
 };
 
@@ -1005,6 +1256,13 @@ export interface UndoOutcome {
   remaining: number;
   /** Files whose All-changes verdict flipped: what the GitHub Viewed push needs. */
   headChanges: ViewedChange[];
+  views: FileViewUpdate[];
+  summary: ReviewSummary;
+  committed: number;
+  at: number;
+  epoch: number;
+  undoTop: UndoTop | null;
+  identities: Record<string, string>;
 }
 
 /**
@@ -1019,40 +1277,83 @@ export const undoReviewWrite = (session: Session, transactionId?: string): Promi
   serialized(session, () => undoReviewWriteNow(session, transactionId));
 
 const undoReviewWriteNow = async (
-  session: Session,
+  requested: Session,
   transactionId?: string,
 ): Promise<UndoOutcome> => {
+  const session = currentSession(requested);
   const key = reviewKey(session);
   const state = session.state;
   const prepared = prepareUndo(key, transactionId, state);
-  if (prepared.kind === "unsafe") clearTransactions(key);
-  if (prepared.kind !== "ok") {
-    return { undone: false, reason: prepared.kind, remaining: stackDepth(key), headChanges: [] };
+
+  let committed = session.ledger.revision;
+  let published = false;
+  let paths: ReadonlySet<string> = new Set();
+  let before: ReadonlyMap<string, { reviewed: boolean }> = new Map();
+
+  if (prepared.kind === "unsafe") {
+    const outcome = await session.ledger.publish({ undo: { kind: "clear" } });
+    committed = outcome.revision;
+    published = true;
+  } else if (prepared.kind === "ok") {
+    before = await scopeCoverage(session);
+    const beforeRecords: RecordSet = {
+      marks: state.marks,
+      acks: state.acks,
+      names: state.names ?? [],
+    };
+    paths = changedPathsOf(beforeRecords, prepared.restored);
+    const outcome = await session.ledger.publish({
+      fields: {
+        marks: prepared.restored.marks,
+        acks: prepared.restored.acks,
+        names: prepared.restored.names ?? [],
+      },
+      undo: { kind: "pop", id: prepared.id },
+    });
+    committed = outcome.revision;
+    published = true;
   }
-  const before = await scopeCoverage(session);
-  const priorMarks = state.marks;
-  const priorAcks = state.acks;
-  const priorNames = state.names;
-  state.marks = prepared.restored.marks;
-  state.acks = prepared.restored.acks;
-  state.names = prepared.restored.names;
+
   try {
-    review.persist(session);
-  } catch (err) {
-    state.marks = priorMarks;
-    state.acks = priorAcks;
-    state.names = priorNames;
-    throw err;
+    const { value, stamp } = await session.ledger.read(async (s) => {
+      const summary = await review.summary(s);
+      const top = undoTop(key);
+      const remaining = stackDepth(key);
+      const headChanges = prepared.kind === "ok" ? viewedFlips(before, await scopeCoverage(s)) : [];
+      const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
+      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths) : [];
+      const identities: Record<string, string> = {};
+      identities.head = await identityOf(s, undefined);
+      for (const v of views) {
+        if (v.scope !== "head" && !identities[v.scope]) {
+          const parsed = parseScope(v.scope);
+          if (parsed) identities[v.scope] = await identityOf(s, parsed);
+        }
+      }
+      return { headChanges, location, remaining, undoTop: top, views, summary, identities };
+    });
+    return {
+      undone: prepared.kind === "ok",
+      ...(prepared.kind !== "ok" ? { reason: prepared.kind } : {}),
+      ...(prepared.kind === "ok" ? { label: prepared.meta.label } : {}),
+      ...(value.location !== undefined ? { location: value.location } : {}),
+      remaining: value.remaining,
+      headChanges: value.headChanges,
+      views: value.views,
+      summary: value.summary,
+      committed,
+      at: stamp.revision,
+      epoch: stamp.epoch,
+      undoTop: value.undoTop,
+      identities: value.identities,
+    };
+  } catch (error) {
+    if (published) {
+      if (error instanceof CommittedError) throw error;
+      throw new CommittedError(committed, error);
+    }
+    throw error;
   }
-  popTransaction(key, prepared.id);
-  const headChanges = viewedFlips(before, await scopeCoverage(session));
-  return {
-    undone: true,
-    label: prepared.meta.label,
-    location: await locationNow(session, prepared.meta),
-    remaining: stackDepth(key),
-    headChanges,
-  };
 };
 
 export interface CarryOverResult {
@@ -1085,9 +1386,10 @@ export const applyCarryOver = (session: Session, plan: CarryOverPlan): Promise<C
   serialized(session, () => applyCarryOverNow(session, plan));
 
 const applyCarryOverNow = async (
-  session: Session,
+  requested: Session,
   plan: CarryOverPlan,
 ): Promise<CarryOverResult> => {
+  const session = currentSession(requested);
   if (plan.base !== session.base || plan.head !== session.head) {
     return { applied: false, changed: false, headChanges: [] };
   }
@@ -1147,106 +1449,121 @@ const applyCarryOverNow = async (
   const priorAcks = state.acks;
   const priorLog = state.carryOvers;
   const priorHeads = state.heads;
-  const priorNames = state.names;
-  try {
-    if (live.length > 0 || namesChanged) {
-      if (live.length > 0) {
-        const gone = new Set(live.map((s) => s.id));
-        // As in a write: the records change on a draft and replace the
-        // state's in one step once every git read is done.
-        const draft: store.ReviewState = {
-          ...state,
-          marks: state.marks.filter((m) => !gone.has(m.id)),
-          acks: state.acks.filter((a) => !gone.has(a.id)),
-        };
-        // One write per owner and blob pair: pieces two sources carry to one place merge.
-        const groups = new Map<
-          string,
-          { piece: CarryPiece; left: Set<number>; right: Set<number> }
-        >();
-        for (const piece of live.flatMap((s) => s.pieces)) {
-          const key = [
-            piece.oldBlob,
-            piece.newBlob,
-            piece.context,
-            piece.identityAt,
-            piece.path,
-            piece.markedAt,
-            piece.nameId ?? "",
-          ].join("\x1f");
-          let group = groups.get(key);
-          if (!group) {
-            group = { piece, left: new Set(), right: new Set() };
-            groups.set(key, group);
-          }
-          for (const line of piece.left) group.left.add(line);
-          for (const line of piece.right) group.right.add(line);
+  const priorNames = state.names ?? [];
+
+  let draftMarks = priorMarks;
+  let draftAcks = priorAcks;
+  let draftNames = priorNames;
+  let draftHeads = priorHeads;
+
+  if (live.length > 0 || namesChanged) {
+    if (live.length > 0) {
+      const gone = new Set(live.map((s) => s.id));
+      // As in a write: the records change on a draft and replace the
+      // state's in one step once every git read is done.
+      const draft: store.ReviewState = {
+        ...state,
+        marks: state.marks.filter((m) => !gone.has(m.id)),
+        acks: state.acks.filter((a) => !gone.has(a.id)),
+      };
+      // One write per owner and blob pair: pieces two sources carry to one place merge.
+      const groups = new Map<
+        string,
+        { piece: CarryPiece; left: Set<number>; right: Set<number> }
+      >();
+      for (const piece of live.flatMap((s) => s.pieces)) {
+        const key = [
+          piece.oldBlob,
+          piece.newBlob,
+          piece.context,
+          piece.identityAt,
+          piece.path,
+          piece.markedAt,
+          piece.nameId ?? "",
+        ].join("\x1f");
+        let group = groups.get(key);
+        if (!group) {
+          group = { piece, left: new Set(), right: new Set() };
+          groups.set(key, group);
         }
-        for (const { piece, left, right } of groups.values()) {
-          const changes: SideChange[] = [
-            ...marks
-              .setToIntervals(left)
-              .map(([start, end]): SideChange => ({ side: "LEFT", start, end, on: true })),
-            ...marks
-              .setToIntervals(right)
-              .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: true })),
-          ];
-          await marks.updateMarksForBlobPair(
-            draft,
-            {
-              oldBlob: piece.oldBlob,
-              newBlob: piece.newBlob,
-              changes,
-              markedAt: piece.markedAt,
-              path: piece.path,
-              context: piece.context,
-              target: piece.target,
-              identityAt: piece.identityAt,
-              nameId: piece.nameId,
-            },
-            session,
-          );
-        }
-        const acks = [...draft.acks];
-        for (const ack of live.flatMap((s) => s.acks)) {
-          const duplicate = acks.some(
-            (a) =>
-              a.context === ack.context &&
-              sameChange(a.change, ack.change) &&
-              a.identityAt === ack.identityAt &&
-              a.nameId === ack.nameId,
-          );
-          if (!duplicate) acks.push(ack);
-        }
-        state.marks = draft.marks;
-        state.acks = acks;
+        for (const line of piece.left) group.left.add(line);
+        for (const line of piece.right) group.right.add(line);
       }
-      if (namesChanged && state.names) {
-        state.names = state.names.map((obs) => {
-          const dest = placedNames.get(obs.id);
-          if (!dest) return obs;
-          return {
-            ...obs,
-            path: dest.path,
-            identityAt: dest.identityAt,
-            markedAt: dest.markedAt,
-          };
-        });
+      for (const { piece, left, right } of groups.values()) {
+        const changes: SideChange[] = [
+          ...marks
+            .setToIntervals(left)
+            .map(([start, end]): SideChange => ({ side: "LEFT", start, end, on: true })),
+          ...marks
+            .setToIntervals(right)
+            .map(([start, end]): SideChange => ({ side: "RIGHT", start, end, on: true })),
+        ];
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: piece.oldBlob,
+            newBlob: piece.newBlob,
+            changes,
+            markedAt: piece.markedAt,
+            path: piece.path,
+            context: piece.context,
+            target: piece.target,
+            identityAt: piece.identityAt,
+            nameId: piece.nameId,
+          },
+          session,
+        );
       }
-      state.heads = withHead(priorHeads, session.head);
+      const acks = [...draft.acks];
+      for (const ack of live.flatMap((s) => s.acks)) {
+        const duplicate = acks.some(
+          (a) =>
+            a.context === ack.context &&
+            sameChange(a.change, ack.change) &&
+            a.identityAt === ack.identityAt &&
+            a.nameId === ack.nameId,
+        );
+        if (!duplicate) acks.push(ack);
+      }
+      draftMarks = draft.marks;
+      draftAcks = acks;
     }
-    state.carryOvers = [...(priorLog ?? []), entry].slice(-CARRY_OVER_LOG_LIMIT);
-    review.persist(session, { interaction: false });
-  } catch (err) {
-    state.marks = priorMarks;
-    state.acks = priorAcks;
-    state.carryOvers = priorLog;
-    state.heads = priorHeads;
-    state.names = priorNames;
-    throw err;
+    if (namesChanged && state.names) {
+      draftNames = state.names.map((obs) => {
+        const dest = placedNames.get(obs.id);
+        if (!dest) return obs;
+        return {
+          ...obs,
+          path: dest.path,
+          identityAt: dest.identityAt,
+          markedAt: dest.markedAt,
+        };
+      });
+    }
+    draftHeads = withHead(priorHeads, session.head);
   }
+
+  const draftCarryOvers = [...(priorLog ?? []), entry].slice(-CARRY_OVER_LOG_LIMIT);
+  const recordsChanged = live.length > 0 || namesChanged;
+  const fields: Partial<RecordFields> = {
+    carryOvers: draftCarryOvers,
+    ...(recordsChanged
+      ? {
+          marks: draftMarks,
+          acks: draftAcks,
+          names: draftNames,
+          heads: draftHeads,
+        }
+      : {}),
+  };
+
+  await session.ledger.publish({
+    fields,
+    interaction: false,
+    ...(recordsChanged ? { undo: { kind: "clear" as const } } : {}),
+  });
+
   if (before === null) return { applied: true, changed: false, entry, headChanges: [] };
-  clearTransactions(reviewKey(session));
   return {
     applied: true,
     changed: true,

@@ -4,7 +4,18 @@
 // released. Closing is one synchronous step: from then on no request is
 // admitted and no save is made, so a save that outlives a release cannot
 // overwrite the next owner.
+//
+// The ledger also orders what this process publishes (spec §2.1–§2.3): every
+// change to an input of a review projection is one `publish`, which persists
+// first and then installs the change and raises the revision in one
+// synchronous step; a read is computed against one revision, restarting when
+// a publish interleaves it.
 
+import { AsyncLocalStorage } from "node:async_hooks";
+import { isDeepStrictEqual } from "node:util";
+import { createOperationRegistry, type OperationRegistry } from "./operations.ts";
+import type { Session } from "./review.ts";
+import { applyUndoChange, type UndoChange } from "./reviewUndo.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 
@@ -22,6 +33,43 @@ export class ReadOnlyError extends Error {
     super(`${key} is open in another purr process; nothing is saved here`);
   }
 }
+
+/** The owned record fields a publish may replace. */
+export type RecordFields = Pick<ReviewState, "marks" | "acks" | "names" | "heads" | "carryOvers">;
+
+const RECORD_FIELDS = ["marks", "acks", "names", "heads", "carryOvers"] as const;
+
+/** A prepared change, installed in one step by `publish`. */
+export interface Change {
+  /** Owned record arrays to persist and assign (each replaces the state's field). */
+  fields?: Partial<RecordFields>;
+  /** Default true: a reviewer's action stamps lastInteractionAt. */
+  interaction?: boolean;
+  /** Synchronous, non-throwing installation of anything that is not a record field. */
+  install?: () => void;
+  /** The Undo-stack change, applied after the fields. */
+  undo?: UndoChange;
+  /** Publish only at this revision; otherwise nothing is installed and `moved` is true. */
+  expectRevision?: number;
+  /** Publish only if the current session matches; otherwise nothing is installed and `moved` is true. */
+  expectCurrent?: object;
+}
+
+export interface Published {
+  /** The revision after the call: the new one, or the current one when nothing was published. */
+  revision: number;
+  published: boolean;
+  /** `expectRevision` was given and the revision had moved: prepare again. */
+  moved: boolean;
+}
+
+export interface Stamp {
+  epoch: number;
+  revision: number;
+}
+
+/** A publish attempted inside a read that holds the read gate: a bug (it would deadlock). */
+export class PublishInsideReadError extends Error {}
 
 export interface Ledger {
   /** `owner/repo#n`, lowercased: the same key as `reviewKey`. */
@@ -46,7 +94,44 @@ export interface Ledger {
   admit(): () => void;
   /** Marks the ledger closing (one synchronous step) and resolves once no admitted request remains. */
   close(): Promise<void>;
+  /** The review revision: raised by one by every publish (spec §2.1). */
+  readonly revision: number;
+  readonly ops: OperationRegistry;
+  /** The session the PR is served from now; throws before `attach`. */
+  readonly session: Session;
+  /** Installs the PR's first session (an open, a restore); raises nothing. */
+  attach(session: Session): void;
+  /**
+   * Makes `next` the current session and retires the one it replaces; only
+   * inside a publish's `install` (a rebuild's swap).
+   */
+  replace(next: Session): void;
+  /**
+   * Where `session` stands (part 2 plan revision 14): `building` before it is
+   * ever attached (its preparation is private: assign directly), `current`
+   * (publish), or `retired` (a rebuild replaced it: change nothing).
+   */
+  standing(session: object): "building" | "current" | "retired";
+  /**
+   * Installs `change` and raises the revision by one (spec §2.1, §2.2):
+   * waits for the read gate, persists the prepared fields first (a failure
+   * throws and leaves everything as it was), then assigns them, runs
+   * `install`, applies the Undo change and raises the revision, none of which
+   * throws. A change with nothing different publishes nothing. Throws
+   * NotOwnerError once closing.
+   */
+  publish(change: Change): Promise<Published>;
+  /** Runs `fn` against one revision (spec §2.3); answers its value and that revision's stamp. */
+  read<T>(fn: (session: Session) => Promise<T>): Promise<{ value: T; stamp: Stamp }>;
+  /** Called after every publish with its stamp; answers the unsubscribe. */
+  onPublish(listener: (stamp: Stamp) => void): () => void;
 }
+
+/** The ledger key whose read gate the current async context holds. */
+const gatedRead = new AsyncLocalStorage<string>();
+
+/** Reads restart this many times before one takes the read gate (spec §2.3). */
+const READ_STARTS = 3;
 
 export interface LedgerInit {
   repo: string;
@@ -77,6 +162,111 @@ export const createLedger = ({
   const settle = (): void => {
     if (closing && admitted === 0) drained?.();
   };
+  let revision = 0;
+  let current: Session | undefined;
+  const retired = new WeakSet<object>();
+  let gate: Promise<void> | null = null;
+  // Publishers waiting for the gate go before the next reader takes it, so
+  // a stream of gated reads cannot starve them.
+  let waiting = 0;
+  let waited = Promise.withResolvers<void>();
+  const listeners = new Set<(stamp: Stamp) => void>();
+  const ops = createOperationRegistry();
+  const sessionNow = (): Session => {
+    if (!current) throw new Error(`${key} has no session yet`);
+    return current;
+  };
+
+  const publish = async (change: Change): Promise<Published> => {
+    if (gatedRead.getStore() === key) {
+      throw new PublishInsideReadError(`a publish inside a gated read of ${key}`);
+    }
+    if (gate !== null) {
+      waiting += 1;
+      try {
+        for (let held: Promise<void> | null = gate; held !== null; held = gate) await held;
+      } finally {
+        waiting -= 1;
+        if (waiting === 0) {
+          waited.resolve();
+          waited = Promise.withResolvers<void>();
+        }
+      }
+    }
+    if (closing) throw new NotOwnerError(key);
+    if (change.expectRevision !== undefined && change.expectRevision !== revision) {
+      return { revision, published: false, moved: true };
+    }
+    if (change.expectCurrent !== undefined && current !== change.expectCurrent) {
+      return { revision, published: false, moved: true };
+    }
+    const fields: Partial<RecordFields> = {};
+    for (const field of RECORD_FIELDS) {
+      const next = change.fields?.[field];
+      // An absent `names` is no observations, like an empty one.
+      const now = field === "names" ? (state.names ?? []) : state[field];
+      const then = field === "names" ? (next ?? []) : next;
+      if (change.fields && field in change.fields && !isDeepStrictEqual(then, now)) {
+        Object.assign(fields, { [field]: next });
+      }
+    }
+    const changesFields = Object.keys(fields).length > 0;
+    if (!changesFields && !change.install && !change.undo) {
+      return { revision, published: false, moved: false };
+    }
+    if (changesFields) {
+      const stamped =
+        change.interaction === false ? {} : { lastInteractionAt: new Date().toISOString() };
+      // The commit point: everything after it cannot throw.
+      save(repo, number, { ...state, ...fields, ...stamped });
+      Object.assign(state, stamped, fields);
+    }
+    // Past the commit point the revision moves whatever happens, so no cache
+    // can serve what was read before it under the old revision.
+    try {
+      change.install?.();
+      if (change.undo) applyUndoChange(key, change.undo);
+    } catch (error) {
+      console.error(`purr: installing a publish of ${key} failed`, error);
+    } finally {
+      revision += 1;
+    }
+    const stamp = { epoch, revision };
+    for (const listener of listeners) {
+      try {
+        listener(stamp);
+      } catch (error) {
+        console.error(`purr: a publish listener of ${key} failed`, error);
+      }
+    }
+    return { revision, published: true, moved: false };
+  };
+
+  const read = async <T>(
+    fn: (session: Session) => Promise<T>,
+  ): Promise<{ value: T; stamp: Stamp }> => {
+    for (let start = 0; start < READ_STARTS; start += 1) {
+      const at = revision;
+      const value = await fn(sessionNow());
+      if (revision === at) return { value, stamp: { epoch, revision: at } };
+    }
+    for (;;) {
+      if (gate !== null) await gate;
+      else if (waiting > 0) await waited.promise;
+      else break;
+    }
+    const holding = Promise.withResolvers<void>();
+    gate = holding.promise;
+    try {
+      const at = revision;
+      const value = await gatedRead.run(key, () => fn(sessionNow()));
+      return { value, stamp: { epoch, revision: at } };
+    } finally {
+      gate = null;
+      holding.resolve();
+    }
+  };
+
   return {
     key,
     repo,
@@ -114,12 +304,39 @@ export const createLedger = ({
         settle();
       });
     },
+    get revision() {
+      return revision;
+    },
+    ops,
+    get session() {
+      return sessionNow();
+    },
+    attach: (session) => {
+      current = session;
+    },
+    replace: (next) => {
+      if (current && current !== next) retired.add(current);
+      current = next;
+    },
+    standing: (session) =>
+      session === current ? "current" : retired.has(session) ? "retired" : "building",
+    publish,
+    read,
+    onPublish: (listener) => {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
   };
 };
 
 /** The ledger of a PR another process owns: it reads the state file once and never saves. */
 export const createReadOnlyLedger = (repo: string, number: number, state: ReviewState): Ledger => {
   const key = ledgerKey(repo, number);
+  let current: Session | undefined;
+  const readOnlySession = (): Session => {
+    if (!current) throw new Error(`${key} has no session yet`);
+    return current;
+  };
   return {
     key,
     repo,
@@ -134,5 +351,46 @@ export const createReadOnlyLedger = (repo: string, number: number, state: Review
     },
     admit: () => () => {},
     close: () => Promise.resolve(),
+    revision: 0,
+    ops: createOperationRegistry(),
+    get session(): Session {
+      if (!current) throw new Error(`${key} has no session yet`);
+      return current;
+    },
+    attach: (session) => {
+      current = session;
+    },
+    replace: (next) => {
+      current = next;
+    },
+    standing: (session) => (session === current ? "current" : "building"),
+    publish: () => Promise.reject(new ReadOnlyError(key)),
+    read: async (fn) => ({ value: await fn(readOnlySession()), stamp: { epoch: 0, revision: 0 } }),
+    onPublish: () => () => {},
   };
+};
+
+/**
+ * Installs `install` for `session` as the spec's publishers must (part 2
+ * plan revision 14): directly while the session is still being built (or has
+ * no ledger: a test double), as a publish once it is the PR's current
+ * session, and not at all once a rebuild retired it.
+ */
+export const publishOn = async (
+  session: { ledger?: Ledger },
+  install: () => void,
+  change: Omit<Change, "install"> = {},
+): Promise<void> => {
+  const ledger = session.ledger;
+  if (!ledger || ledger.readOnly) {
+    install();
+    return;
+  }
+  const standing = ledger.standing(session);
+  if (standing === "retired") return;
+  if (standing === "building") {
+    install();
+    return;
+  }
+  await ledger.publish({ ...change, expectCurrent: session, install });
 };

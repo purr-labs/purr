@@ -180,13 +180,43 @@ void test("scopeCoverage is cached until a record array is replaced", async (t) 
   const root = initRepo(t, "purr-cov-cache-");
   const base = commitFile(root, "a.ts", "0\n", "base");
   const c1 = commitFile(root, "a.ts", "1\n", "c1");
-  const session = sessionFor(root, [base.oid, c1.oid], empty());
+  const state = empty();
+  state.marks.push({
+    id: "m",
+    oldBlob: base.blob,
+    newBlob: c1.blob,
+    oldRange: null,
+    newRange: [1, 1],
+    markedAt: c1.oid,
+    path: "a.ts",
+    context: "all",
+    identityAt: c1.oid,
+  });
+  const session = sessionFor(root, [base.oid, c1.oid], state);
   const first = await scopeCoverage(session, "head");
   assert.equal(await scopeCoverage(session, "head"), first);
-  session.state.marks = [];
+  await session.ledger.publish({ fields: { marks: [] } });
   assert.notEqual(await scopeCoverage(session, "head"), first);
   const again = await scopeCoverage(session, "head");
-  session.state.acks = [];
+  await session.ledger.publish({
+    fields: {
+      acks: [
+        {
+          id: "a1",
+          change: {
+            oldPath: "a.ts",
+            newPath: "a.ts",
+            oldBlob: "0".repeat(40),
+            newBlob: "0".repeat(40),
+            oldMode: "100644",
+            newMode: "100755",
+          },
+          context: "all",
+          markedAt: c1.oid,
+        },
+      ],
+    },
+  });
   assert.notEqual(await scopeCoverage(session, "head"), again);
 });
 
@@ -249,11 +279,12 @@ void test("a replaced marks array shows up in cached coverage", async (t) => {
   });
   const session = sessionFor(root, [base.oid, c1.oid], state);
   assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, false);
-  // Every writer assigns a new array (never pushes): that is what the cache keys on.
-  session.state.marks = [
-    ...session.state.marks,
-    { ...session.state.marks[0]!, id: "m2", newRange: [3, 3] },
-  ];
+  // Every writer publishes through ledger: that is what the cache keys on.
+  await session.ledger.publish({
+    fields: {
+      marks: [...session.state.marks, { ...session.state.marks[0]!, id: "m2", newRange: [3, 3] }],
+    },
+  });
   assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, true);
 });
 

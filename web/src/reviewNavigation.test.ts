@@ -54,6 +54,9 @@ const setMarks = (coverage: Record<string, number[]>): void => {
     coverage: Object.fromEntries(
       Object.entries(coverage).map(([path, newLines]) => [path, { newLines, oldLines: [] }]),
     ),
+    stamp: { epoch: 1, revision: 1 },
+    identity: "m-id",
+    complete: true,
   };
   queryClient.setQueryData(marksQueryOptions(pr, "head").queryKey, payload);
 };

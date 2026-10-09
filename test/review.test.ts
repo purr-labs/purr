@@ -1580,6 +1580,7 @@ void test("importViewedStates waiting behind an uncheck does not re-check the fi
     ...fakeSession(root, base, head),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
+  serving.ledger.replace(serving);
   const held = installGitBarrier(t, "*diff*");
   const unchecking = check(serving, "stable.ts", false);
   await held.captured();

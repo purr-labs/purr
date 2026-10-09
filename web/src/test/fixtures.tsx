@@ -210,6 +210,9 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
     resolution: fixtureResolution({ left, baseline, baselineReason: overrides.baselineReason }),
     files: [makeFile("src/widget.ts")],
     churn: emptyChurn,
+    stamp: { epoch: 1, revision: 1 },
+    identity: "range-identity",
+    complete: true,
     ...overrides,
   };
 };
@@ -276,6 +279,10 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   viewerLogin: null,
   clone: { managed: false, history: "full" },
   sinceRevs: [],
+  stamp: { epoch: 1, revision: 1 },
+  identities: { head: "head-identity", commits: {} },
+  complete: true,
+  undoTop: null,
   ...overrides,
 });
 
@@ -501,6 +508,9 @@ export const emptyMarks: MarksPayload = {
   base: "base",
   head: "head",
   coverage: {},
+  stamp: { epoch: 1, revision: 1 },
+  identity: "marks-identity",
+  complete: true,
 };
 
 export const makeMarks = (

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { makeFile, makeRangeView, makeSession } from "../test/fixtures.tsx";
+import { makeFile, makeMarks, makeRangeView, makeSession } from "../test/fixtures.tsx";
 import { scopeRevs, type SessionWithRanges } from "./scope.ts";
 import type { MarkChange, MarksPayload } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "@purr/scope";
@@ -122,11 +122,7 @@ const marksAt = (
   coverage: MarksPayload["coverage"],
   base = "base-sha",
   head = "head-sha",
-): MarksPayload => ({
-  base,
-  head,
-  coverage,
-});
+): MarksPayload => makeMarks(coverage, { base, head });
 const on = (path: string, start: number, end = start): MarkChange => ({
   path,
   side: "RIGHT",

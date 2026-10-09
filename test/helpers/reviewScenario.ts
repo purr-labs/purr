@@ -65,7 +65,7 @@ export interface Scenario {
   records: () => { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
   push: (files: Commit) => Promise<void>;
   /** A push the running server learns of by Refresh (what it keeps in memory stays). */
-  pushInPlace: (files: Commit) => Promise<void>;
+  pushInPlace: (files: Commit) => Promise<Response>;
   /**
    * Rewrites the PR: `commits[0]` is a new base, committed on the current
    * one; each later entry is one PR commit on it (named `c1`, `c2`, …, so
@@ -75,6 +75,8 @@ export interface Scenario {
   rewrite: (commits: Commit[]) => Promise<void>;
   /** The server's `GET /api/events` URL. */
   events: () => string;
+  /** The PR URL. */
+  pr: string;
 }
 
 /** `commits[0]` is the base tree; each later entry is one PR commit. */
@@ -107,6 +109,7 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
     };
   };
   return {
+    pr: server.pr,
     oids,
     write: post,
     check: (path, scope, reviewed) =>
@@ -149,7 +152,7 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
     },
     pushInPlace: async (files) => {
       oids.push(commitTree(root, files, `c${oids.length}`));
-      await server.refresh(
+      return await server.refresh(
         oids.at(-1)!,
         oids.slice(1).map((oid, i) => ({ oid, headline: `c${i + 1}` })),
       );

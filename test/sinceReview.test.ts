@@ -358,11 +358,15 @@ void test("a rebuild that started before purr's own post keeps the last review t
   assert.equal(await rereadLastReview(served), true);
   // The rebuild needs no lookup of its own to keep it, so none can fail.
   gh.respondWhen("reviews(last:100", "!error");
-  const lookups = gh.calls().length;
+  // Review lookups only: the rebuild still imports GitHub's Viewed states.
+  const reviewLookups = (): number =>
+    gh.recorded().filter((c) => `${c.args.join(" ")} ${c.stdin ?? ""}`.includes("reviews(last:100"))
+      .length;
+  const lookups = reviewLookups();
   release?.();
   await rebuilding;
   assert.equal(manager.peek?.(ref)?.lastReview?.reviewedOid, c3);
-  assert.equal(gh.calls().length, lookups);
+  assert.equal(reviewLookups(), lookups);
 });
 
 void test("a rebuild under another signed-in account keeps that account's own last review", async (t) => {

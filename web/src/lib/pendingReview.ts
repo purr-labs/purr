@@ -282,6 +282,9 @@ export const composeMarks = (
     base: first.marks.base,
     head: first.marks.head,
     coverage: {},
+    stamp: { epoch: 0, revision: 0 },
+    identity: "",
+    complete: true,
   };
   const changes = writes.flatMap((entry) =>
     entry.change.kind === "lines" && sameMarksRevs(base, entry.change.marks)

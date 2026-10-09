@@ -15,6 +15,7 @@ import {
   fixtureRef,
   makeCommit,
   makeFile,
+  makeRangeView,
   makeSession,
   renderWithData,
   resetUi,
@@ -481,7 +482,7 @@ const sessionWithSinceView = ({
 }): SessionWithRanges => ({
   ...makeSession({ head: "headoid" }),
   ranges: {
-    "since:cafe11": {
+    "since:cafe11": makeRangeView({
       from,
       to: "headoid",
       left: "fake-left",
@@ -494,7 +495,7 @@ const sessionWithSinceView = ({
         },
       ],
       churn: emptyChurn,
-    },
+    }),
   },
 });
 

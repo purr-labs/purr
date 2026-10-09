@@ -135,11 +135,14 @@ const acked = (
   return session.state.acks.some((a) => sameChange(a.change, change) && ackRelates(inc, a, target));
 };
 
+import { recordReadIncomplete } from "./readCollector.ts";
+
 const cache = new WeakMap<
   Session,
   Map<
     string,
     {
+      revision: number;
       marksRef: unknown;
       acksRef: unknown;
       generation: number;
@@ -165,6 +168,9 @@ export const scopeCoverage = async (
   session: Session,
   scope?: ScopeArg,
 ): Promise<Map<string, FileCoverage>> => {
+  const revision = session.ledger.revision;
+  const marksRef = session.state.marks;
+  const acksRef = session.state.acks;
   let perSession = cache.get(session);
   if (!perSession) {
     perSession = new Map();
@@ -173,15 +179,11 @@ export const scopeCoverage = async (
   const gen = historyGeneration(session);
   const name = marks.scopeKeyOf(scope);
   const key = marks.revsKeyOf(scope, await marks.scopeRevs(session, scope));
-  // The records this answer is computed from, captured before any await: a
-  // write that lands meanwhile replaces the arrays, so the entry kept below
-  // is keyed by what was actually read and simply misses afterwards.
-  const marksRef = session.state.marks;
-  const acksRef = session.state.acks;
   const signal = name === HEAD_SCOPE ? await changedSinceReview(session) : null;
   const entry = perSession.get(key);
   if (
     entry &&
+    entry.revision === session.ledger.revision &&
     entry.marksRef === marksRef &&
     entry.acksRef === acksRef &&
     entry.generation === gen &&
@@ -190,10 +192,11 @@ export const scopeCoverage = async (
     return entry.result;
   }
   const { result, cacheable } = await recordCoverage(session, scope, signal, marksRef, acksRef);
-  if (cacheable && historyGeneration(session) === gen) {
-    perSession.set(key, { marksRef, acksRef, generation: gen, signal, result });
-  } else if (!cacheable) {
+  if (!cacheable) {
+    recordReadIncomplete();
     perSession.delete(key);
+  } else if (historyGeneration(session) === gen) {
+    perSession.set(key, { revision, marksRef, acksRef, generation: gen, signal, result });
   }
   return result;
 };

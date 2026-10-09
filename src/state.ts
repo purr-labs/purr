@@ -132,9 +132,11 @@ export interface SessionSummary {
  * that is where `gh`, which purr shells out to, keeps its own state.
  * Resolved per call so the environment can change it (tests, `PURR_STATE_DIR`).
  */
-export const stateDir = (): string =>
-  process.env.PURR_STATE_DIR ||
-  join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
+export const stateDir = (): string => {
+  const dir = process.env.PURR_STATE_DIR;
+  if (dir && dir !== "undefined") return dir;
+  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
+};
 
 /** A repository reference: either an `{ owner, repo }` object or a full `"owner/repo"` string. */
 export interface RepoIdentity {

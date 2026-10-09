@@ -827,6 +827,9 @@ export interface RangeViewPayload {
    * review it names without resolving the abbreviation itself.
    */
   reviewed?: string;
+  stamp: Stamp;
+  identity: string;
+  complete: boolean;
 }
 
 /** How a scope's left side was obtained. */
@@ -1182,6 +1185,11 @@ export interface SessionClonePayload {
   history: CloneHistoryScope;
 }
 
+export interface Stamp {
+  epoch: number;
+  revision: number;
+}
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
   repo: string;
@@ -1212,6 +1220,10 @@ export interface SessionPayload {
    * the client's `isPrRev` without re-fetching the session.
    */
   sinceRevs: string[];
+  stamp: Stamp;
+  identities: { head: string; commits: Record<string, string> };
+  complete: boolean;
+  undoTop: UndoTop | null;
 }
 
 /**
@@ -1552,6 +1564,12 @@ export interface ReviewedResult extends FileReviewResult {
   transactionId: string;
   /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  committed: number;
+  at: number;
+  epoch: number;
+  undoTop: UndoTop | null;
+  before?: FileViewUpdate[];
+  identities: Record<string, string>;
 }
 
 /**
@@ -1567,6 +1585,18 @@ export interface ReviewedBulkResult {
   transactionId: string;
   /** The All-changes paths of the checked files whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  committed: number;
+  at: number;
+  epoch: number;
+  undoTop: UndoTop | null;
+  before?: FileViewUpdate[];
+  identities: Record<string, string>;
+}
+
+/** The transaction a plain Undo would undo now: what answers carry as `undoTop` (spec §2.4). */
+export interface UndoTop {
+  id: string;
+  label: string;
 }
 
 /** Where an undone review action happened, as the PR stands now (spec §7.2). */
@@ -1592,6 +1622,13 @@ export interface UndoResult {
   label?: string;
   location?: UndoLocation;
   remaining: number;
+  views: FileViewUpdate[];
+  committed: number;
+  at: number;
+  epoch: number;
+  undoTop: UndoTop | null;
+  before?: FileViewUpdate[];
+  identities: Record<string, string>;
 }
 
 /** The POST /api/sync response: how many files' Viewed state was pushed to GitHub. */
@@ -2159,6 +2196,11 @@ export interface PrStatusPayload {
  * without waiting for a full session refresh (see `Poller.checks` in
  * `src/poller.ts`).
  */
+/** The GET /api/pr/:owner/:repo/:number/commit-checks response. */
+export interface CommitChecksPayload {
+  checks: Record<string, ChecksRollupPayload>;
+}
+
 export interface PrChecksPayload {
   checks: ChecksRollupPayload;
   /**
@@ -2839,6 +2881,7 @@ export type PurrEventName =
   | "review-records-updated"
   | "scope-baseline-changed"
   | "last-review-changed"
+  | "review-published"
   | "review-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
@@ -2928,6 +2971,29 @@ export const scopeBaselineChangedEventSchema: z.ZodType<ScopeBaselineChangedEven
   resolution: z.string(),
 });
 
+/** Payload of `review-published`: a review change was published to the PR's ledger. */
+export interface ReviewPublishedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  stamp: Stamp;
+}
+
+export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  stamp: z.object({
+    epoch: z.number(),
+    revision: z.number(),
+  }),
+});
+
+export type OperationLookup =
+  | { status: "pending" | "refused" }
+  | { status: "committed"; committed: number }
+  | { status: "unknown-owner" };
+
 /**
  * Payload of `last-review-changed`: the viewer's last review moved (purr
  * published one: a review, or a single comment or reply GitHub records as
@@ -3008,6 +3074,11 @@ type _CheckReviewChangedEvent = _AssertEqual<
 type _CheckScopeBaselineChangedEvent = _AssertEqual<
   ScopeBaselineChangedEvent,
   z.infer<typeof scopeBaselineChangedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckReviewPublishedEvent = _AssertEqual<
+  ReviewPublishedEvent,
+  z.infer<typeof reviewPublishedEventSchema>
 >;
 
 /** The GET /api/pr/:owner/:repo/:number/moves response. */
@@ -3223,6 +3294,12 @@ export interface MarkBatchResponse {
   transactionId: string;
   /** The All-changes paths of the files this write checked whose changed-since entry still stands (pending-optimism spec §3.2). */
   blocked: string[];
+  committed: number;
+  at: number;
+  epoch: number;
+  undoTop: UndoTop | null;
+  before?: FileViewUpdate[];
+  identities: Record<string, string>;
 }
 
 /** The GET .../marks response payload. */
@@ -3230,6 +3307,9 @@ export interface MarksPayload {
   base: string;
   head: string;
   coverage: Record<string, FileCoveragePayload>;
+  stamp: Stamp;
+  identity: string;
+  complete: boolean;
 }
 
 /** `PUT /api/presence`: the PRs a window shows a tab for (review-revision spec §2.5). */

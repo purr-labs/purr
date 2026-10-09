@@ -5,6 +5,7 @@
 // which several other `*Route.test.ts` files duplicate the shape of.
 
 import type { TestContext } from "node:test";
+import type { Server } from "node:http";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -17,6 +18,7 @@ import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
 import type { Session } from "../../src/review.ts";
 import type { ReviewState } from "../../src/state.ts";
 import type { PrOwners } from "../../src/prOwners.ts";
+import type { PrRef } from "../../src/sessions.ts";
 import { testLedger } from "./ledger.ts";
 
 const git = (root: string, ...args: string[]): string =>
@@ -69,20 +71,24 @@ export const blobAt = (root: string, oid: string, path: string): string =>
   git(root, "rev-parse", `${oid}:${path}`);
 
 /** A Session over a scratch repo; `oids` is [base, c1, c2, …]. */
-export const sessionFor = (root: string, oids: string[], state: ReviewState): Session => ({
-  repo: "octo/smoke",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: {
-    id: "pr_1",
-    number: 1,
-    commits: oids.slice(1).map((oid) => ({ oid, messageHeadline: oid.slice(0, 7) })),
-  } as unknown as Session["pr"],
-  base: oids[0]!,
-  head: oids.at(-1)!,
-  state,
-  ledger: testLedger(state),
-  dir: root,
-});
+export const sessionFor = (root: string, oids: string[], state: ReviewState): Session => {
+  const session: Session = {
+    repo: "octo/smoke",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "pr_1",
+      number: 1,
+      commits: oids.slice(1).map((oid) => ({ oid, messageHeadline: oid.slice(0, 7) })),
+    } as unknown as Session["pr"],
+    base: oids[0]!,
+    head: oids.at(-1)!,
+    state,
+    ledger: testLedger(state),
+    dir: root,
+  };
+  session.ledger.replace(session);
+  return session;
+};
 
 export const startPrServer = async (
   t: TestContext,
@@ -106,8 +112,10 @@ export const startPrServer = async (
   pr: string;
   stateDirectory: string;
   close: () => Promise<void>;
-  refresh: (headOid: string, commits: { oid: string; headline: string }[]) => Promise<void>;
+  refresh: (headOid: string, commits: { oid: string; headline: string }[]) => Promise<Response>;
   answerOpen: () => void;
+  server: Server;
+  ref: PrRef;
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -145,7 +153,8 @@ export const startPrServer = async (
   t.after(async () => {
     resetViewedSync();
     resetConnectivity();
-    process.env.PURR_STATE_DIR = prev;
+    if (prev === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prev;
     await close();
   });
   const address = server.address();
@@ -210,13 +219,22 @@ export const startPrServer = async (
   const refresh = async (
     headOid: string,
     commits: { oid: string; headline: string }[],
-  ): Promise<void> => {
+  ): Promise<Response> => {
     git(opts.repoDir, "push", "-qf", "origin", `${headOid}:refs/pull/1/head`);
     answerBuild(headOid, commits, true);
     const res = await fetch(`${pr}/refresh`, { method: "POST" });
     if (!res.ok) throw new Error(`refresh failed: ${res.status} ${await res.text()}`);
+    return res;
   };
   /** Answers one more session build of the PR as it stands (a reopen after a release). */
   const answerOpen = (): void => answerBuild(opts.headOid, opts.commits, true);
-  return { pr, stateDirectory, close, refresh, answerOpen };
+  return {
+    pr,
+    stateDirectory,
+    close,
+    refresh,
+    answerOpen,
+    server,
+    ref: { owner: "octo", repo: "smoke", number: 1 },
+  };
 };

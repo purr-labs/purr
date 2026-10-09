@@ -12,6 +12,7 @@ import type {
   NameObservation,
   Side,
 } from "@purr/api-types";
+import { recordReadIncomplete } from "./readCollector.ts";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
 import {
@@ -40,7 +41,7 @@ import {
 } from "./marks.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import * as review from "./review.ts";
-import { ensureScope, ScopeNotResolvedError } from "./scopeResolver.ts";
+import { ensureScope } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB } from "./state.ts";
 
@@ -89,6 +90,7 @@ interface Rewrite {
 const resultCache = new WeakMap<
   Session,
   {
+    revision: number;
     marks: readonly Mark[];
     acks: readonly FileAck[];
     names: readonly NameObservation[];
@@ -169,12 +171,14 @@ const computeSeenItems = async (
   marks: readonly Mark[],
   acks: readonly FileAck[],
   names: readonly NameObservation[],
-): Promise<SeenItem[]> => {
-  if (names.length === 0 || (marks.length === 0 && acks.length === 0)) return [];
+): Promise<{ items: SeenItem[]; complete: boolean }> => {
+  if (names.length === 0 || (marks.length === 0 && acks.length === 0)) {
+    return { items: [], complete: true };
+  }
   const inc = await sessionIncarnations(session);
   const headRevs = await scopeRevs(session, undefined);
-  const { files } = await scopeDiffLoad(session, headRevs);
-  if (!files || files.length === 0) return [];
+  const { files, cached } = await scopeDiffLoad(session, headRevs);
+  if (!files || files.length === 0) return { items: [], complete: cached };
   const claimed = claimedPaths(files);
 
   const markRelatable: RelatableRecord[] = marks.map((m) => ({
@@ -232,7 +236,7 @@ const computeSeenItems = async (
     result.push({ headPath, renamedFrom, modeFrom, headMode });
   }
 
-  return result;
+  return { items: result, complete: cached };
 };
 
 /**
@@ -261,17 +265,21 @@ export const ensureSignalScopes = async (session: Session): Promise<void> => {
   );
 };
 
+const NO_NAMES: readonly NameObservation[] = [];
+
 /**
  * The signal for the session as it is now, memoized on the marks, acks and
  * names arrays, base and head.
  */
 export const changedSinceReview = async (session: Session): Promise<ChangedSinceReview> => {
+  const revision = session.ledger.revision;
   const { marks, acks } = session.state;
-  const names = session.state.names ?? [];
+  const names = session.state.names ?? NO_NAMES;
   const gen = historyGeneration(session);
   const hit = resultCache.get(session);
   if (
     hit &&
+    hit.revision === session.ledger.revision &&
     hit.marks === marks &&
     hit.acks === acks &&
     hit.names === names &&
@@ -282,13 +290,29 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
     return hit.result;
   }
 
-  if (marks.length === 0 && acks.length === 0) return NONE;
+  if (marks.length === 0 && acks.length === 0) {
+    resultCache.set(session, {
+      revision,
+      marks,
+      acks,
+      names,
+      base: session.base,
+      head: session.head,
+      generation: gen,
+      result: NONE,
+    });
+    return NONE;
+  }
 
+  let seenItemsComplete = true;
   let seenItems: SeenItem[] = [];
   try {
-    seenItems = await computeSeenItems(session, marks, acks, names);
+    const seen = await computeSeenItems(session, marks, acks, names);
+    seenItems = seen.items;
+    seenItemsComplete = seen.complete;
   } catch {
     seenItems = [];
+    seenItemsComplete = false;
   }
 
   let computed: Computed | null;
@@ -343,11 +367,13 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
     renamed: renamedSet,
   };
 
-  const complete = computed !== null ? computed.complete : false;
+  const complete = computed !== null && computed.complete && seenItemsComplete;
+  if (!complete) recordReadIncomplete();
   // Kept only for the inputs it was computed from: the arrays read at the
   // start (a write replaces them) and an unmoved history generation.
   if (complete && historyGeneration(session) === gen) {
     resultCache.set(session, {
+      revision,
       marks,
       acks,
       names,
@@ -417,15 +443,14 @@ const compute = async (
     if (info !== undefined) return info;
     try {
       const revs = await scopeRevs(session, `since:${rev}`);
-      const { files } = await scopeDiffLoad(session, revs);
+      const { files, cached } = await scopeDiffLoad(session, revs);
+      if (!cached) complete = false;
       const claimed = claimedPaths(files);
       info = { revs, files, claimed };
       sinceInfoCache.set(rev, info);
       return info;
-    } catch (error) {
-      // An unresolved since scope (`ensureSignalScopes` has not run for it)
-      // leaves its groups unmapped this time; the answer is not kept.
-      if (error instanceof ScopeNotResolvedError) complete = false;
+    } catch {
+      complete = false;
       sinceInfoCache.set(rev, null);
       return null;
     }

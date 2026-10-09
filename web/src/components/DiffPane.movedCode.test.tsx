@@ -31,6 +31,7 @@ import {
   emptyReview,
   fixtureRef,
   makeFile,
+  makeMarks,
   makeSession,
   resetUi,
   diffAt,
@@ -568,11 +569,13 @@ describe("DiffPane moved code markers & comparison integration", () => {
       ],
     });
 
-    const emptyMarks: MarksPayload = {
-      base: session.base,
-      head: session.head,
-      coverage: {},
-    };
+    const emptyMarks: MarksPayload = makeMarks(
+      {},
+      {
+        base: session.base,
+        head: session.head,
+      },
+    );
 
     const client = renderDiffPaneWithMoves([exactMove], "unified", session, emptyMarks);
 
@@ -589,14 +592,16 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
 
     // Now update marks payload so the move is fully covered on both sides
-    const updatedMarks: MarksPayload = {
-      base: session.base,
-      head: session.head,
-      coverage: {
+    const updatedMarks: MarksPayload = makeMarks(
+      {
         "src/widget.ts": { oldLines: [2, 3], newLines: [] },
         "src/other.ts": { oldLines: [], newLines: [10, 11] },
       },
-    };
+      {
+        base: session.base,
+        head: session.head,
+      },
+    );
 
     act(() => {
       client.setQueryData(marksKey(fixtureRef, "head"), updatedMarks);

@@ -13,6 +13,7 @@ import type { SessionWithRanges } from "./scope.ts";
 import {
   linearCommits,
   makeFile,
+  makeRangeView,
   makeSession,
   makeThread,
   scopeDiffRevs,
@@ -69,7 +70,7 @@ const session: SessionWithRanges = {
     headFiles: [makeFile(PATH, { blob: "b2" })],
   }),
   ranges: {
-    [`${C2}..${C3}`]: {
+    [`${C2}..${C3}`]: makeRangeView({
       from: C2,
       to: C3,
       left: `${C2}^`,
@@ -81,7 +82,7 @@ const session: SessionWithRanges = {
         generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
         suffixes: [],
       },
-    },
+    }),
   },
 };
 

@@ -10,7 +10,7 @@ import type { MarksPayload, PrRefPayload } from "@purr/api-types";
 
 import { marksKey, sessionKey, useCachedSession, useMarks } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
 import { addPending, resetPendingReview, type PendingReview } from "./pendingReview.ts";
 import { scopeRevs } from "./scope.ts";
 
@@ -68,11 +68,13 @@ describe("useMarks with pending line writes", () => {
   it("a check elsewhere keeps the same marks object, and a file the line write did not touch keeps its own", () => {
     resetUi({ pr: fixtureRef, routeSettled: true, scope: "head" });
     const untouched = { newLines: [7], oldLines: [] };
-    queryClient.setQueryData<MarksPayload>(marksKey(fixtureRef, "head"), {
-      base: "base-sha",
-      head: "head-sha",
-      coverage: { "a.ts": { newLines: [1], oldLines: [] }, "b.ts": untouched },
-    });
+    queryClient.setQueryData<MarksPayload>(
+      marksKey(fixtureRef, "head"),
+      makeMarks(
+        { "a.ts": { newLines: [1], oldLines: [] }, "b.ts": untouched },
+        { base: "base-sha", head: "head-sha" },
+      ),
+    );
     const session = makeSession();
     addPending(fixtureRef, {
       scope: "head",

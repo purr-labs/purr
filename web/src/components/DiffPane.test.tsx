@@ -3831,6 +3831,9 @@ describe("DiffPane scroll memory keyed by content", () => {
     baselineReason: "shallow",
     files: [makeFile("src/widget.ts")],
     churn: emptyChurn,
+    stamp: { epoch: 1, revision: 1 },
+    identity: "range-identity",
+    complete: true,
     ...overrides,
   });
 

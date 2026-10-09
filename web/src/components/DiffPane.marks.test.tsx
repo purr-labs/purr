@@ -17,6 +17,7 @@ import {
   emptyReview,
   fixtureRef,
   makeFile,
+  makeRangeView,
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
@@ -35,6 +36,9 @@ const emptyMarks: MarksPayload = {
   base: "base-sha",
   head: "head-sha",
   coverage: {},
+  stamp: { epoch: 1, revision: 1 },
+  identity: "marks-identity",
+  complete: true,
 };
 
 const SAMPLE_DIFF: DiffResponse = {
@@ -95,7 +99,7 @@ const markBatchResponse = (newLines: number[]) => ({
 
 const renderWithMarks = (
   diffData: DiffResponse,
-  marks: MarksPayload,
+  marks: Partial<MarksPayload> = emptyMarks,
   _view: "unified" | "split" = "unified",
   customSession?: SessionPayload,
 ) => {
@@ -104,11 +108,12 @@ const renderWithMarks = (
   });
   lastClient = client;
   const session = customSession ?? makeSession();
+  const marksPayload: MarksPayload = { ...emptyMarks, ...marks };
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(marksKey(fixtureRef, "head"), marks);
-  client.setQueriesData({ queryKey: ["marks"] }, marks);
+  client.setQueryData(marksKey(fixtureRef, "head"), marksPayload);
+  client.setQueriesData({ queryKey: ["marks"] }, marksPayload);
   client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
 
   // Also seed singleton for actions
@@ -159,6 +164,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("shades covered lines with data-reviewed attribute on unified rows", () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -191,6 +197,7 @@ describe("DiffPane marks shading & interactions", () => {
       view: "split",
     });
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -214,6 +221,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("flags the unified row's LEFT gutter cell as reviewed, on add and del rows alike", () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [2], oldLines: [2] } },
@@ -239,6 +247,7 @@ describe("DiffPane marks shading & interactions", () => {
       view: "split",
     });
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [2], oldLines: [] } },
@@ -451,6 +460,7 @@ describe("DiffPane marks shading & interactions", () => {
       commits: [{ ...base.commits[0]!, oid: c1 }],
     });
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: c0,
       head: c1,
       coverage: {
@@ -485,6 +495,7 @@ describe("DiffPane marks shading & interactions", () => {
     const base = makeSession();
     const session = makeSession({ base: c0, commits: [{ ...base.commits[0]!, oid: c1 }] });
     const allOnly: MarksPayload = {
+      ...emptyMarks,
       base: c0,
       head: c1,
       coverage: {
@@ -565,6 +576,7 @@ describe("DiffPane marks shading & interactions", () => {
     const base = makeSession();
     const session = makeSession({ base: c0, commits: [{ ...base.commits[0]!, oid: c1 }] });
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: c0,
       head: c1,
       coverage: {
@@ -592,6 +604,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("renders hunk header control with indeterminate state when partially covered", () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -612,6 +625,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("renders hunk header control checked when all changed lines are covered", () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -659,6 +673,7 @@ describe("DiffPane marks shading & interactions", () => {
       ],
     };
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [1, 3], oldLines: [1] } },
@@ -685,6 +700,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("clicking hunk header control toggles all changed lines in the hunk", async () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -820,6 +836,7 @@ describe("DiffPane marks shading & interactions", () => {
     // GET marks' real shape for a checked file: the check wrote marks on every
     // changed line, so each one is in `coverage` with its owning view.
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -902,6 +919,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("clicking gutter mark button toggles single line and shift-click extends to range", async () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -978,6 +996,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("mark button has comment-button class, is absent on context lines, and honors active lineSelection", async () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {},
@@ -1056,6 +1075,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("dragging the mark button across lines marks the dragged range as reviewed without opening composer", async () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: {},
@@ -1134,6 +1154,7 @@ describe("DiffPane marks shading & interactions", () => {
 
   it("the hover strip on a covered line shows it covered, and a drag started there unmarks", async () => {
     const marks: MarksPayload = {
+      ...emptyMarks,
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
@@ -1326,7 +1347,7 @@ describe("DiffPane marks shading & interactions", () => {
     // But in range scope c1..c2, the range view has reviewed: false
     const rangeScope = "c1oid..c2oid";
     (session as SessionWithRanges).ranges = {
-      [rangeScope]: {
+      [rangeScope]: makeRangeView({
         from: "c1oid",
         to: "c2oid",
         left: "fake-left",
@@ -1334,7 +1355,7 @@ describe("DiffPane marks shading & interactions", () => {
         resolution: "fixture-exact",
         churn: emptyChurn,
         files: [{ ...session.headFiles[0]!, reviewed: false }],
-      },
+      }),
     };
 
     client.setQueryData(sessionKey(fixtureRef), session);
@@ -1447,6 +1468,7 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
   };
 
   const marksA: MarksPayload = {
+    ...emptyMarks,
     base: revsA.base,
     head: revsA.head,
     coverage: {
@@ -1458,6 +1480,7 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
   };
 
   const marksB: MarksPayload = {
+    ...emptyMarks,
     base: revsB.left,
     head: revsB.right,
     coverage: {

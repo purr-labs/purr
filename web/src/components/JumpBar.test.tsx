@@ -6,6 +6,7 @@ import {
   fixtureRef,
   makeFile,
   makeLastReview,
+  makeRangeView,
   makeSession,
   renderWithData,
   resetUi,
@@ -299,7 +300,7 @@ describe("JumpBar commit-range scope", () => {
       commits: [rangeCommit("aaaa11"), rangeCommit("bbbb22"), rangeCommit("cccc33")],
     }),
     ranges: {
-      [RANGE]: {
+      [RANGE]: makeRangeView({
         from: "aaaa11",
         to: "cccc33",
         left: "fake-left",
@@ -311,7 +312,7 @@ describe("JumpBar commit-range scope", () => {
           generated: { additions: 3, deletions: 1, totalFiles: 1, files: [] },
           suffixes: [],
         },
-      },
+      }),
     },
   });
 

@@ -23,7 +23,7 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { marksKey, sessionKey, useMoveComparison } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
-import { fixtureRef, makeFile, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
 
 const renderComparison = (
   move: CodeMove,
@@ -409,13 +409,10 @@ describe("MoveComparison", () => {
       sourceLines: ["a", "b", "c"],
       targetLines: ["a", "b", "c"],
     };
-    const marks: MarksPayload = {
-      base: "base1",
-      head: "head1",
-      coverage: {
-        "src/utils.ts": { oldLines: [10], newLines: [] },
-      },
-    };
+    const marks: MarksPayload = makeMarks(
+      { "src/utils.ts": { oldLines: [10], newLines: [] } },
+      { base: "base1", head: "head1" },
+    );
 
     renderComparison(exactMove, comparison, false, vi.fn(), marks);
 
@@ -434,14 +431,13 @@ describe("MoveComparison", () => {
       sourceLines: ["a", "b", "c"],
       targetLines: ["a", "b", "c"],
     };
-    const marks: MarksPayload = {
-      base: "base1",
-      head: "head1",
-      coverage: {
+    const marks: MarksPayload = makeMarks(
+      {
         "src/utils.ts": { oldLines: [10, 11, 12], newLines: [] },
         "src/helpers.ts": { oldLines: [], newLines: [50, 51, 52] },
       },
-    };
+      { base: "base1", head: "head1" },
+    );
 
     renderComparison(exactMove, comparison, false, vi.fn(), marks);
 
@@ -486,14 +482,13 @@ describe("MoveComparison", () => {
       sourceLines: ["a", "b", "c"],
       targetLines: ["a", "b", "c"],
     };
-    const marks: MarksPayload = {
-      base: "base1",
-      head: "head1",
-      coverage: {
+    const marks: MarksPayload = makeMarks(
+      {
         "src/utils.ts": { oldLines: [10, 11, 12], newLines: [] },
         "src/helpers.ts": { oldLines: [], newLines: [50, 51, 52] },
       },
-    };
+      { base: "base1", head: "head1" },
+    );
 
     const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
 
@@ -698,14 +693,13 @@ describe("MoveComparison", () => {
       sourceLines: ["source line"],
       targetLines: ["target line 1", "target line 2"],
     };
-    const marks: MarksPayload = {
-      base: "base1",
-      head: "head1",
-      coverage: {
+    const marks: MarksPayload = makeMarks(
+      {
         "src/foo.ts": { oldLines: [1], newLines: [] },
         "src/bar.ts": { oldLines: [], newLines: [] },
       },
-    };
+      { base: "base1", head: "head1" },
+    );
 
     renderComparison(editedMove, comparison, false, vi.fn(), marks);
 
@@ -2017,13 +2011,12 @@ describe("MoveComparison", () => {
 
     it("a drag starting on a covered line unmarks the range", async () => {
       const spy = vi.spyOn(actions, "batchSetMarks").mockResolvedValue(undefined);
-      const marksPayload: MarksPayload = {
-        base: "base1",
-        head: "head1",
-        coverage: {
+      const marksPayload: MarksPayload = makeMarks(
+        {
           "src/utils.ts": { oldLines: [11, 12, 13], newLines: [] },
         },
-      };
+        { base: "base1", head: "head1" },
+      );
 
       renderComparison(dragMove, dragComparison, false, vi.fn(), marksPayload);
 

@@ -21,7 +21,7 @@ import {
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { openSinceNotice } from "../store.ts";
-import { fixtureRef, makeFile, makeSession, resetUi } from "../test/fixtures.tsx";
+import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
@@ -264,10 +264,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, false), diff);
 
       // Uncovered: marks has no coverage for src/widget.ts
-      const uncoveredMarks: MarksPayload = {
-        base: "base-sha",
-        head: "head-sha",
-        coverage: {
+      const uncoveredMarks: MarksPayload = makeMarks(
+        {
           "src/widget.ts": {
             newLines: [],
             oldLines: [],
@@ -275,7 +273,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             oldOwners: [],
           },
         },
-      };
+        { base: "base-sha", head: "head-sha" },
+      );
       client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
       queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
 
@@ -293,10 +292,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       // Now cover all changed lines (lines 2 and 3)
-      const coveredMarks: MarksPayload = {
-        base: "base-sha",
-        head: "head-sha",
-        coverage: {
+      const coveredMarks: MarksPayload = makeMarks(
+        {
           "src/widget.ts": {
             newLines: [2, 3],
             oldLines: [],
@@ -304,7 +301,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
             oldOwners: [],
           },
         },
-      };
+        { base: "base-sha", head: "head-sha" },
+      );
       client.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
       queryClient.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
 
@@ -719,6 +717,11 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         views: [],
         transactionId: "tx-123",
         blocked: [],
+        committed: 1,
+        at: 1,
+        epoch: 1,
+        undoTop: null,
+        identities: {},
       });
       const undoSpy = vi.spyOn(actions, "offerUndo").mockImplementation(() => {});
 

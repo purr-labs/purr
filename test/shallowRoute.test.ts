@@ -303,10 +303,27 @@ void test("a first open builds a shallow cache clone, serves the shallow session
   refreshedCommits.splice(mergeIndex, 1);
 
   assert.deepEqual(
-    { ...refreshed, clone: null, pr: null, commits: refreshedCommits, sinceRevs: null },
-    { ...session, clone: null, pr: null, commits: sessionCommits, sinceRevs: null },
+    {
+      ...refreshed,
+      clone: null,
+      pr: null,
+      commits: refreshedCommits,
+      sinceRevs: null,
+      stamp: null,
+      identities: null,
+    },
+    {
+      ...session,
+      clone: null,
+      pr: null,
+      commits: sessionCommits,
+      sinceRevs: null,
+      stamp: null,
+      identities: null,
+    },
     "non-merge commits are unchanged when history arrived",
   );
+  assert.ok(refreshed.stamp.revision > session.stamp.revision, "refresh stamp is higher");
 });
 
 /* ----------------------------------------------------------------- test 20 */

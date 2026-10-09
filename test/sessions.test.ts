@@ -1087,3 +1087,30 @@ void test("a PR another process owns fails to open, naming that owner", async (t
     (error: unknown) => error instanceof OwnedElsewhereError && error.owner?.port === 4999,
   );
 });
+
+void test("an open attaches its session to the ledger, and a rebuild publishes its swap", async (t) => {
+  withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-swap-") });
+  let fail = false;
+  const manager = createManager(
+    (ref, ledger) => {
+      if (fail) throw new Error("offline");
+      return fakeSession(ref, ledger);
+    },
+    undefined,
+    createPrOwners({ tryLock }),
+  );
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const opened = await manager.open(ref);
+  const ledger = opened.session.ledger;
+  assert.equal(ledger.session, opened.session);
+  assert.equal(ledger.revision, 0);
+  const rebuilt = await manager.rebuild(ref);
+  assert.equal(ledger.revision, 1, "the swap is one publish");
+  assert.equal(ledger.session, rebuilt.session);
+  assert.equal(ledger.standing(opened.session), "retired");
+  assert.equal(ledger.standing(rebuilt.session), "current");
+  fail = true;
+  await assert.rejects(manager.rebuild(ref), /offline/);
+  assert.equal(ledger.revision, 1, "a failed rebuild publishes nothing");
+  assert.equal(ledger.session, rebuilt.session);
+});

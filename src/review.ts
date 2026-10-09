@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { mapBounded } from "./mapBounded.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
@@ -30,7 +31,7 @@ import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
-import { createReadOnlyLedger, type Ledger } from "./ledger.ts";
+import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, fileReviewedAt, scopeCoverage, type FileCoverage } from "./coverage.ts";
@@ -45,6 +46,7 @@ import { prRelativeResolutionsOf } from "./prRelative.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
 import type {
   ChecksRollupPayload,
+  CommitChecksPayload,
   DiffShapeFile,
   DiffShapePayload,
   ChurnFileEntry,
@@ -428,12 +430,29 @@ const ZERO_CHURN: FileChurnInfo = { additions: 0, deletions: 0, generated: false
  * both resolve to `null` here — see `Session.commitChecks`'s doc for why
  * those stay distinguishable upstream but not in what the rail renders.
  */
-const commitChecksFor = (
+export const commitChecksFor = (
   commitChecks: Session["commitChecks"],
   oid: string,
 ): ChecksRollupPayload | null => {
   const raw = commitChecks?.get(oid);
   return raw ? computeChecksRollup(raw) : null;
+};
+
+export const commitChecksPayload = async (session: Session): Promise<CommitChecksPayload> => {
+  const shapes = await commitShapes(session);
+  const checks: Record<string, ChecksRollupPayload> = {};
+  for (const s of shapes) {
+    const rollup = commitChecksFor(session.commitChecks, s.oid);
+    if (rollup) checks[s.oid] = rollup;
+  }
+  if (session.commitChecks) {
+    for (const [oid] of session.commitChecks) {
+      if (checks[oid]) continue;
+      const rollup = commitChecksFor(session.commitChecks, oid);
+      if (rollup) checks[oid] = rollup;
+    }
+  }
+  return { checks };
 };
 
 /** A base..rev file's shape independent of reviewed state — everything
@@ -449,9 +468,11 @@ type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
 
 export const commitShapeCache = new WeakMap<Session, Promise<CommitShape[]>>();
 
-export const invalidateCommitShapes = (session: Session): void => {
-  commitShapeCache.delete(session);
-  advanceHistoryGeneration(session);
+export const invalidateCommitShapes = async (session: Session): Promise<void> => {
+  await publishOn(session, () => {
+    commitShapeCache.delete(session);
+    advanceHistoryGeneration(session);
+  });
 };
 
 /**
@@ -756,10 +777,9 @@ export const headView = async (session: Session): Promise<FileView[]> =>
  * replayed tree (which has no commit of its own). A since range without its
  * resolution is a server bug, never an implicit cache read.
  */
-export const rangeView = async (
-  session: Session,
-  resolved: ResolvedScope,
-): Promise<RangeViewPayload> => {
+export type RangeView = Omit<RangeViewPayload, "stamp" | "identity" | "complete">;
+
+export const rangeView = async (session: Session, resolved: ResolvedScope): Promise<RangeView> => {
   const view = await viewBetween(session, resolved.left, resolved.right, { scope: resolved.scope });
   return {
     from: resolved.scope.kind === "range" ? resolved.scope.from : resolved.left,
@@ -791,8 +811,10 @@ export const lastReviewPayloadFor = async (
   review: github.ViewerReview,
   baseChanged: boolean,
   deps: ScopeDeps = defaultScopeDeps,
+  reviewCommits?: readonly string[],
 ): Promise<LastReviewPayload> => {
-  const resolved = await ensureScope(session, { kind: "since", oid: review.oid }, deps);
+  const effectiveDeps = reviewCommits ? { ...deps, reviewCommits } : deps;
+  const resolved = await ensureScope(session, { kind: "since", oid: review.oid }, effectiveDeps);
   return {
     anchor: lastReviewAnchor(resolved.reviewed!, review.submittedAt),
     reviewedOid: resolved.reviewed!,
@@ -857,14 +879,14 @@ export const adoptLastReview = async (session: Session, from: Session): Promise<
   const newer = from.lastReview;
   if (!newer || from.viewerLogin !== session.viewerLogin) return;
   if (!newerLastReview(newer, session.lastReview)) return;
-  session.reviewCommits = [
+  const reviewCommits = [
     ...new Set([...(session.reviewCommits ?? []), ...(from.reviewCommits ?? [])]),
   ];
   await attachLastReview(
     session,
     newer,
     session.viewerLogin,
-    session.reviewCommits,
+    reviewCommits,
     session.reviewCommitsBefore,
     defaultScopeDeps,
     { lookup: false },
@@ -891,9 +913,10 @@ export const attachLastReview = async (
   const payloadOrNull = async (
     review: github.ViewerReview,
     baseChanged: boolean,
+    reviewCommits?: readonly string[],
   ): Promise<LastReviewPayload | null> => {
     try {
-      return await lastReviewPayloadFor(session, review, baseChanged, deps);
+      return await lastReviewPayloadFor(session, review, baseChanged, deps, reviewCommits);
     } catch (error) {
       if (error instanceof git.RepoMissingError) throw error;
       console.error(
@@ -902,52 +925,75 @@ export const attachLastReview = async (
       return null;
     }
   };
-  const carried = async (): Promise<LastReviewPayload | null | undefined> =>
+  const carried = async (
+    reviewCommits?: readonly string[],
+  ): Promise<LastReviewPayload | null | undefined> =>
     previous
       ? payloadOrNull(
           { oid: previous.reviewedOid, submittedAt: previous.submittedAt, state: previous.state },
           previous.baseChanged,
+          reviewCommits,
         )
       : previous;
-  const carry = async (): Promise<void> => {
-    session.viewerLogin = previousViewerLogin ?? session.viewerLogin;
-    session.reviewCommits = previousReviewCommits ?? session.reviewCommits;
-    session.reviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
-    session.lastReview = await carried();
-  };
-  if (!ask || !connectivity.isOnline()) return carry();
-  let lookup: github.ViewerReviewLookup;
-  try {
-    lookup = await github.viewerLastReview(session.repo, session.pr.number);
-  } catch {
-    return carry();
+
+  let nextViewerLogin: string | undefined;
+  let nextReviewCommits: string[] | undefined;
+  let nextReviewCommitsBefore: string | null | undefined;
+  let nextLastReview: LastReviewPayload | null | undefined;
+
+  let lookup: github.ViewerReviewLookup | null = null;
+  if (ask && connectivity.isOnline()) {
+    try {
+      lookup = await github.viewerLastReview(session.repo, session.pr.number);
+    } catch {
+      lookup = null;
+    }
   }
-  session.viewerLogin = lookup.login;
-  // Re-attaching the same session (a review submit) keeps what it already
-  // paged in: a PR's review commits stay its review commits, and paging
-  // resumes past them rather than spending the page budget on them again.
-  const known = session.reviewCommits;
-  if (known === undefined || session.reviewCommitsBefore === undefined) {
-    session.reviewCommits = lookup.reviewCommits;
-    session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+
+  if (!lookup) {
+    nextViewerLogin = previousViewerLogin ?? session.viewerLogin;
+    nextReviewCommits = previousReviewCommits ?? session.reviewCommits;
+    nextReviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
+    nextLastReview = await carried(nextReviewCommits);
   } else {
-    // Only when the fresh first page reaches what it knew: past a page of
-    // new reviews, the old cursor would skip the ones in between.
-    const joined = lookup.reviewCommits.some((oid) => known.includes(oid));
-    session.reviewCommits = [...new Set([...lookup.reviewCommits, ...known])];
-    if (!joined) session.reviewCommitsBefore = lookup.reviewCommitsBefore;
+    nextViewerLogin = lookup.login;
+    const known = session.reviewCommits;
+    if (known === undefined || session.reviewCommitsBefore === undefined) {
+      nextReviewCommits = lookup.reviewCommits;
+      nextReviewCommitsBefore = lookup.reviewCommitsBefore;
+    } else {
+      const joined = lookup.reviewCommits.some((oid) => known.includes(oid));
+      nextReviewCommits = [...new Set([...lookup.reviewCommits, ...known])];
+      nextReviewCommitsBefore = !joined ? lookup.reviewCommitsBefore : session.reviewCommitsBefore;
+    }
+    const review = lookup.review;
+    const baseChanged =
+      review !== null &&
+      (await baseChangedSince(
+        session,
+        review.oid,
+        review.submittedAt,
+        lookup.baseChanges,
+        lookup.baseTip,
+      ));
+    nextLastReview = review ? await payloadOrNull(review, baseChanged, nextReviewCommits) : null;
   }
-  const review = lookup.review;
-  const baseChanged =
-    review !== null &&
-    (await baseChangedSince(
-      session,
-      review.oid,
-      review.submittedAt,
-      lookup.baseChanges,
-      lookup.baseTip,
-    ));
-  session.lastReview = review ? await payloadOrNull(review, baseChanged) : null;
+
+  if (
+    nextViewerLogin === session.viewerLogin &&
+    isDeepStrictEqual(nextReviewCommits, session.reviewCommits) &&
+    nextReviewCommitsBefore === session.reviewCommitsBefore &&
+    isDeepStrictEqual(nextLastReview, session.lastReview)
+  ) {
+    return;
+  }
+
+  await publishOn(session, () => {
+    session.viewerLogin = nextViewerLogin;
+    session.reviewCommits = nextReviewCommits;
+    session.reviewCommitsBefore = nextReviewCommitsBefore;
+    session.lastReview = nextLastReview;
+  });
 };
 
 /**

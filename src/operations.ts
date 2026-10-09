@@ -1,0 +1,110 @@
+// Operation registry for idempotency, deduplication, and lookup (review-revision spec §2.4).
+
+export type OperationOutcome =
+  | { status: "pending" }
+  | { status: "committed"; committed: number }
+  | { status: "refused" };
+
+export interface OperationRegistry {
+  /** Registers `id` pending; answers the recorded outcome when it was registered before (a duplicate). */
+  register(id: string): OperationOutcome | null;
+  commit(id: string, committed: number): void;
+  refuse(id: string): void;
+  /** The outcome; an id never registered is recorded refused now (a late request is then refused). */
+  lookup(id: string): OperationOutcome;
+}
+
+export interface OperationRegistryOptions {
+  limit?: number;
+  maxAgeMs?: number;
+  now?: () => number;
+}
+
+interface OperationEntry {
+  outcome: OperationOutcome;
+  settledAt?: number;
+}
+
+const DEFAULT_LIMIT = 10_000;
+const DEFAULT_MAX_AGE_MS = 10 * 60 * 1000; // 10 minutes
+
+export const createOperationRegistry = (
+  limitOrOptions?: number | OperationRegistryOptions,
+  clock?: () => number,
+): OperationRegistry => {
+  const options: OperationRegistryOptions =
+    typeof limitOrOptions === "number"
+      ? { limit: limitOrOptions, now: clock }
+      : (limitOrOptions ?? {});
+  const limit = options.limit ?? DEFAULT_LIMIT;
+  const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
+  const now = options.now ?? clock ?? Date.now;
+
+  const entries = new Map<string, OperationEntry>();
+
+  const evictIfNeeded = (): void => {
+    if (entries.size < limit) return;
+    const currentTime = now();
+    const candidates: { id: string; settledAt: number }[] = [];
+    for (const [id, entry] of entries) {
+      if (entry.outcome.status !== "pending" && entry.settledAt !== undefined) {
+        if (currentTime - entry.settledAt >= maxAgeMs) {
+          candidates.push({ id, settledAt: entry.settledAt });
+        }
+      }
+    }
+    candidates.sort((a, b) => a.settledAt - b.settledAt);
+    for (const cand of candidates) {
+      if (entries.size < limit) break;
+      entries.delete(cand.id);
+    }
+  };
+
+  return {
+    register: (id: string): OperationOutcome | null => {
+      const existing = entries.get(id);
+      if (existing) {
+        return existing.outcome;
+      }
+      evictIfNeeded();
+      entries.set(id, { outcome: { status: "pending" } });
+      return null;
+    },
+
+    commit: (id: string, committed: number): void => {
+      const outcome: OperationOutcome = { status: "committed", committed };
+      const existing = entries.get(id);
+      if (existing) {
+        existing.outcome = outcome;
+        existing.settledAt = now();
+      } else {
+        evictIfNeeded();
+        entries.set(id, { outcome, settledAt: now() });
+      }
+    },
+
+    refuse: (id: string): void => {
+      const existing = entries.get(id);
+      if (existing && existing.outcome.status === "committed") return;
+      const outcome: OperationOutcome = { status: "refused" };
+      if (existing) {
+        existing.outcome = outcome;
+        existing.settledAt = now();
+      } else {
+        evictIfNeeded();
+        entries.set(id, { outcome, settledAt: now() });
+      }
+    },
+
+    lookup: (id: string): OperationOutcome => {
+      const existing = entries.get(id);
+      if (existing) {
+        return existing.outcome;
+      }
+      evictIfNeeded();
+      const outcome: OperationOutcome = { status: "refused" };
+      entries.set(id, { outcome, settledAt: now() });
+      return outcome;
+    },
+  };
+};

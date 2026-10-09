@@ -54,6 +54,8 @@ export interface PrOwnersOptions {
   info?: () => { port: number | null; cwd: string };
   /** After a ledger is closed and drained, before its lock closes: drop what holds it. */
   onRelease?: (ledger: Ledger) => void;
+  /** After a ledger's lock is acquired and held: notified with the new ledger. */
+  onAcquire?: (ledger: Ledger) => void;
 }
 
 export interface PrOwners {
@@ -77,6 +79,8 @@ export interface PrOwners {
   setPort(port: number): void;
   /** Also calls `listener` where `onRelease` is called; answers the unsubscribe. */
   onRelease(listener: (ledger: Ledger) => void): () => void;
+  /** Calls `listener` each time a ledger is acquired; answers the unsubscribe. */
+  onAcquire(listener: (ledger: Ledger) => void): () => void;
 }
 
 /** The owner file of a PR, as a process the lock refused reads it. */
@@ -132,11 +136,13 @@ export const createPrOwners = ({
   tryLock = realTryLock,
   info = () => ({ port: null, cwd: process.cwd() }),
   onRelease,
+  onAcquire,
 }: PrOwnersOptions = {}): PrOwners => {
   const held = new Map<string, Held>();
   const acquiring = new Map<string, Promise<Ledger>>();
   const windows = new Map<string, Window>();
   const releaseListeners = new Set<(ledger: Ledger) => void>();
+  const acquireListeners = new Set<(ledger: Ledger) => void>();
   let port: number | null = null;
   /** Set by `closeAll`: no acquisition lands after it. */
   let closed = false;
@@ -293,6 +299,8 @@ export const createPrOwners = ({
       held.set(key, { ledger, lock, lastUsed });
       onHeld();
       writeOwner(ledger);
+      onAcquire?.(ledger);
+      for (const listener of acquireListeners) listener(ledger);
       return ledger;
     } catch (error) {
       lock.close();
@@ -360,6 +368,10 @@ export const createPrOwners = ({
     onRelease: (listener) => {
       releaseListeners.add(listener);
       return () => void releaseListeners.delete(listener);
+    },
+    onAcquire: (listener) => {
+      acquireListeners.add(listener);
+      return () => void acquireListeners.delete(listener);
     },
     setPort: (p) => {
       port = p;

@@ -51,6 +51,9 @@ const marks = (headRev = "H", newLines: number[] = []): MarksPayload => ({
   base: "B",
   head: headRev,
   coverage: { "a.ts": { newLines, oldLines: [] } },
+  stamp: { epoch: 1, revision: 1 },
+  identity: "m-id",
+  complete: true,
 });
 
 /** Routes fetch by URL fragment; a route is a payload, or a status (with a payload) to fail with. */

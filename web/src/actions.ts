@@ -3315,11 +3315,24 @@ export const batchSetMarks = async (
         // The answer is the scope's whole projection, as the server has it:
         // it replaces the stored marks (the writes still pending compose
         // over it on read).
-        queryClient.setQueryData<MarksPayload>(currentMarksKey, {
-          base: res.base,
-          head: res.head,
-          coverage: res.coverage,
-        });
+        queryClient.setQueryData<MarksPayload>(currentMarksKey, (prev) =>
+          prev
+            ? {
+                ...prev,
+                base: res.base,
+                head: res.head,
+                coverage: res.coverage,
+                stamp: { epoch: res.epoch, revision: res.at },
+              }
+            : {
+                base: res.base,
+                head: res.head,
+                coverage: res.coverage,
+                stamp: { epoch: res.epoch, revision: res.at },
+                identity: "",
+                complete: true,
+              },
+        );
 
         const filesMap = new Map(res.files.map((f) => [f.path, f]));
         if (scope !== "head") {

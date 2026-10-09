@@ -29,6 +29,9 @@ const marks = (coverage: MarksPayload["coverage"]): MarksPayload => ({
   base: "B",
   head: "H",
   coverage,
+  stamp: { epoch: 1, revision: 1 },
+  identity: "m-id",
+  complete: true,
 });
 const revs = { left: "B", right: "H" };
 

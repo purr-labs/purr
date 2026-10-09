@@ -36,6 +36,7 @@ import {
   fixtureRef,
   makeComment,
   makeFile,
+  makeMarks,
   makeReview,
   makeSession,
   makeThread,
@@ -404,11 +405,10 @@ describe("Navigation bindings", () => {
         },
       ],
     };
-    const marks: MarksPayload = {
-      base: "base-sha",
-      head: "head-sha",
-      coverage: { "a.ts": { newLines: [1], oldLines: [] } },
-    };
+    const marks: MarksPayload = makeMarks(
+      { "a.ts": { newLines: [1], oldLines: [] } },
+      { base: "base-sha", head: "head-sha" },
+    );
     await bootApp(makeSession({ headFiles: [makeFile("a.ts", { additions: 2 })] }), (client) => {
       for (const ws of [true, false]) {
         client.setQueryData(diffQueryOptions(fixtureRef, "head", "a.ts", 3, ws).queryKey, diff);

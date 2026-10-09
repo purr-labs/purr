@@ -1,0 +1,83 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { createOperationRegistry } from "../src/operations.ts";
+
+void test("register marks new id pending; lookup answers pending", () => {
+  const ops = createOperationRegistry();
+  const registered = ops.register("op1");
+  assert.equal(registered, null);
+  assert.deepEqual(ops.lookup("op1"), { status: "pending" });
+});
+
+void test("commit records committed outcome with committed number", () => {
+  const ops = createOperationRegistry();
+  assert.equal(ops.register("op1"), null);
+  ops.commit("op1", 42);
+  assert.deepEqual(ops.lookup("op1"), { status: "committed", committed: 42 });
+});
+
+void test("duplicate register answers recorded outcome for pending, committed, and refused", () => {
+  const ops = createOperationRegistry();
+  // pending
+  assert.equal(ops.register("op1"), null);
+  assert.deepEqual(ops.register("op1"), { status: "pending" });
+
+  // committed
+  ops.commit("op1", 10);
+  assert.deepEqual(ops.register("op1"), { status: "committed", committed: 10 });
+
+  // refused
+  assert.equal(ops.register("op2"), null);
+  ops.refuse("op2");
+  assert.deepEqual(ops.register("op2"), { status: "refused" });
+});
+
+void test("unseen lookup recorded refused and a later register answers refused", () => {
+  const ops = createOperationRegistry();
+  const outcome = ops.lookup("unseen");
+  assert.deepEqual(outcome, { status: "refused" });
+  assert.deepEqual(ops.register("unseen"), { status: "refused" });
+  assert.deepEqual(ops.lookup("unseen"), { status: "refused" });
+});
+
+void test("eviction keeps pending and evicts only settled ids past 10 minutes, oldest first", () => {
+  let currentTime = 1_000_000;
+  const now = () => currentTime;
+  const TEN_MINUTES_MS = 10 * 60 * 1000;
+  const ops = createOperationRegistry({ limit: 3, maxAgeMs: TEN_MINUTES_MS, now });
+
+  // op1: pending at t=1,000,000
+  assert.equal(ops.register("op1"), null);
+
+  // op2: committed at t=1,000,000
+  assert.equal(ops.register("op2"), null);
+  ops.commit("op2", 1);
+
+  // op3: refused at t=1,000,100
+  currentTime += 100;
+  assert.equal(ops.register("op3"), null);
+  ops.refuse("op3");
+
+  // Registry currently has 3 entries: op1 (pending), op2 (settled at 1,000,000), op3 (settled at 1,000,100).
+  // Adding op4 when time has not advanced: nothing is older than 10 minutes, so nothing evicted.
+  assert.equal(ops.register("op4"), null);
+  assert.deepEqual(ops.lookup("op1"), { status: "pending" });
+  assert.deepEqual(ops.lookup("op2"), { status: "committed", committed: 1 });
+  assert.deepEqual(ops.lookup("op3"), { status: "refused" });
+  assert.deepEqual(ops.lookup("op4"), { status: "pending" });
+
+  // Now advance time by 10 minutes + 50ms from start: op2 is > 10m old, op3 is < 10m old
+  currentTime = 1_000_000 + TEN_MINUTES_MS + 50;
+
+  // Adding op5 triggers eviction: op2 should be evicted (settled and > 10m old).
+  // op1 is pending so it MUST NOT be evicted.
+  assert.equal(ops.register("op5"), null);
+  // op2 was evicted -> lookup("op2") now sees it as unseen (and marks refused)
+  assert.deepEqual(ops.lookup("op2"), { status: "refused" });
+  // op1 (pending) was NOT evicted
+  assert.deepEqual(ops.lookup("op1"), { status: "pending" });
+  // op3 (settled < 10m old) was NOT evicted
+  assert.deepEqual(ops.lookup("op3"), { status: "refused" });
+  // op5 is pending
+  assert.deepEqual(ops.lookup("op5"), { status: "pending" });
+});
