@@ -10,7 +10,7 @@ import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
 
 import { retryThreadPlacement } from "../actions.ts";
 import { isInflight, placementRetryKey } from "../lib/inflight.ts";
-import { blobLinesKey, notesKey, reviewKey } from "../queries.ts";
+import { blobLinesKey, marksKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -112,6 +112,7 @@ const HEAD_TO_C1: LineMapPayload = {
 const session = makeSession({
   base: "base-sha",
   head: "head-sha",
+  mode: "hidden",
   commits: [
     {
       oid: C1,
@@ -122,6 +123,8 @@ const session = makeSession({
       body: "",
       files: [makeFile(PATH, { blob: "blob-at-c1" })],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown" as const,
       checks: null,
       left: "parent",
       baseline: "exact" as const,
@@ -180,6 +183,21 @@ const stubFetch = (requested: string[], fail: { ranges: string[] } = { ranges: [
         requested.push("linemap");
         return Promise.resolve({ ok: true, json: () => Promise.resolve(HEAD_TO_C1) });
       }
+      if (url.includes("/marks")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: {},
+              mode: "hidden",
+              stamp: { epoch: 1, revision: 1 },
+              complete: true,
+              identity: "",
+            }),
+        });
+      }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
     }),
   );
@@ -199,6 +217,15 @@ const renderScope = (
   seedSession(queryClient, fixtureRef, options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, scope), {
+    base: "base-sha",
+    head: "head-sha",
+    coverage: {},
+    mode: "hidden",
+    stamp: { epoch: 1, revision: 1 },
+    complete: true,
+    identity: "",
+  });
   queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diffAt(queryClient, scope, diff));
   render(<DiffPane />, { wrapper });
 };
@@ -471,6 +498,8 @@ describe("the unplaced block's sentences", () => {
           body: "",
           files: [makeFile("src/widget.ts")],
           reviewedCount: 0,
+          fileCount: 1,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -490,6 +519,8 @@ describe("the unplaced block's sentences", () => {
           body: "",
           files: [makeFile("other.ts")],
           reviewedCount: 0,
+          fileCount: 1,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,

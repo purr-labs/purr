@@ -87,7 +87,7 @@ void test("openSession resolves merge commits, so a PR that merged its base list
   t.after(() => process.chdir(cwd));
 
   const session = await openSession("1", testOwners());
-  const views = await commitViews(session);
+  const views = await commitViews(session, "shown");
   assert.deepEqual(
     views.map((view) => view.oid),
     [change, merge],

@@ -139,6 +139,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", async
       expectedHead: oid,
       changes: [],
       files: touched.slice(0, SEEDED_PER_COMMIT).map((i) => ({ path: pathOf(i), reviewed: true })),
+      mode: "shown",
     });
   }
   const seedMs = cpuMs() - seedStart;
@@ -152,6 +153,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", async
       expectedHead: head,
       changes: [],
       files: [{ path: pathOf(FILES - 1), reviewed: true }],
+      mode: "shown",
     }),
   );
   const bulkPaths = Array.from({ length: 50 }, (_, i) => pathOf(FILES - 2 - i));
@@ -161,6 +163,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", async
       expectedHead: head,
       changes: [],
       files: bulkPaths.map((path) => ({ path, reviewed: true })),
+      mode: "shown",
     }),
   );
   // The same 50 files again, unchecked and re-checked: every line map is
@@ -171,6 +174,7 @@ void test("a file check and a 50-file bulk check stay fast on a large PR", async
       expectedHead: head,
       changes: [],
       files: bulkPaths.map((path) => ({ path, reviewed })),
+      mode: "shown",
     });
   const uncheck = await timed(() => bulkWrite(false));
   const warm = await timed(() => bulkWrite(true));
@@ -212,6 +216,7 @@ void test("a carry-over of a rebased 50-commit PR with 2,000 records stays fast"
       expectedHead: oid,
       changes: [],
       files: touched.slice(0, SEEDED_PER_COMMIT).map((i) => ({ path: pathOf(i), reviewed: true })),
+      mode: "shown",
     });
   }
   const markCount = old.state.marks.length;

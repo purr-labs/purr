@@ -18,10 +18,18 @@ import type {
   Side,
   UndoLocation,
   UndoTop,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { formatScope, HEAD_SCOPE, parseScope, type Scope } from "@purr/scope";
-import { ackRelates, coverageCounts, fileReviewedAt, scopeCoverage } from "./coverage.ts";
+import {
+  ackRelates,
+  coverageCounts,
+  fileReviewedAt,
+  nothingToReviewWhileHidden,
+  scopeCoverage,
+} from "./coverage.ts";
 import * as git from "./git.ts";
+import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { identityOf, resolutionOf, resolvedScope } from "./scopeResolver.ts";
 import {
   claimedPaths,
@@ -93,6 +101,8 @@ export interface ReviewWrite {
    * `prepareUndo` detects), and it does not count as an interaction.
    */
   undoable?: boolean;
+  /** Whitespace mode pinned for this write. */
+  mode: WhitespaceMode;
 }
 
 export interface ReviewWriteResult {
@@ -115,19 +125,6 @@ export const pathOf = (file: { path?: string | null; oldPath?: string | null }):
 export const findFile = (files: DiffFileInput[], path: string): DiffFileInput | undefined =>
   files.find((f) => f.path === path || f.oldPath === path || f.displayPath === path);
 
-/** A file's changed lines per side in the scope's whitespace-sensitive diff. */
-export const changedLines = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
-  const add = new Set<number>();
-  const del = new Set<number>();
-  for (const hunk of file.hunks) {
-    for (const line of hunk.lines) {
-      if (line.type === "add" && line.newNumber !== null) add.add(line.newNumber);
-      if (line.type === "del" && line.oldNumber !== null) del.add(line.oldNumber);
-    }
-  }
-  return { add, del };
-};
-
 /** A range covering every line; `clipToChangedLines` reduces it to the changed ones. */
 const EVERY_LINE = { start: 1, end: Number.MAX_SAFE_INTEGER };
 
@@ -140,6 +137,7 @@ interface Endpoint {
   identityAt: string;
   lines: { add: Set<number>; del: Set<number> };
   sideChanges: SideChange[];
+  hiddenOnlyChanges: SideChange[];
 }
 
 /**
@@ -173,8 +171,9 @@ const checkedDiff = async (
   session: Session,
   revs: { base: string; head: string },
   what: string,
+  mode: WhitespaceMode,
 ): Promise<DiffFileInput[]> => {
-  const { files, cached } = await marks.scopeDiffLoad(session, revs);
+  const { files, cached } = await marks.scopeDiffLoad(session, revs, mode);
   if (!cached) throw new Error(`could not read the ${what} diff or its blobs; nothing written`);
   return files;
 };
@@ -211,6 +210,7 @@ const viewsOf = async (
   head: HeadFiles,
   affected: ReadonlyMap<string, Affected>,
   changedPaths: ReadonlySet<string>,
+  mode: WhitespaceMode,
 ): Promise<FileViewUpdate[]> => {
   const byIncarnation = new Map<string, ViewCandidate[]>();
   const byKey = new Map<string, ViewCandidate[]>();
@@ -254,7 +254,7 @@ const viewsOf = async (
       const viewKey = `${c.scope}\x1f${c.key}`;
       if (seen.has(viewKey)) continue;
       seen.add(viewKey);
-      const cov = (await scopeCoverage(session, c.scopeArg)).get(c.key);
+      const cov = (await scopeCoverage(session, c.scopeArg, mode)).get(c.key);
       views.push({
         scope: c.scope,
         path: c.key,
@@ -273,6 +273,7 @@ const viewsOf = async (
 const rowsForPaths = async (
   session: Session,
   paths: ReadonlySet<string>,
+  mode: WhitespaceMode,
 ): Promise<FileViewUpdate[]> => {
   if (paths.size === 0) return [];
   const candidates: {
@@ -306,7 +307,7 @@ const rowsForPaths = async (
     const viewKey = `${c.scope}\x1f${c.key}`;
     if (seen.has(viewKey)) continue;
     seen.add(viewKey);
-    const cov = (await scopeCoverage(session, c.scopeArg)).get(c.key);
+    const cov = (await scopeCoverage(session, c.scopeArg, mode)).get(c.key);
     views.push({
       scope: c.scope,
       path: c.key,
@@ -347,6 +348,10 @@ const transactionMeta = (
       lines += ch.end - ch.start + 1;
       first ??= { ep, side: ch.side, line: ch.start };
     }
+    for (const ch of ep.hiddenOnlyChanges) {
+      lines += ch.end - ch.start + 1;
+      first ??= { ep, side: ch.side, line: ch.start };
+    }
   }
   if (lines > 0) {
     const verb = write.changes[0]?.on === false ? "unreviewed" : "reviewed";
@@ -381,7 +386,11 @@ const locationNow = async (session: Session, meta: TransactionMeta): Promise<Und
     try {
       const parsed = parseScope(where);
       if (!parsed) return undefined;
-      const { files } = await marks.scopeDiffLoad(session, await marks.scopeRevs(session, parsed));
+      const { files } = await marks.scopeDiffLoad(
+        session,
+        await marks.scopeRevs(session, parsed),
+        "shown",
+      );
       return findFile(files, path);
     } catch {
       return undefined;
@@ -406,6 +415,7 @@ const locationNow = async (session: Session, meta: TransactionMeta): Promise<Und
 const staleRevisions = (write: ReviewWrite, revs: { base: string; head: string }): BadRequest =>
   new BadRequest(
     `stale revisions: expected base ${write.expectedBase ?? "(any)"}, head ${write.expectedHead ?? "(any)"}, got base ${revs.base}, head ${revs.head}`,
+    "stale_revisions",
   );
 
 /** How many heads `ReviewState.heads` keeps. */
@@ -424,9 +434,10 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
   try {
     const scope = parseScope(write.scope);
     if (!scope) return;
+    const mode = write.mode;
     const revs = await marks.scopeRevs(session, scope);
-    await marks.prefetchScopeDiff(session, revs);
-    const { files: scopeFiles } = await marks.scopeDiffLoad(session, revs);
+    await marks.prefetchScopeDiff(session, revs, mode);
+    const { files: scopeFiles } = await marks.scopeDiffLoad(session, revs, mode);
 
     const writtenPaths = new Set<string>();
     for (const f of write.files ?? []) writtenPaths.add(f.path);
@@ -444,10 +455,9 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
         seenFiles.add(file);
         if (file.path) allWrittenPaths.add(file.path);
         if (file.oldPath) allWrittenPaths.add(file.oldPath);
-        const path = pathOf(file);
         planned.push({
           id: "planned",
-          path,
+          path: pathOf(file),
           oldBlob: file.oldBlob ?? store.ABSENT_BLOB,
           newBlob: file.blob ?? file.newBlob ?? store.ABSENT_BLOB,
           newRange: [1, Number.MAX_SAFE_INTEGER],
@@ -455,6 +465,7 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
           markedAt: revs.head,
           identityAt: identityRevOf(file, revs),
           context,
+          ...(mode === "hidden" ? { hiddenOnly: true as const } : {}),
         });
       }
     }
@@ -472,7 +483,7 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
       }
     }
 
-    await marks.prefetchLineMaps(session, scopesToWarm, planned);
+    await marks.prefetchLineMaps(session, scopesToWarm, planned, write.mode);
 
     await ensureSignalScopes(session);
   } catch {
@@ -597,6 +608,13 @@ const changedPathsOf = (before: RecordSet, after: RecordSet): Set<string> => {
  * rows it reports as they are before it. Changes nothing.
  */
 const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise<PreparedWrite> => {
+  const mode = write.mode;
+  if (mode !== currentWhitespaceMode()) {
+    throw new BadRequest(
+      `stale mode: wrote in ${mode}, now ${currentWhitespaceMode()}`,
+      "stale_mode",
+    );
+  }
   const scope: Scope | null = parseScope(write.scope);
   if (!scope) throw new BadRequest(`invalid scope: ${write.scope}`);
   const revs = await marks.scopeRevs(session, scope);
@@ -612,11 +630,16 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     throw staleRevisions(write, revs);
   }
 
-  const diffFiles = await checkedDiff(session, revs, "scope");
+  const diffFiles = await checkedDiff(session, revs, "scope", mode);
+  const realDiffFiles =
+    mode === "hidden" ? await checkedDiff(session, revs, "scope", "shown") : null;
+  const realByKey = realDiffFiles
+    ? new Map(realDiffFiles.map((f) => [marks.fileKeyOf(f), f]))
+    : null;
   const claimed = claimedPaths(diffFiles);
   const inc = await sessionIncarnations(session);
   const headRevs = await marks.scopeRevs(session, undefined);
-  const headFiles = await checkedDiff(session, headRevs, "head");
+  const headFiles = await checkedDiff(session, headRevs, "head", mode);
   const headClaimed = claimedPaths(headFiles);
   const head: HeadFiles = {
     revs: headRevs,
@@ -653,23 +676,23 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     // each captured once before the write.
     const headBefore = new Map<string, boolean>();
     const touch = async (file: DiffFileInput): Promise<Affected> => {
-      const path = pathOf(file);
-      let entry = affected.get(path);
+      const p = pathOf(file);
+      let entry = affected.get(p);
       if (!entry) {
         const target = relationTarget(inc, file, revs, claimed);
         const identityAt = identityRevOf(file, revs);
-        const headHas = (p: string): boolean => head.files.some((h) => pathOf(h.file) === p);
-        const headPathsSet = new Set(headPathsOf(target.incarnation, path));
-        if (headHas(path)) headPathsSet.add(path);
+        const headHas = (hp: string): boolean => head.files.some((h) => pathOf(h.file) === hp);
+        const headPathsSet = new Set(headPathsOf(target.incarnation, p));
+        if (headHas(p)) headPathsSet.add(p);
         if (target.oldPath !== null && headHas(target.oldPath)) headPathsSet.add(target.oldPath);
         const headPaths = [...headPathsSet];
         for (const headPath of headPaths) {
           if (!headBefore.has(headPath)) {
-            headBefore.set(headPath, await fileReviewedAt(session, undefined, headPath));
+            headBefore.set(headPath, await fileReviewedAt(session, undefined, headPath, mode));
           }
         }
         entry = { file, target, identityAt, headPaths };
-        affected.set(path, entry);
+        affected.set(p, entry);
       }
       return entry;
     };
@@ -678,7 +701,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const fileObs = new Map<string, store.NameObservation>();
     const getFileObs = (file: DiffFileInput): store.NameObservation => {
       const p = pathOf(file);
-      const mode = (file.status === "removed" ? file.oldMode : file.newMode) ?? undefined;
+      const fileMode = (file.status === "removed" ? file.oldMode : file.newMode) ?? undefined;
       let obs =
         fileObs.get(p) ??
         newNames.find(
@@ -687,7 +710,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
             o.path === p &&
             o.identityAt === revs.head &&
             o.markedAt === revs.head &&
-            o.seenMode === mode,
+            o.seenMode === fileMode,
         );
       if (!obs) {
         obs = {
@@ -696,7 +719,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           path: p,
           identityAt: identityRevOf(file, revs),
           markedAt: revs.head,
-          ...(mode !== undefined ? { seenMode: mode } : {}),
+          ...(fileMode !== undefined ? { seenMode: fileMode } : {}),
         };
         fileObs.set(p, obs);
       }
@@ -769,6 +792,13 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     for (const entry of write.files ?? []) {
       const file = findFile(diffFiles, entry.path);
       if (!file) throw new BadRequest(`unknown path in scope: ${entry.path}`);
+      if (
+        entry.reviewed &&
+        mode === "hidden" &&
+        nothingToReviewWhileHidden(file, realByKey?.get(marks.fileKeyOf(file)))
+      ) {
+        continue;
+      }
       const { target, identityAt } = await touch(file);
       if (!entry.reviewed && scope.kind === "head") forgotten.push(target);
       const path = pathOf(file);
@@ -832,13 +862,18 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
       }
     }
 
+    const realLinesOf = (file: DiffFileInput): { add: Set<number>; del: Set<number> } => {
+      const real = realByKey?.get(marks.fileKeyOf(file));
+      return marks.changedLinesOf(real ?? file);
+    };
+
     const endpoints = new Map<string, Endpoint>();
     for (const ch of lineChanges) {
       const file = findFile(diffFiles, ch.path);
       if (!file) throw new BadRequest(`unknown ${ch.side} path in scope: ${ch.path}`);
       const { target, identityAt } = await touch(file);
-      const path = pathOf(file);
       const oldBlob = file.oldBlob ?? store.ABSENT_BLOB;
+      const path = pathOf(file);
       const newBlob = file.blob ?? store.ABSENT_BLOB;
       const key = `${path}\x1f${oldBlob}\x1f${newBlob}`;
       let ep = endpoints.get(key);
@@ -849,12 +884,28 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
           newBlob,
           target,
           identityAt,
-          lines: changedLines(file),
+          lines: marks.changedLinesOf(file),
           sideChanges: [],
+          hiddenOnlyChanges: [],
         };
         endpoints.set(key, ep);
       }
-      ep.sideChanges.push(...marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del));
+      const clipped = marks.clipToChangedLines(ch, ep.lines.add, ep.lines.del);
+      if (mode === "shown" || !ch.on) {
+        ep.sideChanges.push(...clipped);
+      } else {
+        const real = realLinesOf(file);
+        for (const piece of clipped) {
+          const set = piece.side === "RIGHT" ? real.add : real.del;
+          const inReal: number[] = [];
+          const notReal: number[] = [];
+          for (let l = piece.start; l <= piece.end; l++) (set.has(l) ? inReal : notReal).push(l);
+          for (const [start, end] of marks.setToIntervals(inReal))
+            ep.sideChanges.push({ ...piece, start, end });
+          for (const [start, end] of marks.setToIntervals(notReal))
+            ep.hiddenOnlyChanges.push({ ...piece, start, end });
+        }
+      }
     }
 
     // The records are rewritten on a draft, and replace the state's in one
@@ -863,27 +914,47 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const draft: store.ReviewState = { ...state };
     for (const ep of endpoints.values()) {
       // A gesture that clips to nothing (context lines only) changes no record.
-      if (ep.sideChanges.length === 0) continue;
+      if (ep.sideChanges.length === 0 && ep.hiddenOnlyChanges.length === 0) continue;
       const file = findFile(diffFiles, ep.path)!;
       let nameId: string | null = null;
-      if (ep.sideChanges.some((c) => c.on)) {
+      if (ep.sideChanges.some((c) => c.on) || ep.hiddenOnlyChanges.some((c) => c.on)) {
         nameId = getFileObs(file).id;
       }
-      await marks.updateMarksForBlobPair(
-        draft,
-        {
-          oldBlob: ep.oldBlob,
-          newBlob: ep.newBlob,
-          changes: ep.sideChanges,
-          markedAt: revs.head,
-          path: ep.path,
-          context,
-          target: ep.target,
-          identityAt: ep.identityAt,
-          nameId,
-        },
-        session,
-      );
+      if (ep.sideChanges.length > 0) {
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: ep.oldBlob,
+            newBlob: ep.newBlob,
+            changes: ep.sideChanges,
+            markedAt: revs.head,
+            path: ep.path,
+            context,
+            target: ep.target,
+            identityAt: ep.identityAt,
+            nameId,
+          },
+          session,
+        );
+      }
+      if (ep.hiddenOnlyChanges.length > 0) {
+        await marks.updateMarksForBlobPair(
+          draft,
+          {
+            oldBlob: ep.oldBlob,
+            newBlob: ep.newBlob,
+            changes: ep.hiddenOnlyChanges,
+            markedAt: revs.head,
+            path: ep.path,
+            context,
+            target: ep.target,
+            identityAt: ep.identityAt,
+            nameId,
+            hiddenOnly: true,
+          },
+          session,
+        );
+      }
     }
     if (forgotten.length > 0) {
       const relatesToForgotten = (record: {
@@ -982,7 +1053,7 @@ const prepareReviewWrite = async (session: Session, write: ReviewWrite): Promise
     const changedPaths = changedPathsOf(prior, drafted);
     // The records are still the prior ones: these are the rows the answer
     // reports, as they were (what an Undo of this write restores).
-    const before = changed ? await viewsOf(session, inc, head, affected, changedPaths) : [];
+    const before = changed ? await viewsOf(session, inc, head, affected, changedPaths, mode) : [];
     return {
       base,
       session,
@@ -1075,6 +1146,7 @@ const answerReviewWrite = async (
   published: boolean,
 ): Promise<ReviewWriteResult> => {
   try {
+    const mode = write.mode;
     const { value, stamp } = await session.ledger.read(async (s) => {
       if (s !== prepared.session) {
         throw new CommittedError(
@@ -1082,19 +1154,19 @@ const answerReviewWrite = async (
           new Error("the session changed while the write was answered"),
         );
       }
-      const projected = await marks.projectMarks(s, prepared.scope);
-      const scopeCov = await scopeCoverage(s, prepared.scope);
+      const projected = await marks.projectMarks(s, prepared.scope, mode);
+      const scopeCov = await scopeCoverage(s, prepared.scope, mode);
       // Head coverage for every affected file that exists at head, from the
       // head view itself — a file with no covering record reads as
       // `{ covered: 0, total: <head churn> }` there, never as missing.
       const headCoverageByPath = new Map(
-        (await review.headView(s)).map((f) => [f.path, f.coverage] as const),
+        (await review.headView(s, mode)).map((f) => [f.path, f.coverage] as const),
       );
       // One transition per head path whose verdict flipped, whichever and
       // however many affected files share it.
       const headAfter = new Map<string, boolean>();
       for (const headPath of prepared.headBefore.keys()) {
-        headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath));
+        headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath, mode));
       }
       const headChanges: ViewedChange[] = [];
       for (const [headPath, was] of prepared.headBefore) {
@@ -1124,6 +1196,7 @@ const answerReviewWrite = async (
         prepared.head,
         prepared.affected,
         prepared.changedPaths,
+        mode,
       );
 
       const pushedId = published && prepared.transaction ? prepared.transaction.id : "";
@@ -1142,7 +1215,7 @@ const answerReviewWrite = async (
               ? (topTransactionId(key) ?? "")
               : "";
 
-      const summary = await review.summary(s);
+      const summary = await review.summary(s, mode);
       // The checked files a standing entry still blocks, by their All-changes
       // paths: a known incarnation's own head entries only (none when it has
       // none at head), a file of unknown identity its own path (spec §3.2).
@@ -1209,6 +1282,7 @@ const answerReviewWrite = async (
           transactionId,
           blocked: [...blocked],
           identities,
+          mode,
         },
         headChanges,
         undoTop: top,
@@ -1263,6 +1337,7 @@ export interface UndoOutcome {
   epoch: number;
   undoTop: UndoTop | null;
   identities: Record<string, string>;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -1273,13 +1348,24 @@ export interface UndoOutcome {
  * persist that fails hands back the prior arrays and leaves the entry for a
  * retry. An unsafe revert changes nothing and clears the stack.
  */
-export const undoReviewWrite = (session: Session, transactionId?: string): Promise<UndoOutcome> =>
-  serialized(session, () => undoReviewWriteNow(session, transactionId));
+export const undoReviewWrite = (
+  session: Session,
+  transactionId: string | undefined,
+  mode: WhitespaceMode,
+): Promise<UndoOutcome> =>
+  serialized(session, () => undoReviewWriteNow(session, transactionId, mode));
 
 const undoReviewWriteNow = async (
   requested: Session,
-  transactionId?: string,
+  transactionId: string | undefined,
+  mode: WhitespaceMode,
 ): Promise<UndoOutcome> => {
+  if (mode !== currentWhitespaceMode()) {
+    throw new BadRequest(
+      `stale mode: wrote in ${mode}, now ${currentWhitespaceMode()}`,
+      "stale_mode",
+    );
+  }
   const session = currentSession(requested);
   const key = reviewKey(session);
   const state = session.state;
@@ -1295,7 +1381,7 @@ const undoReviewWriteNow = async (
     committed = outcome.revision;
     published = true;
   } else if (prepared.kind === "ok") {
-    before = await scopeCoverage(session);
+    before = await scopeCoverage(session, undefined, mode);
     const beforeRecords: RecordSet = {
       marks: state.marks,
       acks: state.acks,
@@ -1316,12 +1402,13 @@ const undoReviewWriteNow = async (
 
   try {
     const { value, stamp } = await session.ledger.read(async (s) => {
-      const summary = await review.summary(s);
+      const summary = await review.summary(s, mode);
       const top = undoTop(key);
       const remaining = stackDepth(key);
-      const headChanges = prepared.kind === "ok" ? viewedFlips(before, await scopeCoverage(s)) : [];
+      const headChanges =
+        prepared.kind === "ok" ? viewedFlips(before, await scopeCoverage(s, undefined, mode)) : [];
       const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
-      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths) : [];
+      const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, mode) : [];
       const identities: Record<string, string> = {};
       identities.head = await identityOf(s, undefined);
       for (const v of views) {
@@ -1346,6 +1433,7 @@ const undoReviewWriteNow = async (
       epoch: stamp.epoch,
       undoTop: value.undoTop,
       identities: value.identities,
+      mode,
     };
   } catch (error) {
     if (published) {
@@ -1389,6 +1477,7 @@ const applyCarryOverNow = async (
   requested: Session,
   plan: CarryOverPlan,
 ): Promise<CarryOverResult> => {
+  const mode = currentWhitespaceMode();
   const session = currentSession(requested);
   if (plan.base !== session.base || plan.head !== session.head) {
     return { applied: false, changed: false, headChanges: [] };
@@ -1444,7 +1533,8 @@ const applyCarryOverNow = async (
     }
   }
 
-  const before = live.length > 0 || namesChanged ? await scopeCoverage(session) : null;
+  const before =
+    live.length > 0 || namesChanged ? await scopeCoverage(session, undefined, mode) : null;
   const priorMarks = state.marks;
   const priorAcks = state.acks;
   const priorLog = state.carryOvers;
@@ -1480,6 +1570,7 @@ const applyCarryOverNow = async (
           piece.path,
           piece.markedAt,
           piece.nameId ?? "",
+          piece.hiddenOnly ? "hiddenOnly" : "",
         ].join("\x1f");
         let group = groups.get(key);
         if (!group) {
@@ -1510,6 +1601,7 @@ const applyCarryOverNow = async (
             target: piece.target,
             identityAt: piece.identityAt,
             nameId: piece.nameId,
+            ...(piece.hiddenOnly ? { hiddenOnly: true } : {}),
           },
           session,
         );
@@ -1568,6 +1660,23 @@ const applyCarryOverNow = async (
     applied: true,
     changed: true,
     entry,
-    headChanges: viewedFlips(before, await scopeCoverage(session)),
+    headChanges: viewedFlips(before, await scopeCoverage(session, undefined, mode)),
   };
 };
+
+export const pushViewedForModeFlip = (
+  session: Session,
+  beforeMode: WhitespaceMode,
+  afterMode: WhitespaceMode,
+): Promise<ViewedChange[]> =>
+  serialized(session, async () => {
+    const before = await scopeCoverage(session, undefined, beforeMode);
+    const after = await scopeCoverage(session, undefined, afterMode);
+
+    return viewedFlips(before, after).filter(
+      (flip) =>
+        !before.get(flip.path)?.nothingToReview &&
+        flip.reviewed &&
+        !after.get(flip.path)?.nothingToReview,
+    );
+  });

@@ -18,7 +18,7 @@ export interface QueuedWrite<R> {
 export type WriteOutcome<R> =
   | { kind: "answered"; answer: R } // has committed, at, epoch
   | { kind: "committed"; committed: number; epoch: number } // committed error or lookup
-  | { kind: "refused"; reason: string } // stale, blocked, invalid, refused id
+  | { kind: "refused"; reason: string; code?: string } // stale, blocked, invalid, refused id
   | { kind: "owner"; epoch: number | null }; // stale_epoch / unknown-owner / owner_changed
 
 interface QueueItem<R> {
@@ -154,7 +154,7 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
           } else if (err.status >= 500 && typeof err.committed === "number") {
             outcome = { kind: "committed", committed: err.committed, epoch };
           } else {
-            outcome = { kind: "refused", reason: err.message };
+            outcome = { kind: "refused", reason: err.message, code: err.code };
           }
         } else {
           // Network failure, abort, non-JSON body -> unknown outcome

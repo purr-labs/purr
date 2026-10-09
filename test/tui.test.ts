@@ -23,6 +23,8 @@ void test("commit subject with OSC 52 injection renders safely with purr SGR cod
     subject: maliciousSubject,
     body: "",
     files: [],
+    fileCount: 0,
+    mode: "shown",
     reviewedCount: 0,
     churn: {
       handwritten: { additions: 1, deletions: 0 },

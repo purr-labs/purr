@@ -8,6 +8,7 @@ import type {
   LineMapPayload,
   Mark,
   Side,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { formatScope, parseScope, type Scope, type ViewContext } from "@purr/scope";
 import * as git from "./git.ts";
@@ -403,6 +404,7 @@ const updateMarksSync = (
     target,
     identityAt,
     nameId,
+    hiddenOnly,
   }: {
     oldBlob: string;
     newBlob: string;
@@ -413,20 +415,23 @@ const updateMarksSync = (
     target: RelationTarget;
     identityAt?: string | null;
     nameId?: string | null;
+    hiddenOnly?: boolean;
   },
   inc: Incarnations,
   lineMapOf: ((from: string, to: string) => LineMapPayload) | null,
 ): void => {
   state.marks ??= [];
 
-  // Match only marks belonging to THIS file target AND this view context.
-  // A mark from a different context is a different owner's coverage record;
+  const flag = hiddenOnly === true;
+  // Match only marks belonging to THIS file target AND this view context AND this hiddenOnly flag.
+  // A mark from a different context or visibility mode is a different owner's coverage record;
   // normalizing it into this write would merge checklists that must stay
   // independent (§4).
   const isMatch = (m: Mark): boolean =>
     m.context === context &&
     m.oldBlob === oldBlob &&
     m.newBlob === newBlob &&
+    (m.hiddenOnly === true) === flag &&
     recordRelates(inc, m, target);
 
   const matchingMarks = state.marks.filter(isMatch);
@@ -582,6 +587,7 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
+        ...(flag ? { hiddenOnly: true as const } : {}),
       });
     }
   }
@@ -616,6 +622,7 @@ const updateMarksSync = (
         context,
         ...(identityAt ? { identityAt } : {}),
         ...(markNameId ? { nameId: markNameId } : {}),
+        ...(flag ? { hiddenOnly: true as const } : {}),
       });
     }
   }
@@ -852,23 +859,68 @@ const withBlobs = async (
   };
 };
 
+/** A file's changed lines in its diff: added new-side and removed old-side lines. */
+export function changedLinesOf(file: DiffFileInput): { add: Set<number>; del: Set<number> } {
+  const add = new Set<number>();
+  const del = new Set<number>();
+  for (const hunk of file.hunks) {
+    for (const line of hunk.lines) {
+      if (line.type === "add" && line.newNumber !== null) add.add(line.newNumber);
+      if (line.type === "del" && line.oldNumber !== null) del.add(line.oldNumber);
+    }
+  }
+  return { add, del };
+}
+
+export const fileKeyOf = (f: { oldPath: string | null; path: string | null }): string =>
+  `${f.oldPath}\0${f.path}`;
+
+/**
+ * The real files with each one's hunks and churn replaced by the hidden
+ * diff's, empty when the hidden diff leaves it out (spec §4.1): both modes
+ * see the same files with the same identity and blobs.
+ */
+export const overlayHidden = (
+  real: DiffFileInput[],
+  hidden: readonly DiffFile[],
+): DiffFileInput[] => {
+  const realByKey = new Set(real.map(fileKeyOf));
+  for (const h of hidden) {
+    if (!realByKey.has(fileKeyOf(h))) {
+      throw new Error(`no whitespace-sensitive diff for ${h.path ?? h.oldPath}`);
+    }
+  }
+  const byKey = new Map(hidden.map((f) => [fileKeyOf(f), f]));
+  return real.map((file) => {
+    const h = byKey.get(fileKeyOf(file));
+    return {
+      ...file,
+      hunks: h?.hunks ?? [],
+      additions: h?.additions ?? 0,
+      deletions: h?.deletions ?? 0,
+      whitespace: h?.whitespace ?? file.whitespace,
+    };
+  });
+};
+
 const scopeDiffCache = new WeakMap<Session, Map<string, DiffFileInput[]>>();
 const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
 
 /**
- * Prefetches and caches a scope's `-U0` diff with all blobs, warming the same
+ * Prefetches and caches a scope's `-U1` diff with all blobs, warming the same
  * `scopeDiffCache` entry `scopeDiffLoad` reads; concurrent prefetches share one load.
  */
 export const prefetchScopeDiff = async (
   session: Session,
   revs: ResolvedScopeOids,
+  mode: WhitespaceMode,
 ): Promise<void> => {
   let cache = scopeDiffCache.get(session);
   if (!cache) {
     cache = new Map();
     scopeDiffCache.set(session, cache);
   }
-  const key = `${revs.base}\x1f${revs.head}`;
+  const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
   if (cache.has(key)) return;
 
   let inFlight = inFlightPrefetch.get(session);
@@ -880,10 +932,14 @@ export const prefetchScopeDiff = async (
   if (existing) return existing;
 
   const promise = (async () => {
+    if (mode === "hidden") {
+      await scopeDiffLoad(session, revs, "hidden");
+      return;
+    }
     const raw = await git.rawDiffOrNull({
       base: revs.base,
       head: revs.head,
-      context: 0,
+      context: 1,
       dir: session.dir,
       ignoreWhitespace: false,
     });
@@ -899,7 +955,7 @@ export const prefetchScopeDiff = async (
 };
 
 /**
- * A scope's whitespace-sensitive `-U0` diff, every file carrying its blobs —
+ * A scope's whitespace-sensitive `-U1` diff, every file carrying its blobs —
  * what projection and coverage read. Cached per session and revision pair
  * for the session's lifetime: revisions never change, so no review write
  * invalidates it. A failed diff or blob lookup is not cached (a successful
@@ -911,19 +967,32 @@ export const prefetchScopeDiff = async (
 export const scopeDiffLoad = async (
   session: Session,
   revs: ResolvedScopeOids,
+  mode: WhitespaceMode,
 ): Promise<{ files: DiffFileInput[]; cached: boolean }> => {
   let cache = scopeDiffCache.get(session);
   if (!cache) {
     cache = new Map();
     scopeDiffCache.set(session, cache);
   }
-  const key = `${revs.base}\x1f${revs.head}`;
+  const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
   const hit = cache.get(key);
   if (hit) return { files: hit, cached: true };
+
+  if (mode === "hidden") {
+    const [real, hidden] = await Promise.all([
+      scopeDiffLoad(session, revs, "shown"),
+      review.hiddenScopeFiles(session, revs),
+    ]);
+    const files = hidden === null ? real.files : overlayHidden(real.files, hidden);
+    const cached = real.cached && hidden !== null;
+    if (cached) cache.set(key, files);
+    return { files, cached };
+  }
+
   const raw = await git.rawDiffOrNull({
     base: revs.base,
     head: revs.head,
-    context: 0,
+    context: 1,
     dir: session.dir,
     ignoreWhitespace: false,
   });
@@ -937,14 +1006,16 @@ export const scopeDiffLoad = async (
 export const scopeDiffFiles = async (
   session: Session,
   revs: ResolvedScopeOids,
-): Promise<DiffFileInput[]> => (await scopeDiffLoad(session, revs)).files;
+  mode: WhitespaceMode,
+): Promise<DiffFileInput[]> => (await scopeDiffLoad(session, revs, mode)).files;
 
 /** The scope diff `prefetchScopeDiff` cached for `revs`, or null when it has none. */
 export const cachedScopeDiff = (
   session: Session,
   revs: ResolvedScopeOids,
+  mode: WhitespaceMode,
 ): DiffFileInput[] | null =>
-  scopeDiffCache.get(session)?.get(`${revs.base}\x1f${revs.head}`) ?? null;
+  scopeDiffCache.get(session)?.get(`${revs.base}\x1f${revs.head}\x1f${mode}`) ?? null;
 
 /** One file's projected coverage in a scope. */
 export interface ProjectedFile {
@@ -1078,7 +1149,7 @@ export const lineMapPairsFor = async (
 ): Promise<{ from: string; to: string; path: string }[]> => {
   if (records.length === 0) return [];
   const revs = await scopeRevs(session, scope);
-  const diffFiles = (await scopeDiffLoad(session, revs)).files;
+  const diffFiles = (await scopeDiffLoad(session, revs, "shown")).files;
   const inc = await sessionIncarnations(session);
   const seen = new Set<string>();
   const pairs: { from: string; to: string; path: string }[] = [];
@@ -1113,21 +1184,31 @@ export const prefetchLineMaps = async (
   session: Session,
   scopes: readonly ScopeArg[],
   planned: readonly Mark[] = [],
+  mode: WhitespaceMode,
 ): Promise<void> => {
   const currentMarks = session.state.marks ?? [];
-  if (currentMarks.length === 0 && planned.length === 0) return;
+  const hasRecords = currentMarks.length > 0 || planned.length > 0;
+  if (!hasRecords && mode !== "hidden") return;
 
-  const allRecords = [...currentMarks, ...planned];
+  const allRecords = hasRecords ? [...currentMarks, ...planned] : [];
   const pairMap = new Map<string, { from: string; to: string; path: string }>();
 
   const scopePairs = await mapBounded(scopes, SCOPE_PREFETCH_CONCURRENCY, async (scope) => {
     try {
-      await prefetchScopeDiff(session, await scopeRevs(session, scope));
+      if (hasRecords) {
+        await prefetchScopeDiff(session, await scopeRevs(session, scope), "shown");
+      }
+      if (mode !== "shown") {
+        await prefetchScopeDiff(session, await scopeRevs(session, scope), mode);
+      }
     } catch {
       // Errors are swallowed
     }
-    return lineMapPairsFor(session, scope, allRecords);
+    return hasRecords ? lineMapPairsFor(session, scope, allRecords) : [];
   });
+
+  if (!hasRecords) return;
+
   for (const pairs of scopePairs) {
     for (const pair of pairs) {
       const key = `${pair.from}\x1f${pair.to}\x1f${pair.path}`;
@@ -1187,18 +1268,20 @@ export const prepareUntilStable = async (
  */
 export const projectMarks = async (
   session: Session,
-  commitOrRange?: ScopeArg,
+  commitOrRange: ScopeArg,
+  mode: WhitespaceMode,
   options?: ProjectMarksOptions,
 ): Promise<Map<string, ProjectedFile>> => {
   const marksRef = session.state.marks;
-  const marks = marksRef ?? [];
+  const rawMarks = marksRef ?? [];
+  const marks = mode === "shown" ? rawMarks.filter((m) => m.hiddenOnly !== true) : rawMarks;
   if (marks.length === 0) {
     return new Map();
   }
 
   const cacheable = !options?.diffFiles && !options?.lineMapFn && !options?.incarnations;
   const revs = await scopeRevs(session, commitOrRange);
-  const scopeKey = revsKeyOf(commitOrRange, revs);
+  const scopeKey = `${revsKeyOf(commitOrRange, revs)}\x1f${mode}`;
   const gen = historyGeneration(session);
 
   let sessionCache = projectMarksCache.get(session);
@@ -1215,7 +1298,7 @@ export const projectMarks = async (
 
   const load = options?.diffFiles
     ? { files: (await withBlobs(session, revs, options.diffFiles)).files, cached: false }
-    : await scopeDiffLoad(session, revs);
+    : await scopeDiffLoad(session, revs, mode);
   const diffFiles = load.files;
 
   const inc = options?.incarnations ?? (await sessionIncarnations(session));
@@ -1265,20 +1348,12 @@ export const projectMarks = async (
     }
   };
 
-  const fileLines = new Map<DiffFileInput, { addLines: Set<number>; delLines: Set<number> }>();
+  const fileLines = new Map<DiffFileInput, { add: Set<number>; del: Set<number> }>();
   for (const file of diffFiles) {
     const targetPath = file.path ?? file.oldPath!;
     if (!targetPath) continue;
 
-    const addLines = new Set<number>();
-    const delLines = new Set<number>();
-    for (const hunk of file.hunks) {
-      for (const line of hunk.lines) {
-        if (line.type === "add" && line.newNumber !== null) addLines.add(line.newNumber);
-        if (line.type === "del" && line.oldNumber !== null) delLines.add(line.oldNumber);
-      }
-    }
-    fileLines.set(file, { addLines, delLines });
+    fileLines.set(file, changedLinesOf(file));
 
     result.set(targetPath, {
       newLines: new Set(),
@@ -1295,9 +1370,9 @@ export const projectMarks = async (
     const pending = lineMapOf(item.markBlob, item.targetBlob, item.path);
     const lm = pending instanceof Promise ? await pending : pending;
     if (item.side === "new") {
-      cover(item.range, lm, lines.addLines, projected.newLines, projected.newOwners, item.owner);
+      cover(item.range, lm, lines.add, projected.newLines, projected.newOwners, item.owner);
     } else {
-      cover(item.range, lm, lines.delLines, projected.oldLines, projected.oldOwners, item.owner);
+      cover(item.range, lm, lines.del, projected.oldLines, projected.oldOwners, item.owner);
     }
   }
 

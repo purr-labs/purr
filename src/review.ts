@@ -26,7 +26,6 @@ import * as github from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
-import { realChangesOf, realignHidden, type RealChanges } from "./whitespaceAlign.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
@@ -35,12 +34,14 @@ import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
 import { coverageCounts, fileReviewedAt, scopeCoverage, type FileCoverage } from "./coverage.ts";
+import * as marks from "./marks.ts";
 import { unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
+import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import { prRelativeResolutionsOf } from "./prRelative.ts";
 import { SHAPE_LENGTH_BUCKET, SHAPE_LENGTH_BUCKETS } from "@purr/api-types";
@@ -67,6 +68,7 @@ import type {
   SessionClonePayload,
   Side,
   SyncViewedResult,
+  WhitespaceMode,
 } from "@purr/api-types";
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
@@ -462,7 +464,7 @@ export const commitChecksPayload = async (session: Session): Promise<CommitCheck
  * reviewed, only the review records `scopeCoverage` reads do. */
 type FileShape = Omit<FileView, "reviewed">;
 
-type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks"> & {
+type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks" | "fileCount" | "mode"> & {
   files: FileShape[];
 };
 
@@ -559,7 +561,10 @@ const buildCommitShapes = async (session: Session): Promise<CommitShape[]> => {
   });
 };
 
-export const commitViews = async (session: Session): Promise<CommitView[]> => {
+export const commitViews = async (
+  session: Session,
+  mode: WhitespaceMode,
+): Promise<CommitView[]> => {
   const shapes = await commitShapes(session);
   const headFiles = (await headShape(session)).files;
   const headPaths = new Set<string>();
@@ -588,16 +593,19 @@ export const commitViews = async (session: Session): Promise<CommitView[]> => {
 
   const views: CommitView[] = [];
   for (const shape of shapes) {
-    const coverage = await scopeCoverage(session, { kind: "commit", oid: shape.oid });
+    const coverage = await scopeCoverage(session, { kind: "commit", oid: shape.oid }, mode);
     const files = shape.files.map((file) => ({
       ...file,
       ...reviewedFields(file, coverage.get(file.path)),
       survivesToHead: headPaths.has(find(file.path)),
     }));
+    const counted = files.filter((f) => !f.nothingToReview);
     views.push({
       ...shape,
       files,
-      reviewedCount: files.filter((file) => file.reviewed).length,
+      fileCount: counted.length,
+      reviewedCount: counted.filter((file) => file.reviewed).length,
+      mode,
     });
   }
   return views;
@@ -681,9 +689,11 @@ export const headShape = (
 const reviewedFields = (
   file: FileShape,
   cov: FileCoverage | undefined,
-): Pick<FileView, "reviewed" | "coverage"> => ({
+): Pick<FileView, "reviewed" | "coverage" | "nothingToReview" | "lineless"> => ({
   reviewed: cov?.reviewed ?? false,
   coverage: coverageCounts(cov, file),
+  ...(cov?.nothingToReview ? { nothingToReview: true } : {}),
+  ...(cov?.lineless ? { lineless: true } : {}),
 });
 
 /** Applies `session.state`'s current reviewed verdicts onto a cached
@@ -693,7 +703,8 @@ import type { Scope } from "@purr/scope";
 const applyReviewed = async (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
-  scope?: Scope,
+  scope: Scope | undefined,
+  mode: WhitespaceMode,
 ): Promise<{
   files: FileView[];
   churn: ChurnPayload;
@@ -721,7 +732,7 @@ const applyReviewed = async (
     headPaths.add(find(f.path));
   }
 
-  const coverage = await scopeCoverage(session, scope);
+  const coverage = await scopeCoverage(session, scope, mode);
 
   return {
     files: shape.files.map((file) => ({
@@ -744,20 +755,20 @@ const viewBetween = async (
   session: Session,
   base: string,
   rev: string,
-  options?: { scope?: Scope },
+  options: { scope?: Scope; mode: WhitespaceMode },
 ): Promise<{ files: FileView[]; churn: ChurnPayload }> => {
   const shape =
     base === session.base && rev === session.head
       ? await headShape(session)
       : await viewShapeBetween(session.dir, base, rev);
-  return applyReviewed(session, shape, options?.scope);
+  return applyReviewed(session, shape, options.scope, options.mode);
 };
 
 /** The cumulative diff's files, reviewed against the blob each has at head,
  * each carrying its own churn and generated status (same source as
  * `churnBreakdown`, computed once and shared). */
-export const headView = async (session: Session): Promise<FileView[]> =>
-  (await viewBetween(session, session.base, session.head)).files;
+export const headView = async (session: Session, mode: WhitespaceMode): Promise<FileView[]> =>
+  (await viewBetween(session, session.base, session.head, { mode })).files;
 
 /**
  * The combined view of a contiguous commit span, GitHub's "Files changed for
@@ -778,8 +789,15 @@ export const headView = async (session: Session): Promise<FileView[]> =>
  */
 export type RangeView = Omit<RangeViewPayload, "stamp" | "identity" | "complete">;
 
-export const rangeView = async (session: Session, resolved: ResolvedScope): Promise<RangeView> => {
-  const view = await viewBetween(session, resolved.left, resolved.right, { scope: resolved.scope });
+export const rangeView = async (
+  session: Session,
+  resolved: ResolvedScope,
+  mode: WhitespaceMode,
+): Promise<RangeView> => {
+  const view = await viewBetween(session, resolved.left, resolved.right, {
+    scope: resolved.scope,
+    mode,
+  });
   return {
     from: resolved.scope.kind === "range" ? resolved.scope.from : resolved.left,
     to: resolved.right,
@@ -798,6 +816,7 @@ export const rangeView = async (session: Session, resolved: ResolvedScope): Prom
       };
     }),
     churn: view.churn,
+    mode,
   };
 };
 
@@ -1046,7 +1065,8 @@ export const resolveNotes = async (
   session: Session,
   commits: CommitView[],
 ): Promise<NotePayload[]> => {
-  const head = await headView(session);
+  // Pure path/blob lookup reads no coverage
+  const head = await headView(session, "shown");
   return session.state.notes.map((note) => {
     const atHead = head.find((file) => file.blob === note.blobSha);
     if (atHead) return { ...note, resolved: { scope: "head", path: atHead.path } };
@@ -1086,7 +1106,8 @@ export const isKnownPath = async (
   path: string,
 ): Promise<boolean> => {
   if (prRelativeResolutionsOf(session).some((r) => r.paths.has(path))) return true;
-  const inHead = (await headView(session)).some(
+  // Pure path lookup reads no coverage
+  const inHead = (await headView(session, "shown")).some(
     (file) => file.path === path || file.oldPath === path,
   );
   if (inHead) return true;
@@ -1410,21 +1431,25 @@ const currentCarryOver = (session: Session): CarryOverEntry | null => {
   return null;
 };
 
-export const summary = async (session: Session): Promise<ReviewSummary> => {
+export const summary = async (session: Session, mode: WhitespaceMode): Promise<ReviewSummary> => {
   const { files } = await headShape(session);
-  const coverage = await scopeCoverage(session, undefined);
+  const coverage = await scopeCoverage(session, undefined, mode);
   let reviewed = 0;
+  let countedFiles = 0;
   const size = { total: 0, reviewed: 0 };
   const sizeExcludingGenerated = { total: 0, reviewed: 0 };
   for (const file of files) {
     const cov = coverage.get(file.path);
+    if (cov?.nothingToReview) continue;
+    countedFiles += 1;
     const churn = file.additions + file.deletions;
-    const covered = cov?.reviewed ? churn : (cov?.covered ?? 0);
+    const units = mode === "hidden" ? (cov?.total ?? 0) : churn;
+    const covered = cov?.reviewed ? units : (cov?.covered ?? 0);
     if (cov?.reviewed) reviewed += 1;
-    size.total += churn;
+    size.total += units;
     size.reviewed += covered;
     if (!file.generated) {
-      sizeExcludingGenerated.total += churn;
+      sizeExcludingGenerated.total += units;
       sizeExcludingGenerated.reviewed += covered;
     }
   }
@@ -1459,14 +1484,15 @@ export const summary = async (session: Session): Promise<ReviewSummary> => {
     }
   }
   return {
-    total: files.length + pending,
+    total: countedFiles + pending,
     reviewed,
-    remaining: files.length + pending - reviewed,
+    remaining: countedFiles + pending - reviewed,
     size,
     sizeExcludingGenerated,
     changedSinceReview: signal.entries,
     unplacedReviews: await unplacedReviewCount(session),
     carryOver: currentCarryOver(session),
+    mode,
   };
 };
 
@@ -1525,9 +1551,11 @@ const renameLookupFor = async (
   const key = isHeadSpan ? "head" : `${span[0]}..${span[1]}`;
   const cached = renameLookupCache.get(session)?.get(key);
   if (cached) return cached;
-  const files = isHeadSpan
-    ? (await headShape(session)).files
-    : await git.filesInRange(span[0], span[1], session.dir);
+  const cachedHead = headShapeCache.get(session);
+  const files =
+    isHeadSpan && cachedHead && cachedHead.base === session.base && cachedHead.head === session.head
+      ? (await cachedHead.shape).files
+      : await git.filesInRange(span[0], span[1], session.dir);
   const lookup = buildRenameLookup(files);
   let perSession = renameLookupCache.get(session);
   if (!perSession) {
@@ -1590,8 +1618,15 @@ const crossingIn = async (
   session: Session,
   span: [string, string],
   hide: boolean | undefined,
-): Promise<string[][]> =>
-  hide === true ? crossingRenames((await renameLookupFor(session, span)).values()) : [];
+): Promise<string[][]> => {
+  if (hide !== true) return [];
+  try {
+    return crossingRenames((await renameLookupFor(session, span)).values());
+  } catch {
+    // headShape's blob lookup failed; rename names alone suffice here
+    return crossingRenames(await git.filesInRange(span[0], span[1], session.dir));
+  }
+};
 
 /**
  * A diff's parsed files, with the whitespace toggle applied per file
@@ -1611,14 +1646,24 @@ const diffFiles = async (
   groups: string[][] | undefined,
   hide: boolean | undefined,
   crossing: readonly (readonly string[])[] = [],
-  { align = true }: { align?: boolean } = {},
+  { strict = false }: { strict?: boolean } = {},
 ): Promise<DiffFile[]> => {
   const run = async (
     paths: readonly string[] | undefined,
     ignoreWhitespace: boolean | "eol",
     pathspecs?: readonly string[],
-  ): Promise<DiffFile[]> =>
-    git.parseDiff(
+  ): Promise<DiffFile[]> => {
+    if (strict) {
+      const raw = await git.rawDiffOrNull({
+        ...options,
+        paths: paths ? [...new Set(paths)] : undefined,
+        pathspecs: pathspecs ? [...new Set(pathspecs)] : undefined,
+        ignoreWhitespace,
+      });
+      if (raw === null) throw new Error("git diff failed");
+      return git.parseDiff(raw);
+    }
+    return git.parseDiff(
       await git.rawDiff({
         ...options,
         paths: paths ? [...new Set(paths)] : undefined,
@@ -1626,6 +1671,7 @@ const diffFiles = async (
         ignoreWhitespace,
       }),
     );
+  };
   if (hide !== true) return run(groups?.flat(), false);
   const significant = groups?.filter((names) => names.some(whitespaceSignificant));
   const other = groups?.filter((names) => !names.some(whitespaceSignificant));
@@ -1649,91 +1695,7 @@ const diffFiles = async (
     ...hidden.map((file): DiffFile => ({ ...file, whitespace: "hidden" })),
     ...kept.map((file): DiffFile => ({ ...file, whitespace: "indentation" })),
   ];
-  return (align ? await alignedToReal(options, tagged) : tagged).toSorted(byPath);
-};
-
-/** A diff file's identity across two diffs of the same revisions. */
-const fileKey = (file: DiffFile): string => `${file.oldPath}\0${file.path}`;
-
-/** A diff file's names, old first. */
-const fileNames = (file: DiffFile): string[] =>
-  [...new Set([file.oldPath, file.path])].flatMap((name) => (name === null ? [] : [name]));
-
-/**
- * Whitespace-hidden `files` with every change put where the
- * whitespace-sensitive diff has it (whitespaceAlign.ts): review coverage
- * reads that diff, so a line shown changed must be changed there, or say it
- * is not (`DiffLine.outsideReview`). The files' real changes
- * (`realChangesFor`) say where.
- */
-const alignedToReal = async (
-  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
-  files: DiffFile[],
-): Promise<DiffFile[]> => {
-  const changed = files.filter((file) => file.hunks.length > 0);
-  if (changed.length === 0) return files;
-  const paths = changed.flatMap(fileNames);
-  const real = await realChangesFor(options, paths);
-  return files.map((file) => {
-    if (file.whitespace === undefined || file.hunks.length === 0) return file;
-    const counterpart = real.get(fileKey(file));
-    // Missing evidence is not proof the lines are unchanged: fail the read,
-    // and forget the load so a retry asks git again.
-    if (!counterpart) {
-      realChangesCache.delete(realChangesKey(options, paths));
-      throw new Error(`no whitespace-sensitive diff for ${file.path ?? file.oldPath}`);
-    }
-    return realignHidden(file, counterpart, file.whitespace);
-  });
-};
-
-/** How many pathspec sets' real changes stay cached, most recently used last. */
-const REAL_CHANGES_KEPT = 64;
-const realChangesCache = new Map<string, Promise<Map<string, RealChanges>>>();
-
-/** `realChangesCache`'s key: repository, revisions and the sorted pathspecs. */
-const realChangesKey = (
-  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
-  paths: readonly string[],
-): string => [options.dir, options.base, options.head, ...[...paths].toSorted()].join("\0");
-
-/**
- * The real (whitespace-sensitive, `-U0`) changes of the files `paths` names
- * between `options`' two revisions, by `fileKey`. Revisions are commits or
- * trees, so an answer never changes: kept per repository, revisions and
- * pathspecs (a different set can pair renames differently), loads in flight
- * shared, a failed load (thrown: without it no shown change can be vouched
- * for, and the client retries) not kept.
- */
-const realChangesFor = (
-  options: Omit<git.RawDiffOptions, "paths" | "path" | "oldPath" | "ignoreWhitespace">,
-  paths: readonly string[],
-): Promise<Map<string, RealChanges>> => {
-  const key = realChangesKey(options, paths);
-  const hit = realChangesCache.get(key);
-  if (hit) {
-    realChangesCache.delete(key);
-    realChangesCache.set(key, hit);
-    return hit;
-  }
-  const load = (async () => {
-    const raw = await git.rawDiffOrNull({
-      ...options,
-      context: 0,
-      paths: [...paths],
-      ignoreWhitespace: false,
-    });
-    if (raw === null) throw new Error("the whitespace-sensitive diff for hiding whitespace failed");
-    return new Map(git.parseDiff(raw).map((file) => [fileKey(file), realChangesOf(file)]));
-  })();
-  realChangesCache.set(key, load);
-  load.catch(() => {
-    if (realChangesCache.get(key) === load) realChangesCache.delete(key);
-  });
-  while (realChangesCache.size > REAL_CHANGES_KEPT) {
-    realChangesCache.delete(realChangesCache.keys().next().value!);
-  }
-  return load;
+  return tagged.toSorted(byPath);
 };
 
 /**
@@ -1741,7 +1703,8 @@ const realChangesFor = (
  * empties out an otherwise-changed file, `whitespaceOnly` is set so the
  * caller can show "only whitespace changes" instead of a bare empty diff —
  * distinct from a file with genuinely no textual diff (e.g. binary).
- * Detecting that only costs a second `git diff` in that one rare case.
+ * Detecting that reads the scope overlay (marks.scopeDiffLoad) instead of
+ * spawning a second git diff.
  */
 export const diffFor = async (
   session: Session,
@@ -1793,11 +1756,53 @@ const spanOf = (scope: ResolvedScope): [string, string] => [scope.left, scope.ri
 
 const revsOf = ([left, right]: [string, string]): DiffResponse["revs"] => ({ left, right });
 
+const hiddenScopeCache = new WeakMap<Session, Map<string, Promise<DiffFile[] | null>>>();
+
+/**
+ * The scope's whole hidden `-U1` diff: both whitespace runs and the renames
+ * crossing them, exactly as `shapeFor` reads it, so a rename never splits.
+ * Null when git fails. Always whole-scope: a per-path run would split a
+ * rename into an add (spec §4.1).
+ */
+export const hiddenScopeFiles = async (
+  session: Session,
+  revs: { base: string; head: string },
+): Promise<DiffFile[] | null> => {
+  const span: [string, string] = [revs.base, revs.head];
+  const key = `${revs.base}..${revs.head}`;
+  let perSession = hiddenScopeCache.get(session);
+  if (!perSession) {
+    perSession = new Map();
+    hiddenScopeCache.set(session, perSession);
+  }
+  const cached = perSession.get(key);
+  if (cached) return cached;
+  const load = (async (): Promise<DiffFile[] | null> => {
+    try {
+      const crossing = await crossingIn(session, span, true);
+      return await diffFiles(
+        { base: revs.base, head: revs.head, context: 1, dir: session.dir },
+        undefined,
+        true,
+        crossing,
+        { strict: true },
+      );
+    } catch {
+      return null;
+    }
+  })();
+  perSession.set(key, load);
+  void load.then((res) => {
+    if (res === null) perSession.delete(key);
+  });
+  return load;
+};
+
 const shapeCache = new WeakMap<Session, Map<string, Promise<DiffShapePayload>>>();
 
 /**
  * Every file's change regions and changed-line lengths across a scope, from
- * one `git diff -U0` (see `DiffShapeFile`). Kept per session and span: the
+ * one `git diff -U1` (see `DiffShapeFile`). Kept per session and span: the
  * span's revs are commits or trees, so the answer never changes.
  */
 export const shapeFor = (
@@ -1813,42 +1818,75 @@ export const shapeFor = (
   }
   const cached = perSession.get(key);
   if (cached) return cached;
-  const shape = crossingIn(session, span, ignoreWhitespace)
-    .then((crossing) =>
-      // Geometry only: a row outside review takes the same space, so the
-      // shape needs no review classification.
-      diffFiles(
-        { base: span[0], head: span[1], context: 0, dir: session.dir },
-        undefined,
-        ignoreWhitespace,
-        crossing,
-        { align: false },
-      ),
-    )
-    .then((files) => ({ files: files.map(shapeOf) }));
+  const shape = (
+    ignoreWhitespace
+      ? hiddenScopeFiles(session, { base: span[0], head: span[1] }).then((files) => {
+          if (files === null) throw new Error(`git diff failed for ${span[0]}..${span[1]}`);
+          return files;
+        })
+      : crossingIn(session, span, ignoreWhitespace).then((crossing) =>
+          diffFiles(
+            { base: span[0], head: span[1], context: 1, dir: session.dir },
+            undefined,
+            ignoreWhitespace,
+            crossing,
+          ),
+        )
+  ).then((files) => ({ files: files.map(shapeOf) }));
   perSession.set(key, shape);
   // A failure is not the answer: the next request tries again.
   shape.catch(() => perSession.delete(key));
   return shape;
 };
 
-const shapeOf = (file: DiffFile): DiffShapeFile => {
+export const shapeOf = (file: DiffFile): DiffShapeFile => {
   const regions: number[] = [];
   const lengths = Array.from({ length: SHAPE_LENGTH_BUCKETS }, () => 0);
   for (const hunk of file.hunks) {
-    let removed = 0;
-    let added = 0;
+    let lastOld = hunk.oldStart - 1;
+    let lastNew = hunk.newStart - 1;
+    let runRemoved = 0;
+    let runAdded = 0;
+    let runOldStart: number | null = null;
+    let runNewStart: number | null = null;
+
+    const flushRun = () => {
+      if (runRemoved === 0 && runAdded === 0) return;
+      const oldStart = runOldStart ?? lastOld;
+      const newStart = runNewStart ?? lastNew;
+      regions.push(oldStart, runRemoved, newStart, runAdded);
+      runRemoved = 0;
+      runAdded = 0;
+      runOldStart = null;
+      runNewStart = null;
+    };
+
     for (const line of hunk.lines) {
-      if (line.type === "del") removed++;
-      else if (line.type === "add") added++;
-      else continue;
+      if (line.type === "del") {
+        if (runOldStart === null && typeof line.oldNumber === "number") {
+          runOldStart = line.oldNumber;
+        }
+        runRemoved++;
+        if (typeof line.oldNumber === "number") lastOld = line.oldNumber;
+      } else if (line.type === "add") {
+        if (runNewStart === null && typeof line.newNumber === "number") {
+          runNewStart = line.newNumber;
+        }
+        runAdded++;
+        if (typeof line.newNumber === "number") lastNew = line.newNumber;
+      } else {
+        flushRun();
+        if (typeof line.oldNumber === "number") lastOld = line.oldNumber;
+        if (typeof line.newNumber === "number") lastNew = line.newNumber;
+        continue;
+      }
       const bucket = Math.min(
         SHAPE_LENGTH_BUCKETS - 1,
         Math.floor(line.text.length / SHAPE_LENGTH_BUCKET),
       );
       lengths[bucket] = (lengths[bucket] ?? 0) + 1;
     }
-    regions.push(hunk.oldStart, removed, hunk.newStart, added);
+    flushRun();
   }
   return { path: file.displayPath ?? file.path ?? file.oldPath ?? "", regions, lengths };
 };
@@ -1864,8 +1902,8 @@ const touching = (files: DiffFile[], names: string[]): DiffFile[] =>
 /**
  * `diffFor` for many paths at once (the idle prefetch's batch): each entry is
  * exactly what `diffFor` answers for that path alone, from one `git diff` over
- * all of them — and, when hiding whitespace, one more over only the paths it
- * emptied, which tells a whitespace-only change from none.
+ * all of them — and, when hiding whitespace, a lookup in the scope overlay
+ * tells a whitespace-only change from none.
  */
 export const diffsFor = async (
   session: Session,
@@ -1887,17 +1925,32 @@ export const diffsFor = async (
   const files = await withSideBlobs(await parse(spans, ignoreWhitespace), span, session.dir);
   const named = withLeftCommits(files, scope);
   const perPath = spans.map((names) => touching(named, names));
-  const emptied = spans.filter(
-    (names, index) => ignoreWhitespace === true && perPath[index]?.length === 0,
-  );
-  const shown = emptied.length > 0 ? await parse(emptied, false) : [];
+  const hasEmptied =
+    ignoreWhitespace === true && spans.some((_, index) => perPath[index]?.length === 0);
+  const revs = { base: span[0], head: span[1] };
+  let overlayFiles: marks.DiffFileInput[] = [];
+  let realFiles: marks.DiffFileInput[] = [];
+  if (hasEmptied) {
+    const hiddenLoaded = await marks.scopeDiffLoad(session, revs, "hidden");
+    if (!hiddenLoaded.cached) {
+      throw new Error(`failed to load hidden scope diff for ${span[0]}..${span[1]}`);
+    }
+    overlayFiles = hiddenLoaded.files;
+    realFiles = (await marks.scopeDiffLoad(session, revs, "shown")).files;
+  }
   return spans.map((names, index) => {
     const own = perPath[index] ?? [];
+    const overlayFile = touching(overlayFiles, names)[0];
+    const realFile = touching(realFiles, names)[0];
     return {
       revs: revsOf(span),
       files: own,
       whitespaceOnly:
-        ignoreWhitespace === true && own.length === 0 && touching(shown, names).length > 0,
+        own.length === 0 &&
+        overlayFile !== undefined &&
+        overlayFile.hunks.length === 0 &&
+        realFile !== undefined &&
+        realFile.hunks.length > 0,
       base: span[0],
       head: span[1],
     };
@@ -2159,11 +2212,18 @@ export const commitDiffFor = async (
  * free. Pushes sequentially — gentleness on gh's rate limit beats latency.
  */
 export const syncViewed = async (session: Session): Promise<SyncViewedResult> => {
-  const files = await headView(session);
+  const mode = currentWhitespaceMode();
+  const allFiles = await headView(session, mode);
+  const files = allFiles.filter((f) => !f.nothingToReview);
   const remote = await github.viewedStates(session.repo, session.pr.number);
   const changes = files.filter((file) => (remote[file.path] === "VIEWED") !== file.reviewed);
   for (const file of changes) {
     await github.setViewed(session.pr.id, file.path, file.reviewed);
+    viewedSync.recordConfirmed(
+      `${session.repo}#${session.pr.number}`.toLowerCase(),
+      file.path,
+      file.reviewed,
+    );
   }
   return { pushed: changes.length, total: files.length };
 };
@@ -2180,7 +2240,15 @@ const recordIdsOn = (state: store.ReviewState, path: string): string =>
     .toSorted()
     .join(",");
 
-/** The head files VIEWED on GitHub that `session` does not count reviewed in All changes. */
+/**
+ * A file purr counts reviewed in either mode is never imported from GitHub's
+ * Viewed; so if a reader finishes a file with whitespace hidden, then shows
+ * whitespace (the file reads partly reviewed, its whitespace changes now
+ * visible) and marks it Viewed on GitHub's website, purr does not import that
+ * tick and the file stays partly reviewed while GitHub shows Viewed. This is
+ * deliberate: a Viewed tick does not show the reader saw those whitespace
+ * changes, and importing it would count them reviewed (spec 2026-10-07 §6).
+ */
 const viewedToImport = async (
   session: Session,
   remote: Awaited<ReturnType<typeof github.viewedStates>>,
@@ -2190,7 +2258,8 @@ const viewedToImport = async (
   for (const file of (await headShape(session)).files) {
     if (
       remote[file.path] === "VIEWED" &&
-      !(await fileReviewedAt(session, undefined, file.path)) &&
+      !(await fileReviewedAt(session, undefined, file.path, "shown")) &&
+      !(await fileReviewedAt(session, undefined, file.path, "hidden")) &&
       !viewedSync.hasPendingUnmark(sessionKey, file.path)
     ) {
       files.push(file);
@@ -2211,6 +2280,7 @@ const viewedToImport = async (
  */
 export const importViewedStates = async (session: Session): Promise<void> => {
   if (!connectivity.isOnline()) return;
+  const mode = currentWhitespaceMode();
   try {
     // What the records were when GitHub was asked: a file the reviewer
     // checked or unchecked while the answer was in flight is theirs, and an
@@ -2242,6 +2312,7 @@ export const importViewedStates = async (session: Session): Promise<void> => {
         changes: [],
         files: files.map((file) => ({ path: file.path, reviewed: true })),
         undoable: false,
+        mode,
       };
     });
   } catch {

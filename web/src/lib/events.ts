@@ -7,6 +7,7 @@ import {
   reviewPublishedEventSchema,
   reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
+  whitespaceModeChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
   type RangeViewPayload,
@@ -18,6 +19,7 @@ import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../a
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  invalidateMarks,
   commitChecksKey,
   fetchSession,
   movedSinceReviewKey,
@@ -28,6 +30,7 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
+import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
 import { need, needAll } from "./reviewReads.ts";
 import { installViewReaction } from "./viewReaction.ts";
@@ -552,6 +555,34 @@ export const handleReviewRecordsUpdated = (data: string): boolean => {
 };
 
 /**
+ * Handles a `whitespace-mode` event: the server's whitespace mode changed.
+ * Adopts the server's mode and invalidates session/views/marks queries.
+ */
+export const handleWhitespaceModeChanged = (
+  data: string,
+  currentQueryClient = queryClient,
+): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = whitespaceModeChangedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  bumpModeGen();
+  adoptMode(parsed.data.mode);
+  for (const query of currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] })) {
+    const [, key] = query.queryKey;
+    const ref = typeof key === "string" ? parsePrRefKey(key) : null;
+    if (!ref) continue;
+    refetchSession(currentQueryClient, ref, { views: true });
+    invalidateMarks(ref);
+  }
+  return true;
+};
+
+/**
  * Handles `review-published`: a review change was published to the PR's ledger.
  * The event carries the PR's stamp { epoch, revision }.
  * - Same epoch: raises needAll(pr, stamp.revision).
@@ -681,6 +712,12 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       }
     };
 
+    const onWhitespaceModeMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleWhitespaceModeChanged(e.data, queryClient);
+      }
+    };
+
     let opened = false;
     const onOpen = (): void => {
       // A restarted server holds no leases: tell it again what this window shows.
@@ -695,6 +732,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("review-published", onReviewPublished);
     es.addEventListener("scope-baseline-changed", onSinceMessage);
     es.addEventListener("last-review-changed", onLastReviewMessage);
+    es.addEventListener("whitespace-mode", onWhitespaceModeMessage);
     es.addEventListener("review-changed", onReviewChangedMessage);
     es.addEventListener("hello", onHello);
     es.addEventListener("open", onOpen);
@@ -707,6 +745,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("review-published", onReviewPublished);
       es.removeEventListener("scope-baseline-changed", onSinceMessage);
       es.removeEventListener("last-review-changed", onLastReviewMessage);
+      es.removeEventListener("whitespace-mode", onWhitespaceModeMessage);
       es.removeEventListener("review-changed", onReviewChangedMessage);
       es.removeEventListener("hello", onHello);
       es.removeEventListener("open", onOpen);

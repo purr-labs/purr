@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import * as git from "../src/git.ts";
 import { prefetchScopeDiff, scopeDiffLoad } from "../src/marks.ts";
-import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { countGitAll, countGitCatFileBatchCheck, countGitDiff } from "./helpers/gitSpy.ts";
 
 void test("a modified file's blobs come from its diff's index line, with no blob lookup", async (t) => {
@@ -28,7 +28,7 @@ void test("a modified file's blobs come from its diff's index line, with no blob
   // Spy to count git cat-file --batch-check
   const spy = countGitCatFileBatchCheck(t);
 
-  const { files, cached } = await scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs, "shown");
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.oldBlob, parsed.oldBlob);
@@ -63,7 +63,7 @@ void test("a pure rename, which has no index line, gets its blobs from a lookup"
   assert.equal(parsed.oldBlob, null);
   assert.equal(parsed.newBlob, null);
 
-  const { files, cached } = await scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs, "shown");
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.status, "renamed");
@@ -100,10 +100,10 @@ void test("a prefetched scope diff loads from the cache without running git", as
   });
   const revs = { base: base.oid, head: head.oid };
 
-  await prefetchScopeDiff(session, revs);
+  await prefetchScopeDiff(session, revs, "shown");
 
   const gitSpy = countGitAll(t);
-  const { files, cached } = await scopeDiffLoad(session, revs);
+  const { files, cached } = await scopeDiffLoad(session, revs, "shown");
   assert.equal(cached, true);
   assert.equal(files.length, 1);
   assert.equal(files[0]?.path, "file.txt");
@@ -123,7 +123,10 @@ void test("concurrent prefetches of one scope run its diff once", async (t) => {
   const revs = { base: base.oid, head: head.oid };
 
   const diffSpy = countGitDiff(t);
-  await Promise.all([prefetchScopeDiff(session, revs), prefetchScopeDiff(session, revs)]);
+  await Promise.all([
+    prefetchScopeDiff(session, revs, "shown"),
+    prefetchScopeDiff(session, revs, "shown"),
+  ]);
   assert.equal(
     diffSpy.count(),
     1,
@@ -148,9 +151,9 @@ void test("a failed prefetch caches nothing", async (t) => {
     head: "0000000000000000000000000000000000000002",
   };
 
-  await prefetchScopeDiff(session, revs);
+  await prefetchScopeDiff(session, revs, "shown");
 
-  const { cached } = await scopeDiffLoad(session, revs);
+  const { cached } = await scopeDiffLoad(session, revs, "shown");
   assert.equal(cached, false, "failed prefetch should not cache");
 });
 
@@ -165,19 +168,15 @@ void test("the marks routes write and read through the async prefetch", async (t
     commits: [{ oid: head.oid, headline: "head" }],
   });
 
-  const postRes = await fetch(`${pr}/marks`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      expectedBase: base.oid,
-      expectedHead: head.oid,
-      scope: head.oid,
-      path: "file.txt",
-      side: "RIGHT",
-      start: 3,
-      end: 3,
-      on: true,
-    }),
+  const postRes = await postJson(`${pr}/marks`, {
+    expectedBase: base.oid,
+    expectedHead: head.oid,
+    scope: head.oid,
+    path: "file.txt",
+    side: "RIGHT",
+    start: 3,
+    end: 3,
+    on: true,
   });
   assert.equal(postRes.status, 200);
 

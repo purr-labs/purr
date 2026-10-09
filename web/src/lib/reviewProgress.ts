@@ -25,17 +25,16 @@ export interface Coverage {
 /** Nothing covered (marks for other revisions, or none yet). */
 export const NO_COVERAGE: Coverage = { coveredNew: new Set(), coveredOld: new Set() };
 
+/** Whether a file counts towards review progress and totals (design 2026-10-07). */
+export const countsForReview = (file: { nothingToReview?: true }): boolean =>
+  file.nothingToReview !== true;
+
 /**
- * Whether `line` is a line to review: an addition with its new-side number or
- * a deletion with its old-side number, the only rows a mark can cover, unless
- * the server marked it outside review (`DiffLine.outsideReview`: a change a
- * whitespace-hidden diff shows that the diff review reads does not have).
+ * Whether `line` is a line to review: an addition or deletion, the only rows
+ * a mark can cover.
  */
 export const isReviewLine = (line: DiffLine | null): line is DiffLine =>
-  line !== null &&
-  ((line.type === "add" && line.newNumber !== null) ||
-    (line.type === "del" && line.oldNumber !== null)) &&
-  line.outsideReview !== true;
+  line !== null && (line.type === "add" || line.type === "del");
 
 const reviewNumbers = (hunks: readonly DiffHunk[], type: "add" | "del"): Set<number> => {
   const out = new Set<number>();
@@ -165,9 +164,8 @@ export interface WriteBounds {
  * The review write a gesture makes. It spans the gesture's bounds per side,
  * as marks always have (the server clips a span to the lines it changed,
  * whitespace-only changes the view hides included): `bounds` for a
- * selection, else the first to last line to review in `rows` (a hunk). Rows
- * in `rows` that are changes but not lines to review cut a span. Marked or
- * unmarked by an explicit `intent`, or by the toggle rule (`toggleOn`) over
+ * selection, else the first to last line to review in `rows` (a hunk). Marked
+ * or unmarked by an explicit `intent`, or by the toggle rule (`toggleOn`) over
  * `rows`' lines to review under a known `coverage`. A side with nothing to
  * span writes nothing.
  */
@@ -191,16 +189,7 @@ export const reviewWrite = (
       bounds[side] ??
       (own.length > 0 ? { start: Math.min(...own), end: Math.max(...own) } : undefined);
     if (!span) continue;
-    const cuts = rows
-      .filter((l) => l.type === type && !isReviewLine(l))
-      .map((l) => numberOf(l))
-      .filter((n): n is number => n !== null && n >= span.start && n <= span.end)
-      .toSorted((a, b) => a - b);
-    let start = span.start;
-    for (const cut of [...cuts, span.end + 1]) {
-      if (cut > start) changes.push({ path, side, start, end: cut - 1, on });
-      start = cut + 1;
-    }
+    changes.push({ path, side, start: span.start, end: span.end, on });
   }
   return { on, changes };
 };

@@ -287,7 +287,11 @@ void test("an abbreviated since link's view names its reviewed commit in full", 
   const s = sessionFor(dir, { base: p2.base, head: p2.change3 }, []);
   s.pr = { ...s.pr, commits: base.pr.commits.map((c) => ({ ...c })) };
   await ensureScope(s, { kind: "since", oid: p2.change1.slice(0, 7) });
-  const view = await rangeView(s, await resolvedScope(s, `since:${p2.change1.slice(0, 7)}`));
+  const view = await rangeView(
+    s,
+    await resolvedScope(s, `since:${p2.change1.slice(0, 7)}`),
+    "shown",
+  );
   assert.equal(view.reviewed, p2.change1);
 });
 
@@ -365,8 +369,8 @@ void test("range views and commit views carry their scope's resolution token", a
   s.pr = { ...s.pr, commits: base.pr.commits.map((c) => ({ ...c })) };
   await ensureScope(s, { kind: "range", from: p2.merge, to: p2.change3 });
   const range = await resolvedScope(s, `${p2.merge}..${p2.change3}`);
-  assert.equal((await rangeView(s, range)).resolution, resolutionOf(range));
+  assert.equal((await rangeView(s, range, "shown")).resolution, resolutionOf(range));
   await warmMergeCommits(s);
-  const merge = (await commitViews(s)).find((view) => view.oid === p2.merge);
+  const merge = (await commitViews(s, "shown")).find((view) => view.oid === p2.merge);
   assert.equal(merge?.resolution, resolutionOf(await resolvedScope(s, p2.merge)));
 });

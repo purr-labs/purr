@@ -34,7 +34,7 @@ import { installFakeGh } from "./helpers/fakeGh.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { testLedger, withLedger } from "./helpers/ledger.ts";
 
 /* ------------------------------------------------------------- state / isolation */
@@ -472,6 +472,7 @@ void test("asMarkBatchBody accepts well-formed batch request", () => {
     scope: "head",
     expectedBase: SHA,
     expectedHead: SHA,
+    mode: "shown",
     changes: [
       { path: "src/a.ts", side: "RIGHT", start: 1, end: 5, on: true },
       { path: "src/b.ts", side: "LEFT", start: 10, end: 15, on: true },
@@ -480,6 +481,7 @@ void test("asMarkBatchBody accepts well-formed batch request", () => {
   assert.equal(parsed.scope, "head");
   assert.equal(parsed.expectedBase, SHA);
   assert.equal(parsed.expectedHead, SHA);
+  assert.equal(parsed.mode, "shown");
   assert.equal(parsed.changes.length, 2);
 });
 
@@ -487,6 +489,7 @@ void test("asMarkBatchBody allows overlapping same-value changes (idempotent)", 
   const parsed = asMarkBatchBody({
     expectedBase: SHA,
     expectedHead: SHA,
+    mode: "shown",
     changes: [
       { path: "src/a.ts", side: "RIGHT", start: 1, end: 5, on: true },
       { path: "src/a.ts", side: "RIGHT", start: 3, end: 7, on: true },
@@ -501,6 +504,7 @@ void test("asMarkBatchBody rejects contradictory overlapping on/off operations",
       asMarkBatchBody({
         expectedBase: SHA,
         expectedHead: SHA,
+        mode: "shown",
         changes: [
           { path: "src/a.ts", side: "RIGHT", start: 1, end: 5, on: true },
           { path: "src/a.ts", side: "RIGHT", start: 3, end: 7, on: false },
@@ -514,6 +518,7 @@ void test("asMarkBody parses single-range convenience body into single-item batc
   const single = asMarkBody({
     expectedBase: SHA,
     expectedHead: SHA,
+    mode: "shown",
     path: "src/a.ts",
     side: "RIGHT",
     start: 3,
@@ -580,7 +585,7 @@ void test("projectMarks identity: lines in newRange covered when target blob is 
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_1", oldBlob: "old_blob" }],
   });
 
@@ -638,7 +643,7 @@ void test("projectMarks insert inside range: shifted line mapped, inserted line 
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -698,7 +703,7 @@ void test("projectMarks delete inside range: deleted line has no counterpart, su
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -759,7 +764,7 @@ void test("projectMarks change at range edge: modified line loses coverage, unch
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "blob_v2", oldBlob: "old_blob" }],
     lineMapFn: (from, to) => {
       if (from === "blob_v1" && to === "blob_v2") return lineMapPayload;
@@ -811,7 +816,7 @@ void test("projectMarks rename: coverage follows rename lineage onto new file pa
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "old_post", oldBlob: "old_pre" }],
   });
 
@@ -848,7 +853,7 @@ void test("projectMarks binary (absent): covers nothing", async () => {
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "bin_new2", oldBlob: "bin_old" }],
     lineMapFn: () => ({ status: "absent", hunks: [] }),
   });
@@ -899,7 +904,7 @@ void test("projectMarks context lines are never included in coverage", async () 
     },
   ];
 
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...diffFiles[0]!, blob: "post", oldBlob: "pre" }],
   });
 
@@ -942,28 +947,20 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.equal(Object.hasOwn(getPayload, "staleCount"), false);
 
   // 2. POST /marks/batch with stale expectedBase is rejected with 400
-  const staleRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: "0000000000000000000000000000000000000000",
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const staleRes = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: "0000000000000000000000000000000000000000",
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(staleRes.status, 400);
 
   // 3. POST /marks/batch with valid revisions marks line 2
-  const postRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const postRes = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(postRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -978,19 +975,15 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.deepEqual(persistedState.marks[0]?.newRange, [2, 2]);
 
   // 5. POST /marks single convenience route marks line 4
-  const singleRes = await fetch(`${pr}/marks`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      path: "file.ts",
-      side: "RIGHT",
-      start: 4,
-      end: 4,
-      on: true,
-    }),
+  const singleRes = await postJson(`${pr}/marks`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    path: "file.ts",
+    side: "RIGHT",
+    start: 4,
+    end: 4,
+    on: true,
   });
   assert.equal(singleRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -998,15 +991,11 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.deepEqual(singlePayload.coverage["file.ts"]?.newLines, [2, 4]);
 
   // 6. Now mark line 2 on LEFT (the deleted line) -> all 3 lines covered -> file becomes reviewed
-  const fullRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "LEFT", start: 2, end: 2, on: true }],
-    }),
+  const fullRes = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "LEFT", start: 2, end: 2, on: true }],
   });
   assert.equal(fullRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1018,15 +1007,11 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   // 7. Commit-scoped batch where expectedBase is the resolved 40-hex parent OID (baseOid),
   // while the route resolves scope to headOid^.
   // Must SUCCEED and write the marks.
-  const commitScopeRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: baseOid, // 40-hex parent oid, not `${headOid}^`
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const commitScopeRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: baseOid, // 40-hex parent oid, not `${headOid}^`
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(commitScopeRes.status, 200, await commitScopeRes.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1034,42 +1019,30 @@ void test("POST /api/pr/.../marks/batch applies marks atomically and returns pro
   assert.ok(commitScopePayload.coverage["file.ts"]?.newLines.includes(2));
 
   // 8. The same request with a genuinely wrong expectedBase must still 400
-  const wrongBaseRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: "1111111111111111111111111111111111111111", // genuinely stale/different commit
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const wrongBaseRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: "1111111111111111111111111111111111111111", // genuinely stale/different commit
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(wrongBaseRes.status, 400);
 
   // 9. A garbage expectedBase (not a valid rev) must still 400
-  const garbageBaseRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: "not-a-valid-sha-or-rev",
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const garbageBaseRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: "not-a-valid-sha-or-rev",
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(garbageBaseRes.status, 400);
 
   // 10. The existing empty-tree / first-commit path: root commit (baseOid) has no parents in git
   // When scope is baseOid, revs.base resolves to EMPTY_TREE_SHA and expectedBase is baseOid^
-  const emptyTreeRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: baseOid,
-      expectedBase: `${baseOid}^`, // symbolic root parent matching EMPTY_TREE_SHA
-      expectedHead: baseOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 1, end: 1, on: true }],
-    }),
+  const emptyTreeRes = await postJson(`${pr}/marks/batch`, {
+    scope: baseOid,
+    expectedBase: `${baseOid}^`, // symbolic root parent matching EMPTY_TREE_SHA
+    expectedHead: baseOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 1, end: 1, on: true }],
   });
   assert.equal(emptyTreeRes.status, 200, await emptyTreeRes.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1099,24 +1072,20 @@ void test("check, unmark, and re-mark in the same view normalizes into that view
   });
 
   // 1. Check the file at head: marks on every changed line, in this view's context.
-  const reviewedRes = await fetch(`${pr}/reviewed`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path: "file.ts", reviewed: true, expectedHead: headOid }),
+  const reviewedRes = await postJson(`${pr}/reviewed`, {
+    path: "file.ts",
+    reviewed: true,
+    expectedHead: headOid,
   });
   assert.equal(reviewedRes.status, 200, await reviewedRes.clone().text());
 
   // 2. Unmark line 3. The check's marks carry this view's context, so the
   // unmark normalizes against them.
-  const unmarkRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: false }],
-    }),
+  const unmarkRes = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: false }],
   });
   assert.equal(unmarkRes.status, 200, await unmarkRes.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1126,15 +1095,11 @@ void test("check, unmark, and re-mark in the same view normalizes into that view
   // 3. Re-mark line 3 in the SAME view. If the check's marks kept a context
   // different from this write's (or none at all), this would create a
   // second, disjoint owner instead of restoring full coverage.
-  const remarkRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: true }],
-    }),
+  const remarkRes = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 3, end: 3, on: true }],
   });
   assert.equal(remarkRes.status, 200, await remarkRes.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1178,12 +1143,7 @@ void test("hunk unmark in a commit view keeps another commit's coverage of its c
       { oid: c2.oid, headline: "c2" },
     ],
   });
-  const post = (body: unknown) =>
-    fetch(`${pr}/marks/batch`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
+  const post = (body: Record<string, unknown>) => postJson(`${pr}/marks/batch`, body);
   // Review c1's line 3.
   let res = await post({
     scope: c1.oid,
@@ -1319,7 +1279,7 @@ void test("renamed file with recreated old pathname resolves LEFT path to rename
   });
 
   const session = dummySession(state);
-  const coverage = await projectMarks(session, undefined, {
+  const coverage = await projectMarks(session, undefined, "shown", {
     diffFiles: [
       { ...diffFiles[0]!, blob: "new_source_blob", oldBlob: "old_source_blob" },
       { ...diffFiles[1]!, blob: "recreated_blob", oldBlob: ABSENT_BLOB },
@@ -1442,15 +1402,11 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   );
 
   // Mark LEFT side (the deletion at line 5) passing the display path "new.ts"
-  const res = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "new.ts", side: "LEFT", start: 5, end: 5, on: true }],
-    }),
+  const res = await postJson(`${pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "new.ts", side: "LEFT", start: 5, end: 5, on: true }],
   });
   assert.equal(res.status, 200, await res.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1482,15 +1438,11 @@ void test("a file recreated at a renamed-away path does not inherit the renamed 
   });
 
   // Mark a.ts's added lines in the base..c1 view.
-  const res = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: c1.oid,
-      expectedBase: base.oid,
-      expectedHead: c1.oid,
-      changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 3, on: true }],
-    }),
+  const res = await postJson(`${pr}/marks/batch`, {
+    scope: c1.oid,
+    expectedBase: base.oid,
+    expectedHead: c1.oid,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 3, on: true }],
   });
   assert.equal(res.status, 200, await res.clone().text());
 
@@ -1526,15 +1478,11 @@ void test("marks made in a merged side-branch commit's view still cover its file
     ],
   });
 
-  const res = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: side.oid,
-      expectedBase: base.oid,
-      expectedHead: side.oid,
-      changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
-    }),
+  const res = await postJson(`${pr}/marks/batch`, {
+    scope: side.oid,
+    expectedBase: base.oid,
+    expectedHead: side.oid,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
   });
   assert.equal(res.status, 200, await res.clone().text());
 
@@ -1569,15 +1517,11 @@ void test("marks on a side branch's recreated file still cover it after a merge 
     ],
   });
 
-  const res = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: tc.oid,
-      expectedBase: s.oid,
-      expectedHead: tc.oid,
-      changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
-    }),
+  const res = await postJson(`${pr}/marks/batch`, {
+    scope: tc.oid,
+    expectedBase: s.oid,
+    expectedHead: tc.oid,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 1, end: 2, on: true }],
   });
   assert.equal(res.status, 200, await res.clone().text());
 
@@ -1676,7 +1620,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     dir: root,
   };
 
-  const cov = await projectMarks(session, "head");
+  const cov = await projectMarks(session, "head", "shown");
   assert.deepEqual(Array.from(cov.get("a.ts")?.newLines ?? []), [1]);
   assert.deepEqual(Array.from(cov.get("b.ts")?.newLines ?? []), []);
 
@@ -1821,7 +1765,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   };
 
   // Initially, line 5 is covered at head (c2)
-  let cov = await projectMarks(session, "head");
+  let cov = await projectMarks(session, "head", "shown");
   assert.equal(cov.get("a.ts")?.newLines.has(5), true);
 
   // Unmark line 5 at head
@@ -1847,7 +1791,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   );
 
   // After unmarking, line 5 must no longer be covered at head!
-  cov = await projectMarks(session, "head");
+  cov = await projectMarks(session, "head", "shown");
   assert.equal(
     cov.get("a.ts")?.newLines.has(5),
     false,
@@ -1872,15 +1816,11 @@ void test("unmarking a commit view's last covering record reports zero head cove
     ],
   });
   const write = async (on: boolean): Promise<MarkBatchResponse> => {
-    const res = await fetch(`${pr}/marks/batch`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        scope: c1.oid,
-        expectedBase: base.oid,
-        expectedHead: c1.oid,
-        changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 4, on }],
-      }),
+    const res = await postJson(`${pr}/marks/batch`, {
+      scope: c1.oid,
+      expectedBase: base.oid,
+      expectedHead: c1.oid,
+      changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 4, on }],
     });
     assert.equal(res.status, 200, await res.clone().text());
     // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -1909,7 +1849,7 @@ void test("PR files named __proto__ and constructor keep their churn counts, blo
   const session = sessionFor(root, [base.oid, head.oid], state);
 
   // 1. Churn payload: headView, summary, and churnBreakdown
-  const headFiles = await review.headView(session);
+  const headFiles = await review.headView(session, "shown");
   const protoView = headFiles.find((f) => f.path === "__proto__");
   const ctorView = headFiles.find((f) => f.path === "constructor");
 
@@ -1928,7 +1868,11 @@ void test("PR files named __proto__ and constructor keep their churn counts, blo
   assert.equal(churn.handwritten.additions, 2, "handwritten additions must only count constructor");
 
   // 2. Blob and mode merges: scopeDiffLoad -> withBlobs -> mergeFileBlobs & mergeFileModes
-  const { files: diffFiles } = await scopeDiffLoad(session, { base: base.oid, head: head.oid });
+  const { files: diffFiles } = await scopeDiffLoad(
+    session,
+    { base: base.oid, head: head.oid },
+    "shown",
+  );
   const protoDiff = diffFiles.find((f) => f.path === "__proto__");
   const ctorDiff = diffFiles.find((f) => f.path === "constructor");
 

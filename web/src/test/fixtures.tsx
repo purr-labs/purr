@@ -62,17 +62,25 @@ import {
 } from "../queries.ts";
 import { useUi, type UiState } from "../store.ts";
 
-export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => ({
-  status: "modified",
-  oldPath: path,
-  path,
-  blob: `blob-${path}`,
-  reviewed: false,
-  additions: 0,
-  deletions: 0,
-  generated: false,
-  ...overrides,
-});
+export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
+  const additions = overrides.additions ?? 0;
+  const deletions = overrides.deletions ?? 0;
+  const lineless =
+    overrides.lineless ??
+    (additions === 0 && deletions === 0 && !overrides.nothingToReview ? true : undefined);
+  return {
+    status: "modified",
+    oldPath: path,
+    path,
+    blob: `blob-${path}`,
+    reviewed: false,
+    additions,
+    deletions,
+    generated: false,
+    ...(lineless ? { lineless: true } : {}),
+    ...overrides,
+  };
+};
 
 /** An empty churn breakdown, for fixtures that don't care about the split. */
 export const emptyChurn: ChurnPayload = {
@@ -184,6 +192,7 @@ export const makeCommit = (overrides: Partial<CommitView> = {}): CommitView => {
   const oid = overrides.oid ?? "c1oid";
   const left = overrides.left ?? "parentoid";
   const baseline = overrides.baseline ?? "exact";
+  const files = overrides.files ?? [makeFile("src/widget.ts")];
   return {
     oid,
     short: overrides.short ?? oid.slice(0, 7),
@@ -191,13 +200,15 @@ export const makeCommit = (overrides: Partial<CommitView> = {}): CommitView => {
     date: "2026-08-30",
     subject: "add widget core",
     body: "",
-    files: [makeFile("src/widget.ts")],
-    reviewedCount: 0,
+    files,
+    reviewedCount: overrides.reviewedCount ?? 0,
+    fileCount: overrides.fileCount ?? files.length,
     checks: null,
     left,
     baseline,
     resolution: fixtureResolution({ left, baseline, baselineReason: overrides.baselineReason }),
     churn: emptyChurn,
+    mode: overrides.mode ?? "shown",
     ...overrides,
   };
 };
@@ -216,6 +227,7 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
     stamp: { epoch: 1, revision: 1 },
     identity: "range-identity",
     complete: true,
+    mode: overrides.mode ?? "shown",
     ...overrides,
   };
 };
@@ -241,23 +253,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     lifecycle: emptyLifecycle,
     assignees: [],
   },
-  commits: [
-    {
-      oid: "c1oid",
-      short: "c1oid00",
-      author: "octocat",
-      date: "2026-08-30",
-      subject: "add widget core",
-      body: "",
-      files: [makeFile("src/widget.ts")],
-      reviewedCount: 0,
-      checks: null,
-      left: "parent",
-      baseline: "exact" as const,
-      resolution: "fixture-exact",
-      churn: emptyChurn,
-    },
-  ],
+  commits: [makeCommit()],
   headFiles: [makeFile("src/widget.ts"), makeFile("README.md", { reviewed: true })],
   summary: {
     total: 2,
@@ -268,6 +264,8 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
     changedSinceReview: [],
     unplacedReviews: 0,
     carryOver: null,
+    mode: "shown",
+    ...overrides.summary,
   },
   churn: {
     handwritten: { additions: 12, deletions: 4 },
@@ -286,6 +284,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   identities: { head: "head-identity", commits: {} },
   complete: true,
   undoTop: null,
+  mode: overrides.mode ?? "shown",
   ...overrides,
 });
 
@@ -514,6 +513,7 @@ export const emptyMarks: MarksPayload = {
   stamp: { epoch: 1, revision: 1 },
   identity: "marks-identity",
   complete: true,
+  mode: "shown",
 };
 
 export const makeMarks = (

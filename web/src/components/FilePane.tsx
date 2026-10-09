@@ -19,6 +19,7 @@ import {
   type SortDirection,
 } from "../lib/files.ts";
 import { isFetchedScope, rangeViewOf, scopeChipLabel } from "../lib/scope.ts";
+import { countsForReview } from "../lib/reviewProgress.ts";
 import { commentCountFor } from "../lib/threads.ts";
 import {
   buildTree,
@@ -34,6 +35,7 @@ import { setFileSort, setGroupByDirectory, setTreeView, toggleDir, useUi } from 
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { LoadingLine } from "./Spinner.tsx";
+import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
@@ -303,8 +305,13 @@ export const FileList = (): ReactNode => {
     scope === "head" ? "All changes" : (scopeChip ?? (commit ? `commit ${commit.short}` : scope));
 
   const allFilesInScope = session ? filesInScope(session, scope) : [];
-  const reviewedTotal = allFilesInScope.filter((file) => file.reviewed).length;
-  const filesTotal = allFilesInScope.length;
+  const countedFilesInScope = allFilesInScope.filter(countsForReview);
+  const reviewedTotal =
+    session && scope === "head"
+      ? session.summary.reviewed
+      : countedFilesInScope.filter((file) => file.reviewed).length;
+  const filesTotal =
+    session && scope === "head" ? session.summary.total : countedFilesInScope.length;
 
   const fileRow = (file: (typeof files)[number], indent = 0): ReactNode => {
     const isReverted = file.survivesToHead === false;
@@ -353,37 +360,41 @@ export const FileList = (): ReactNode => {
           }}
         >
           <span className="sb-lead lead">
-            <Tooltip
-              content={
-                isReverted
-                  ? "This file was reverted/deleted in a later commit and will not be in the final PR"
-                  : undefined
-              }
-            >
-              <input
-                type="checkbox"
-                className="file-check sb-check check"
-                checked={file.reviewed}
-                ref={(el) => {
-                  if (el) {
-                    // A file with a changed-since-review entry is never
-                    // checked while the entry stands, even fully covered (spec §5.7).
-                    el.indeterminate =
-                      !file.reviewed &&
-                      ((file.coverage?.outstanding ?? 0) > 0 ||
-                        Boolean(
-                          file.coverage &&
-                          file.coverage.covered > 0 &&
-                          file.coverage.covered < file.coverage.total,
-                        ));
-                  }
-                }}
-                onClick={(event) => event.stopPropagation()}
-                onChange={(event) =>
-                  void setReviewed(file.path, event.target.checked, { advance: true })
+            {file.nothingToReview ? (
+              <NothingToReview />
+            ) : (
+              <Tooltip
+                content={
+                  isReverted
+                    ? "This file was reverted/deleted in a later commit and will not be in the final PR"
+                    : undefined
                 }
-              />
-            </Tooltip>
+              >
+                <input
+                  type="checkbox"
+                  className="file-check sb-check check"
+                  checked={file.reviewed}
+                  ref={(el) => {
+                    if (el) {
+                      // A file with a changed-since-review entry is never
+                      // checked while the entry stands, even fully covered (spec §5.7).
+                      el.indeterminate =
+                        !file.reviewed &&
+                        ((file.coverage?.outstanding ?? 0) > 0 ||
+                          Boolean(
+                            file.coverage &&
+                            file.coverage.covered > 0 &&
+                            file.coverage.covered < file.coverage.total,
+                          ));
+                    }
+                  }}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={(event) =>
+                    void setReviewed(file.path, event.target.checked, { advance: true })
+                  }
+                />
+              </Tooltip>
+            )}
           </span>
           <span className="sb-name name">
             <span className={`status status-dot status-${file.status} ${file.status}`}>
@@ -537,7 +548,7 @@ export const FileList = (): ReactNode => {
       touched: under.some(isTouched),
       reset: () =>
         void bulkSetReviewed(
-          under.map((file) => file.path),
+          under.filter(countsForReview).map((file) => file.path),
           false,
         ).catch(() => undefined),
     };

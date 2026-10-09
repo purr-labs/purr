@@ -12,7 +12,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewThreadPayload, SessionPayload } from "@purr/api-types";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -21,6 +21,7 @@ import {
   makeComment,
   makeCommit,
   makeFile,
+  makeMarks,
   makeReview,
   makeSession,
   makeThread,
@@ -80,9 +81,13 @@ const renderPane = (
 ): void => {
   const scope = options.scope ?? "head";
   resetUi({ scope, path: PATH, hideWhitespace: true, booted: true, view: options.view ?? "split" });
-  queryClient.setQueryData(sessionKey(fixtureRef), options.session ?? makeSession());
+  queryClient.setQueryData(
+    sessionKey(fixtureRef),
+    options.session ?? makeSession({ mode: "hidden" }),
+  );
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, scope), makeMarks({}, { mode: "hidden" }));
   queryClient.setQueryData(
     ["diff", prKey, scope, PATH, 3, true],
     diffAt(queryClient, scope, options.diff ?? DIFF),
@@ -320,6 +325,7 @@ const C2 = "c2oid";
 const deleteSession = makeSession({
   base: "base-sha",
   head: "head-sha",
+  mode: "hidden",
   commits: linearCommits(
     "base-sha",
     [C0, C2].map((oid) => ({
@@ -331,6 +337,8 @@ const deleteSession = makeSession({
       body: "",
       files: [makeFile(PATH, { blob: `blob-at-${oid}` })],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown" as const,
       checks: null,
       baseline: "exact" as const,
       churn: {
@@ -364,7 +372,15 @@ describe("split view: a RIGHT GitHub thread placed on a deleted row", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(c0ToC2) })),
+      vi.fn((url: string) => {
+        if (url.includes("/marks")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeMarks({}, { mode: "hidden" })),
+          });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(c0ToC2) });
+      }),
     );
     const onDeleted = makeThread({
       id: "T_DEL",

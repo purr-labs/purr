@@ -6,13 +6,24 @@ import { join } from "node:path";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { applyReviewWrite, undoReviewWrite } from "../src/reviewWrites.ts";
+import {
+  applyReviewWrite as applyReviewWriteRaw,
+  undoReviewWrite,
+  type ReviewWrite,
+} from "../src/reviewWrites.ts";
+import type { WhitespaceMode } from "@purr/api-types";
+import type { Session } from "../src/review.ts";
 import { resetForTests as resetUndo } from "../src/reviewUndo.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import { changedSinceReview } from "../src/changedSinceReview.ts";
 import { summary } from "../src/review.ts";
 import { ABSENT_BLOB, type ReviewState } from "../src/state.ts";
 import * as store from "../src/state.ts";
+
+const applyReviewWrite = (
+  session: Session,
+  write: Omit<ReviewWrite, "mode"> & { mode?: WhitespaceMode },
+) => applyReviewWriteRaw(session, { mode: write.mode ?? "shown", ...write });
 
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
@@ -54,7 +65,7 @@ void test("§5 test 1: run.sh with changed lines checked in All changes, push ma
     changes: [],
     files: [{ path: "run.sh", reviewed: true }],
   });
-  assert.equal((await scopeCoverage(s1, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head", "shown")).get("run.sh")?.reviewed, true);
 
   // A push makes it executable (mode only)
   git(root, "checkout", "-q", "--detach", c1);
@@ -62,7 +73,7 @@ void test("§5 test 1: run.sh with changed lines checked in All changes, push ma
   const s2 = sessionFor(root, [base, c1, c2], state);
 
   // It reads unreviewed, a seen item with modeFrom = 100644, renamedFrom = null, outstanding 1
-  const cov = await scopeCoverage(s2, "head");
+  const cov = await scopeCoverage(s2, "head", "shown");
   assert.equal(cov.get("run.sh")?.reviewed, false);
 
   const signal1 = await changedSinceReview(s2);
@@ -83,13 +94,13 @@ void test("§5 test 1: run.sh with changed lines checked in All changes, push ma
     names: [{ path: "run.sh" }],
   });
   assert.notEqual(res1.response.transactionId, "");
-  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("run.sh")?.reviewed, true);
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
 
   // Undo brings it back
-  const undoRes = await undoReviewWrite(s2, res1.response.transactionId);
+  const undoRes = await undoReviewWrite(s2, res1.response.transactionId, "shown");
   assert.equal(undoRes.undone, true);
-  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("run.sh")?.reviewed, false);
   const signal2 = await changedSinceReview(s2);
   assert.equal(signal2.entries.length, 1);
   assert.equal(signal2.entries[0]!.headPath, "run.sh");
@@ -132,7 +143,7 @@ void test("§5 test 2: Reviewed in c1 commit view at 100644, c2 chmods, checking
   assert.equal(signal.entries[0]!.modeFrom, "100644");
   assert.equal(signal.entries[0]!.renamedFrom, null);
 
-  const cov = (await scopeCoverage(s2, "head")).get("run.sh");
+  const cov = (await scopeCoverage(s2, "head", "shown")).get("run.sh");
   assert.ok(cov);
 
   // Checking the file in All changes clears it
@@ -144,7 +155,7 @@ void test("§5 test 2: Reviewed in c1 commit view at 100644, c2 chmods, checking
     files: [{ path: "run.sh", reviewed: true }],
   });
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
-  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("run.sh")?.reviewed, true);
 });
 
 void test("§5 test 3: Mode flipped and flipped back after review: no item", async (t) => {
@@ -170,7 +181,7 @@ void test("§5 test 3: Mode flipped and flipped back after review: no item", asy
   const s3 = sessionFor(root, [base, c1, c2, c3], state);
 
   assert.equal((await changedSinceReview(s3)).entries.length, 0);
-  assert.equal((await scopeCoverage(s3, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s3, "head", "shown")).get("run.sh")?.reviewed, true);
 });
 
 void test("§5 test 4: Renamed and re-moded since the review: one item with both parts, outstanding 1", async (t) => {
@@ -206,7 +217,7 @@ void test("§5 test 4: Renamed and re-moded since the review: one item with both
   assert.equal(signal.entries[0]!.headMode, "100755");
   assert.equal(signal.outstanding.get("b.sh"), 1);
 
-  const summ = await summary(s2);
+  const summ = await summary(s2, "shown");
   assert.ok(summ.size.reviewed < summ.size.total, "progress stays below 100%");
 });
 
@@ -252,7 +263,10 @@ void test("§5 test 6: A line-less mode-only file keeps its ack rule", async (t)
   // Line-less file: no seen item
   assert.equal((await changedSinceReview(s1)).entries.length, 0);
   // Unreviewed until its ack
-  assert.equal((await scopeCoverage(s1, "head")).get("empty.sh")?.reviewed ?? false, false);
+  assert.equal(
+    (await scopeCoverage(s1, "head", "shown")).get("empty.sh")?.reviewed ?? false,
+    false,
+  );
 
   // Ack it (file check)
   await applyReviewWrite(s1, {
@@ -262,7 +276,7 @@ void test("§5 test 6: A line-less mode-only file keeps its ack rule", async (t)
     changes: [],
     files: [{ path: "empty.sh", reviewed: true }],
   });
-  assert.equal((await scopeCoverage(s1, "head")).get("empty.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head", "shown")).get("empty.sh")?.reviewed, true);
 });
 
 void test("§5 test 8: An observation without seenMode matches any mode", async (t) => {
@@ -406,7 +420,7 @@ void test("§5 test 11: Pure-rename ack across a mode-changing rebase", async (t
     changes: [],
     files: [{ path: "b.txt", reviewed: true }],
   });
-  assert.equal((await scopeCoverage(s1, "head")).get("b.txt")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head", "shown")).get("b.txt")?.reviewed, true);
   assert.equal(state.acks.length, 1);
   assert.equal(state.acks[0]!.change.oldMode, "100644");
   assert.equal(state.acks[0]!.change.newMode, "100644");
@@ -426,7 +440,7 @@ void test("§5 test 11: Pure-rename ack across a mode-changing rebase", async (t
   // Session 2 sharing the SAME state
   const s2 = sessionFor(root2, [base2, c2], state);
   // The ack must not review it!
-  assert.equal((await scopeCoverage(s2, "head")).get("b.txt")?.reviewed ?? false, false);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.txt")?.reviewed ?? false, false);
 });
 
 void test("§5 test 12: A mode-only commit's ack in its commit view clears a seen item on the line-full All-changes file", async (t) => {
@@ -466,7 +480,7 @@ void test("§5 test 12: A mode-only commit's ack in its commit view clears a see
 
   // The ack clears the seen item on the line-full All-changes file!
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
-  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("run.sh")?.reviewed, true);
 });
 
 void test("§5 test 13: Mode lookup failure: a write over a scope whose mode completion failed is refused, nothing written", async (t) => {
@@ -595,7 +609,7 @@ void test("§5 test 15: Mark reviewed with an older seenMode records head mode, 
   assert.equal(state.names?.length, 2);
 
   // Undo restores the earlier state
-  const undoRes = await undoReviewWrite(s, res1.response.transactionId);
+  const undoRes = await undoReviewWrite(s, res1.response.transactionId, "shown");
   assert.equal(undoRes.undone, true);
   assert.equal(state.names?.length, 1);
   assert.equal((await changedSinceReview(s)).entries.length, 1);
@@ -639,7 +653,7 @@ void test("§5 test 16: seenMode survives persistence/reload and undo", async (t
   assert.equal(reloaded.names[0]!.seenMode, "100755");
 
   // Undo removes it
-  const undoRes = await undoReviewWrite(s, res.response.transactionId);
+  const undoRes = await undoReviewWrite(s, res.response.transactionId, "shown");
   assert.equal(undoRes.undone, true);
   assert.equal(s.state.names?.length, 0);
 

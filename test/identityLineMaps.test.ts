@@ -58,12 +58,12 @@ void test("spec §6 test 16: 50 records on different blobs prefetched asynchrono
   });
 
   const spy = installGitCallSpy(t, '*"-U0"*');
-  await prefetchLineMaps(s, ["head"]);
+  await prefetchLineMaps(s, ["head"], [], "shown");
   const prefetchedCount = spy.count();
   assert.ok(prefetchedCount > 0, `prefetch spawned line-map commands (${prefetchedCount} > 0)`);
 
   const countBeforeProject = spy.count();
-  await projectMarks(s, "head");
+  await projectMarks(s, "head", "shown");
   const countAfterProject = spy.count();
   assert.equal(
     countAfterProject - countBeforeProject,
@@ -93,6 +93,7 @@ void test("spec §6 test 23a: partial check whose new mark needs a map for anoth
         on: true,
       },
     ],
+    mode: "shown" as const,
   };
 
   await prepareUntilStable(s, () => prefetchWriteDiffs(s, write));

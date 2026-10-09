@@ -37,6 +37,8 @@ interface PathState {
   latest: boolean;
   /** Resolves once the chain has driven `latest` all the way to a settled, non-superseded push. */
   settled: Promise<void>;
+  /** The latest state successfully pushed to GitHub, recorded only when the push lands and its generation is still current. */
+  confirmed?: boolean;
 }
 
 interface PrSyncState {
@@ -175,7 +177,10 @@ const drive = async (
     await acquireSlot();
     try {
       await push(pullRequestId, path, intent);
-      if (pathState.generation === generation) state.failed.delete(path);
+      if (pathState.generation === generation) {
+        state.failed.delete(path);
+        pathState.confirmed = intent;
+      }
     } catch {
       // The epoch check keeps a push dispatched BEFORE a stale drop from
       // resurrecting its old-head verdict into the retry map by failing
@@ -282,6 +287,13 @@ export interface QueueViewedOptions {
   sessionHeadOid: string;
   /** GitHub's CURRENT head oid — poller-fresh when possible, a direct `gh` call otherwise. */
   fetchHeadOid: () => Promise<string>;
+  /**
+   * Drops paths that are already `true` in `confirmed` without pending or
+   * failed attempts. Used by the whitespace mode flip so it doesn't push
+   * redundant `true`s; manual writes ignore this so a user's checkbox click
+   * always corrects GitHub.
+   */
+  skipIfAlreadyPushed?: boolean;
   /** Injectable pusher, as on `pushViewedChanges`. */
   push?: ViewedPusher;
   /** The debounce window; injectable so tests don't wait out 500ms. */
@@ -328,6 +340,7 @@ const dispatchBatch = async (
       // refresh badge (poller sees headMoved) tells the user, and the
       // post-refresh reconciliation pushes truth against the new head.
       state.failed.clear();
+      for (const pState of state.paths.values()) pState.confirmed = undefined;
       state.staleEpoch += 1;
     }
   });
@@ -361,7 +374,20 @@ export const queueViewedChanges = (
     // ahead of the new one's.
     void dispatchBatch(state, key, pullRequestId, state.batchOptions);
   }
-  for (const { path, reviewed } of changes) state.buffered.set(path, reviewed);
+  for (const { path, reviewed } of changes) {
+    if (options.skipIfAlreadyPushed && reviewed) {
+      const pathState = state.paths.get(path);
+      if (
+        pathState &&
+        pathState.confirmed === true &&
+        !state.pending.has(path) &&
+        !state.failed.has(path)
+      ) {
+        continue;
+      }
+    }
+    state.buffered.set(path, reviewed);
+  }
   state.batchOptions = options;
   if (!state.batchDone) {
     let resolve!: () => void;
@@ -438,6 +464,22 @@ export const stop = (): void => {
   statesByKey.clear();
   activePushes = 0;
   pushWaiters.length = 0;
+};
+
+/** Records that a direct push to GitHub successfully set `path` to `viewed`. */
+export const recordConfirmed = (key: string, path: string, viewed: boolean): void => {
+  const state = stateFor(key);
+  const pathState = state.paths.get(path);
+  if (pathState) {
+    pathState.confirmed = viewed;
+  } else {
+    state.paths.set(path, {
+      generation: 0,
+      latest: viewed,
+      settled: Promise.resolve(),
+      confirmed: viewed,
+    });
+  }
 };
 
 /** Test-only alias for {@link stop}, so tests don't leak between PR keys. */

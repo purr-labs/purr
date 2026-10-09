@@ -45,6 +45,7 @@ void test("prRelative range", async (t) => {
       const view = await rangeView(
         session,
         await resolvedScope(session, `${s.p2.change2}..${s.p2.change3}`),
+        "shown",
       );
       assert.equal(view.baseline, "replayed");
       assert.notEqual(view.left, s.p2.change1);
@@ -67,6 +68,7 @@ void test("prRelative range", async (t) => {
       const view = await rangeView(
         session,
         await resolvedScope(session, `${s.p2.change1}..${s.p2.change2}`),
+        "shown",
       );
       assert.equal(view.baseline, "exact");
       assert.equal(view.left, (await git.commitParents(s.p2.change1, s.root))[0]);

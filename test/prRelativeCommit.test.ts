@@ -41,7 +41,7 @@ void test("a clean merge commit's view has no files and baseline replayed; its n
   ];
 
   await warmMergeCommits(session);
-  const views = await commitViews(session);
+  const views = await commitViews(session, "shown");
   const merge = views.find((v) => v.oid === s.p2.merge)!;
   assert.equal(merge.baseline, "replayed");
   assert.deepEqual(merge.files, []);
@@ -59,7 +59,7 @@ void test("a conflict-resolving merge commit's view shows only the resolution (P
   session8.pr.commits = [{ oid: s.p8.c1 }, { oid: s.p8.merge }, { oid: s.p8.c2 }];
 
   await warmMergeCommits(session8);
-  const merge = (await commitViews(session8)).find((v) => v.oid === s.p8.merge)!;
+  const merge = (await commitViews(session8, "shown")).find((v) => v.oid === s.p8.merge)!;
   assert.deepEqual(
     merge.files.map((f) => f.path),
     ["conf.txt"],
@@ -417,7 +417,7 @@ void test("a replayed merge commit's files name the commit holding their left bl
   session.pr.commits = [{ oid: s.p8.c1 }, { oid: s.p8.merge }, { oid: s.p8.c2 }];
 
   await warmMergeCommits(session);
-  const merge = (await commitViews(session)).find((v) => v.oid === s.p8.merge)!;
+  const merge = (await commitViews(session, "shown")).find((v) => v.oid === s.p8.merge)!;
   assert.equal(merge.baseline, "replayed");
   const conf = merge.files.find((f) => f.path === "conf.txt");
   // The replay resolves conf.txt to the author's side: c1's blob exactly.

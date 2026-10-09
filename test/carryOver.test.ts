@@ -67,7 +67,11 @@ const mark = async (
   end: number,
   on = true,
 ): Promise<void> => {
-  await applyReviewWrite(session, { scope, changes: [{ path, side, start, end, on }] });
+  await applyReviewWrite(session, {
+    scope,
+    changes: [{ path, side, start, end, on }],
+    mode: "shown",
+  });
 };
 
 /** Resolves `scope` as the write route does before its handler runs. */
@@ -77,7 +81,12 @@ const resolveScope = async (session: Session, scope: string): Promise<void> => {
 };
 
 const check = async (session: Session, scope: string, path: string): Promise<void> => {
-  await applyReviewWrite(session, { scope, changes: [], files: [{ path, reviewed: true }] });
+  await applyReviewWrite(session, {
+    scope,
+    changes: [],
+    files: [{ path, reviewed: true }],
+    mode: "shown",
+  });
 };
 
 /** Resets the working tree to `onto` and commits `commits` on it; returns their oids. */
@@ -111,7 +120,7 @@ const carry = async (session: Session, env: CarryOverEnv = ONLINE) => {
 
 /** The new-side lines the scope counts as reviewed for `path`, ascending. */
 const covered = async (session: Session, scope: string, path: string): Promise<number[]> =>
-  [...((await marks.projectMarks(session, scope)).get(path)?.newLines ?? [])].toSorted(
+  [...((await marks.projectMarks(session, scope, "shown")).get(path)?.newLines ?? [])].toSorted(
     (a, b) => a - b,
   );
 
@@ -613,7 +622,7 @@ void test("an ack carries only when its paths, modes and head blob are unchanged
   assert.deepEqual([result.entry?.keptLines, result.entry?.lostLines], [0, 0]);
   assert.deepEqual([result.entry?.keptChecks, result.entry?.lostChecks], [1, 1]);
   assert.equal(
-    (await summary(next)).carryOver?.keptChecks,
+    (await summary(next, "shown")).carryOver?.keptChecks,
     1,
     "a checks-only carry-over is reported",
   );
@@ -691,7 +700,7 @@ void test("a carry-over clears the undo stack", async (t) => {
   const { next } = await rebased(t, "purr-carry-undo-");
   await carry(next);
   // Undoing the mark would now remove records the carry-over replaced.
-  assert.equal((await undoReviewWrite(next)).reason, "empty");
+  assert.equal((await undoReviewWrite(next, undefined, "shown")).reason, "empty");
   assert.equal(next.state.marks.length, 1);
 });
 
@@ -915,7 +924,7 @@ void test("§6 test 20: carry-over of a deletion across main's rename", async (t
   const m = markOn(next, "b.ts");
   assert.equal(m.newBlob, ABSENT_BLOB);
   assert.equal(m.identityAt, B2);
-  assert.equal((await summary(next)).reviewed, 1);
+  assert.equal((await summary(next, "shown")).reviewed, 1);
 });
 
 void test("§6 test 11: legacy mark without path stays stranded and untouched", async (t) => {
@@ -1132,7 +1141,7 @@ void test("renamed-since §6 test 6: squash through carry-over", async (t) => {
   assert.equal(signal.entries[0]?.headPath, "b.ts");
   assert.equal(signal.entries[0]?.renamedFrom, "a.ts");
   assert.equal(signal.outstanding.get("b.ts"), 1);
-  assert.equal((await scopeCoverage(next, "head")).get("b.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(next, "head", "shown")).get("b.ts")?.reviewed, false);
 });
 
 void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
@@ -1154,6 +1163,7 @@ void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
     expectedHead: c2,
     changes: [],
     names: [{ path: "b.ts" }],
+    mode: "shown",
   });
   // Item cleared
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
@@ -1180,7 +1190,7 @@ void test("renamed-since §6 test 7: rebase after Mark reviewed", async (t) => {
 
   // The item stays cleared
   assert.equal((await changedSinceReview(next)).entries.length, 0);
-  assert.equal((await scopeCoverage(next, "head")).get("b.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(next, "head", "shown")).get("b.ts")?.reviewed, true);
 });
 
 void test("renamed-since §6 test 16: carry-over failure leaves observations unchanged, retry places them", async (t) => {
@@ -1339,6 +1349,7 @@ void test("renamed-since §6 test 23: coupled carry-over when own lookup fails",
     expectedHead: c1,
     changes: [],
     names: [{ path: "c.ts" }],
+    mode: "shown",
   });
 
   // Rename a to b in c2
@@ -1653,7 +1664,7 @@ void test("mode-since §5 test 7: a rebase re-anchors an observation and keeps s
   assert.equal(state.names?.[0]?.identityAt, c1b);
   assert.equal(state.names?.[0]?.seenMode, "100644");
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
-  assert.equal((await scopeCoverage(s2, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("run.sh")?.reviewed, true);
 
   // Fold mode change into a squash
   run(root, "reset", "-q", "--hard", base2);
@@ -1679,7 +1690,7 @@ void test("mode-since §5 test 7: a rebase re-anchors an observation and keeps s
   assert.equal(signal.entries[0]?.headMode, "100755");
   assert.equal(signal.entries[0]?.renamedFrom, null);
   assert.equal(signal.outstanding.get("run.sh"), 1);
-  assert.equal((await scopeCoverage(s3, "head")).get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(s3, "head", "shown")).get("run.sh")?.reviewed, false);
 });
 
 void test("mode-since §5 test 14: fold chmod into rewrite before carry-over, observations have head anchors but older seenMode", async (t) => {
@@ -1720,7 +1731,7 @@ void test("mode-since §5 test 14: fold chmod into rewrite before carry-over, ob
   assert.equal(signal.entries[0]?.headMode, "100755");
   assert.equal(signal.entries[0]?.renamedFrom, null);
   assert.equal(signal.outstanding.get("run.sh"), 1);
-  assert.equal((await scopeCoverage(next, "head")).get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(next, "head", "shown")).get("run.sh")?.reviewed, false);
 });
 
 void test("mode-since §5 test 16: seenMode survives coupled placement and own placement", async (t) => {
@@ -1748,6 +1759,7 @@ void test("mode-since §5 test 16: seenMode survives coupled placement and own p
     expectedHead: c1,
     changes: [],
     names: [{ path: "own.sh" }],
+    mode: "shown",
   });
   const obsOwn = state.names?.find((n) => n.path === "own.sh");
   assert.ok(obsOwn);
@@ -1766,7 +1778,7 @@ void test("mode-since §5 test 16: seenMode survives coupled placement and own p
 
   const next = sessionFor(root, [base2, c1bHead], state);
 
-  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname) %(objecttype)
+  // Make own path lookup fail via flakyGit failing cat-file --batch-check=%(objectname)
   // (the same failure-injection approach as test 23)
   const gits = flakyGit(t, "cat-file", "--batch-check=%(objectname) %(objecttype)");
   gits.fail();

@@ -20,6 +20,7 @@ import type {
   ReviewRecordsUpdatedEvent,
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
+  WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
 /** This server process's id, sent as each event stream opens (`hello`). */
@@ -32,6 +33,7 @@ export type PurrEventPayloadMap = {
   "scope-baseline-changed": ScopeBaselineChangedEvent;
   "last-review-changed": LastReviewChangedEvent;
   "review-published": ReviewPublishedEvent;
+  "whitespace-mode": WhitespaceModeChangedEvent;
   "review-changed": ReviewChangedEvent;
 };
 
@@ -195,6 +197,9 @@ export class EventBroker {
     this.broadcast("review-published", event);
   }
 
+  publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent): void {
+    this.broadcast("whitespace-mode", event);
+  }
   publishReviewChanged(event: ReviewChangedEvent): void {
     this.broadcast("review-changed", event);
   }
@@ -243,6 +248,13 @@ export function publishCheckAnnotationsUpdated(event: CheckAnnotationsUpdatedEve
  */
 export function publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): void {
   broadcastEvent("review-records-updated", event);
+}
+
+/**
+ * Publish a `whitespace-mode` event to all active SSE streams across all running brokers.
+ */
+export function publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent): void {
+  broadcastEvent("whitespace-mode", event);
 }
 
 export const resetForTests = (): void => {

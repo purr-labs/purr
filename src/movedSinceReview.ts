@@ -209,7 +209,7 @@ export const movedSinceReview = async (
 
   // Load All changes diff hunks to compute changed intervals on targets
   const headRevs = await scopeRevs(session, undefined);
-  const { files: headDiffFiles } = await scopeDiffLoad(session, headRevs);
+  const { files: headDiffFiles } = await scopeDiffLoad(session, headRevs, "shown");
 
   for (const R of selectedAnchors) {
     const pair = { repoDir: session.dir, baseRev: R, headRev: session.head };

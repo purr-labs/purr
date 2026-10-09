@@ -146,6 +146,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     expectedHead: first.head,
     changes: [],
     files: [{ path: "top.txt", reviewed: true }],
+    mode: "shown",
   });
 
   // GitHub's cascade, entirely server-side from purr's point of view:
@@ -197,7 +198,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
   const topBlobAfter = shell(cloneDir, `git rev-parse ${layer2C2}:top.txt`).trim();
   assert.equal(topBlobAfter, topBlob, "top.txt's content — and so its blob sha — never changed");
   assert.ok(
-    await fileReviewedAt(rebuilt, undefined, "top.txt"),
+    await fileReviewedAt(rebuilt, undefined, "top.txt", "shown"),
     "the pre-cascade check must still cover the post-cascade blob",
   );
 

@@ -6,13 +6,24 @@ import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
-import { applyReviewWrite, undoReviewWrite, reviewKey } from "../src/reviewWrites.ts";
+import {
+  applyReviewWrite as applyReviewWriteRaw,
+  undoReviewWrite,
+  reviewKey,
+  type ReviewWrite,
+} from "../src/reviewWrites.ts";
+import type { WhitespaceMode } from "@purr/api-types";
 import { resetForTests as resetUndo, stackDepth } from "../src/reviewUndo.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import { changedSinceReview } from "../src/changedSinceReview.ts";
-import { importViewedStates, summary } from "../src/review.ts";
+import { importViewedStates, summary, type Session } from "../src/review.ts";
 import { BadRequest } from "../src/scope.ts";
 import type { ReviewState } from "../src/state.ts";
+
+const applyReviewWrite = (
+  session: Session,
+  write: Omit<ReviewWrite, "mode"> & { mode?: WhitespaceMode },
+) => applyReviewWriteRaw(session, { mode: write.mode ?? "shown", ...write });
 
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
@@ -57,7 +68,7 @@ void test("§6 test 1: PR-added a.ts checked in All changes, push renames to b.t
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
   });
-  assert.equal((await scopeCoverage(s1, "head")).get("a.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s1, "head", "shown")).get("a.ts")?.reviewed, true);
 
   // Push renames to b.ts unchanged
   git(root, "checkout", "-q", "--detach", c1);
@@ -65,7 +76,7 @@ void test("§6 test 1: PR-added a.ts checked in All changes, push renames to b.t
   const s2 = sessionFor(root, [base, c1, c2], state);
 
   // b.ts reads unreviewed with a rename item from a.ts, outstanding 1, size progress < 100%
-  const cov = await scopeCoverage(s2, "head");
+  const cov = await scopeCoverage(s2, "head", "shown");
   assert.equal(cov.get("b.ts")?.reviewed, false);
 
   const signal1 = await changedSinceReview(s2);
@@ -75,7 +86,7 @@ void test("§6 test 1: PR-added a.ts checked in All changes, push renames to b.t
   assert.equal(signal1.entries[0]!.lines, 0);
   assert.equal(signal1.outstanding.get("b.ts"), 1);
 
-  const summ1 = await summary(s2);
+  const summ1 = await summary(s2, "shown");
   assert.ok(summ1.size.reviewed < summ1.size.total, "progress stays below 100%");
   assert.ok(
     summ1.sizeExcludingGenerated.reviewed < summ1.sizeExcludingGenerated.total,
@@ -91,7 +102,7 @@ void test("§6 test 1: PR-added a.ts checked in All changes, push renames to b.t
     names: [{ path: "b.ts" }],
   });
   assert.notEqual(res1.response.transactionId, "");
-  assert.equal((await scopeCoverage(s2, "head")).get("b.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.ts")?.reviewed, true);
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
 
   // A second Mark reviewed writes nothing and pushes no undo entry
@@ -106,9 +117,9 @@ void test("§6 test 1: PR-added a.ts checked in All changes, push renames to b.t
   assert.equal(stackDepth(reviewKey(s2)), 2); // 1 check + 1 name write
 
   // Undo brings the item back
-  const undoRes = await undoReviewWrite(s2, res1.response.transactionId);
+  const undoRes = await undoReviewWrite(s2, res1.response.transactionId, "shown");
   assert.equal(undoRes.undone, true);
-  assert.equal((await scopeCoverage(s2, "head")).get("b.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.ts")?.reviewed, false);
   const signal2 = await changedSinceReview(s2);
   assert.equal(signal2.entries.length, 1);
   assert.equal(signal2.entries[0]!.headPath, "b.ts");
@@ -149,7 +160,7 @@ void test("§6 test 2: Base file a.ts edited and reviewed in c1; c2 renames to b
   assert.equal(signal.entries[0]!.headPath, "b.ts");
   assert.equal(signal.entries[0]!.renamedFrom, "a.ts");
 
-  const cov = (await scopeCoverage(s2, "head")).get("b.ts");
+  const cov = (await scopeCoverage(s2, "head", "shown")).get("b.ts");
   assert.ok(cov);
 
   // Checking it clears the item
@@ -161,7 +172,7 @@ void test("§6 test 2: Base file a.ts edited and reviewed in c1; c2 renames to b
     files: [{ path: "b.ts", reviewed: true }],
   });
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
-  assert.equal((await scopeCoverage(s2, "head")).get("b.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.ts")?.reviewed, true);
 });
 
 void test("§6 test 3: Cleared instead by acking the pure rename in c2's commit view", async (t) => {
@@ -203,7 +214,7 @@ void test("§6 test 3: Cleared instead by acking the pure rename in c2's commit 
 
   // Now in All changes the rename item is cleared
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
-  assert.equal((await scopeCoverage(s2, "head")).get("b.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.ts")?.reviewed, true);
 });
 
 void test("§6 test 4: Reviewed in All changes after the rename was pushed: no item", async (t) => {
@@ -230,7 +241,7 @@ void test("§6 test 4: Reviewed in All changes after the rename was pushed: no i
   });
 
   assert.equal((await changedSinceReview(s)).entries.length, 0);
-  assert.equal((await scopeCoverage(s, "head")).get("b.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s, "head", "shown")).get("b.ts")?.reviewed, true);
 });
 
 void test("§6 test 5: A→B→A with normalization: review a, rename to b, check b, rename back to a: no item", async (t) => {
@@ -277,7 +288,7 @@ void test("§6 test 5: A→B→A with normalization: review a, rename to b, chec
 
   // No rename item: observation on a.ts has seen = "a.ts", which matches head path
   assert.equal((await changedSinceReview(s3)).entries.length, 0);
-  assert.equal((await scopeCoverage(s3, "head")).get("a.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(s3, "head", "shown")).get("a.ts")?.reviewed, true);
 });
 
 void test("§6 test 8: Unchecking the file after Mark reviewed forgets its observations; item does not return", async (t) => {
@@ -548,7 +559,7 @@ void test("§6 test 13: Viewed import of b.ts clears the item; undoing earlier m
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
 
   // Undoing earlier manual check of the file afterwards
-  const undoResult = await undoReviewWrite(s2, manual.response.transactionId);
+  const undoResult = await undoReviewWrite(s2, manual.response.transactionId, "shown");
   assert.equal(undoResult.undone, true);
 
   // Leaves the import's observation and the item stays cleared!
@@ -583,7 +594,7 @@ void test("§6 test 14: A name observation never counts as an ack: line-less fil
   ];
   const s = sessionFor(root, [base, c1], state);
 
-  const cov = (await scopeCoverage(s, "head")).get("a.ts");
+  const cov = (await scopeCoverage(s, "head", "shown")).get("a.ts");
   assert.equal(cov?.reviewed ?? false, false);
 });
 
@@ -768,13 +779,13 @@ void test("§6 test 20: A name-only undo racing a Viewed import fetch: import le
   await gate.reached();
 
   // Undo the name write during fetch
-  await undoReviewWrite(s2, nameWrite.response.transactionId);
+  await undoReviewWrite(s2, nameWrite.response.transactionId, "shown");
 
   gate.release();
   await importing;
 
   // The import left the file as the undo left it (unreviewed, rename item stands)
-  assert.equal((await scopeCoverage(s2, "head")).get("b.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(s2, "head", "shown")).get("b.ts")?.reviewed, false);
   const signal = await changedSinceReview(s2);
   assert.equal(signal.entries.length, 1);
   assert.equal(signal.entries[0]!.headPath, "b.ts");

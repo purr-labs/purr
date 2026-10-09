@@ -122,6 +122,16 @@ export interface FileView {
    * (design 2026-10-01). The server's answer; the client only labels it.
    */
   replayConflict?: true;
+  /**
+   * Set in hidden whitespace mode when all changed lines are whitespace-only
+   * and no change survives hiding whitespace.
+   */
+  nothingToReview?: true;
+  /**
+   * Set when a change survives hiding whitespace without changed lines
+   * (e.g. rename, file mode change, or binary change).
+   */
+  lineless?: true;
 }
 
 /**
@@ -152,6 +162,7 @@ export interface CommitView {
   body: string;
   files: FileView[];
   reviewedCount: number;
+  fileCount: number;
   churn: ChurnPayload;
   /**
    * This commit's own CI-checks rollup — the SAME shape (and, server-side,
@@ -166,6 +177,7 @@ export interface CommitView {
    * useful to show.
    */
   checks?: ChecksRollupPayload | null;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -193,6 +205,7 @@ export interface ReviewSummary {
    * (rebase carry-over spec §6), or null when there is none.
    */
   carryOver: CarryOverEntry | null;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -267,15 +280,6 @@ export interface DiffLine {
   oldNumber: number | null;
   newNumber: number | null;
   text: string;
-  /**
-   * Set by the server on an add or del row of a whitespace-hidden diff whose
-   * line the whitespace-sensitive diff does not change (git's -w paired the
-   * lines differently, typically code moved and re-indented at once). Review
-   * reads the whitespace-sensitive diff, so such a row is not a line to
-   * review: it gets no reviewed mark and nothing counts, marks or navigates
-   * to it. The server decides; the client only reads it.
-   */
-  outsideReview?: true;
 }
 
 /** A contiguous run of diff lines sharing one `@@` header. */
@@ -372,10 +376,11 @@ export const SHAPE_LENGTH_BUCKET = 16;
 export const SHAPE_LENGTH_BUCKETS = 24;
 
 /**
- * One file's change regions and changed-line lengths (GET …/shape, from
- * `git diff -U0`): enough to estimate how tall its diff renders at any
- * context, view and width before the diff itself is fetched — the folder
- * view's never-rendered sections.
+ * One file's change regions and changed-line lengths (GET …/shape): enough to
+ * estimate how tall its diff renders at any context, view and width before
+ * the diff itself is fetched — the folder view's never-rendered sections. The
+ * shape is built from the -U1 diff's rows, one region per run of changed rows,
+ * and equals the -U0 hunk headers wherever git places changes the same way.
  */
 export interface DiffShapeFile {
   /** As `DiffFile.displayPath ?? DiffFile.path`. */
@@ -830,6 +835,7 @@ export interface RangeViewPayload {
   stamp: Stamp;
   identity: string;
   complete: boolean;
+  mode: WhitespaceMode;
 }
 
 /** How a scope's left side was obtained. */
@@ -1224,6 +1230,7 @@ export interface SessionPayload {
   identities: { head: string; commits: Record<string, string> };
   complete: boolean;
   undoTop: UndoTop | null;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -1570,6 +1577,7 @@ export interface ReviewedResult extends FileReviewResult {
   undoTop: UndoTop | null;
   before?: FileViewUpdate[];
   identities: Record<string, string>;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -1591,6 +1599,7 @@ export interface ReviewedBulkResult {
   undoTop: UndoTop | null;
   before?: FileViewUpdate[];
   identities: Record<string, string>;
+  mode: WhitespaceMode;
 }
 
 /** The transaction a plain Undo would undo now: what answers carry as `undoTop` (spec §2.4). */
@@ -1629,6 +1638,7 @@ export interface UndoResult {
   undoTop: UndoTop | null;
   before?: FileViewUpdate[];
   identities: Record<string, string>;
+  mode: WhitespaceMode;
 }
 
 /** The POST /api/sync response: how many files' Viewed state was pushed to GitHub. */
@@ -2882,7 +2892,8 @@ export type PurrEventName =
   | "scope-baseline-changed"
   | "last-review-changed"
   | "review-published"
-  | "review-changed";
+  | "review-changed"
+  | "whitespace-mode";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -2947,6 +2958,24 @@ export const reviewRecordsUpdatedEventSchema: z.ZodType<ReviewRecordsUpdatedEven
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
+});
+
+/** Whether whitespace changes are shown or hidden (spec 2026-10-07). Server-owned. */
+export type WhitespaceMode = "shown" | "hidden";
+
+/** `GET`/`PUT /api/whitespace-mode`. */
+export interface WhitespaceModePayload {
+  mode: WhitespaceMode;
+}
+
+/** Payload of `whitespace-mode`: the reader's whitespace mode changed. */
+export interface WhitespaceModeChangedEvent {
+  mode: WhitespaceMode;
+}
+
+/** Runtime zod schema validating untrusted `whitespace-mode` event payloads. */
+export const whitespaceModeChangedEventSchema: z.ZodType<WhitespaceModeChangedEvent> = z.object({
+  mode: z.enum(["shown", "hidden"]),
 });
 
 /** Payload of `scope-baseline-changed`: a since, range, or commit scope was re-resolved. */
@@ -3059,6 +3088,11 @@ type _CheckCheckAnnotationsUpdatedEvent = _AssertEqual<
 type _CheckReviewRecordsUpdatedEvent = _AssertEqual<
   ReviewRecordsUpdatedEvent,
   z.infer<typeof reviewRecordsUpdatedEventSchema>
+>;
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckWhitespaceModeChangedEvent = _AssertEqual<
+  WhitespaceModeChangedEvent,
+  z.infer<typeof whitespaceModeChangedEventSchema>
 >;
 // oxlint-disable-next-line @typescript-eslint/no-unused-vars
 type _CheckLastReviewChangedEvent = _AssertEqual<
@@ -3184,6 +3218,10 @@ export interface Mark {
   // (spec §2 "Association"). Kept across cuts and unchanged records; absent on records
   // that predate name observations.
   nameId?: string;
+  // Set when the tick was made while whitespace was hidden, on a line the
+  // whitespace-sensitive diff did not change (spec 2026-10-07 §4.3). It
+  // counts only while whitespace is hidden. Part of the record's match class.
+  hiddenOnly?: true;
 }
 
 /**
@@ -3243,6 +3281,7 @@ export interface MarkBatchRequest {
   changes: MarkChange[];
   files?: { path: string; reviewed: boolean }[];
   names?: { path: string }[];
+  mode: WhitespaceMode;
 }
 
 /** The POST .../marks convenience request body. */
@@ -3255,6 +3294,7 @@ export interface MarkSingleRequest {
   start: number;
   end: number;
   on: boolean;
+  mode: WhitespaceMode;
 }
 
 /**
@@ -3300,6 +3340,7 @@ export interface MarkBatchResponse {
   undoTop: UndoTop | null;
   before?: FileViewUpdate[];
   identities: Record<string, string>;
+  mode: WhitespaceMode;
 }
 
 /** The GET .../marks response payload. */
@@ -3310,6 +3351,7 @@ export interface MarksPayload {
   stamp: Stamp;
   identity: string;
   complete: boolean;
+  mode: WhitespaceMode;
 }
 
 /** `PUT /api/presence`: the PRs a window shows a tab for (review-revision spec §2.5). */

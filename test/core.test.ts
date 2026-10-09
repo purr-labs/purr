@@ -234,6 +234,127 @@ index 1111111..2222222 100644
   assert.equal(del.text, "-- old comment");
 });
 
+void test("parseDiff: hunk line starting with '--- ' is treated as removed line, not file header", () => {
+  const diff = [
+    "diff --git a/tmp/p1 b/tmp/p2",
+    "index 1111111..2222222 100644",
+    "--- a/tmp/p1",
+    "+++ b/tmp/p2",
+    "@@ -2 +1,0 @@ a",
+    "--- b",
+    "",
+  ].join("\n");
+  const files = parseDiff(diff);
+  assert.equal(files.length, 1);
+  const [file] = files;
+  assert.equal(file?.path, "tmp/p2");
+  assert.equal(file?.oldPath, "tmp/p1");
+  assert.equal(file?.displayPath, "tmp/p2");
+  assert.equal(file?.additions, 0);
+  assert.equal(file?.deletions, 1);
+  assert.equal(file?.hunks.length, 1);
+  assert.deepEqual(file?.hunks[0]?.lines, [
+    { type: "del", oldNumber: 2, newNumber: null, text: "-- b" },
+  ]);
+});
+
+void test("parseDiff: hunk line starting with '+++ ' is treated as added line, not file header (-U0 and -U3)", () => {
+  const diffU0 = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1,0 +2 @@",
+    "+++ c",
+    "",
+  ].join("\n");
+  const [fileU0] = parseDiff(diffU0);
+  assert.equal(fileU0?.path, "a.ts");
+  assert.equal(fileU0?.oldPath, "a.ts");
+  assert.equal(fileU0?.additions, 1);
+  assert.equal(fileU0?.deletions, 0);
+  assert.deepEqual(fileU0?.hunks[0]?.lines, [
+    { type: "add", oldNumber: null, newNumber: 2, text: "++ c" },
+  ]);
+
+  const diffU3 = [
+    "diff --git a/a.ts b/a.ts",
+    "--- a/a.ts",
+    "+++ b/a.ts",
+    "@@ -1,3 +1,4 @@",
+    " line 1",
+    " line 2",
+    "+++ c",
+    " line 3",
+    "",
+  ].join("\n");
+  const [fileU3] = parseDiff(diffU3);
+  assert.equal(fileU3?.path, "a.ts");
+  assert.equal(fileU3?.oldPath, "a.ts");
+  assert.equal(fileU3?.additions, 1);
+  assert.equal(fileU3?.deletions, 0);
+  assert.deepEqual(fileU3?.hunks[0]?.lines, [
+    { type: "context", oldNumber: 1, newNumber: 1, text: "line 1" },
+    { type: "context", oldNumber: 2, newNumber: 2, text: "line 2" },
+    { type: "add", oldNumber: null, newNumber: 3, text: "++ c" },
+    { type: "context", oldNumber: 3, newNumber: 4, text: "line 3" },
+  ]);
+});
+
+void test("parseDiff: removed '--- ' line followed by another file's diff --git header parses both files", () => {
+  const diff = [
+    "diff --git a/f1.txt b/f1.txt",
+    "--- a/f1.txt",
+    "+++ b/f1.txt",
+    "@@ -1 +0,0 @@",
+    "--- b",
+    "diff --git a/f2.txt b/f2.txt",
+    "--- a/f2.txt",
+    "+++ b/f2.txt",
+    "@@ -1 +1 @@",
+    "-old",
+    "+new",
+    "",
+  ].join("\n");
+  const files = parseDiff(diff);
+  assert.equal(files.length, 2);
+  assert.equal(files[0]?.path, "f1.txt");
+  assert.equal(files[0]?.oldPath, "f1.txt");
+  assert.deepEqual(files[0]?.hunks[0]?.lines, [
+    { type: "del", oldNumber: 1, newNumber: null, text: "-- b" },
+  ]);
+  assert.equal(files[1]?.path, "f2.txt");
+  assert.equal(files[1]?.oldPath, "f2.txt");
+  assert.deepEqual(files[1]?.hunks[0]?.lines, [
+    { type: "del", oldNumber: 1, newNumber: null, text: "old" },
+    { type: "add", oldNumber: null, newNumber: 1, text: "new" },
+  ]);
+});
+
+void test("parseDiff: '\\ No newline at end of file' inside a hunk is preserved", () => {
+  const diff = [
+    "diff --git a/f.txt b/f.txt",
+    "--- a/f.txt",
+    "+++ b/f.txt",
+    "@@ -1,2 +1,2 @@",
+    " first",
+    "-second",
+    "\\ No newline at end of file",
+    "+second-mod",
+    "\\ No newline at end of file",
+    "",
+  ].join("\n");
+  const [file] = parseDiff(diff);
+  assert.equal(file?.path, "f.txt");
+  assert.equal(file?.oldPath, "f.txt");
+  assert.deepEqual(file?.hunks[0]?.lines, [
+    { type: "context", oldNumber: 1, newNumber: 1, text: "first" },
+    { type: "del", oldNumber: 2, newNumber: null, text: "second" },
+    { type: "meta", oldNumber: null, newNumber: null, text: "No newline at end of file" },
+    { type: "add", oldNumber: null, newNumber: 2, text: "second-mod" },
+    { type: "meta", oldNumber: null, newNumber: null, text: "No newline at end of file" },
+  ]);
+});
+
 /* ----------------------------------------------------- state dir resolution */
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -824,8 +945,10 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
 
 // The idle prefetch asks for many files at once; each answer must be exactly
 // what the file's own diff request answers, whitespace-only flag included.
-// The folder view estimates never-rendered sections from this: each region is
-// exactly one of the file's -U0 hunks, and the lengths count every changed line.
+// The folder view estimates never-rendered sections from this: the shape is
+// built from the -U1 diff's rows, one region per run of changed rows, and
+// equals the -U0 hunk headers wherever git places changes the same way. The
+// lengths count every changed line.
 void test("shapeFor names each file's change regions and counts its changed lines by length", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const { diffFor, shapeFor } = await import("../src/review.ts");

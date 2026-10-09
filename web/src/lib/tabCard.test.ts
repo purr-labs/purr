@@ -112,6 +112,7 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         changedSinceReview: [],
         unplacedReviews: 0,
         carryOver: null,
+        mode: "shown" as const,
       },
       viewerLogin: "octocat",
     });
@@ -158,6 +159,7 @@ describe("buildTabCard — full inputs (§1.2's line order)", () => {
         changedSinceReview: [],
         unplacedReviews: 0,
         carryOver: null,
+        mode: "shown",
       },
     });
     expect(model.verdict?.text).toContain("bob");
@@ -419,6 +421,7 @@ describe("buildTabCard — progress omitted when total is 0", () => {
         changedSinceReview: [],
         unplacedReviews: 0,
         carryOver: null,
+        mode: "shown",
       },
     });
     const model = buildTabCard(baseInputs({ session, sessionAt: NOW - 1000 }));

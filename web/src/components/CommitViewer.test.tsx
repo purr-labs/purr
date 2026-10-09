@@ -494,8 +494,12 @@ describe("CommitViewer stepping through a line's history", () => {
   };
 
   const routed = (requests: string[], step: unknown[], detail = commitDetail) =>
-    vi.fn().mockImplementation(async (url: string) => {
+    vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
       requests.push(url);
+      if (url.includes("/whitespace-mode")) {
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+        return { status: 200, ok: true, json: async () => ({ mode: body.mode ?? "shown" }) };
+      }
       if (url.includes("/line-history")) return ndjson(step);
       if (url.includes("/diff")) return { status: 200, ok: true, json: async () => twoHunks };
       return { status: 200, ok: true, json: async () => detail };
@@ -560,7 +564,7 @@ describe("CommitViewer stepping through a line's history", () => {
     );
     const button = await screen.findByRole("button", { name: "Show whitespace" });
     fireEvent.click(button);
-    expect(useUi.getState().hideWhitespace).toBe(false);
+    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(false));
   });
 
   it("Earlier opens the step before at its line and parent; Later comes back", async () => {

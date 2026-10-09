@@ -41,6 +41,8 @@ const session = makeSession({
       // The server names each file's left-side commit: here, the parent.
       files: [{ ...makeFile("src/widget.ts"), leftCommit: "c1parent" }],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown",
       checks: null,
       left: "c1parent",
       baseline: "exact" as const,

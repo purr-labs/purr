@@ -85,7 +85,7 @@ describe("applyPendingReview", () => {
       change: {
         kind: "lines",
         changes: [{ path: "b.ts", side: "RIGHT", start: 1, end: 1, on: false }],
-        marks: { base: "base-sha", head: "head-sha" },
+        marks: { base: "base-sha", head: "head-sha", mode: "shown" },
       },
     };
     expect(file(applyPendingReview(s, [entry]), "b.ts").reviewed).toBe(false);
@@ -143,7 +143,7 @@ const off = (path: string, start: number, end = start): MarkChange => ({
 
 const lines = (
   changes: MarkChange[],
-  marks = { base: "base-sha", head: "head-sha" },
+  marks = { base: "base-sha", head: "head-sha", mode: "shown" as const },
   scope = "head",
 ): PendingReview => {
   const s = session();
@@ -179,7 +179,7 @@ describe("composeMarks", () => {
   it("with no stored payload, applies the writes over an empty one at the first write's revisions", () => {
     const out = composeMarks(undefined, "head", [
       lines([on("a.ts", 2)]),
-      lines([on("a.ts", 5)], { base: "other", head: "other-head" }),
+      lines([on("a.ts", 5)], { base: "other", head: "other-head", mode: "shown" as const }),
     ])!;
     expect(out).toMatchObject({ base: "base-sha", head: "head-sha" });
     expect(out.coverage["a.ts"]?.newLines).toEqual([2]);
@@ -188,7 +188,7 @@ describe("composeMarks", () => {
   it("a root commit's write pinned to <head>^ composes over the empty-tree base the server reports", () => {
     const stored = marksAt({}, EMPTY_TREE_SHA, "root");
     const out = composeMarks(stored, "root", [
-      lines([on("a.ts", 1)], { base: "root^", head: "root" }, "root"),
+      lines([on("a.ts", 1)], { base: "root^", head: "root", mode: "shown" as const }, "root"),
     ])!;
     expect(out.coverage["a.ts"]?.newLines).toEqual([1]);
   });
@@ -423,7 +423,7 @@ describe("acknowledged layers and composition", () => {
       change: {
         kind: "lines",
         changes: [{ path: "a.ts", side: "RIGHT", start: 5, end: 5, on: true }],
-        marks: { base: "base-sha", head: "head-sha" },
+        marks: { base: "base-sha", head: "head-sha", mode: "shown" },
       },
       ack: {
         at: 3,

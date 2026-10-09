@@ -3,6 +3,7 @@ import type { DiffHunk, DiffLine, MarksPayload } from "@purr/api-types";
 
 import {
   NO_COVERAGE,
+  countsForReview,
   effectiveCoverage,
   fileCoverage,
   hunkProgress,
@@ -32,6 +33,7 @@ const marks = (coverage: MarksPayload["coverage"]): MarksPayload => ({
   stamp: { epoch: 1, revision: 1 },
   identity: "m-id",
   complete: true,
+  mode: "shown",
 });
 const revs = { left: "B", right: "H" };
 
@@ -177,55 +179,6 @@ describe("reviewWrite", () => {
   });
 });
 
-describe("rows outside review (DiffLine.outsideReview)", () => {
-  // Hiding whitespace, the server marks a change the real diff does not have:
-  // not a line to review, so nothing counts, covers, toggles or writes it.
-  const outside: DiffLine = { ...add(2), outsideReview: true };
-
-  it("is not a line to review, counted or covered", () => {
-    const all = { coveredNew: new Set([1, 2, 3]), coveredOld: new Set<number>() };
-    expect(isReviewLine(outside)).toBe(false);
-    expect(isLineCovered(outside, all)).toBe(false);
-    expect(hunkProgress(hunk([add(1), outside, add(3)]), all)).toEqual({ changed: 2, left: 0 });
-  });
-
-  it("is left out of a reviewed file's coverage", () => {
-    const own = effectiveCoverage({
-      revs,
-      marks: marks({}),
-      fileReviewed: true,
-      path: "a.ts",
-      hunks: [hunk([add(1), outside])],
-    });
-    expect(own.state === "ready" && [...own.coverage.coveredNew]).toEqual([1]);
-  });
-
-  it("cuts a write's span, and leaves a toggle's intent to the lines to review", () => {
-    const covered = { coveredNew: new Set([1, 3]), coveredOld: new Set<number>() };
-    // Lines 1 and 3 are covered; 2 never can be. The toggle unmarks, and no
-    // span covers 2.
-    expect(reviewWrite("a.ts", [add(1), outside, add(3)], { coverage: covered })).toEqual({
-      on: false,
-      changes: [
-        { path: "a.ts", side: "RIGHT", start: 1, end: 1, on: false },
-        { path: "a.ts", side: "RIGHT", start: 3, end: 3, on: false },
-      ],
-    });
-    // A selection's bounds are cut the same way.
-    expect(
-      reviewWrite(
-        "a.ts",
-        [add(1), outside, add(3)],
-        { intent: true },
-        { RIGHT: { start: 1, end: 3 } },
-      ).changes,
-    ).toEqual([
-      { path: "a.ts", side: "RIGHT", start: 1, end: 1, on: true },
-      { path: "a.ts", side: "RIGHT", start: 3, end: 3, on: true },
-    ]);
-  });
-});
-
 describe("lineTargets", () => {
   const file = { hunks: [hunk([del(1), del(2), add(1), add(2)])] };
 
@@ -244,13 +197,6 @@ describe("lineTargets", () => {
       { side: "RIGHT", line: 1 },
       { side: "LEFT", line: 2 },
       { side: "RIGHT", line: 2 },
-    ]);
-  });
-
-  it("skips a row outside review", () => {
-    const outside: DiffLine = { ...add(2), outsideReview: true };
-    expect(lineTargets({ hunks: [hunk([add(1), outside])] }, NO_COVERAGE, "unified")).toEqual([
-      { side: "RIGHT", line: 1 },
     ]);
   });
 
@@ -292,5 +238,13 @@ describe("rowOrder", () => {
     const targets = targetKeys(file, NO_COVERAGE, "split");
     expect(targets).toEqual(["LEFT:2", "RIGHT:2"]);
     expect(targets.map((k) => rows.indexOf(k))).toEqual([2, 3]);
+  });
+});
+
+describe("countsForReview", () => {
+  it("is true unless file.nothingToReview is true", () => {
+    expect(countsForReview({})).toBe(true);
+    expect(countsForReview({ nothingToReview: undefined })).toBe(true);
+    expect(countsForReview({ nothingToReview: true })).toBe(false);
   });
 });

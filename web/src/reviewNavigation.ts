@@ -89,10 +89,11 @@ const toNavFile = (
 ): NavFile => ({
   path: file.path,
   reviewed: file.reviewed,
-  lineless: file.additions + file.deletions === 0,
+  lineless: file.lineless === true,
   gated: collapseReason(file) !== null && !loaded.has(file.path),
   outstanding: (file.coverage?.outstanding ?? 0) > 0,
   queued: queued.has(file.path),
+  nothingToReview: file.nothingToReview === true,
 });
 
 /** The view's files in navigation order, with each one's facts. */

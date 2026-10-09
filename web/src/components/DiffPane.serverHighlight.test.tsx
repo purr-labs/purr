@@ -4,11 +4,12 @@ import hljs from "highlight.js/lib/core";
 import { Profiler, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { highlightKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import {
   emptyNotes,
   emptyReview,
   fixtureRef,
+  makeMarks,
   makeRangeView,
   makeSession,
   resetUi,
@@ -79,6 +80,11 @@ describe("server-side diff row highlighting", () => {
       if (url.includes("/highlight?")) {
         return new Promise(() => {});
       }
+      if (url.includes("/marks")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeMarks({}, { mode: "hidden" })), { status: 200 }),
+        );
+      }
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     });
     client = new QueryClient({
@@ -91,9 +97,10 @@ describe("server-side diff row highlighting", () => {
       booted: true,
       view: "unified",
     });
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ mode: "hidden" }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), makeMarks({}, { mode: "hidden" }));
     client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
   });
 
@@ -262,6 +269,11 @@ describe("server highlighting is used only for the blob the diff shows", () => {
         const payload = { blob, language: "typescript", lines: [keyword("//"), keyword(rev)] };
         return Promise.resolve(new Response(JSON.stringify(payload), { status: 200 }));
       }
+      if (url.includes("/marks")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(makeMarks({}, { mode: "hidden" })), { status: 200 }),
+        );
+      }
       return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
     });
   };
@@ -277,9 +289,10 @@ describe("server highlighting is used only for the blob the diff shows", () => {
       booted: true,
       view: "unified",
     });
-    client.setQueryData(sessionKey(fixtureRef), makeSession());
+    client.setQueryData(sessionKey(fixtureRef), makeSession({ mode: "hidden" }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), makeMarks({}, { mode: "hidden" }));
     client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], withBlobs);
   });
   afterEach(() => {

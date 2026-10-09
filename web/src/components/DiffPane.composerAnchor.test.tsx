@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { LineMapPayload, ReviewPayload } from "@purr/api-types";
+import type { LineMapPayload, MarksPayload, ReviewPayload } from "@purr/api-types";
 import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
 
 import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST } from "../actions.ts";
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -96,6 +96,8 @@ const session = makeSession({
       body: "",
       files: [makeFile(PATH, { blob: "blob-at-c1" })],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown" as const,
       checks: null,
       left: "parent",
       baseline: "exact" as const,
@@ -154,6 +156,21 @@ const stubFetch = (posted: Posted[]): void => {
         });
         return Promise.resolve({ ok: true, json: () => Promise.resolve(review) });
       }
+      if (url.includes("/marks")) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: {},
+              mode: "hidden",
+              stamp: { epoch: 1, revision: 1 },
+              complete: true,
+              identity: "",
+            }),
+        });
+      }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
     }),
   );
@@ -167,6 +184,15 @@ const renderInCommitScope = (): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, C1), {
+    base: "base-sha",
+    head: "head-sha",
+    coverage: {},
+    mode: "hidden",
+    stamp: { epoch: 1, revision: 1 },
+    complete: true,
+    identity: "",
+  });
   queryClient.setQueryData(["diff", prKey, C1, PATH, 3, true], diffAt(queryClient, C1, C1_DIFF));
   render(<DiffPane />, { wrapper });
 };
@@ -259,6 +285,8 @@ const deleteSession = makeSession({
       body: "",
       files: [makeFile(PATH, { blob: `blob-at-${oid}` })],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown" as const,
       checks: null,
       left: oid === C0 ? "base-sha" : `${oid}^`,
       baseline: "exact" as const,
@@ -311,6 +339,16 @@ const NOTHING_SURVIVES: LineMapPayload = {
   hunks: [{ fromStart: 5, fromCount: 2, toStart: 4, toCount: 0 }],
 };
 
+const hiddenMarks: MarksPayload = {
+  base: "base-sha",
+  head: "head-sha",
+  coverage: {},
+  mode: "hidden",
+  stamp: { epoch: 1, revision: 1 },
+  complete: true,
+  identity: "",
+};
+
 const stubDeleteFetch = (posted: Posted[], pending: ReviewPayload["pending"]): void => {
   vi.stubGlobal(
     "fetch",
@@ -323,6 +361,9 @@ const stubDeleteFetch = (posted: Posted[], pending: ReviewPayload["pending"]): v
       }
       if (url.endsWith("/review/comments") && init?.method === "POST") {
         posted.push({ url, body: parseBody(init) });
+      }
+      if (url.includes("/marks")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(hiddenMarks) });
       }
       return Promise.resolve({
         ok: true,
@@ -340,6 +381,7 @@ const renderDeleteScope = (
   queryClient.setQueryData(sessionKey(fixtureRef), deleteSession);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ pending }));
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, scope), hiddenMarks);
   queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diffAt(queryClient, scope, diff));
   render(<DiffPane />, { wrapper });
 };
@@ -490,6 +532,8 @@ const commitView = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
   body: "",
   files,
   reviewedCount: 0,
+  fileCount: files.length,
+  mode: "shown" as const,
   checks: null,
   left: `${oid}^`,
   baseline: "exact" as const,
@@ -550,6 +594,9 @@ const stubPostCapture = (posted: Posted[]): void => {
       if (url.endsWith("/review/comments") && init?.method === "POST") {
         posted.push({ url, body: parseBody(init) });
       }
+      if (url.includes("/marks")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(hiddenMarks) });
+      }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
     }),
   );
@@ -559,6 +606,7 @@ const renderFileInC1 = (path: string): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), renameSession);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, C1), hiddenMarks);
   queryClient.setQueryData(
     ["diff", prKey, C1, path, 3, true],
     diffAt(queryClient, C1, c1DiffFor(path)),
@@ -886,11 +934,16 @@ describe("a since scope's left-row composer", () => {
       "fetch",
       vi.fn((url: string) => {
         requests.push(url);
-        const payload = url.includes("/linemap?") ? HEAD_TO_C1 : emptyReview;
+        const payload = url.includes("/linemap?")
+          ? HEAD_TO_C1
+          : url.includes("/marks")
+            ? hiddenMarks
+            : emptyReview;
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
       }),
     );
     queryClient.setQueryData(sessionKey(fixtureRef), session);
+    queryClient.setQueryData(marksKey(fixtureRef, SINCE), hiddenMarks);
     seedRangeView(
       queryClient,
       fixtureRef,

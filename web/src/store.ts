@@ -43,6 +43,7 @@ import {
   persistGlobal,
   persistPr,
   persistSession,
+  readBootWhitespaceMode,
   readGlobal,
   readPr,
   readSession,
@@ -838,7 +839,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
-  hideWhitespace: saved.hideWhitespace ?? false,
+  hideWhitespace: readBootWhitespaceMode() === "hidden",
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
   treeView: saved.treeView ?? false,
@@ -2577,10 +2578,7 @@ export const setView = (view: ViewMode): void => {
   persistGlobal({ view });
 };
 
-export const setHideWhitespace = (hideWhitespace: boolean): void => {
-  useUi.setState({ hideWhitespace });
-  persistGlobal({ hideWhitespace });
-};
+export { setHideWhitespace } from "./lib/whitespaceMode.ts";
 
 export const setShowCiAnnotations = (showCiAnnotations: boolean): void => {
   useUi.setState({ showCiAnnotations });

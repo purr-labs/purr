@@ -47,6 +47,7 @@ import {
 import { EMPTY_TREE_SHA } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { postJson } from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
@@ -405,15 +406,11 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   );
 
   // 1. Valid commit-scoped batch with resolved 40-hex parent oid succeeds
-  const validRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: baseOid,
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const validRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: baseOid,
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(validRes.status, 200, await validRes.clone().text());
   // oxlint-disable-next-line no-unsafe-type-assertion
@@ -421,15 +418,11 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   assert.ok(validPayload.coverage["file.ts"]?.newLines.includes(2));
 
   // 2. Genuinely stale base is rejected with 400
-  const staleRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: "1111111111111111111111111111111111111111",
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const staleRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: "1111111111111111111111111111111111111111",
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(staleRes.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion
@@ -437,15 +430,11 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   assert.match(stalePayload.error, /stale revisions/);
 
   // 3. Malformed base (not a valid sha or rev) is rejected with 400
-  const malformedRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      scope: headOid,
-      expectedBase: "not-a-valid-sha-or-rev",
-      expectedHead: headOid,
-      changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const malformedRes = await postJson(`${pr}/marks/batch`, {
+    scope: headOid,
+    expectedBase: "not-a-valid-sha-or-rev",
+    expectedHead: headOid,
+    changes: [{ path: "file.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(malformedRes.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion

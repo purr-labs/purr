@@ -1,6 +1,12 @@
 import { resolveRange, resolveSince, type CommitRange } from "./range.ts";
 
-export class BadRequest extends Error {}
+export class BadRequest extends Error {
+  readonly code?: string;
+  constructor(message: string, code?: string) {
+    super(message);
+    this.code = code;
+  }
+}
 
 export interface ScopeSession {
   dir: string;

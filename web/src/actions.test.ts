@@ -360,6 +360,8 @@ describe("switchScope with a folder view open", () => {
             body: "",
             files: [makeFile("docs/readme.md")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -379,6 +381,8 @@ describe("switchScope with a folder view open", () => {
             body: "",
             files: [makeFile("src/b.ts"), makeFile("docs/readme.md")],
             reviewedCount: 0,
+            fileCount: 2,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -427,6 +431,8 @@ describe("switchScope preserves the active file", () => {
             body: "",
             files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
             reviewedCount: 0,
+            fileCount: 2,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -442,6 +448,8 @@ describe("switchScope preserves the active file", () => {
             body: "",
             files: [makeFile("src/b.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -931,6 +939,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
         syncPaths: ["README.md"],
         views: [],
@@ -947,6 +956,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
       }),
     });
@@ -954,6 +964,34 @@ describe("implicit viewed sync", () => {
     expect(useUi.getState().toast?.message).toMatch(/marked/i);
     await vi.advanceTimersByTimeAsync(2000);
     expect(useUi.getState().toast?.message).toMatch(/couldn't sync/i);
+  });
+
+  it("markAllInScope skips nothingToReview files", async () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/widget.ts"),
+        makeFile("src/whitespace.ts", { nothingToReview: true }),
+      ],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    resetUi({ pr: fixtureRef, scope: "head" });
+    const spy = fakeFetchSpy({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": {
+        summary: session.summary,
+        syncPaths: [],
+        views: [],
+        transactionId: "t1",
+        blocked: [],
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    await markAllInScope();
+    const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    expect(bulkCall).toBeDefined();
+    const sent = typeof bulkCall?.[1]?.body === "string" ? JSON.parse(bulkCall[1].body) : null;
+    expect(sent.paths).toEqual(["src/widget.ts"]);
+    expect(sent.paths).not.toContain("src/whitespace.ts");
   });
 
   it("bulkSetReviewed posts the given paths and desired state to /reviewed/bulk", async () => {
@@ -969,6 +1007,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
         syncPaths: [],
         views: [],
@@ -985,6 +1024,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
       }),
     });
@@ -997,6 +1037,7 @@ describe("implicit viewed sync", () => {
       commit: "head",
       reviewed: true,
       expectedHead: "head-sha",
+      mode: "shown",
     });
     expect(useUi.getState().toast?.message).toBe("Marked 2 files reviewed");
   });
@@ -1036,6 +1077,7 @@ describe("implicit viewed sync", () => {
       changedSinceReview: [],
       unplacedReviews: 0,
       carryOver: null,
+      mode: "shown" as const,
     };
     const spy = fakeFetchSpy({
       "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
@@ -1089,6 +1131,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
         syncPaths: [],
         views: [],
@@ -1105,6 +1148,7 @@ describe("implicit viewed sync", () => {
           changedSinceReview: [],
           unplacedReviews: 0,
           carryOver: null,
+          mode: "shown",
         },
       }),
     });
@@ -1294,6 +1338,7 @@ describe("file checks apply the server's per-view updates", () => {
     changedSinceReview: [],
     unplacedReviews: 0,
     carryOver: null,
+    mode: "shown" as const,
   };
   const RANGE = "aaaa11..cccc33";
   const OTHER_RANGE = "bbbb22..cccc33";
@@ -1490,7 +1535,7 @@ describe("file checks apply the server's per-view updates", () => {
     );
     const undo = spy.mock.calls.find(([url]) => url.includes("/review/undo"));
     expect(undo?.[1]?.method).toBe("POST");
-    expect(jsonRecord(undo?.[1])).toEqual({ transactionId: "txn-42" });
+    expect(jsonRecord(undo?.[1])).toEqual({ transactionId: "txn-42", mode: "shown" });
     await vi.waitFor(() =>
       expect(spy.mock.calls.some(([url]) => url.endsWith("/session"))).toBe(true),
     );
@@ -1554,13 +1599,14 @@ describe("file checks apply the server's per-view updates", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       } satisfies UndoResult,
       "/session": sessionWithViews(),
     });
     vi.stubGlobal("fetch", spy);
     await undoLastReview();
     const undo = spy.mock.calls.find(([url]) => url.includes("/review/undo"));
-    expect(jsonRecord(undo?.[1])).toEqual({});
+    expect(jsonRecord(undo?.[1])).toEqual({ mode: "shown" });
     const ui = useUi.getState();
     expect(ui.toast?.message).toBe("Undone: Marked 3 lines reviewed");
     expect(ui.scope).toBe("c1oid");
@@ -1584,6 +1630,7 @@ describe("file checks apply the server's per-view updates", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       } satisfies UndoResult,
       "/session": sessionWithViews(),
     });
@@ -1955,7 +2002,7 @@ describe("file checks apply the server's per-view updates", () => {
         expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2),
       );
       const last = spy.mock.calls.filter(([url]) => url.includes("/review/undo")).at(-1);
-      expect(jsonRecord(last?.[1])).toEqual({ transactionId: "T2" });
+      expect(jsonRecord(last?.[1])).toEqual({ transactionId: "T2", mode: "shown" });
     };
 
     it("an older Undo answering after a newer write leaves the newer Undo in place", async () => {
@@ -2771,7 +2818,7 @@ describe("file checks apply the server's per-view updates", () => {
       const urls = spy.mock.calls.map(([url]) => url);
       const undoAt = urls.findIndex((url) => url.includes("/review/undo"));
       expect(undoAt).toBeGreaterThan(urls.findIndex((url) => url.includes("/reviewed")));
-      expect(jsonRecord(spy.mock.calls[undoAt]?.[1])).toEqual({});
+      expect(jsonRecord(spy.mock.calls[undoAt]?.[1])).toEqual({ mode: "shown" });
       expect(useUi.getState().toast?.message).toBe("Undone: Marked src/widget.ts reviewed");
     });
 
@@ -2922,7 +2969,10 @@ describe("file checks apply the server's per-view updates", () => {
       const bodies = spy.mock.calls
         .filter(([url]) => url.includes("/review/undo"))
         .map(([, init]) => jsonRecord(init));
-      expect(bodies).toEqual([{ transactionId: "txn-7" }, { transactionId: "txn-7" }]);
+      expect(bodies).toEqual([
+        { transactionId: "txn-7", mode: "shown" },
+        { transactionId: "txn-7", mode: "shown" },
+      ]);
     });
 
     it("an Undo that lands but can't refresh the session still refreshes marks and says so", async () => {
@@ -4728,7 +4778,7 @@ describe("file checks apply the server's per-view updates", () => {
       const undoing = undoLastReview();
       expect(headEntry()?.reviewed).toBe(false);
       await vi.waitFor(() => expect(undoPosts(spy)).toHaveLength(1));
-      expect(jsonRecord(undoPosts(spy)[0]?.[1])).toEqual({ transactionId: "t1" });
+      expect(jsonRecord(undoPosts(spy)[0]?.[1])).toEqual({ transactionId: "t1", mode: "shown" });
       undo.release({ undone: true, summary, remaining: 0 });
       await undoing;
     });
@@ -4813,7 +4863,7 @@ describe("file checks apply the server's per-view updates", () => {
         // Undo named tx-lookup!
         const posts = undoPosts(spy);
         expect(posts).toHaveLength(1);
-        expect(jsonRecord(posts[0]?.[1])).toEqual({ transactionId: "tx-lookup" });
+        expect(jsonRecord(posts[0]?.[1])).toEqual({ transactionId: "tx-lookup", mode: "shown" });
       } finally {
         vi.useRealTimers();
       }
@@ -5464,6 +5514,8 @@ const rangeCommit = (oid: string, path: string) => ({
   body: "",
   files: [makeFile(path)],
   reviewedCount: 0,
+  fileCount: 1,
+  mode: "shown" as const,
   checks: null,
   left: "parent",
   baseline: "exact" as const,
@@ -5770,6 +5822,8 @@ const sessionWithSinceView = ({
         body: "",
         files: [makeFile("a.ts")],
         reviewedCount: 0,
+        fileCount: 1,
+        mode: "shown",
         checks: null,
         left: "parent",
         baseline: "exact" as const,
@@ -6521,6 +6575,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -6536,6 +6592,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -6578,6 +6636,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -6593,6 +6653,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -6641,6 +6703,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("src/widget.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -6656,6 +6720,8 @@ describe("review inbox actions", () => {
             body: "",
             files: [makeFile("other.ts")],
             reviewedCount: 0,
+            fileCount: 1,
+            mode: "shown",
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -8314,6 +8380,7 @@ describe("marks actions", () => {
         changedSinceReview: [],
         unplacedReviews: 0,
         carryOver: null,
+        mode: "shown",
       },
       views: [
         {
@@ -8330,6 +8397,7 @@ describe("marks actions", () => {
       epoch: 1,
       undoTop: null,
       identities: {},
+      mode: "shown",
     };
 
     let requestCaptured: any = null;
@@ -8758,6 +8826,18 @@ describe("marks actions", () => {
     expect(urls.some((u) => u.includes("/marks/batch"))).toBe(false);
   });
 
+  it("toggleReviewed sends no write when standing on a nothingToReview file", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/ws.ts", { nothingToReview: true })],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    const spy = vi.fn();
+    vi.stubGlobal("fetch", spy);
+    useUi.setState({ pr: fixtureRef, scope: "head", path: "src/ws.ts" });
+    toggleReviewed();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
   it("toggleCurrentHunkReviewed with real lineSelection range toggles the selected range", async () => {
     const calls: any[] = [];
     vi.stubGlobal(
@@ -8881,6 +8961,8 @@ describe("marks actions", () => {
           body: "",
           files: [makeFile("src/widget.ts", { additions: 2, deletions: 0, reviewed: false })],
           reviewedCount: 0,
+          fileCount: 1,
+          mode: "shown",
           churn: {
             handwritten: { additions: 2, deletions: 0 },
             generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },
@@ -9234,6 +9316,7 @@ describe("marks actions", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -9250,6 +9333,7 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true },
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
+        mode: "shown",
       });
       // The panel writes from All changes and stays there.
       expect(useUi.getState().scope).toBe("head");
@@ -9273,6 +9357,7 @@ describe("marks actions", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -9298,6 +9383,7 @@ describe("marks actions", () => {
           { path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true },
           { path: "src/widget.ts", side: "LEFT", start: 1, end: 1, on: true },
         ],
+        mode: "shown",
       });
     });
 
@@ -9349,6 +9435,7 @@ describe("marks actions", () => {
           changedSinceReview: [],
           carryOver: null,
           unplacedReviews: 0,
+          mode: "shown",
         },
         views: [],
         transactionId: "t1",
@@ -9358,6 +9445,7 @@ describe("marks actions", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       };
       const spy = fakeFetchSpy({ "/marks/batch": response });
       vi.stubGlobal("fetch", spy);
@@ -9372,6 +9460,7 @@ describe("marks actions", () => {
         expectedHead: "head-sha",
         changes: [],
         names: [{ path: "src/widget.ts" }],
+        mode: "shown",
       });
       expect(useUi.getState().toast?.message).toBe("Marked reviewed");
     });
@@ -9418,6 +9507,7 @@ describe("checking a file changed since review (spec §3.3)", () => {
     changedSinceReview: [],
     unplacedReviews: 0,
     carryOver: null,
+    mode: "shown" as const,
   };
 
   /** A session whose widget has an entry of `outstanding` lines, with `covered` of its 4 changed lines covered. */
@@ -9665,6 +9755,10 @@ describe("views under local writes and failures", () => {
     remaining: 0,
     size: { total: 0, reviewed: 0 },
     sizeExcludingGenerated: { total: 0, reviewed: 0 },
+    changedSinceReview: [],
+    unplacedReviews: 0,
+    carryOver: null,
+    mode: "shown" as const,
   };
   const confirmed = (_blob: string) => ({
     path: "src/widget.ts",

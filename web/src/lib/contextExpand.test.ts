@@ -52,6 +52,8 @@ const session = makeSession({
       body: "",
       files: [],
       reviewedCount: 0,
+      fileCount: 0,
+      mode: "shown" as const,
       checks: null,
       left: "parent",
       baseline: "exact" as const,

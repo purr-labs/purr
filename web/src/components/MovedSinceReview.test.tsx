@@ -317,6 +317,202 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeNull();
       });
     });
+
+    it("with whitespace hidden and a moved, re-indented block that -w shows as context, no marker is placed", async () => {
+      const client = testClient();
+      const session = makeSession();
+      client.setQueryData(sessionKey(fixtureRef), session);
+
+      const witness = makeWitness({
+        id: "w-context-block",
+        target: { path: "src/widget.ts", startLine: 2, endLine: 4 },
+        changed: [[2, 4]],
+        anchorLine: 2,
+      });
+
+      const payload: MovedSinceReviewPayload = {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
+      };
+      client.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+
+      client.setQueryData(movesKey(fixtureRef, "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+      queryClient.setQueryData(movesKey(fixtureRef, "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+
+      const diff: DiffResponse = {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+        files: [
+          {
+            path: "src/widget.ts",
+            displayPath: "src/widget.ts",
+            oldPath: null,
+            oldBlob: null,
+            newBlob: null,
+            binary: false,
+            additions: 0,
+            deletions: 0,
+            status: "modified",
+            whitespace: "hidden",
+            hunks: [
+              {
+                header: "@@ -1,4 +1,4 @@",
+                oldStart: 1,
+                newStart: 1,
+                lines: [
+                  { type: "context", oldNumber: 1, newNumber: 1, text: "function f() {" },
+                  { type: "context", oldNumber: 2, newNumber: 2, text: "    moved 1" },
+                  { type: "context", oldNumber: 3, newNumber: 3, text: "    moved 2" },
+                  { type: "context", oldNumber: 4, newNumber: 4, text: "    moved 3" },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      client.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+      queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+
+      const uncoveredMarks: MarksPayload = makeMarks(
+        { "src/widget.ts": { newLines: [], oldLines: [], newOwners: [], oldOwners: [] } },
+        { base: "base-sha", head: "head-sha" },
+      );
+      client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+
+      resetUi({ path: "src/widget.ts", scope: "head", hideWhitespace: true });
+
+      render(
+        <QueryClientProvider client={client}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(document.querySelector(".diff-table")).toBeTruthy();
+      });
+
+      expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeNull();
+    });
+
+    it("with whitespace hidden and a mixed block, marker anchors at the edited line and clears when covered", async () => {
+      const client = testClient();
+      const session = makeSession();
+      client.setQueryData(sessionKey(fixtureRef), session);
+
+      const witness = makeWitness({
+        id: "w-mixed",
+        target: { path: "src/widget.ts", startLine: 2, endLine: 4 },
+        changed: [[2, 4]],
+        anchorLine: 2,
+      });
+
+      const payload: MovedSinceReviewPayload = {
+        moves: [witness],
+        pending: false,
+        incomplete: false,
+      };
+      client.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+
+      client.setQueryData(movesKey(fixtureRef, "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+      queryClient.setQueryData(movesKey(fixtureRef, "head"), {
+        base: session.base,
+        head: session.head,
+        moves: [],
+      });
+
+      const diff: DiffResponse = {
+        revs: { left: "base-sha", right: "head-sha" },
+        whitespaceOnly: false,
+        files: [
+          {
+            path: "src/widget.ts",
+            displayPath: "src/widget.ts",
+            oldPath: null,
+            oldBlob: null,
+            newBlob: null,
+            binary: false,
+            additions: 1,
+            deletions: 0,
+            status: "modified",
+            whitespace: "hidden",
+            hunks: [
+              {
+                header: "@@ -1,4 +1,5 @@",
+                oldStart: 1,
+                newStart: 1,
+                lines: [
+                  { type: "context", oldNumber: 1, newNumber: 1, text: "function f() {" },
+                  { type: "context", oldNumber: 2, newNumber: 2, text: "    moved 1" },
+                  { type: "context", oldNumber: 3, newNumber: 3, text: "    moved 2" },
+                  { type: "add", oldNumber: null, newNumber: 4, text: "    edited line" },
+                ],
+              },
+            ],
+          },
+        ],
+      };
+      client.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+      queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+
+      const uncoveredMarks: MarksPayload = makeMarks(
+        { "src/widget.ts": { newLines: [], oldLines: [], newOwners: [], oldOwners: [] } },
+        { base: "base-sha", head: "head-sha" },
+      );
+      client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+
+      resetUi({ path: "src/widget.ts", scope: "head", hideWhitespace: true });
+
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+
+      // Marker appears, anchored at line 4 (the edited line)
+      await waitFor(() => {
+        expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeTruthy();
+      });
+
+      const markerRow = document.querySelector(`tr[data-witness-id="${witness.id}"]`);
+      const row4 = document.querySelector('tr[data-right-key="RIGHT:4"]');
+      expect(markerRow?.nextElementSibling).toBe(row4);
+
+      // Now cover line 4
+      const coveredMarks: MarksPayload = makeMarks(
+        { "src/widget.ts": { newLines: [4], oldLines: [], newOwners: [], oldOwners: [] } },
+        { base: "base-sha", head: "head-sha" },
+      );
+      client.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
+      queryClient.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
+
+      rerender(
+        <QueryClientProvider client={client}>
+          <DiffPane />
+        </QueryClientProvider>,
+      );
+
+      // Marker clears once line 4 is covered
+      await waitFor(() => {
+        expect(document.querySelector(`[data-witness-id="${witness.id}"]`)).toBeNull();
+      });
+    });
   });
 
   describe("Compare placement: collapse, partly reviewed marking, and old place status", () => {
@@ -722,6 +918,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         epoch: 1,
         undoTop: null,
         identities: {},
+        mode: "shown",
       });
       const undoSpy = vi.spyOn(actions, "offerUndo").mockImplementation(() => {});
 

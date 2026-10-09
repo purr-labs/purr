@@ -1023,6 +1023,7 @@ const fetchPullRequestShallow = async (
   runner: GitRunner,
   mergeBase: string | null,
 ): Promise<PullRequestRange> => {
+  if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const ref = `pull/${number}/head`;
@@ -1094,6 +1095,7 @@ const fetchPullRequestFull = async (
   runner: GitRunner,
 ): Promise<PullRequestRange> => {
   const { number, baseRefName, commits } = pr;
+  if (!number) throw new Error("pull request summary missing number");
   await runner.run(inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
   const head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
@@ -2923,6 +2925,8 @@ export const parseDiff = (text: string): DiffFile[] => {
   let file: DiffFileDraft | null = null;
   let hunk: DiffHunk | null = null;
   let cursor: HunkCursor = { oldLine: 0, newLine: 0 };
+  let oldRemaining = 0;
+  let newRemaining = 0;
 
   for (const line of text.split("\n")) {
     if (line.startsWith("diff --git ")) {
@@ -2940,9 +2944,25 @@ export const parseDiff = (text: string): DiffFile[] => {
       };
       files.push(file);
       hunk = null;
+      oldRemaining = 0;
+      newRemaining = 0;
       continue;
     }
     if (!file) continue;
+
+    if (hunk && (oldRemaining > 0 || newRemaining > 0)) {
+      const row = hunkLine(line, cursor);
+      if (row) hunk.lines.push(row);
+      if (line.startsWith("+")) {
+        newRemaining = newRemaining - 1;
+      } else if (line.startsWith("-")) {
+        oldRemaining = oldRemaining - 1;
+      } else if (line.startsWith(" ")) {
+        oldRemaining = oldRemaining - 1;
+        newRemaining = newRemaining - 1;
+      }
+      continue;
+    }
 
     if (line.startsWith("index ")) {
       const blobs = parseIndexLine(line);
@@ -3026,6 +3046,8 @@ export const parseDiff = (text: string): DiffFile[] => {
         newStart: header.newStart,
         lines: [],
       };
+      oldRemaining = header.oldCount;
+      newRemaining = header.newCount;
       file.hunks.push(hunk);
       continue;
     }

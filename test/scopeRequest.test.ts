@@ -76,7 +76,11 @@ void test("a replayed range diffs against its replayed left, not from^", async (
 void test("the since range view's from and left are both the resolved left", async (t) => {
   const { p2, session } = p2Session(t);
   await ensureScopesForRequest(session, url(`since=${p2.change1}`), undefined, ALL_SCOPE_PARAMS);
-  const view = await review.rangeView(session, await resolvedScope(session, `since:${p2.change1}`));
+  const view = await review.rangeView(
+    session,
+    await resolvedScope(session, `since:${p2.change1}`),
+    "shown",
+  );
   assert.equal(view.from, view.left);
   assert.equal(view.to, p2.change3);
 });

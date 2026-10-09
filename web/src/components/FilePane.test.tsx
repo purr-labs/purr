@@ -406,6 +406,7 @@ describe("FilePane", () => {
               changedSinceReview: [],
               unplacedReviews: 0,
               carryOver: null,
+              mode: "shown",
             },
           }),
         });
@@ -444,6 +445,7 @@ describe("FilePane", () => {
               changedSinceReview: [],
               unplacedReviews: 0,
               carryOver: null,
+              mode: "shown",
             },
             syncPaths: [],
             views: [],
@@ -460,6 +462,7 @@ describe("FilePane", () => {
               changedSinceReview: [],
               unplacedReviews: 0,
               carryOver: null,
+              mode: "shown",
             },
           }),
         });
@@ -489,6 +492,7 @@ describe("FilePane", () => {
               changedSinceReview: [],
               unplacedReviews: 0,
               carryOver: null,
+              mode: "shown",
             },
             syncPaths: [],
             views: [],
@@ -505,6 +509,7 @@ describe("FilePane", () => {
               changedSinceReview: [],
               unplacedReviews: 0,
               carryOver: null,
+              mode: "shown",
             },
           }),
         });
@@ -1122,5 +1127,103 @@ describe("FilePane folder row menu", () => {
     expect(item.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(item);
     expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
+  });
+});
+
+describe("FilePane nothingToReview files", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    queryClient.clear();
+  });
+
+  it("a nothingToReview row renders no checkbox and renders the neutral state", () => {
+    resetUi({ treeView: true, scope: "head" });
+    const session = makeSession({
+      headFiles: [makeFile("src/whitespace.ts", { reviewed: false, nothingToReview: true })],
+    });
+    renderWithData(<FilePane />, { session });
+
+    const wsRow = fileRowOf("whitespace.ts");
+    expect(wsRow).toBeTruthy();
+    expect(wsRow.querySelector<HTMLInputElement>("input.file-check")).toBeNull();
+
+    const neutralMarker = screen.getByTitle(
+      "Only whitespace changed. Show whitespace to review it.",
+    );
+    expect(neutralMarker).toBeTruthy();
+    expect(neutralMarker.getAttribute("aria-label")).toBe(
+      "Only whitespace changed. Show whitespace to review it.",
+    );
+  });
+
+  it("a nothingToReview file stays listed with hide-reviewed on", () => {
+    resetUi({ treeView: true, hideReviewed: true, scope: "head" });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/a.ts", { reviewed: true }),
+        makeFile("src/whitespace.ts", { reviewed: false, nothingToReview: true }),
+      ],
+    });
+    renderWithData(<FilePane />, { session });
+
+    expect(screen.queryByText("a.ts")).toBeNull();
+    expect(fileRowOf("whitespace.ts")).toBeTruthy();
+  });
+
+  it("a folder check sends no write for a nothingToReview file", async () => {
+    resetUi({ treeView: true, scope: "head" });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/a.ts", { reviewed: false }),
+        makeFile("src/whitespace.ts", { reviewed: false, nothingToReview: true }),
+      ],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    const spy = fakeFetchSpy({
+      "/sync-status": { pending: [], failed: [], staleSkipped: false, staleEpoch: 0 },
+      "/reviewed/bulk": {
+        summary: {
+          total: 1,
+          reviewed: 1,
+          remaining: 0,
+          size: { total: 0, reviewed: 0 },
+          sizeExcludingGenerated: { total: 0, reviewed: 0 },
+          changedSinceReview: [],
+          unplacedReviews: 0,
+          carryOver: null,
+        },
+        syncPaths: [],
+        views: [],
+        transactionId: "t2",
+        blocked: [],
+      },
+    });
+    vi.stubGlobal("fetch", spy);
+    renderWithData(<FilePane />, { session, client: queryClient });
+
+    const box = checkboxFor("src");
+    await act(async () => {
+      fireEvent.click(box);
+    });
+    const bulkCall = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    expect(bulkCall).toBeDefined();
+    const body = jsonBulkBody(bulkCall?.[1]);
+    expect(body.paths).toEqual(["src/a.ts"]);
+    expect(body.paths).not.toContain("src/whitespace.ts");
+  });
+
+  it("a folder with one counted reviewed file and one nothingToReview file shows a checked folder checkbox ('reads done')", () => {
+    resetUi({ treeView: true, scope: "head" });
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/a.ts", { reviewed: true }),
+        makeFile("src/whitespace.ts", { reviewed: false, nothingToReview: true }),
+      ],
+    });
+    renderWithData(<FilePane />, { session });
+
+    const box = checkboxFor("src");
+    expect(box.checked).toBe(true);
+    expect(box.indeterminate).toBe(false);
   });
 });

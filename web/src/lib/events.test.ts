@@ -41,6 +41,7 @@ import {
   handleReviewPublished,
   handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
+  handleWhitespaceModeChanged,
   handleEventsHello,
   handleEventsOpen,
   resetBootIdForTests,
@@ -432,6 +433,39 @@ describe("usePurrEvents EventSource client", () => {
       unmount();
       await new Promise((resolve) => setTimeout(resolve, COALESCE_WINDOW_MS * 2));
       expect(updated).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("whitespace-mode handling", () => {
+    it("adopts the server mode and refetches the cached session once", async () => {
+      const client = newClient();
+      seedSession(client, fixtureRef, makeSession({ mode: "shown" }));
+      useUi.setState({ hideWhitespace: false });
+      const { calls } = stubFetch({ "/session": makeSession({ mode: "hidden" }) });
+
+      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "hidden" }), client)).toBe(true);
+
+      expect(useUi.getState().hideWhitespace).toBe(true);
+      await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    });
+
+    it("rejects invalid json or payload without mode", () => {
+      const client = newClient();
+      expect(handleWhitespaceModeChanged("not json", client)).toBe(false);
+      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "invalid" }), client)).toBe(false);
+    });
+
+    it("receives whitespace-mode from EventSource stream", async () => {
+      seedSession(queryClient, fixtureRef, makeSession({ mode: "shown" }));
+      useUi.setState({ hideWhitespace: false });
+      const { calls } = stubFetch({ "/session": makeSession({ mode: "hidden" }) });
+
+      renderHook(() => usePurrEvents());
+      const instance = MockEventSource.instances[0]!;
+      instance.emit("whitespace-mode", { mode: "hidden" });
+
+      expect(useUi.getState().hideWhitespace).toBe(true);
+      await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     });
   });
 });

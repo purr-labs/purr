@@ -45,6 +45,8 @@ const commit = (oid: string, files: ReturnType<typeof makeFile>[]) => ({
   body: "",
   files,
   reviewedCount: 0,
+  fileCount: files.length,
+  mode: "shown" as const,
   checks: null,
   left: `${oid}^`,
   baseline: "exact" as const,

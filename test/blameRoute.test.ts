@@ -430,7 +430,7 @@ void test("every commit view names the commit holding each file's left side, and
   await warmMergeCommits(session);
   for (const oid of [orphan, edit]) await ensureScope(session, { kind: "commit", oid });
 
-  const views = await commitViews(session);
+  const views = await commitViews(session, "shown");
   const fileAt = (oid: string) => views.find((view) => view.oid === oid)?.files[0];
   // An ordinary commit's modified file: its left side is the parent's blob.
   assert.equal(fileAt(edit)?.leftCommit, orphan);

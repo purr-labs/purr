@@ -133,7 +133,7 @@ void test("1. Exact same-file move of a fully reviewed PR-added function (server
   // Coverage, progress, checkbox unchanged by the marker
   assert.equal(session.state.marks.length, 1);
   assert.equal(session.state.marks[0], mark);
-  const coverage = await scopeCoverage(session, undefined);
+  const coverage = await scopeCoverage(session, undefined, "shown");
   const fileCov = coverage.get("a.ts");
   assert.equal(fileCov?.reviewed, false);
 

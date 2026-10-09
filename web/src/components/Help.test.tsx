@@ -119,6 +119,8 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
   resolution: "fixture-exact",
   files: [makeFile(`src/${oid}.ts`)],
   reviewedCount: 0,
+  fileCount: 1,
+  mode: "shown",
   checks: null,
   churn: emptyChurnPayload,
 });
@@ -550,6 +552,19 @@ describe("Files & diff bindings", () => {
     });
   });
 
+  it("r sends no write when standing on a nothingToReview file", async () => {
+    await bootApp(
+      makeSession({
+        headFiles: [makeFile("ws.ts", { nothingToReview: true })],
+      }),
+    );
+    useUi.setState({ scope: "head", path: "ws.ts" });
+    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.keyDown(document.body, { key: "r" });
+    expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(false);
+  });
+
   it("R toggles hunk or line marks reviewed", async () => {
     covers("R");
     await bootApp();
@@ -600,6 +615,25 @@ describe("Files & diff bindings", () => {
     });
   });
 
+  it("a sends no write for a nothingToReview file when marking all in scope", async () => {
+    await bootApp(
+      makeSession({
+        headFiles: [makeFile("a.ts"), makeFile("ws.ts", { nothingToReview: true })],
+      }),
+    );
+    useUi.setState({ scope: "head" });
+    const fetchSpy = vi.fn((_url: string, _init?: RequestInit) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", fetchSpy);
+    fireEvent.keyDown(document.body, { key: "a" });
+    await waitFor(() => {
+      expect(fetchSpy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
+    });
+    const bulkCall = fetchSpy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    const body: unknown =
+      typeof bulkCall?.[1]?.body === "string" ? JSON.parse(bulkCall[1].body) : null;
+    expect(body).toMatchObject({ paths: ["a.ts"] });
+  });
+
   it("u undoes the last review action", async () => {
     covers("u");
     await bootApp();
@@ -635,10 +669,25 @@ describe("Files & diff bindings", () => {
 
   it("w toggles hiding whitespace-only changes", async () => {
     covers("w");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/api/whitespace-mode")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+          return Promise.resolve(
+            new Response(JSON.stringify({ mode: body.mode ?? "hidden" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return new Promise(() => {});
+      }),
+    );
     await bootApp();
     expect(useUi.getState().hideWhitespace).toBe(false);
     fireEvent.keyDown(document.body, { key: "w" });
-    expect(useUi.getState().hideWhitespace).toBe(true);
+    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(true));
   });
 
   it("h collapses and expands every comment thread", async () => {

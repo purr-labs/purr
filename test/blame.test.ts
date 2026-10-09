@@ -409,6 +409,8 @@ void test("review.isKnownPath accepts head files, commit-only files, oldPath, an
       subject: "",
       body: "",
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown",
       checks: null,
       left: "parent",
       baseline: "exact" as const,

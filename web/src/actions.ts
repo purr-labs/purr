@@ -51,6 +51,7 @@ import type {
   MarkChange,
   MarksPayload,
   MovedSinceReview,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
@@ -58,6 +59,7 @@ import { prCommitOf } from "@purr/scope";
 import { isCancelledError, type Query } from "@tanstack/react-query";
 import { api, ApiError, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
+import { modeGen, modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
 import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
@@ -160,6 +162,7 @@ import {
   prKey as queryPrKey,
   sessionKey,
   statusKey,
+  invalidateMarks,
 } from "./queries.ts";
 import {
   acknowledge,
@@ -180,7 +183,13 @@ import { epochOf } from "./lib/reviewOwners.ts";
 import { queryClient } from "./queryClient.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
-import { NO_COVERAGE, reviewWrite, type Coverage, type WriteBounds } from "./lib/reviewProgress.ts";
+import {
+  NO_COVERAGE,
+  countsForReview,
+  reviewWrite,
+  type Coverage,
+  type WriteBounds,
+} from "./lib/reviewProgress.ts";
 import type { Place } from "./lib/visitList.ts";
 import { capturePlace, recordVisit } from "./navRegistry.ts";
 import {
@@ -1257,6 +1266,7 @@ const queueCheck = <
     epoch?: number;
     undoTop?: UndoTop | null;
     identities?: Record<string, string>;
+    mode?: WhitespaceMode;
   },
 >(
   pr: PrRefPayload,
@@ -1296,6 +1306,7 @@ const queueCheck = <
           rows: answer.views,
           summary: answer.summary,
           undoTop: answer.undoTop ?? null,
+          ...(answer.mode ? { mode: answer.mode } : {}),
         });
         if (epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
@@ -1329,7 +1340,12 @@ const queueCheck = <
         toast("Saved");
       } else if (outcome.kind === "refused") {
         removePending(pr, entry);
-        failureToast("Mark failed", outcome.reason);
+        if (outcome.code === "stale_mode" || outcome.code === "stale_revisions") {
+          invalidateMarks(pr);
+          needAll(pr, "fresh");
+        } else {
+          failureToast("Mark failed", outcome.reason);
+        }
       } else if (outcome.kind === "owner") {
         removePending(pr, entry);
         needAll(pr, "fresh");
@@ -1379,6 +1395,7 @@ const setReviewedFor = (
           commit: scope,
           reviewed,
           expectedHead,
+          mode: modeOf(useUi.getState()),
         },
       ),
     (result) => {
@@ -1580,6 +1597,12 @@ export const offerUndo = (
   };
   toast(text, action);
 };
+
+/**
+ * Adopts a refetched session after a review write that touched too much to
+ * patch: every view keeps what it shows and is refetched in place, so no
+ * file list blanks (`adoptServerSession`).
+ */
 
 /**
  * The server rewrote `pr`'s review records outside any request of ours (a
@@ -1814,7 +1837,9 @@ export const undoLastReview = async (
       }
       return post<UndoResult>(
         `${prUrl(pr, "/review/undo")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
-        targetId !== undefined ? { transactionId: targetId } : {},
+        targetId !== undefined
+          ? { transactionId: targetId, mode: modeOf(useUi.getState()) }
+          : { mode: modeOf(useUi.getState()) },
       );
     },
     landed: (out) => {
@@ -1878,6 +1903,10 @@ export const undoLastReview = async (
         toast("Saved");
       } else if (out.kind === "refused") {
         removePending(pr, intent);
+        if (out.code === "stale_mode" || out.code === "stale_revisions") {
+          invalidateMarks(pr);
+          needAll(pr, "fresh");
+        }
         if (!quiet && out.reason !== "Undo cancelled") {
           if (targetTransactionId === undefined) {
             failureToast("Undo failed", out.reason);
@@ -1912,7 +1941,10 @@ export const resetFileReview = (path: string): Promise<void> => setReviewed(path
 
 export const toggleReviewed = (): void => {
   const { path } = useUi.getState();
-  if (path) void setReviewed(path, !fileEntry(path)?.reviewed, { advance: true });
+  if (!path) return;
+  const file = fileEntry(path);
+  if (!file || !countsForReview(file)) return;
+  void setReviewed(path, !file.reviewed, { advance: true });
 };
 
 /**
@@ -1947,6 +1979,7 @@ const bulkSetReviewedFor = (
           commit: scope,
           reviewed,
           expectedHead,
+          mode: modeOf(useUi.getState()),
         },
       ),
     (result) => {
@@ -1992,7 +2025,9 @@ export const bulkSetReviewed = (paths: string[], reviewed: boolean): Promise<voi
 };
 
 export const markAllInScope = async (): Promise<void> => {
-  const paths = scopeFiles().map((file) => file.path);
+  const paths = scopeFiles()
+    .filter(countsForReview)
+    .map((file) => file.path);
   await bulkSetReviewed(paths, true);
 };
 
@@ -3389,8 +3424,8 @@ export const batchSetMarks = async (
       changes: [...changes],
       // The revisions the rows were drawn against: the stored payload's when there is one.
       marks: prevMarks
-        ? { base: prevMarks.base, head: prevMarks.head }
-        : { base: expectedBase, head: expectedHead },
+        ? { base: prevMarks.base, head: prevMarks.head, mode: prevMarks.mode }
+        : { base: expectedBase, head: expectedHead, mode: modeOf(useUi.getState()) },
     },
     seq: nextPendingSeq(),
   };
@@ -3407,6 +3442,7 @@ export const batchSetMarks = async (
           expectedBase,
           expectedHead,
           changes,
+          mode: modeOf(useUi.getState()),
           ...(options?.names ? { names: options.names } : {}),
         },
       ),
@@ -3429,6 +3465,7 @@ export const batchSetMarks = async (
           summary: res.summary,
           marks: { scope: marksScopeOf(scope), coverage: res.coverage },
           undoTop: res.undoTop,
+          ...(res.mode ? { mode: res.mode } : {}),
         });
         if (epoch !== epochOf(pr)) {
           needAll(pr, "fresh");
@@ -3462,7 +3499,12 @@ export const batchSetMarks = async (
         toast("Saved");
       } else if (out.kind === "refused") {
         removePending(pr, entry);
-        failureToast("Mark failed", out.reason);
+        if (out.code === "stale_mode" || out.code === "stale_revisions") {
+          invalidateMarks(pr);
+          needAll(pr, "fresh");
+        } else {
+          failureToast("Mark failed", out.reason);
+        }
       } else if (out.kind === "owner") {
         removePending(pr, entry);
         needAll(pr, "fresh");
@@ -4469,6 +4511,7 @@ const refreshPr = async (
 ): Promise<void> => {
   if (!options?.quiet) toast(REFRESHING_TOAST);
   let refreshed: SessionPayload;
+  const gen = modeGen();
   try {
     refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
   } catch (error) {
@@ -4488,7 +4531,7 @@ const refreshPr = async (
     failureToast("Refresh failed", error);
     return;
   }
-  adoptServerSession(queryClient, pr, refreshed);
+  adoptServerSession(queryClient, pr, refreshed, gen);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), {
@@ -4735,7 +4778,7 @@ export const toggleView = (): void => {
 };
 
 export const toggleWhitespace = (): void => {
-  setHideWhitespace(!useUi.getState().hideWhitespace);
+  void setHideWhitespace(!useUi.getState().hideWhitespace);
 };
 
 export const toggleWrap = (): void => {

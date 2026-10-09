@@ -83,7 +83,7 @@ describe("useMarks with pending line writes", () => {
       change: {
         kind: "lines",
         changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-        marks: { base: "base-sha", head: "head-sha" },
+        marks: { base: "base-sha", head: "head-sha", mode: "shown" },
       },
     });
     const seen: (MarksPayload | undefined)[] = [];

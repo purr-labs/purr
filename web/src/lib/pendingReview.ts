@@ -11,6 +11,7 @@ import type {
   MarkChange,
   MarksPayload,
   PrRefPayload,
+  WhitespaceMode,
   ReviewSummary,
   UndoTop,
 } from "@purr/api-types";
@@ -34,7 +35,11 @@ export type PendingChange =
    * payload for `scope` while it is for `marks`' revisions; every file with
    * an unmarked line reads unchecked at head and in its commit.
    */
-  | { kind: "lines"; changes: readonly MarkChange[]; marks: { base: string; head: string } }
+  | {
+      kind: "lines";
+      changes: readonly MarkChange[];
+      marks: { base: string; head: string; mode: WhitespaceMode };
+    }
   /** An undo intent (revision 12), composing to nothing. */
   | { kind: "undo" }
   /** An instant undo intent (revision 6), restoring previous rows. */
@@ -50,6 +55,7 @@ export interface PendingReviewAck {
   readonly summary?: ReviewSummary;
   readonly marks?: { scope: string; coverage: MarksPayload["coverage"] };
   readonly undoTop?: UndoTop | null;
+  readonly mode?: WhitespaceMode;
 }
 
 export interface PendingReview {
@@ -761,6 +767,7 @@ export const composeMarks = (
           stamp: { epoch: ack.epoch, revision: ack.at },
           identity: ack.identities[normScope] ?? "",
           complete: true,
+          mode: ack.mode ?? (latest.change.kind === "lines" ? latest.change.marks.mode : "shown"),
         };
   }
 
@@ -779,6 +786,7 @@ export const composeMarks = (
         stamp: { epoch: 0, revision: 0 },
         identity: "",
         complete: true,
+        mode: first.marks.mode,
       };
     }
   }

@@ -2,17 +2,16 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
 import { createPrOwners } from "../src/prOwners.ts";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, postJson, startPrServer } from "./helpers/prServer.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
 
 void test("a write with a stale epoch -> 409 stale_epoch with current epoch, and lookup answers refused", async (t) => {
   const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "1\n2\n" }]);
   const sess = await s.session();
   const epoch = sess.stamp.epoch;
-  const res = await fetch(`${s.pr}/reviewed?op=op1&epoch=${epoch + 999}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "a.ts", reviewed: true }),
+  const res = await postJson(`${s.pr}/reviewed?op=op1&epoch=${epoch + 999}`, {
+    path: "a.ts",
+    reviewed: true,
   });
   assert.equal(res.status, 409);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -65,7 +64,7 @@ void test("a write with op registered before its body: GET review/ops/<id> -> pe
     },
   );
 
-  req.end(` "a.ts", "reviewed": true, "expectedHead": "${sess.head}"}`);
+  req.end(` "a.ts", "reviewed": true, "expectedHead": "${sess.head}", "mode": "shown"}`);
   const resp = await responsePromise;
   assert.equal(resp.status, 200);
   assert.equal(typeof resp.body.committed, "number");
@@ -87,10 +86,9 @@ void test("a lookup before the request arrives -> refused, then request -> 409 r
   assert.equal(lookupRes.status, 200);
   assert.deepEqual(await lookupRes.json(), { status: "refused" });
 
-  const writeRes = await fetch(`${s.pr}/reviewed?op=op_unseen&epoch=${epoch}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "a.ts", reviewed: true }),
+  const writeRes = await postJson(`${s.pr}/reviewed?op=op_unseen&epoch=${epoch}`, {
+    path: "a.ts",
+    reviewed: true,
   });
   assert.equal(writeRes.status, 409);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
@@ -116,19 +114,19 @@ void test("a duplicate of a committed request -> 200 duplicate: true with same c
   const sess = await s.session();
   const epoch = sess.stamp.epoch;
 
-  const firstRes = await fetch(`${s.pr}/reviewed?op=op_dup&epoch=${epoch}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "a.ts", reviewed: true, expectedHead: sess.head }),
+  const firstRes = await postJson(`${s.pr}/reviewed?op=op_dup&epoch=${epoch}`, {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: sess.head,
   });
   assert.equal(firstRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const firstBody = (await firstRes.json()) as { committed: number };
 
-  const secondRes = await fetch(`${s.pr}/reviewed?op=op_dup&epoch=${epoch}`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "a.ts", reviewed: true, expectedHead: sess.head }),
+  const secondRes = await postJson(`${s.pr}/reviewed?op=op_dup&epoch=${epoch}`, {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: sess.head,
   });
   assert.equal(secondRes.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response

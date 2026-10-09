@@ -79,6 +79,7 @@ import {
 import { nextMovesRequestSeq, tagMovesResponse } from "./lib/moveContext.ts";
 import { identityFromSession } from "./lib/tabIdentity.ts";
 import { stackGroupKey, stackMembers } from "./lib/tabGroups.ts";
+import { adoptMode, modeGen } from "./lib/whitespaceMode.ts";
 import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
@@ -344,13 +345,16 @@ export const useCommentLinkContext = (): CommentLinkContext => {
  * last review"); `null` for any other scope. The view query below is the
  * ordinary way in.
  */
-export const fetchRangeView = (
+export const fetchRangeView = async (
   ref: PrRefPayload,
   scope: string,
-): Promise<RangeViewPayload> | null => {
+): Promise<RangeViewPayload | null> => {
   const query = fetchedScopeQuery(scope);
   if (query === null) return null;
-  return api<RangeViewPayload>(`${prPath(ref)}/range?${query}`);
+  const gen = modeGen();
+  const view = await api<RangeViewPayload>(`${prPath(ref)}/range?${query}`);
+  adoptMode(view.mode, gen);
+  return view;
 };
 
 /**
@@ -372,8 +376,8 @@ export const rangeViewQuery = (ref: PrRefPayload, scope: string) => ({
   }: { signal?: AbortSignal; client?: QueryClient } = {}): Promise<RangeViewPayload> => {
     if (signal?.aborted) throw new Error("view fetch stopped");
     const fetch = fetchRangeView(ref, scope);
-    if (fetch === null) throw new Error(`not a fetched scope: ${scope}`);
     const fresh = await fetch;
+    if (fresh === null) throw new Error(`not a fetched scope: ${scope}`);
     const cached = client.getQueryData<RangeViewPayload>(rangeViewKey(ref, scope));
     if (adopts(ref, cached, fresh)) return fresh;
     if (cached !== undefined) return cached;
@@ -473,7 +477,9 @@ export const adoptServerSession = (
   client: QueryClient,
   ref: PrRefPayload,
   payload: SessionPayload,
+  asOfGen?: number,
 ): void => {
+  adoptMode(payload.mode, asOfGen);
   const cached = client.getQueryData<SessionPayload>(sessionKey(ref));
   if (adopts(ref, cached, payload)) {
     const { ranges: _ranges, ...plain } = payload as SessionWithRanges;
@@ -509,7 +515,10 @@ export const fetchSession = async (
   _client: QueryClient = queryClient,
   _options: { views?: boolean } = {},
 ): Promise<SessionPayload> => {
-  return api<SessionPayload>(`${prPath(ref)}/session`);
+  const gen = modeGen();
+  const fresh = await api<SessionPayload>(`${prPath(ref)}/session`);
+  adoptMode(fresh.mode, gen);
+  return fresh;
 };
 
 /**
@@ -721,9 +730,11 @@ export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
     queryFn: async ({
       client = queryClient,
     }: { client?: QueryClient } = {}): Promise<MarksPayload> => {
+      const modeAtStart = modeGen();
       const fresh = await api<MarksPayload>(
         `${prPath(ref)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
       );
+      adoptMode(fresh.mode, modeAtStart);
       const cached = client.getQueryData<MarksPayload>(marksKey(ref, normalizedScope));
       if (adopts(ref, cached, fresh)) return fresh;
       if (cached !== undefined) {

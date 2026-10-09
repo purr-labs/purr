@@ -67,6 +67,7 @@ const setup = (t: TestContext, prefix: string): Pr => {
         expectedHead: scope === "head" || scope.startsWith("since:") ? s.head : scope,
         changes: [],
         files: [{ path, reviewed: true }],
+        mode: "shown",
       });
     },
   };
@@ -479,6 +480,7 @@ void test("a line nobody reviewed raises nothing when a push takes it away", asy
     scope: "head",
     expectedHead: a,
     changes: [{ path: "f", side: "RIGHT", start: 4, end: 4, on: true }],
+    mode: "shown",
   });
   const b = pr.commit({ f: "1\n2\nY\n" });
   assert.deepEqual((await changedSinceReview(pr.at([base, a, b]))).entries, []);
@@ -846,21 +848,21 @@ void test("when the merge base cannot be found, a rewrite raises nothing, other 
 void test("a file with a reviewed line a later push took away is not reviewed, and progress counts the line", async (t) => {
   const { s, a } = await goneFixture(t, "purr-csr-cov-gone-");
 
-  assert.deepEqual((await scopeCoverage(s)).get("f"), {
+  assert.deepEqual((await scopeCoverage(s, undefined, "shown")).get("f"), {
     path: "f",
     covered: 1,
     total: 1,
     outstanding: 1,
     reviewed: false,
   });
-  const view = (await headView(s)).find((f) => f.path === "f");
+  const view = (await headView(s, "shown")).find((f) => f.path === "f");
   assert.equal(view?.reviewed, false);
   assert.deepEqual(view?.coverage, {
     covered: 1,
     total: 1,
     outstanding: 1,
   });
-  const before = await summary(s);
+  const before = await summary(s, "shown");
   assert.deepEqual(progressOf(before), {
     total: 1,
     reviewed: 0,
@@ -879,6 +881,7 @@ void test("a file with a reviewed line a later push took away is not reviewed, a
     expectedHead: s.head,
     changes: [],
     files: [{ path: "f", reviewed: true }],
+    mode: "shown",
   });
   assert.deepEqual(
     response.views.find((v) => v.scope === "head"),
@@ -896,10 +899,10 @@ void test("a file with a reviewed line a later push took away is not reviewed, a
   assert.deepEqual(response.summary.changedSinceReview, []);
 
   // Undoing that review brings the item back, and GitHub Viewed follows.
-  const undone = await undoReviewWrite(s, response.transactionId);
+  const undone = await undoReviewWrite(s, response.transactionId, "shown");
   assert.equal(undone.undone, true);
   assert.deepEqual(undone.headChanges, [{ path: "f", reviewed: false }]);
-  assert.equal((await summary(s)).changedSinceReview.length, 1);
+  assert.equal((await summary(s, "shown")).changedSinceReview.length, 1);
 });
 
 void test("a file All changes no longer lists stays pending in progress until what the push took away is reviewed", async (t) => {
@@ -911,7 +914,7 @@ void test("a file All changes no longer lists stays pending in progress until wh
   const b = reverted.commit({ f: "1\n2\n" });
   const s = reverted.at([base, a, b]);
   assert.deepEqual((await headShape(s)).files, []);
-  assert.deepEqual(progressOf(await summary(s)), {
+  assert.deepEqual(progressOf(await summary(s, "shown")), {
     total: 1,
     reviewed: 0,
     remaining: 1,
@@ -920,7 +923,7 @@ void test("a file All changes no longer lists stays pending in progress until wh
   });
   await resolve(s, `since:${a}`);
   await reverted.check(s, "f", `since:${a}`);
-  const cleared = await summary(s);
+  const cleared = await summary(s, "shown");
   assert.deepEqual(progressOf(cleared), {
     total: 0,
     reviewed: 0,
@@ -936,7 +939,7 @@ void test("a file All changes no longer lists stays pending in progress until wh
   const a2 = added.commit({ "new.ts": "x\ny\n" });
   await added.check(added.at([base2, a2]), "new.ts");
   const b2 = added.commit({ "new.ts": null });
-  const gone = await summary(added.at([base2, a2, b2]));
+  const gone = await summary(added.at([base2, a2, b2]), "shown");
   assert.deepEqual(progressOf(gone), {
     total: 1,
     reviewed: 0,
@@ -959,7 +962,7 @@ void test("a generated file's lines that stand out count toward size progress, n
   const a = listed.commit({ "out.js": "1\nX\n2\nY\n" });
   await listed.check(listed.at([base, a]), "out.js");
   const b = listed.commit({ "out.js": "1\n2\nY\n" });
-  const inHead = await summary(listed.at([base, a, b]));
+  const inHead = await summary(listed.at([base, a, b]), "shown");
   assert.deepEqual(inHead.size, { total: 2, reviewed: 1 });
   assert.deepEqual(inHead.sizeExcludingGenerated, { total: 0, reviewed: 0 });
 
@@ -969,7 +972,7 @@ void test("a generated file's lines that stand out count toward size progress, n
   const a2 = unlisted.commit({ "out.js": "1\nX\n2\nY\n" });
   await unlisted.check(unlisted.at([base2, a2]), "out.js");
   const b2 = unlisted.commit({ "out.js": "1\n2\n" });
-  const notInHead = await summary(unlisted.at([base2, a2, b2]));
+  const notInHead = await summary(unlisted.at([base2, a2, b2]), "shown");
   assert.equal(notInHead.total, 1);
   assert.deepEqual(notInHead.size, { total: 2, reviewed: 0 });
   assert.deepEqual(notInHead.sizeExcludingGenerated, { total: 0, reviewed: 0 });
@@ -977,7 +980,7 @@ void test("a generated file's lines that stand out count toward size progress, n
 
 void test("only All changes carries what stands out: commit and since views keep their own verdicts", async (t) => {
   const { s, a } = await goneFixture(t, "purr-csr-cov-views-");
-  assert.deepEqual((await scopeCoverage(s, { kind: "commit", oid: a })).get("f"), {
+  assert.deepEqual((await scopeCoverage(s, { kind: "commit", oid: a }, "shown")).get("f"), {
     path: "f",
     covered: 2,
     total: 2,
@@ -985,7 +988,7 @@ void test("only All changes carries what stands out: commit and since views keep
     reviewed: true,
   });
   await resolve(s, `since:${a}`);
-  assert.equal((await scopeCoverage(s, `since:${a}`)).get("f")?.outstanding, 0);
+  assert.equal((await scopeCoverage(s, `since:${a}`, "shown")).get("f")?.outstanding, 0);
 });
 
 void test("coverage asks for the signal again after git only half answered it", async (t) => {
@@ -993,9 +996,9 @@ void test("coverage asks for the signal again after git only half answered it", 
   // Lookups answer; only the blob contents fail.
   const gits = flakyBlobRead(t);
   gits.fail();
-  assert.equal((await scopeCoverage(s)).get("f")?.outstanding ?? 0, 0);
+  assert.equal((await scopeCoverage(s, undefined, "shown")).get("f")?.outstanding ?? 0, 0);
   gits.heal();
-  assert.deepEqual((await scopeCoverage(s)).get("f"), {
+  assert.deepEqual((await scopeCoverage(s, undefined, "shown")).get("f"), {
     path: "f",
     covered: 1,
     total: 1,
@@ -1016,7 +1019,7 @@ void test("a review that matches no file of the PR counts as unplaced, not as ch
     path: "f",
   };
   s.state.marks = [...s.state.marks, bogus];
-  const result = await summary(s);
+  const result = await summary(s, "shown");
   assert.equal(result.unplacedReviews, 1);
   assert.deepEqual(
     result.changedSinceReview.map((e) => e.path),
@@ -1125,6 +1128,7 @@ void test("spec §0 (a): main inserts 100 lines above a reviewed block and is me
         expectedHead: s.head,
         changes: [],
         files: [{ path: "f", reviewed: true }],
+        mode: "shown",
       }),
     /stale revisions/,
   );
@@ -1135,6 +1139,7 @@ void test("spec §0 (a): main inserts 100 lines above a reviewed block and is me
     expectedHead: s.head,
     changes: [],
     files: [{ path: "f", reviewed: true }],
+    mode: "shown",
   });
   assert.deepEqual((await changedSinceReview(s)).entries, []);
 });
@@ -1409,12 +1414,13 @@ void test("an entry with no All-changes row survives unchecking another file", a
     (await signalOf(s)).entries.map((e) => [e.path, e.headPath]),
     [["f", null]],
   );
-  assert.ok((await headView(s)).some((f) => f.path === "other.txt"));
+  assert.ok((await headView(s, "shown")).some((f) => f.path === "other.txt"));
   await applyReviewWrite(s, {
     scope: "head",
     expectedHead: h,
     changes: [],
     files: [{ path: "other.txt", reviewed: false }],
+    mode: "shown",
   });
   assert.deepEqual(
     (await signalOf(s)).entries.map((e) => [e.path, e.headPath]),

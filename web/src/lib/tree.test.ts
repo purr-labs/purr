@@ -87,6 +87,18 @@ describe("buildTree", () => {
     expect(lib.reviewedCount).toBe(1);
   });
 
+  it("a folder with one counted reviewed file and one nothingToReview file sums to reviewedCount 1 / fileCount 1 and reads done", () => {
+    const tree = buildTree([
+      file("src/a.ts", true),
+      file("src/b.ts", false, { nothingToReview: true }),
+    ]);
+    const src = asDir(tree[0]!);
+    expect(src.fileCount).toBe(1);
+    expect(src.reviewedCount).toBe(1);
+    expect(src.fileCount > 0 && src.reviewedCount === src.fileCount).toBe(true);
+    expect(filePathsInDir(src)).toEqual(["src/a.ts"]);
+  });
+
   it("aggregates a subtree's churn: hand-written and generated sum, recursively", () => {
     const tree = buildTree([
       file("src/lib/a.ts", false, { additions: 3, deletions: 1 }),

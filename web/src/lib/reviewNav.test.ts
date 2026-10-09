@@ -137,6 +137,21 @@ describe("nextTarget across files", () => {
     expect(nextTarget(files, d, none, 1)).toEqual({ kind: "file", path: "b", wrapped: false });
   });
 
+  it("a nothingToReview file is never a stop", () => {
+    const files = [f("a", { nothingToReview: true }), f("b")];
+    const d = data({ b: ready(["RIGHT:1"], ["RIGHT:1"]) });
+    expect(nextTarget(files, d, none, 1)).toEqual({
+      kind: "line",
+      path: "b",
+      key: "RIGHT:1",
+      wrapped: false,
+    });
+    expect(nextTarget([f("a", { nothingToReview: true })], d, none, 1)).toEqual({
+      kind: "none",
+      reason: "reviewed",
+    });
+  });
+
   it("reaches an empty unreviewed file's own stop from a row inside it", () => {
     const files = [f("a"), f("b")];
     const d = data({

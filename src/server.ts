@@ -31,7 +31,7 @@ import { createReadCollector, withReadCollector } from "./readCollector.ts";
 import { undoTop } from "./reviewUndo.ts";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -61,6 +61,7 @@ import {
   prefetchWriteDiffs,
   reviewKey,
   undoReviewWrite,
+  pushViewedForModeFlip,
   BusyError,
   CommittedError,
   type ReviewWrite,
@@ -220,7 +221,15 @@ import type {
   DiffBulkPayload,
   DiffShapePayload,
   MovedSinceReviewPayload,
+  WhitespaceModePayload,
+  WhitespaceMode,
 } from "@purr/api-types";
+import {
+  currentWhitespaceMode,
+  isWhitespaceMode,
+  loadWhitespaceMode,
+  setWhitespaceMode,
+} from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
 import {
   MAX_DIFF_BULK_PATHS,
@@ -902,18 +911,20 @@ export const requireKnownPath = async (
   raw: string | null,
 ): Promise<string> => {
   const path = requireRepoPath(raw);
-  if (!(await review.isKnownPath(entry.session, await entry.commitViews(), path))) {
+  // Pure path lookup reads no coverage
+  if (!(await review.isKnownPath(entry.session, await entry.commitViews("shown"), path))) {
     throw new BadRequest(`path is not part of this pull request: ${path}`);
   }
   return path;
 };
 
-interface ReviewedBody {
+export interface ReviewedBody {
   path: string;
   commit?: string;
   reviewed: boolean;
   /** The scope's resolved head the client saw; a mismatch is a 400 and writes nothing. */
   expectedHead: string;
+  mode: WhitespaceMode;
 }
 
 /** A file check's required `expectedHead`: a non-empty string. */
@@ -921,6 +932,11 @@ const requireExpectedHead = (value: unknown): string => {
   const head = requireString(value, "expectedHead");
   if (!head) throw new BadRequest("expectedHead must not be empty");
   return head;
+};
+
+const requireMode = (value: unknown): WhitespaceMode => {
+  if (!isWhitespaceMode(value)) throw new BadRequest("mode must be 'shown' or 'hidden'");
+  return value;
 };
 
 /** POST .../reviewed — exported for direct unit-testing of the validation. */
@@ -931,6 +947,7 @@ export const asReviewedBody = (body: unknown): ReviewedBody => {
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
     expectedHead: requireExpectedHead(body.expectedHead),
+    mode: requireMode(body.mode),
   };
 };
 
@@ -940,6 +957,7 @@ interface ReviewedBulkBody {
   reviewed: boolean;
   /** As `ReviewedBody.expectedHead`. */
   expectedHead: string;
+  mode: WhitespaceMode;
 }
 
 const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
@@ -949,14 +967,16 @@ const asReviewedBulkBody = (body: unknown): ReviewedBulkBody => {
     commit: optionalString(body.commit, "commit"),
     reviewed: requireBoolean(body.reviewed, "reviewed"),
     expectedHead: requireExpectedHead(body.expectedHead),
+    mode: requireMode(body.mode),
   };
 };
 
 /** POST .../review/undo — exported for direct unit-testing of the validation. */
-export const asUndoBody = (body: unknown): { transactionId?: string } => {
+export const asUndoBody = (body: unknown): { transactionId?: string; mode: WhitespaceMode } => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
-  if (body.transactionId === undefined) return {};
-  return { transactionId: requireString(body.transactionId, "transactionId") };
+  const mode = requireMode(body.mode);
+  if (body.transactionId === undefined) return { mode };
+  return { transactionId: requireString(body.transactionId, "transactionId"), mode };
 };
 
 /* ------------------------------------------- native-review request bodies
@@ -1422,6 +1442,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     throw new BadRequest("expectedBase and expectedHead must not be empty");
   }
   const scope = optionalString(body.scope, "scope");
+  const mode = requireMode(body.mode);
 
   const hasChanges = "changes" in body;
   const hasFiles = "files" in body;
@@ -1501,6 +1522,7 @@ export const asMarkBatchBody = (body: unknown): MarkBatchRequest => {
     changes: changes ?? [],
     ...(files ? { files } : {}),
     ...(names ? { names } : {}),
+    mode,
   };
 };
 
@@ -1512,6 +1534,7 @@ export const asMarkBody = (body: unknown): MarkSingleRequest => {
     throw new BadRequest("expectedBase and expectedHead must not be empty");
   }
   const scope = optionalString(body.scope, "scope");
+  const mode = requireMode(body.mode);
   const change = asMarkChange(body);
 
   return {
@@ -1519,6 +1542,7 @@ export const asMarkBody = (body: unknown): MarkSingleRequest => {
     expectedHead,
     ...(scope ? { scope } : {}),
     ...change,
+    mode,
   };
 };
 
@@ -1534,6 +1558,13 @@ const asUiStatePatch = (body: unknown): uiStateStore.PatchCheck & { ok: true } =
   // to the client without costing their siblings (see `validatePatch`).
   if (!checked.ok) throw new BadRequest(checked.error);
   return checked;
+};
+
+const asWhitespaceModeBody = (body: unknown): WhitespaceModePayload => {
+  if (!isRecord(body) || !isWhitespaceMode(body.mode)) {
+    throw new BadRequest('mode must be "shown" or "hidden"');
+  }
+  return { mode: body.mode };
 };
 
 /** The `rejected` map for a response, omitted entirely when nothing was refused. */
@@ -1760,13 +1791,14 @@ const prInfo = (session: Session): PrInfo => ({
 
 const sessionPayloadOf = async (
   session: Session,
-  commitViewsFn: () => Promise<CommitView[]>,
+  commitViewsFn: (mode: WhitespaceMode) => Promise<CommitView[]>,
+  mode: WhitespaceMode,
 ): Promise<Omit<SessionPayload, "stamp">> => {
   const collector = createReadCollector();
   return withReadCollector(collector, async () => {
-    const commits = await commitViewsFn();
-    const headFiles = await review.headView(session);
-    const summary = await review.summary(session);
+    const commits = await commitViewsFn(mode);
+    const headFiles = await review.headView(session, mode);
+    const summary = await review.summary(session, mode);
     const churn = await review.churnBreakdown(session);
     const headIdentity = resolutionOf(resolvedHeadScope(session));
     const commitIdentities: Record<string, string> = {};
@@ -1800,6 +1832,7 @@ const sessionPayloadOf = async (
       identities: { head: headIdentity, commits: commitIdentities },
       complete,
       undoTop: top,
+      mode,
     };
   });
 };
@@ -3023,6 +3056,8 @@ export const startServer = async ({
   now = () => Date.now(),
   openFn: explicitOpenFn,
 }: StartServerOptions): Promise<Server> => {
+  mkdirSync(store.stateDir(), { recursive: true });
+  loadWhitespaceMode();
   const annotationsCache = explicitAnnotationsCache ?? createAnnotationsCache();
   const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
@@ -3582,12 +3617,18 @@ export const startServer = async ({
    * next call's retry), but the promise is still caught defensively rather
    * than left floating.
    */
-  const pushImplicitViewed = (session: Session, ref: PrRef, changes: ViewedChange[]): void => {
+  const pushImplicitViewed = (
+    session: Session,
+    ref: PrRef,
+    changes: ViewedChange[],
+    skipIfAlreadyPushed?: boolean,
+  ): void => {
     if (changes.length === 0) return;
     viewedSync
       .queueViewedChanges(refKey(ref), session.pr.id, changes, {
         sessionHeadOid: session.pr.headRefOid,
         fetchHeadOid: () => poller.currentHeadOid(ref),
+        ...(skipIfAlreadyPushed ? { skipIfAlreadyPushed } : {}),
       })
       .catch(() => {});
   };
@@ -4040,20 +4081,26 @@ export const startServer = async ({
       changes: batch.changes ?? [],
       ...(batch.files ? { files: batch.files } : {}),
       ...(batch.names ? { names: batch.names } : {}),
+      mode: batch.mode,
     });
 
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry): Promise<SessionPayload> => {
+      const mode = currentWhitespaceMode();
       const shapes = await review.commitShapes(entry.session);
       await marks.prepareUntilStable(entry.session, () =>
-        marks.prefetchLineMaps(entry.session, [
-          undefined,
-          ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
-        ]),
+        marks.prefetchLineMaps(
+          entry.session,
+          [undefined, ...shapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
+          [],
+          mode,
+        ),
       );
       const { value, stamp } = await entry.session.ledger.read(async (s) =>
-        sessionPayloadOf(s, () =>
-          s === entry.session ? entry.commitViews() : review.commitViews(s),
+        sessionPayloadOf(
+          s,
+          (m) => (s === entry.session ? entry.commitViews(m) : review.commitViews(s, m)),
+          mode,
         ),
       );
       return { ...value, stamp };
@@ -4197,6 +4244,7 @@ export const startServer = async ({
     // commit span (`from^..to`), `?since=` the last-review anchor
     // (`since..head`, exclusive) — same payload, same client-side cache.
     "GET range": async (entry, ref, url, body, scopes): Promise<RangeViewPayload> => {
+      const mode = currentWhitespaceMode();
       let currentScopes = scopes;
       let preparedSession = entry.session;
       for (let attempt = 0; attempt < 3; attempt++) {
@@ -4205,14 +4253,14 @@ export const startServer = async ({
         if (!resolved) throw new BadRequest("from and to are required");
         const scope = resolved.scope;
         await marks.prepareUntilStable(preparedSession, () =>
-          marks.prefetchLineMaps(preparedSession, [resolved]),
+          marks.prefetchLineMaps(preparedSession, [resolved], [], mode),
         );
         try {
           const { value, stamp } = await entry.session.ledger.read(async (s) => {
             const collector = createReadCollector();
             return withReadCollector(collector, async () => {
               const r = await resolvedScope(s, scope);
-              const view = await review.rangeView(s, r);
+              const view = await review.rangeView(s, r, mode);
               const identity = await identityOf(s, scope);
               return {
                 ...view,
@@ -4418,19 +4466,19 @@ export const startServer = async ({
 
     "POST reviewed": async (entry, ref, url, body, scopes, op): Promise<ReviewedResult> => {
       return runWithOp(op, async () => {
-        const { path, commit, reviewed, expectedHead } = asReviewedBody(body);
+        const { path, commit, reviewed, expectedHead, mode } = asReviewedBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
           expectedHead,
           changes: [],
           files: [{ path, reviewed }],
+          mode,
         });
         const file = response.files[0];
-        if (!file) throw new Error(`review write reported nothing for ${path}`);
         return {
-          path: file.path,
-          reviewed: file.reviewed,
-          headChanged: file.headChanged,
+          path: file?.path ?? path,
+          reviewed: file?.reviewed ?? false,
+          headChanged: file?.headChanged ?? false,
           summary: response.summary,
           views: response.views,
           transactionId: response.transactionId,
@@ -4441,6 +4489,7 @@ export const startServer = async ({
           undoTop: response.undoTop,
           ...(response.before ? { before: response.before } : {}),
           identities: response.identities,
+          mode: response.mode,
         };
       });
     },
@@ -4454,12 +4503,13 @@ export const startServer = async ({
       op,
     ): Promise<ReviewedBulkResult> => {
       return runWithOp(op, async () => {
-        const { paths, commit, reviewed, expectedHead } = asReviewedBulkBody(body);
+        const { paths, commit, reviewed, expectedHead, mode } = asReviewedBulkBody(body);
         const response = await runReviewWrite(entry, ref, {
           scope: commit ?? HEAD_SCOPE,
           expectedHead,
           changes: [],
           files: paths.map((path) => ({ path, reviewed })),
+          mode,
         });
         return {
           summary: response.summary,
@@ -4473,14 +4523,19 @@ export const startServer = async ({
           undoTop: response.undoTop,
           ...(response.before ? { before: response.before } : {}),
           identities: response.identities,
+          mode: response.mode,
         };
       });
     },
 
     "POST review/undo": async (entry, ref, url, body, scopes, op): Promise<UndoResult> => {
       return runWithOp(op, async () => {
-        const { transactionId } = asUndoBody(body);
-        const { headChanges, ...outcome } = await undoReviewWrite(entry.session, transactionId);
+        const { transactionId, mode } = asUndoBody(body);
+        const { headChanges, ...outcome } = await undoReviewWrite(
+          entry.session,
+          transactionId,
+          mode,
+        );
         if (outcome.undone) {
           pushImplicitViewed(entry.session, ref, headChanges);
         }
@@ -4883,6 +4938,7 @@ export const startServer = async ({
     },
 
     "POST refresh": async (entry, ref) => {
+      const mode = currentWhitespaceMode();
       // A refresh rebuilds the session from `gh pr view` + git fetch — pure
       // GitHub round-trips; failing fast beats a rebuild that can't succeed.
       requireOnline();
@@ -4927,14 +4983,18 @@ export const startServer = async ({
       });
       const refreshedShapes = await review.commitShapes(refreshed.session);
       await marks.prepareUntilStable(refreshed.session, () =>
-        marks.prefetchLineMaps(refreshed.session, [
-          undefined,
-          ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid })),
-        ]),
+        marks.prefetchLineMaps(
+          refreshed.session,
+          [undefined, ...refreshedShapes.map((s) => ({ kind: "commit" as const, oid: s.oid }))],
+          [],
+          mode,
+        ),
       );
       const { value, stamp } = await refreshed.session.ledger.read(async (s) =>
-        sessionPayloadOf(s, () =>
-          s === refreshed.session ? refreshed.commitViews() : review.commitViews(s),
+        sessionPayloadOf(
+          s,
+          (m) => (s === refreshed.session ? refreshed.commitViews(m) : review.commitViews(s, m)),
+          mode,
         ),
       );
       return { ...value, stamp };
@@ -5342,31 +5402,34 @@ export const startServer = async ({
       mentionable(session, url.searchParams.get("q") ?? ""),
 
     "GET notes": async (entry): Promise<NotesPayload> => ({
-      notes: await review.resolveNotes(entry.session, await entry.commitViews()),
+      // Pure path lookup reads no coverage
+      notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
     }),
 
     "POST notes": async (entry, ref, url, body): Promise<NotesPayload> => {
       store.addNote(entry.session.state, asNoteCreateBody(body));
       review.persist(entry.session);
-      return { notes: await review.resolveNotes(entry.session, await entry.commitViews()) };
+      // Pure path lookup reads no coverage
+      return { notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")) };
     },
 
     "GET marks": async (entry, ref, url, body, scopes): Promise<MarksPayload> => {
+      const mode = currentWhitespaceMode();
       let currentScopes = scopes;
       let preparedSession = entry.session;
       for (let attempt = 0; attempt < 3; attempt++) {
         const resolved = scopeFor(preparedSession, currentScopes, "query.scope");
         const scope = resolved.scope;
         await marks.prepareUntilStable(preparedSession, () =>
-          marks.prefetchLineMaps(preparedSession, [resolved]),
+          marks.prefetchLineMaps(preparedSession, [resolved], [], mode),
         );
         try {
           const { value, stamp } = await entry.session.ledger.read(async (s) => {
             const collector = createReadCollector();
             return withReadCollector(collector, async () => {
               const r = await resolvedScope(s, scope);
-              const projected = await marks.projectMarks(s, r);
-              await scopeCoverage(s, r);
+              const projected = await marks.projectMarks(s, r, mode);
+              await scopeCoverage(s, r, mode);
               const identity = await identityOf(s, scope);
               return {
                 base: r.left,
@@ -5374,6 +5437,7 @@ export const startServer = async ({
                 coverage: marks.serializeCoverage(projected),
                 identity,
                 complete: !collector.incomplete,
+                mode,
               };
             });
           });
@@ -5416,6 +5480,7 @@ export const startServer = async ({
               on: single.on,
             },
           ],
+          mode: single.mode,
         });
       });
     },
@@ -5442,7 +5507,8 @@ export const startServer = async ({
         : store.removeNote(entry.session.state, id);
     if (!found) throw new BadRequest(`no note with id ${id}`);
     review.persist(entry.session);
-    return { notes: await review.resolveNotes(entry.session, await entry.commitViews()) };
+    // Pure path lookup reads no coverage
+    return { notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")) };
   };
 
   const routes: Record<string, RouteHandler> = {
@@ -5492,6 +5558,29 @@ export const startServer = async ({
      * patched by the two PUTs below. See src/uiState.ts.
      */
     "GET /api/ui-state": (): UiStatePayload => uiStateStore.buckets(uiStateStore.load()),
+
+    "GET /api/whitespace-mode": (): WhitespaceModePayload => ({ mode: currentWhitespaceMode() }),
+
+    "PUT /api/whitespace-mode": async (_url, body): Promise<WhitespaceModePayload> => {
+      const { mode } = asWhitespaceModeBody(body);
+      const before = currentWhitespaceMode();
+      await setWhitespaceMode(mode);
+      const after = currentWhitespaceMode();
+      if (before !== after) {
+        for (const ref of sessions.openRefs()) {
+          const session = sessions.peek?.(ref);
+          if (!session) continue;
+          pushViewedForModeFlip(session, before, after)
+            .then((flips) => pushImplicitViewed(session, ref, flips, true))
+            .catch((e) => {
+              console.error(
+                `purr: pushViewedForModeFlip failed: ${e instanceof Error ? e.message : String(e)}`,
+              );
+            });
+        }
+      }
+      return { mode: after };
+    },
 
     "PUT /api/ui-state/global": (_url, body): UiStateGlobalResult => {
       const state = uiStateStore.load();
@@ -6290,7 +6379,12 @@ export const startServer = async ({
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError
       ) {
-        return sendJson(res, 400, { error: message, detail });
+        const code = error instanceof BadRequest ? error.code : undefined;
+        return sendJson(res, 400, {
+          error: message,
+          detail,
+          ...(code !== undefined && { code }),
+        });
       }
       // The merge kill switch: nothing about the request is wrong, this machine
       // just doesn't merge. Before the offline branch, so a `PURR_NO_MERGE`

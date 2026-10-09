@@ -41,6 +41,8 @@ const session = makeSession({
       body: "",
       files: [makeFile("src/widget.ts", { oldPath: "src/widget.ts", blob: "blob_c1" })],
       reviewedCount: 0,
+      fileCount: 1,
+      mode: "shown" as const,
       checks: null,
       left: "parent",
       baseline: "exact" as const,

@@ -18,9 +18,9 @@ delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
 delete process.env.GIT_INDEX_FILE;
 
-/** A scope's `-U0` diff: `prefetchScopeDiff`'s one call, ending in the scope's right side. */
+/** A scope's `-U1` diff: `prefetchScopeDiff`'s one call, ending in the scope's right side. */
 const scopeDiffOf = (oid: string): string =>
-  `*"diff --unified=0 -M --no-color --full-index "*" ${oid}"`;
+  `*"diff --unified=1 -M --no-color --full-index "*" ${oid}"`;
 
 /**
  * A PR of `n` commits, each rewriting a.txt's first line, with a mark on the
@@ -64,7 +64,7 @@ void test("a later scope's diff starts while an earlier scope's is still out", a
   // Scope order: head (ends at c2), c0, c1, c2. Hold c0's; c1's must start.
   const first = installGitBarrier(t, scopeDiffOf(commits[0]!));
   const second = installGitBarrier(t, scopeDiffOf(commits[1]!));
-  const prepared = prefetchLineMaps(session, scopes);
+  const prepared = prefetchLineMaps(session, scopes, [], "shown");
   try {
     await first.captured();
     await second.captured();
@@ -85,7 +85,7 @@ void test("scopes are prepared at most four at once", async (t) => {
     installGitBarrier(t, scopeDiffOf(oid)),
   );
   const fifth = installGitCallSpy(t, scopeDiffOf(commits[3]!));
-  const prepared = prefetchLineMaps(session, scopes);
+  const prepared = prefetchLineMaps(session, scopes, [], "shown");
   try {
     for (const barrier of held) await barrier.captured();
     await new Promise((resolve) => setTimeout(resolve, 100));
@@ -98,9 +98,9 @@ void test("scopes are prepared at most four at once", async (t) => {
 
 void test("after the prefetch, projecting every scope asks git for no line map", async (t) => {
   const { session, scopes } = markedPr(t, 5);
-  await prefetchLineMaps(session, scopes);
+  await prefetchLineMaps(session, scopes, [], "shown");
   const lineMaps = installGitCallSpy(t, '*"-U0"*');
-  for (const scope of scopes) await projectMarks(session, scope);
+  for (const scope of scopes) await projectMarks(session, scope, "shown");
   assert.equal(lineMaps.count(), 0, "projection spawned a line-map read the prefetch missed");
 });
 
@@ -143,7 +143,7 @@ void test("line maps are read at most eight at once", async (t) => {
   });
   const held = targets.map((blob) => installGitBarrier(t, `*"-U0"*" ${blob}"`));
   const reads = installGitCallSpy(t, '*"-U0"*');
-  const prepared = prefetchLineMaps(session, [undefined]);
+  const prepared = prefetchLineMaps(session, [undefined], [], "shown");
   try {
     for (let i = 0; i < 3000 && reads.count() < 8; i += 1) {
       await new Promise((resolve) => setTimeout(resolve, 5));

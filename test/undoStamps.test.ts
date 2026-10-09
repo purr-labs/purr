@@ -1,7 +1,7 @@
 // Every Undo outcome answers from one stamped read (review-revision spec §2.3, §2.4).
 import test from "node:test";
 import assert from "node:assert/strict";
-import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, postJson, startPrServer } from "./helpers/prServer.ts";
 import { sessionsOf } from "../src/server.ts";
 import { undoReviewWrite } from "../src/reviewWrites.ts";
 import { resetForTests } from "../src/reviewUndo.ts";
@@ -30,7 +30,7 @@ void test("empty Undo must read summary and identity from the session at its sta
       commits: [...session.pr.commits, { oid: c2.oid, messageHeadline: "c2" }],
     },
   };
-  const undo = undoReviewWrite(session);
+  const undo = undoReviewWrite(session, undefined, "shown");
   await Promise.resolve();
   await ledger.publish({ install: () => ledger.replace(next) });
   const answer = await undo;
@@ -52,10 +52,10 @@ void test("unsafe Undo must stamp its summary read, not the earlier stack clear"
   // oxlint-disable-next-line no-unsafe-type-assertion
   const before = (await beforeRes.json()) as { head: string };
   await (
-    await fetch(`${srv.pr}/reviewed`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ path: "a.ts", reviewed: true, expectedHead: before.head }),
+    await postJson(`${srv.pr}/reviewed`, {
+      path: "a.ts",
+      reviewed: true,
+      expectedHead: before.head,
     })
   ).json();
   const session = sessionsOf(srv.server)!.peek(srv.ref)!;
@@ -75,6 +75,6 @@ void test("unsafe Undo must stamp its summary read, not the earlier stack clear"
     }
     return answer;
   };
-  const answer = await undoReviewWrite(session);
+  const answer = await undoReviewWrite(session, undefined, "shown");
   assert.equal(answer.summary.reviewed === 1 ? answer.at : -1, ledger.revision);
 });

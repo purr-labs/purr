@@ -32,6 +32,7 @@ import {
 import { HistoryPopoverContent } from "./BlamePanel.tsx";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { CommitIcon, FileIcon, FolderIcon, HistoryIcon } from "./icons.tsx";
+import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { cx } from "../lib/cx.ts";
@@ -206,8 +207,7 @@ export const JumpBar = (): ReactNode => {
                     <span className={styles["jb-menu-check"]}>{scope === "head" ? "✓" : ""}</span>
                     <span>All changes</span>
                     <span className={styles["jb-menu-count"]}>
-                      {session.headFiles.filter((f) => f.reviewed).length}/
-                      {session.headFiles.length}
+                      {session.summary.reviewed}/{session.summary.total}
                     </span>
                   </Menu.Item>
                   {sinceScopeKey && (
@@ -613,16 +613,20 @@ export const JumpBar = (): ReactNode => {
           {path && dir === null && (
             <>
               <SinceMarker path={path} outstanding={file?.coverage?.outstanding ?? 0} />
-              <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
-                <input
-                  type="checkbox"
-                  checked={file?.reviewed ?? false}
-                  onChange={(event) =>
-                    void setReviewed(path, event.target.checked, { advance: true })
-                  }
-                />
-                Reviewed
-              </label>
+              {file?.nothingToReview ? (
+                <NothingToReview />
+              ) : (
+                <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
+                  <input
+                    type="checkbox"
+                    checked={file?.reviewed ?? false}
+                    onChange={(event) =>
+                      void setReviewed(path, event.target.checked, { advance: true })
+                    }
+                  />
+                  Reviewed
+                </label>
+              )}
             </>
           )}
         </div>
@@ -673,7 +677,7 @@ export const JumpBar = (): ReactNode => {
                       </Menu.RadioItem>
                     ))}
                   </Menu.RadioGroup>
-                  {path && dir === null && (
+                  {path && dir === null && !file?.nothingToReview && (
                     <>
                       <div className={styles["jb-menu-sep"]} />
                       <Menu.CheckboxItem

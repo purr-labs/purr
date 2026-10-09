@@ -4,12 +4,21 @@
 // push (a new commit and a server restart on the same state directory).
 
 import type { TestContext } from "node:test";
+import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { FileAck, Mark, NameObservation, SessionPayload } from "@purr/api-types";
+import type {
+  FileAck,
+  Mark,
+  NameObservation,
+  SessionPayload,
+  WhitespaceMode,
+} from "@purr/api-types";
+import type { CarryOverLogEntry } from "../../src/state.ts";
 import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
 import { initRepo, startPrServer } from "./prServer.ts";
+import type { FakeGh } from "./fakeGh.ts";
 
 export type FileWrite = string | null | { chmod: "+x" | "-x" };
 export type Commit = Record<string, FileWrite>;
@@ -45,13 +54,20 @@ const scopeHead = (scope: string, prHead: string): string => {
 };
 
 export interface Scenario {
+  root: string;
   /** [base, c1, c2, …]; grows on push. */
   oids: string[];
   write: (
     route: "marks/batch" | "reviewed" | "reviewed/bulk" | "review/undo",
     body: unknown,
+    mode?: WhitespaceMode,
   ) => Promise<Response>;
-  check: (path: string, scope: string, reviewed: boolean) => Promise<Response>;
+  check: (
+    path: string,
+    scope: string,
+    reviewed: boolean,
+    mode?: WhitespaceMode,
+  ) => Promise<Response>;
   lines: (
     scope: string,
     path: string,
@@ -59,10 +75,21 @@ export interface Scenario {
     start: number,
     end: number,
     on: boolean,
+    mode?: WhitespaceMode,
   ) => Promise<Response>;
-  coverage: (scope: string, path: string) => Promise<{ newLines: number[]; oldLines: number[] }>;
+  coverage: (
+    scope: string,
+    path: string,
+    mode?: WhitespaceMode,
+  ) => Promise<{ newLines: number[]; oldLines: number[] }>;
+  setMode: (mode: WhitespaceMode) => Promise<void>;
   session: () => Promise<SessionPayload>;
-  records: () => { marks: Mark[]; acks: FileAck[]; names: NameObservation[] };
+  records: () => {
+    marks: Mark[];
+    acks: FileAck[];
+    names: NameObservation[];
+    carryOvers: CarryOverLogEntry[];
+  };
   push: (files: Commit) => Promise<void>;
   /** A push the running server learns of by Refresh (what it keeps in memory stays). */
   pushInPlace: (files: Commit) => Promise<Response>;
@@ -77,6 +104,7 @@ export interface Scenario {
   events: () => string;
   /** The PR URL. */
   pr: string;
+  gh: FakeGh;
 }
 
 /** `commits[0]` is the base tree; each later entry is one PR commit. */
@@ -106,30 +134,55 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
       base: string;
       head: string;
       coverage: Record<string, { newLines: number[]; oldLines: number[] }>;
+      mode: WhitespaceMode;
     };
   };
   return {
-    pr: server.pr,
+    root,
+    get pr() {
+      return server.pr;
+    },
     oids,
-    write: post,
-    check: (path, scope, reviewed) =>
+    get gh() {
+      return server.gh;
+    },
+    setMode: async (mode: WhitespaceMode) => {
+      const res = await fetch(`${new URL(server.pr).origin}/api/whitespace-mode`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode }),
+      });
+      if (!res.ok) throw new Error(`setMode failed: ${res.status} ${await res.text()}`);
+    },
+    write: (route, body, mode = "shown") => {
+      const payload =
+        typeof body === "object" && body !== null && !("mode" in body) ? { ...body, mode } : body;
+      return post(route, payload);
+    },
+    check: (path, scope, reviewed, mode = "shown") =>
       post("reviewed", {
         path,
         commit: scope,
         reviewed,
         expectedHead: scopeHead(scope, oids.at(-1)!),
+        mode,
       }),
-    lines: async (scope, path, side, start, end, on) => {
+    lines: async (scope, path, side, start, end, on, mode = "shown") => {
       const { base, head } = await marksPayload(scope);
       return post("marks/batch", {
         scope,
         expectedBase: base,
         expectedHead: head,
         changes: [{ path, side, start, end, on }],
+        mode,
       });
     },
-    coverage: async (scope, path) => {
-      const cov = (await marksPayload(scope)).coverage[path];
+    coverage: async (scope, path, expectedMode) => {
+      const payload = await marksPayload(scope);
+      if (expectedMode !== undefined) {
+        assert.equal(payload.mode, expectedMode);
+      }
+      const cov = payload.coverage[path];
       return { newLines: cov?.newLines ?? [], oldLines: cov?.oldLines ?? [] };
     },
     session: async () => {
@@ -142,8 +195,18 @@ export const scenario = async (t: TestContext, commits: Commit[]): Promise<Scena
         readFileSync(join(server.stateDirectory, "octo__smoke__1.json"), "utf8"),
       );
       // oxlint-disable-next-line no-unsafe-type-assertion -- test state file
-      const state = raw as { marks?: Mark[]; acks?: FileAck[]; names?: NameObservation[] };
-      return { marks: state.marks ?? [], acks: state.acks ?? [], names: state.names ?? [] };
+      const state = raw as {
+        marks?: Mark[];
+        acks?: FileAck[];
+        names?: NameObservation[];
+        carryOvers?: CarryOverLogEntry[];
+      };
+      return {
+        marks: state.marks ?? [],
+        acks: state.acks ?? [],
+        names: state.names ?? [],
+        carryOvers: state.carryOvers ?? [],
+      };
     },
     push: async (files) => {
       oids.push(commitTree(root, files, `c${oids.length}`));

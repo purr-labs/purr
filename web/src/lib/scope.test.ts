@@ -36,6 +36,8 @@ const commit = (oid: string, short: string): CommitView => ({
   body: "",
   files: [],
   reviewedCount: 0,
+  fileCount: 0,
+  mode: "shown",
   checks: null,
   left: `${oid}^`,
   baseline: "exact" as const,

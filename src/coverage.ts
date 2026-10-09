@@ -2,7 +2,7 @@
 // reviewed" (line shading, hunk toggles, file checkbox, commit rail, progress,
 // GitHub Viewed) goes through here and reads the same answer.
 
-import type { CoverageCounts, FileAck } from "@purr/api-types";
+import type { CoverageCounts, FileAck, WhitespaceMode } from "@purr/api-types";
 import { HEAD_SCOPE } from "@purr/scope";
 import { changedSinceReview, type ChangedSinceReview } from "./changedSinceReview.ts";
 import { historyGeneration } from "./historyGeneration.ts";
@@ -40,6 +40,10 @@ export interface FileCoverage {
   reviewed: boolean;
   /** All changes only: whether a rename item stands for the file. */
   renamed?: boolean;
+  /** Hidden mode only: every change of the file is whitespace, so nothing is asked of the reader; out of every count. */
+  nothingToReview?: true;
+  /** A line-less change (rename, mode change, binary): reviewed by an ack with an equal ChangeIdentity. */
+  lineless?: true;
 }
 
 const pathOf = (file: DiffFileInput): string => (file.path ?? file.oldPath)!;
@@ -61,6 +65,18 @@ export const ackRelates = (inc: Incarnations, ack: FileAck, target: RelationTarg
     target,
   );
 
+export const nothingToReviewWhileHidden = (
+  file: DiffFileInput,
+  real: DiffFileInput | undefined,
+): boolean => {
+  if (!isLineless(file)) return false;
+  const realTouched = (real?.additions ?? 0) + (real?.deletions ?? 0) > 0;
+  const keepsAChange =
+    (file.oldPath ?? null) !== (file.path ?? null) ||
+    (file.oldMode ?? null) !== (file.newMode ?? null);
+  return realTouched && !keepsAChange;
+};
+
 /**
  * Coverage from the review records (marks, acks) alone, and in All changes
  * the signal's standing lines (`signal`, null elsewhere). `cacheable` is
@@ -73,22 +89,47 @@ const recordCoverage = async (
   signal: ChangedSinceReview | null,
   markList: store.ReviewState["marks"],
   acks: store.ReviewState["acks"],
+  mode: WhitespaceMode,
 ): Promise<{ result: Map<string, FileCoverage>; cacheable: boolean }> => {
   const out = new Map<string, FileCoverage>();
   // No record covers anything: skip the scope diff entirely (callers read a
   // missing file as uncovered), so opening an unreviewed PR spawns nothing here.
-  if (markList.length === 0 && acks.length === 0) return { result: out, cacheable: true };
+  // The "no records → empty map" shortcut applies only in shown mode (hidden
+  // mode needs every file's total, spec §4.2).
+  if (mode === "shown" && markList.length === 0 && acks.length === 0) {
+    return { result: out, cacheable: true };
+  }
 
   const revs = await marks.scopeRevs(session, scope);
-  const { files, cached } = await marks.scopeDiffLoad(session, revs);
+  const { files, cached } = await marks.scopeDiffLoad(session, revs, mode);
   const claimed = claimedPaths(files);
-  const projected = markList.length > 0 ? await marks.projectMarks(session, scope) : null;
+  const projected = markList.length > 0 ? await marks.projectMarks(session, scope, mode) : null;
   let inc: Incarnations | null = null;
+
+  const realFiles =
+    mode === "hidden" ? (await marks.scopeDiffLoad(session, revs, "shown")).files : null;
+  const realByKey = realFiles ? new Map(realFiles.map((f) => [marks.fileKeyOf(f), f])) : null;
 
   for (const file of files) {
     const path = pathOf(file);
     const outstanding = signal?.outstanding.get(path) ?? 0;
     const renamed = signal?.renamed.has(path) ?? false;
+
+    if (
+      mode === "hidden" &&
+      nothingToReviewWhileHidden(file, realByKey?.get(marks.fileKeyOf(file)))
+    ) {
+      out.set(path, {
+        path,
+        covered: 0,
+        total: 0,
+        outstanding,
+        reviewed: false,
+        nothingToReview: true,
+      });
+      continue;
+    }
+
     if (isLineless(file)) {
       out.set(path, {
         path,
@@ -98,6 +139,7 @@ const recordCoverage = async (
         reviewed:
           outstanding === 0 &&
           acked(session, file, revs, (inc ??= await sessionIncarnations(session)), claimed),
+        lineless: true,
         ...(renamed ? { renamed: true } : {}),
       });
       continue;
@@ -166,7 +208,8 @@ const cache = new WeakMap<
  */
 export const scopeCoverage = async (
   session: Session,
-  scope?: ScopeArg,
+  scope: ScopeArg,
+  mode: WhitespaceMode,
 ): Promise<Map<string, FileCoverage>> => {
   const revision = session.ledger.revision;
   const marksRef = session.state.marks;
@@ -178,7 +221,8 @@ export const scopeCoverage = async (
   }
   const gen = historyGeneration(session);
   const name = marks.scopeKeyOf(scope);
-  const key = marks.revsKeyOf(scope, await marks.scopeRevs(session, scope));
+  const revsKey = marks.revsKeyOf(scope, await marks.scopeRevs(session, scope));
+  const key = `${revsKey}\x1f${mode}`;
   const signal = name === HEAD_SCOPE ? await changedSinceReview(session) : null;
   const entry = perSession.get(key);
   if (
@@ -191,7 +235,14 @@ export const scopeCoverage = async (
   ) {
     return entry.result;
   }
-  const { result, cacheable } = await recordCoverage(session, scope, signal, marksRef, acksRef);
+  const { result, cacheable } = await recordCoverage(
+    session,
+    scope,
+    signal,
+    marksRef,
+    acksRef,
+    mode,
+  );
   if (!cacheable) {
     recordReadIncomplete();
     perSession.delete(key);
@@ -206,7 +257,8 @@ export const fileReviewedAt = async (
   session: Session,
   scope: ScopeArg,
   path: string,
-): Promise<boolean> => (await scopeCoverage(session, scope)).get(path)?.reviewed ?? false;
+  mode: WhitespaceMode,
+): Promise<boolean> => (await scopeCoverage(session, scope, mode)).get(path)?.reviewed ?? false;
 
 /**
  * A file's coverage as a payload carries it. A file without an entry has

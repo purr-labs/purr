@@ -264,9 +264,12 @@ void test("getBlobLineMap fills the cache getBlobLineMap reads", async (t) => {
   const session = sessionFor(dir, [one, two], { marks: [], acks: [], notes: [], collapsed: [] });
   const async = await marks.getBlobLineMap(session, from, to, "a.txt");
   assert.equal(await marks.getBlobLineMap(session, from, to, "a.txt"), async);
-  assert.equal(marks.cachedScopeDiff(session, { base: one, head: two }), null);
-  await marks.prefetchScopeDiff(session, { base: one, head: two });
-  assert.equal(marks.cachedScopeDiff(session, { base: one, head: two })?.[0]?.path, "a.txt");
+  assert.equal(marks.cachedScopeDiff(session, { base: one, head: two }, "shown"), null);
+  await marks.prefetchScopeDiff(session, { base: one, head: two }, "shown");
+  assert.equal(
+    marks.cachedScopeDiff(session, { base: one, head: two }, "shown")?.[0]?.path,
+    "a.txt",
+  );
 });
 
 void test("concurrent getBlobLineMap reads of one pair share one git call", async (t) => {

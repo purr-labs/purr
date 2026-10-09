@@ -15,23 +15,30 @@ import type {
 } from "@purr/api-types";
 import { commitTree, scenario } from "./helpers/reviewScenario.ts";
 import { flakyCatFile } from "./helpers/flakyGit.ts";
-import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
+import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { reconcileScopes, sessionsOf } from "../src/server.ts";
 import {
   applyCarryOver,
-  applyReviewWrite,
+  applyReviewWrite as applyReviewWriteRaw,
   CommittedError,
   reviewKey,
   undoReviewWrite,
+  type ReviewWrite,
 } from "../src/reviewWrites.ts";
+import type { WhitespaceMode } from "@purr/api-types";
 import { resetForTests as resetUndo, undoTop } from "../src/reviewUndo.ts";
 import { ensureScope } from "../src/scopeResolver.ts";
-import { warmMergeCommits } from "../src/review.ts";
+import { warmMergeCommits, type Session } from "../src/review.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { BadRequest } from "../src/scope.ts";
 import type { CarryOverPlan } from "../src/carryOver.ts";
 import * as store from "../src/state.ts";
+
+const applyReviewWrite = (
+  session: Session,
+  write: Omit<ReviewWrite, "mode"> & { mode?: WhitespaceMode },
+) => applyReviewWriteRaw(session, { mode: write.mode ?? "shown", ...write });
 
 const byId = <T extends { id: string }>(a: T, b: T): number => a.id.localeCompare(b.id);
 
@@ -61,6 +68,9 @@ void test("a check with a stale expectedHead is rejected and writes nothing", as
     expectedHead: s.oids[0],
   });
   assert.equal(res.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const payload = (await res.json()) as { error: string; code?: string };
+  assert.equal(payload.code, "stale_revisions");
   assert.deepEqual(s.records().marks, []);
 });
 
@@ -533,7 +543,7 @@ void test("Undo of a forgetting uncheck restores every record and the entry", as
   assert.ok(before.names.length > 0);
   assert.equal((await s.check("a.ts", "head", false)).status, 200);
   assert.equal(await headEntry(s, "a.ts"), undefined);
-  assert.deepEqual(s.records(), { marks: [], acks: [], names: [] });
+  assert.deepEqual(s.records(), { marks: [], acks: [], names: [], carryOvers: [] });
 
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const undo = (await (await s.write("review/undo", {})).json()) as UndoResult;
@@ -1170,7 +1180,7 @@ void test("Undo publishes once, answers views containing restored file, and the 
     files: [{ path: "a.ts", reviewed: false }],
   });
   const revBefore = session.ledger.revision;
-  const undoResult = await undoReviewWrite(session);
+  const undoResult = await undoReviewWrite(session, undefined, "shown");
   assert.equal(undoResult.undone, true);
   assert.equal(session.ledger.revision, revBefore + 1);
   assert.equal(undoResult.committed, session.ledger.revision);
@@ -1258,10 +1268,10 @@ void test("Undo summary must be read at its advertised at revision", async (t) =
   const beforeRes = await fetch(`${srv.pr}/session`);
   // oxlint-disable-next-line no-unsafe-type-assertion
   const before = (await beforeRes.json()) as { head: string };
-  const writeRes = await fetch(`${srv.pr}/reviewed`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ path: "a.ts", reviewed: true, expectedHead: before.head }),
+  const writeRes = await postJson(`${srv.pr}/reviewed`, {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: before.head,
   });
   // oxlint-disable-next-line no-unsafe-type-assertion
   const write = (await writeRes.json()) as { transactionId: string };
@@ -1279,10 +1289,8 @@ void test("Undo summary must be read at its advertised at revision", async (t) =
     await ledger.publish({ fields });
     return answer;
   };
-  const response = await fetch(`${srv.pr}/review/undo`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ transactionId: write.transactionId }),
+  const response = await postJson(`${srv.pr}/review/undo`, {
+    transactionId: write.transactionId,
   });
   // oxlint-disable-next-line no-unsafe-type-assertion
   const body = (await response.json()) as { summary: { reviewed: number } };
@@ -1296,15 +1304,11 @@ void test("Undo summary must be read at its advertised at revision", async (t) =
 void test("writes must carry a projection identity for their rows and marks", async (t) => {
   const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "1\n2\n" }]);
   const sess = await s.session();
-  const resMarks = await fetch(`${s.pr}/marks/batch`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      scope: "head",
-      expectedBase: sess.base,
-      expectedHead: sess.head,
-      changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
-    }),
+  const resMarks = await postJson(`${s.pr}/marks/batch`, {
+    scope: "head",
+    expectedBase: sess.base,
+    expectedHead: sess.head,
+    changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
   });
   assert.equal(resMarks.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion
@@ -1313,14 +1317,10 @@ void test("writes must carry a projection identity for their rows and marks", as
   assert.equal(typeof marksBody.identities.head, "string");
   assert.equal(marksBody.identities.head, sess.identities.head);
 
-  const resReviewed = await fetch(`${s.pr}/reviewed`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      path: "a.ts",
-      reviewed: true,
-      expectedHead: sess.head,
-    }),
+  const resReviewed = await postJson(`${s.pr}/reviewed`, {
+    path: "a.ts",
+    reviewed: true,
+    expectedHead: sess.head,
   });
   assert.equal(resReviewed.status, 200);
   // oxlint-disable-next-line no-unsafe-type-assertion

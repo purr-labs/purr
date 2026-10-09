@@ -1442,4 +1442,36 @@ describe("FolderDiff position preservation on display preference changes", () =>
     expect(folderDiff?.firstElementChild?.firstElementChild).toBe(banners[0]);
     expect(document.querySelectorAll(".file-section .move-index-status").length).toBe(0);
   });
+
+  it("renders the neutral state and no checkbox in the file header for a nothingToReview file", () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/ws.ts", { reviewed: false, nothingToReview: true })],
+    });
+    seedSession(queryClient, fixtureRef, session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    seedDiff("src/ws.ts");
+    resetUi({
+      scope: "head",
+      dir: "src",
+      path: "src/ws.ts",
+      booted: true,
+      view: "unified",
+      hideWhitespace: true,
+    });
+
+    render(<DiffPane />, { wrapper });
+
+    const header = document.querySelector(".file-section-head");
+    expect(header).not.toBeNull();
+    expect(header!.querySelector("input[type='checkbox']")).toBeNull();
+    const neutral = header!.querySelector(".sb-nothing-to-review");
+    expect(neutral).not.toBeNull();
+    expect(neutral!.getAttribute("title")).toBe(
+      "Only whitespace changed. Show whitespace to review it.",
+    );
+    expect(neutral!.textContent).toBe("≈");
+  });
 });

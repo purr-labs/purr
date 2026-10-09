@@ -46,6 +46,7 @@ import type {
   PrRefPayload,
   SearchMode,
   UiStatePayload,
+  WhitespaceMode,
 } from "@purr/api-types";
 
 import type { LastSeenMark } from "./activity.ts";
@@ -100,7 +101,6 @@ export interface GlobalUiState {
   view: ViewMode;
   sidebarOpen: boolean;
   progressMode: ProgressMode;
-  hideWhitespace: boolean;
   wrap: boolean;
   treeView: boolean;
   groupByDirectory?: boolean;
@@ -489,7 +489,6 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "view", asGuarded(raw.view, isViewMode));
   set(out, "sidebarOpen", asBoolean(raw.sidebarOpen));
   set(out, "progressMode", asGuarded(raw.progressMode, isProgressMode));
-  set(out, "hideWhitespace", asBoolean(raw.hideWhitespace));
   set(out, "wrap", asBoolean(raw.wrap));
   set(out, "treeView", asBoolean(raw.treeView));
   set(out, "groupByDirectory", asBoolean(raw.groupByDirectory));
@@ -957,10 +956,8 @@ const legacyGlobal = (): Partial<GlobalUiState> => {
   set(out, "view", asGuarded(legacyItem("purr.view"), isViewMode));
   const sidebar = legacyItem("purr.sidebarOpen");
   if (sidebar !== null) out.sidebarOpen = sidebar === "1" || sidebar === "true";
-  // "1"/"0" flags, with the same defaults their old readers used: whitespace
-  // and tree view default OFF, wrap defaults ON.
-  const whitespace = legacyItem("purr.whitespace");
-  if (whitespace !== null) out.hideWhitespace = whitespace === "1";
+  // "1"/"0" flags, with the same defaults their old readers used: tree view
+  // defaults OFF, wrap defaults ON.
   const wrap = legacyItem("purr.wrap");
   if (wrap !== null) out.wrap = wrap !== "0";
   const tree = legacyItem("purr.filetree");
@@ -1050,6 +1047,10 @@ export const clearPendingUiWrites = (): void => {
   pendingPrs.clear();
 };
 
+let bootWhitespaceMode: WhitespaceMode = "shown";
+
+export const readBootWhitespaceMode = (): WhitespaceMode => bootWhitespaceMode;
+
 /**
  * Drops the cache and every pending write, sending nothing. `loadUiState` starts
  * from here, and the vitest setup calls it between cases so one test's writes
@@ -1065,6 +1066,7 @@ export const clearPendingUiWrites = (): void => {
  */
 export const resetUiState = (seed?: Partial<UiStatePayload>): void => {
   clearPendingUiWrites();
+  bootWhitespaceMode = "shown";
   chain = Promise.resolve();
   // A PARTIAL seed: callers name only the buckets they care about, and the rest
   // start empty. (`session` in particular was added after the first callers were
@@ -1084,16 +1086,22 @@ export const resetUiState = (seed?: Partial<UiStatePayload>): void => {
  */
 export const loadUiState = async (): Promise<void> => {
   resetUiState();
+  let wsMode: WhitespaceMode = "shown";
   try {
     // Time-boxed: this call gates the FIRST PAINT, so a server that accepts the
     // connection and then stalls would otherwise leave a blank page up
     // indefinitely with no way out. Past the deadline we paint defaults, which is
     // what a store with nothing saved does anyway.
-    const response = await fetch("/api/ui-state", {
-      signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
-    });
-    if (response.ok) {
-      const payload: unknown = await response.json();
+    const [uiResponse, wsResponse] = await Promise.all([
+      fetch("/api/ui-state", {
+        signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+      }).catch(() => null),
+      fetch("/api/whitespace-mode", {
+        signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+      }).catch(() => null),
+    ]);
+    if (uiResponse?.ok) {
+      const payload: unknown = await uiResponse.json();
       // Only the two buckets are checked here; every FIELD inside them is
       // re-validated by `readGlobal`/`readPr` at the point of use.
       if (isRecord(payload)) {
@@ -1131,10 +1139,44 @@ export const loadUiState = async (): Promise<void> => {
         }
       }
     }
+    if (wsResponse?.ok) {
+      const wsPayload: unknown = await wsResponse.json();
+      if (isRecord(wsPayload) && (wsPayload.mode === "shown" || wsPayload.mode === "hidden")) {
+        wsMode = wsPayload.mode;
+      }
+    }
   } catch {
     // No server-side state (or no server yet): defaults, and the import below
     // still gets its chance.
   }
+
+  if (typeof window !== "undefined" && window.location?.search) {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get("whitespace") === "1") {
+      try {
+        const putRes = await fetch("/api/whitespace-mode", {
+          method: "PUT",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ mode: "hidden" }),
+          signal: AbortSignal.timeout(LOAD_TIMEOUT_MS),
+        });
+        if (putRes.ok) {
+          const putPayload: unknown = await putRes.json();
+          if (
+            isRecord(putPayload) &&
+            (putPayload.mode === "shown" || putPayload.mode === "hidden")
+          ) {
+            wsMode = putPayload.mode;
+          }
+        }
+      } catch {
+        // on failure keep the mode GET returned
+      }
+    }
+  }
+
+  bootWhitespaceMode = wsMode;
+
   if (Object.keys(cache.global).length === 0) importLegacyState();
   // Fired, not awaited: the import must not hold up the first paint, and the
   // request is already on its way by the time this returns. Awaiting it put a

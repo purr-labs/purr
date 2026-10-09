@@ -109,14 +109,14 @@ void test("a coverage result cached at revision n is not served at n+1", async (
     identityAt: c1.oid,
   });
   const session = sessionFor(root, [base.oid, c1.oid], state);
-  const first = await scopeCoverage(session, "head");
-  assert.equal(await scopeCoverage(session, "head"), first);
+  const first = await scopeCoverage(session, "head", "shown");
+  assert.equal(await scopeCoverage(session, "head", "shown"), first);
 
   // Advance revision through a no-record publish:
   await session.ledger.publish({ install: () => {} });
 
   // Call at revision n+1 does not serve the cached object:
-  const second = await scopeCoverage(session, "head");
+  const second = await scopeCoverage(session, "head", "shown");
   assert.notEqual(second, first);
 });
 
@@ -275,7 +275,7 @@ void test("incomplete commit memo must not be replayed as complete after git hea
   const secondResponse = await fetch(`${srv.pr}/session`);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test response
   const second = (await secondResponse.json()) as SessionPayload;
-  const actual = await scopeCoverage(session, { kind: "commit", oid: c1.oid });
+  const actual = await scopeCoverage(session, { kind: "commit", oid: c1.oid }, "shown");
   assert.equal(second.complete, true);
   assert.equal(
     second.commits[0]!.files[0]!.reviewed,

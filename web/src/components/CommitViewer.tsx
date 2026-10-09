@@ -391,7 +391,9 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
                 <button
                   type="button"
                   className="btn btn-xs btn-ghost"
-                  onClick={() => setHideWhitespace(false)}
+                  onClick={() => {
+                    void setHideWhitespace(false);
+                  }}
                 >
                   Show whitespace
                 </button>

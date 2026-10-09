@@ -40,6 +40,7 @@ const emptyMarks: MarksPayload = {
   stamp: { epoch: 1, revision: 1 },
   identity: "marks-identity",
   complete: true,
+  mode: "shown",
 };
 
 const SAMPLE_DIFF: DiffResponse = {
@@ -499,12 +500,14 @@ describe("DiffPane marks shading & interactions", () => {
       ...emptyMarks,
       base: c0,
       head: c1,
+      mode: "hidden",
       coverage: {
         "src/widget.ts": { newLines: [2], oldLines: [], newOwners: [["all"]], oldOwners: [] },
       },
     };
     const withCommit: MarksPayload = {
       ...allOnly,
+      mode: "hidden",
       coverage: {
         "src/widget.ts": {
           newLines: [2],
@@ -643,60 +646,6 @@ describe("DiffPane marks shading & interactions", () => {
     expect(hunkCheck).toBeTruthy();
     expect(hunkCheck?.checked).toBe(true);
     expect(hunkCheck?.indeterminate).toBe(false);
-  });
-
-  it("a row outside review is not counted, checked or markable", () => {
-    // Hiding whitespace, git can call an unchanged line added (`  }` at 6)
-    // that review never covers; the server marks it outside review. With
-    // every real change covered the hunk reads done, and the row offers no
-    // mark (the bug: the hunk stayed indeterminate forever).
-    const diff: DiffResponse = {
-      ...SAMPLE_DIFF,
-      files: [
-        {
-          ...SAMPLE_DIFF.files[0]!,
-          whitespace: "hidden",
-          hunks: [
-            {
-              header: "@@ -1,4 +1,6 @@",
-              oldStart: 1,
-              newStart: 1,
-              lines: [
-                { type: "del", oldNumber: 1, newNumber: null, text: "if (x)" },
-                { type: "add", oldNumber: null, newNumber: 1, text: "if (x) {" },
-                { type: "context", oldNumber: 2, newNumber: 2, text: "  y();" },
-                { type: "context", oldNumber: 3, newNumber: 3, text: "  }" },
-                { type: "add", oldNumber: null, newNumber: 4, text: "}", outsideReview: true },
-              ],
-            },
-          ],
-        },
-      ],
-    };
-    const marks: MarksPayload = {
-      ...emptyMarks,
-      base: "base-sha",
-      head: "head-sha",
-      coverage: { "src/widget.ts": { newLines: [1, 3], oldLines: [1] } },
-    };
-
-    renderWithMarks(diff, marks, "unified");
-
-    const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check");
-    expect(hunkCheck?.checked).toBe(true);
-    expect(hunkCheck?.indeterminate).toBe(false);
-    expect(codeTitle('data-right-key="RIGHT:4"')).toMatch(/review progress leaves it out/);
-    expect(codeTitle('data-right-key="RIGHT:1"')).toBeNull();
-    expect(
-      rowBy('data-right-key="RIGHT:4"')
-        ?.querySelector("[data-action-changed]")
-        ?.getAttribute("data-action-changed"),
-    ).toBe("false");
-    expect(
-      rowBy('data-right-key="RIGHT:1"')
-        ?.querySelector("[data-action-changed]")
-        ?.getAttribute("data-action-changed"),
-    ).toBe("true");
   });
 
   it("clicking hunk header control toggles all changed lines in the hunk", async () => {

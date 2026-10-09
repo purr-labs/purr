@@ -7,6 +7,7 @@ import { diffQueryOptions, marksQueryOptions, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { jumpToBlameCommit, jumpToPendingComment } from "./actions.ts";
+import { activePanelId, paneKey, registerPane } from "./navRegistry.ts";
 import type { Place } from "./lib/visitList.ts";
 import { useUi } from "./store.ts";
 import { makeFile, makeSession, resetUi } from "./test/fixtures.tsx";
@@ -57,6 +58,7 @@ const setMarks = (coverage: Record<string, number[]>): void => {
     stamp: { epoch: 1, revision: 1 },
     identity: "m-id",
     complete: true,
+    mode: "shown",
   };
   queryClient.setQueryData(marksQueryOptions(pr, "head").queryKey, payload);
 };
@@ -182,6 +184,60 @@ describe("n / p", () => {
     expect(useUi.getState().navCursor?.target).toEqual({ kind: "file" });
   });
 
+  it("skips a nothingToReview file entirely and lands on the next unreviewed file", async () => {
+    seed(
+      [
+        fileView("a.ts", 1, { reviewed: true }),
+        fileView("ws.ts", 0, { nothingToReview: true }),
+        fileView("b.ts", 1),
+      ],
+      "a.ts",
+    );
+    cacheDiff("a.ts", [1]);
+    cacheDiff("b.ts", [5]);
+    setMarks({ "a.ts": [1] });
+    await navigateUnreviewed(1);
+    expect(useUi.getState()).toMatchObject({ path: "b.ts", focusLine: "RIGHT:5" });
+  });
+
+  it("standing on a nothingToReview file, n moves to the next file after it, not back to the top", async () => {
+    seed(
+      [fileView("a.ts", 1), fileView("ws.ts", 0, { nothingToReview: true }), fileView("b.ts", 1)],
+      "ws.ts",
+    );
+    cacheDiff("a.ts", [1]);
+    cacheDiff("ws.ts", []);
+    cacheDiff("b.ts", [5]);
+    setMarks({});
+    const unregister = registerPane(paneKey(activePanelId())!, {
+      capture: () => ({
+        focusLine: "RIGHT:1",
+        focusedOffsetTop: 0,
+        focusedSectionPath: "ws.ts",
+        focusedInView: true,
+        anchors: [{ key: "RIGHT:1", sectionPath: "ws.ts", offsetTop: 0 }],
+      }),
+    });
+    try {
+      await navigateUnreviewed(1);
+      expect(useUi.getState()).toMatchObject({ path: "b.ts", focusLine: "RIGHT:5" });
+    } finally {
+      unregister();
+    }
+  });
+
+  it("treats a lineless file as a file stop from server flag even with non-zero churn", async () => {
+    seed(
+      [fileView("a.ts", 1, { reviewed: true }), fileView("b.ts", 10, { lineless: true })],
+      "a.ts",
+    );
+    cacheDiff("a.ts", [1]);
+    setMarks({ "a.ts": [1] });
+    await navigateUnreviewed(1);
+    expect(useUi.getState()).toMatchObject({ path: "b.ts", focusLine: null });
+    expect(useUi.getState().navCursor?.target).toEqual({ kind: "file" });
+  });
+
   it("finds a line a pending write unmarked in a file the server still calls reviewed", async () => {
     seed([fileView("a.ts", 2, { reviewed: true })], "a.ts");
     cacheDiff("a.ts", [1, 2]);
@@ -193,7 +249,7 @@ describe("n / p", () => {
       change: {
         kind: "lines",
         changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: false }],
-        marks: { base: "B", head: "H" },
+        marks: { base: "B", head: "H", mode: "shown" },
       },
     });
     await navigateUnreviewed(1);

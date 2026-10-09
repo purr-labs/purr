@@ -198,10 +198,11 @@ void test("an undone action whose commit a force-push dropped points at All chan
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
+    mode: "shown",
   });
   // The same PR once a force-push left c1 out of its commits.
   const after = sessionFor(root, [base, c2], session.state);
-  const result = await undoReviewWrite(after);
+  const result = await undoReviewWrite(after, undefined, "shown");
   assert.equal(result.undone, true);
   assert.deepEqual(result.location, { scope: "head", path: "a.ts" });
 });
@@ -219,6 +220,7 @@ void test("a background write that touched the newest action's records refuses U
       changes: [],
       files: [{ path, reviewed }],
       undoable,
+      mode: "shown",
     });
   };
   await check("a.ts", true);
@@ -226,10 +228,14 @@ void test("a background write that touched the newest action's records refuses U
   await check("b.ts", false, false);
   const marks = session.state.marks;
 
-  const refused = await undoReviewWrite(session);
+  const refused = await undoReviewWrite(session, undefined, "shown");
   assert.deepEqual([refused.undone, refused.reason, refused.remaining], [false, "unsafe", 0]);
   assert.equal(session.state.marks, marks, "a refused undo changes nothing");
-  assert.equal((await undoReviewWrite(session)).reason, "empty", "the older check went with it");
+  assert.equal(
+    (await undoReviewWrite(session, undefined, "shown")).reason,
+    "empty",
+    "the older check went with it",
+  );
 });
 
 void test("a background write that leaves the newest action's records as they were keeps Undo safe", async (t) => {
@@ -246,11 +252,12 @@ void test("a background write that leaves the newest action's records as they we
       changes: [],
       files: [{ path: "a.ts", reviewed: true }],
       undoable,
+      mode: "shown",
     });
   };
   await checkA(true);
   await checkA(false);
-  assert.equal((await undoReviewWrite(session)).undone, true);
+  assert.equal((await undoReviewWrite(session, undefined, "shown")).undone, true);
   assert.deepEqual(session.state.marks, []);
 
   // An unmark in another view of the same file that cuts none of the newest action's records.
@@ -258,14 +265,16 @@ void test("a background write that leaves the newest action's records as they we
     scope: "head",
     expectedHead: c1,
     changes: [{ path: "a.ts", side: "RIGHT", start: 2, end: 2, on: true }],
+    mode: "shown",
   });
   await applyReviewWrite(session, {
     scope: c1,
     expectedHead: c1,
     changes: [{ path: "a.ts", side: "RIGHT", start: 4, end: 4, on: false }],
     undoable: false,
+    mode: "shown",
   });
-  assert.equal((await undoReviewWrite(session)).undone, true);
+  assert.equal((await undoReviewWrite(session, undefined, "shown")).undone, true);
   assert.deepEqual(session.state.marks, []);
 });
 
@@ -295,6 +304,7 @@ void test("a background re-check after a push that left the file alone keeps an 
     expectedHead: c1,
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
+    mode: "shown",
   });
   const marks = state.marks;
   const session = sessionFor(root, [base, c1, c2], state);
@@ -304,13 +314,14 @@ void test("a background re-check after a push that left the file alone keeps an 
     changes: [],
     files: [{ path: "a.ts", reviewed: true }],
     undoable: false,
+    mode: "shown",
   });
   assert.deepEqual(
     sorted(session.state),
     sorted({ marks, acks: [] }),
     "the re-check kept every record",
   );
-  assert.equal((await undoReviewWrite(session)).undone, true);
+  assert.equal((await undoReviewWrite(session, undefined, "shown")).undone, true);
   assert.deepEqual(session.state.marks, []);
 });
 

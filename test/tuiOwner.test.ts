@@ -2,7 +2,8 @@
 // TUI writes through the owning server, and nothing here saves the state file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
@@ -10,7 +11,8 @@ import { createPrOwners, OwnedElsewhereError, readOwner } from "../src/prOwners.
 import { tryLock } from "../src/prLock.ts";
 import { ledgerForCli, openSessionFor } from "../src/review.ts";
 import { ownerClient } from "../src/ownerClient.ts";
-import { writeThroughOwner } from "../src/tui.ts";
+import { applyRedraw, redrawState, writeThroughOwner } from "../src/tui.ts";
+import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 
 const owned = async (t: import("node:test").TestContext) => {
   const repo = initRepo(t, "purr-tui-own-");
@@ -105,4 +107,121 @@ void test("an owner with no reachable server, or another process on its port, is
   assert.ok(await ownerClient(owner, ref));
   await server.close();
   assert.equal(readOwner("octo/smoke", 1), null, "a released PR's owner file is gone");
+});
+
+void test("after the state file changes to hidden, the next redraw's counts exclude a whitespace-only file", async (t) => {
+  const repo = initRepo(t, "purr-tui-ws-");
+  commitFile(repo, "real.txt", "1\n", "base");
+  writeFileSync(join(repo, "ws.txt"), "a\n  b\n");
+  execFileSync("git", ["-C", repo, "add", "ws.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-qm", "add ws.txt"]);
+  const baseOid = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  writeFileSync(join(repo, "real.txt"), "2\n");
+  writeFileSync(join(repo, "ws.txt"), "a\n    b\n");
+  execFileSync("git", ["-C", repo, "add", "real.txt", "ws.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-qm", "modify files"]);
+  const headOid = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "modify files" }],
+  });
+  t.after(async () => {
+    await setWhitespaceMode("shown", server.stateDirectory);
+  });
+  await setWhitespaceMode("shown", server.stateDirectory);
+
+  const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1);
+  const session = { ...sessionFor(repo, [baseOid, headOid], ledger.state), ledger };
+
+  // Initial redraw in shown mode counts both files
+  const first = await redrawState(session);
+  assert.equal(first.mode, "shown");
+  assert.equal(first.summary.total, 2);
+  assert.equal(first.commits[0]?.fileCount, 2);
+
+  // State file changes to hidden
+  await setWhitespaceMode("hidden", server.stateDirectory);
+
+  // Next redraw's counts exclude the whitespace-only file
+  const next = await redrawState(session);
+  assert.equal(next.mode, "hidden");
+  assert.equal(next.summary.total, 1);
+  assert.equal(next.commits[0]?.fileCount, 1);
+});
+
+void test("after the persisted mode flips to hidden, the next redraw's headFiles carry the new mode's verdicts", async (t) => {
+  const repo = initRepo(t, "purr-tui-headfiles-");
+  commitFile(repo, "real.txt", "1\n", "base");
+  writeFileSync(join(repo, "ws.txt"), "a\n  b\n");
+  execFileSync("git", ["-C", repo, "add", "ws.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-qm", "add ws.txt"]);
+  const baseOid = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  writeFileSync(join(repo, "real.txt"), "2\n");
+  writeFileSync(join(repo, "ws.txt"), "a\n    b\n");
+  execFileSync("git", ["-C", repo, "add", "real.txt", "ws.txt"]);
+  execFileSync("git", ["-C", repo, "commit", "-qm", "modify files"]);
+  const headOid = execFileSync("git", ["-C", repo, "rev-parse", "HEAD"], {
+    encoding: "utf8",
+  }).trim();
+
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "modify files" }],
+  });
+  t.after(async () => {
+    await setWhitespaceMode("shown", server.stateDirectory);
+  });
+  await setWhitespaceMode("shown", server.stateDirectory);
+
+  const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1);
+  const session = { ...sessionFor(repo, [baseOid, headOid], ledger.state), ledger };
+
+  // Initial redraw in shown mode
+  const first = await redrawState(session);
+  assert.equal(first.mode, "shown");
+  const firstWs = first.headFiles.find((f) => f.path === "ws.txt");
+  assert.ok(firstWs);
+  assert.equal(firstWs.nothingToReview, undefined);
+
+  // State file changes to hidden
+  await setWhitespaceMode("hidden", server.stateDirectory);
+
+  // Next redraw's headFiles carry hidden mode verdicts
+  const next = await redrawState(session);
+  assert.equal(next.mode, "hidden");
+  const nextWs = next.headFiles.find((f) => f.path === "ws.txt");
+  assert.ok(nextWs);
+  assert.equal(nextWs.nothingToReview, true);
+  const nextReal = next.headFiles.find((f) => f.path === "real.txt");
+  assert.ok(nextReal);
+  assert.equal(nextReal.nothingToReview, undefined);
+});
+
+void test("TUI redraw catches errors and reports the message rather than throwing", async () => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double
+  const badSession = { repo: "bad/repo", dir: "/nonexistent/dir" } as unknown as Parameters<
+    typeof applyRedraw
+  >[0];
+  let reported = "";
+  await applyRedraw(
+    badSession,
+    () => {},
+    (msg) => {
+      reported = msg;
+    },
+  );
+  assert.ok(reported.length > 0, "caught error and reported message");
 });

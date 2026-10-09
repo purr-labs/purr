@@ -4,6 +4,7 @@
 
 import { request } from "node:http";
 import type { ReviewedBulkResult } from "@purr/api-types";
+import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { OwnedElsewhereError, type OwnerInfo } from "./prOwners.ts";
 
 export interface OwnerRef {
@@ -99,11 +100,13 @@ export const ownerClient = async (owner: OwnerInfo | null, ref: OwnerRef): Promi
   const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
   return {
     setReviewed: async (commit, paths, reviewed, expectedHead) => {
+      const mode = currentWhitespaceMode();
       const { status, json } = await call(port, "POST", `${prPath}/reviewed/bulk`, {
         paths,
         ...(commit ? { commit } : {}),
         reviewed,
         expectedHead,
+        mode,
       });
       if (status !== 200) throw new OwnerRequestError(errorOf(json, status));
       // oxlint-disable-next-line no-unsafe-type-assertion -- the owning server's own answer

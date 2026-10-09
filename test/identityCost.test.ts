@@ -24,11 +24,11 @@ void test("F4, spec §6 test 15: a real repo PR with no records builds no chain 
   const chainSpy = installGitCallSpy(t, '*"diff-tree --stdin"*');
   const lineMapSpy = installGitCallSpy(t, '*"-U0"*');
 
-  await projectMarks(s, "head");
-  await scopeCoverage(s, "head");
+  await projectMarks(s, "head", "shown");
+  await scopeCoverage(s, "head", "shown");
   await changedSinceReview(s);
-  await projectMarks(s, c1.oid);
-  await scopeCoverage(s, c1.oid);
+  await projectMarks(s, c1.oid, "shown");
+  await scopeCoverage(s, c1.oid, "shown");
 
   assert.equal(chainSpy.count(), 0, "chain build count is 0");
   assert.equal(lineMapSpy.count(), 0, "line map count is 0");
@@ -68,8 +68,8 @@ void test("F6, spec §6 test 17: warm coverage caches invalidate on history gene
   const s = sessionFor(root, [base.oid, c1.oid], state);
 
   // Warm the caches: line map is absent because futureBlob is not in the object store yet
-  const coldCoverage = await scopeCoverage(s, "head");
-  const coldMarks = await projectMarks(s, "head");
+  const coldCoverage = await scopeCoverage(s, "head", "shown");
+  const coldMarks = await projectMarks(s, "head", "shown");
   assert.equal(coldCoverage.get("a.ts")?.covered, 0);
   assert.equal(coldMarks.get("a.ts")?.newLines.size ?? 0, 0);
 
@@ -82,13 +82,13 @@ void test("F6, spec §6 test 17: warm coverage caches invalidate on history gene
   advanceHistoryGeneration(s);
 
   // Read again without changing endpoints or record arrays
-  const warmCoverage = await scopeCoverage(s, "head");
-  const warmMarks = await projectMarks(s, "head");
+  const warmCoverage = await scopeCoverage(s, "head", "shown");
+  const warmMarks = await projectMarks(s, "head", "shown");
 
   // A fresh session on the same repo and state
   const freshSession = sessionFor(root, [base.oid, c1.oid], state);
-  const freshCoverage = await scopeCoverage(freshSession, "head");
-  const freshMarks = await projectMarks(freshSession, "head");
+  const freshCoverage = await scopeCoverage(freshSession, "head", "shown");
+  const freshMarks = await projectMarks(freshSession, "head", "shown");
 
   assert.equal(warmCoverage.get("a.ts")?.covered, 1);
   assert.deepEqual(warmCoverage, freshCoverage);

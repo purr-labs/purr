@@ -177,7 +177,7 @@ const computeSeenItems = async (
   }
   const inc = await sessionIncarnations(session);
   const headRevs = await scopeRevs(session, undefined);
-  const { files, cached } = await scopeDiffLoad(session, headRevs);
+  const { files, cached } = await scopeDiffLoad(session, headRevs, "shown");
   if (!files || files.length === 0) return { items: [], complete: cached };
   const claimed = claimedPaths(files);
 
@@ -257,7 +257,7 @@ export const ensureSignalScopes = async (session: Session): Promise<void> => {
     [...reviewed].map(async (oid) => {
       try {
         const resolved = await ensureScope(session, { kind: "since", oid });
-        await prefetchScopeDiff(session, { base: resolved.left, head: resolved.right });
+        await prefetchScopeDiff(session, { base: resolved.left, head: resolved.right }, "shown");
       } catch {
         // `compute` reports the scope's groups unmapped.
       }
@@ -443,7 +443,7 @@ const compute = async (
     if (info !== undefined) return info;
     try {
       const revs = await scopeRevs(session, `since:${rev}`);
-      const { files, cached } = await scopeDiffLoad(session, revs);
+      const { files, cached } = await scopeDiffLoad(session, revs, "shown");
       if (!cached) complete = false;
       const claimed = claimedPaths(files);
       info = { revs, files, claimed };

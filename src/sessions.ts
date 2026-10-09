@@ -29,6 +29,7 @@ import type {
   PrRefPayload,
   RecentPr,
   ReviewPayload,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { isValidRepoSegment, parsePrRef } from "@purr/github-refs";
 
@@ -306,7 +307,7 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
 /** One open PR: the session plus its memoized (git-spawn-heavy) commit views. */
 export interface SessionEntry {
   session: Session;
-  commitViews: () => Promise<CommitView[]>;
+  commitViews: (mode: WhitespaceMode) => Promise<CommitView[]>;
   reviewPayload?: ReviewPayload;
   reviewPayloadStale?: boolean;
   reviewStaleGen: number;
@@ -498,33 +499,36 @@ const build = (
   reviewPayloadStale?: boolean,
 ): ManagedEntry => {
   let memo: {
-    revision: number;
-    promise: Promise<{ views: CommitView[]; complete: boolean }>;
-  } | null = null;
+    [K in WhitespaceMode]?: {
+      revision: number;
+      promise: Promise<{ views: CommitView[]; complete: boolean }>;
+    };
+  } = {};
   return {
     entry: {
       session,
-      commitViews: async (): Promise<CommitView[]> => {
+      commitViews: async (mode: WhitespaceMode): Promise<CommitView[]> => {
         const revision = session.ledger.revision;
-        if (memo && memo.revision === session.ledger.revision) {
-          const res = await memo.promise;
+        const cached = memo[mode];
+        if (cached && cached.revision === session.ledger.revision) {
+          const res = await cached.promise;
           if (!res.complete) recordReadIncomplete();
           return res.views;
         }
         const collector = createReadCollector();
         const pending = withReadCollector(collector, async () => {
-          const views = await review.commitViews(session);
+          const views = await review.commitViews(session, mode);
           return { views, complete: !collector.incomplete };
         });
-        memo = { revision, promise: pending };
+        memo[mode] = { revision, promise: pending };
         pending.then(
           (res) => {
-            if (!res.complete && memo?.promise === pending) {
-              memo = null;
+            if (!res.complete && memo[mode]?.promise === pending) {
+              memo[mode] = undefined;
             }
           },
           () => {
-            if (memo?.promise === pending) memo = null;
+            if (memo[mode]?.promise === pending) memo[mode] = undefined;
           },
         );
         const res = await pending;
@@ -538,7 +542,7 @@ const build = (
       reviewAdoptedSeq: 0,
     },
     resetViews: () => {
-      memo = null;
+      memo = {};
     },
   };
 };

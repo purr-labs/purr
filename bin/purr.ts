@@ -12,6 +12,7 @@ import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
 import { VIEWERS } from "../src/viewers.ts";
 import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
+import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
 import { terminalSafe } from "../src/terminalText.ts";
 import { formatStatusLine, formatListLine } from "../src/cliLines.ts";
 import {
@@ -115,11 +116,12 @@ const withOwners = async <T>(run: (owners: PrOwners) => Promise<T>): Promise<T> 
 };
 
 const printStatus = async (session: Session): Promise<void> => {
-  const files = await review.headView(session);
+  const mode = currentWhitespaceMode();
+  const files = await review.headView(session, mode);
   for (const file of files) {
     console.log(formatStatusLine(file));
   }
-  const { reviewed, total } = await review.summary(session);
+  const { reviewed, total } = await review.summary(session, mode);
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
@@ -160,6 +162,10 @@ const inferRef = async (): Promise<PrRef | null> => {
 };
 
 const main = async () => {
+  if (command === "status" || command === "sync") {
+    loadWhitespaceMode();
+  }
+
   if (options.help) return console.log(USAGE);
 
   if (command === "list") {

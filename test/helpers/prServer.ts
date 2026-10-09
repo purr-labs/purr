@@ -116,6 +116,7 @@ export const startPrServer = async (
   answerOpen: () => void;
   server: Server;
   ref: PrRef;
+  gh: ReturnType<typeof installFakeGh>;
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -123,8 +124,12 @@ export const startPrServer = async (
   git(opts.repoDir, "push", "-qf", "origin", `${opts.headOid}:refs/pull/1/head`);
 
   const stateDirectory = opts.stateDirectory ?? join(tmpDir(t, "purr-prserver-"), "state");
+  const cacheDirectory =
+    process.env.PURR_CACHE_DIR ?? join(tmpDir(t, "purr-prserver-cache-"), "cache");
   const prev = process.env.PURR_STATE_DIR;
+  const prevCache = process.env.PURR_CACHE_DIR;
   process.env.PURR_STATE_DIR = stateDirectory;
+  process.env.PURR_CACHE_DIR = cacheDirectory;
   resetConnectivity();
   resetViewedSync();
   if (!opts.stateDirectory) {
@@ -138,24 +143,25 @@ export const startPrServer = async (
     };
     writeStateFile(stateDirectory, "octo/smoke", 1, stateExtra);
   }
-  const gh = installFakeGh(t);
-  const server = await startServer({
-    initial: null,
-    port: 0,
-    open: false,
-    ...(opts.owners ? { owners: opts.owners } : {}),
-  });
-  // One server owns the PR's state at a time (review-revision spec §2.5): a
-  // test that restarts on the same state directory closes this one first.
+  let server: Server;
   let closed: Promise<void> | null = null;
   const close = (): Promise<void> =>
     (closed ??= new Promise<void>((resolve) => server.close(() => resolve())));
   t.after(async () => {
+    await close();
     resetViewedSync();
     resetConnectivity();
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
-    await close();
+    if (prevCache === undefined) delete process.env.PURR_CACHE_DIR;
+    else process.env.PURR_CACHE_DIR = prevCache;
+  });
+  const gh = installFakeGh(t);
+  server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    ...(opts.owners ? { owners: opts.owners } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
@@ -172,6 +178,30 @@ export const startPrServer = async (
           viewer: { login: "author" },
           repository: { pullRequest: { reviews: { nodes: [] } } },
         },
+      }),
+    );
+    gh.respondWhen(
+      "headRefOid,updatedAt",
+      JSON.stringify({
+        id: "PR_smoke1",
+        number: 1,
+        headRefOid: opts.headOid,
+        updatedAt: "2026-09-01T00:09:00Z",
+        statusCheckRollup: [],
+        reviewRequests: [],
+        latestReviews: [],
+        reviews: [],
+        assignees: [],
+        reviewDecision: null,
+        baseRefName: "main",
+        mergedAt: null,
+        mergedBy: null,
+        mergeCommit: null,
+        closedAt: null,
+        mergeStateStatus: "CLEAN",
+        mergeable: "MERGEABLE",
+        state: "OPEN",
+        isDraft: false,
       }),
     );
     const answer = (payload: string): void =>
@@ -236,5 +266,23 @@ export const startPrServer = async (
     answerOpen,
     server,
     ref: { owner: "octo", repo: "smoke", number: 1 },
+    gh,
   };
+};
+
+/**
+ * Posts JSON to a write route, adding `mode: "shown"` when the body has no `mode`.
+ */
+export const postJson = (
+  url: string,
+  body: Record<string, unknown>,
+  init?: RequestInit,
+): Promise<Response> => {
+  const payload = !("mode" in body) ? { ...body, mode: "shown" } : body;
+  return fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    ...init,
+    body: JSON.stringify(payload),
+  });
 };

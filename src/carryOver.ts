@@ -23,7 +23,7 @@ import * as marks from "./marks.ts";
 import type { DiffFileInput } from "./marks.ts";
 import { changeIdentityOf, isLineless, sameChange } from "./records.ts";
 import type { Session } from "./review.ts";
-import { changedLines, pathOf } from "./reviewWrites.ts";
+import { pathOf } from "./reviewWrites.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import { ABSENT_BLOB } from "./state.ts";
 
@@ -49,6 +49,7 @@ export interface CarryPiece {
   /** New-side lines of `newBlob`, each one of the target view's added lines. */
   right: number[];
   nameId?: string;
+  hiddenOnly?: true;
 }
 
 export interface CarryNamePlan {
@@ -224,8 +225,18 @@ interface Place {
   revs: ResolvedScopeOids;
   context: ViewContext;
   file: DiffFileInput;
+  hiddenFile: DiffFileInput;
   files: readonly DiffFileInput[];
 }
+
+interface ViewDiffs {
+  real: DiffFileInput[];
+  hidden: DiffFileInput[];
+  hiddenByKey: Map<string, DiffFileInput>;
+}
+
+const hiddenOf = (diff: ViewDiffs, file: DiffFileInput): DiffFileInput =>
+  diff.hiddenByKey.get(marks.fileKeyOf(file)) ?? file;
 
 /**
  * Plans carrying every stranded record onto the session's chain; null when
@@ -450,16 +461,29 @@ export const planCarryOver = async (
     return entry.status === "renamed" ? entry.path : path;
   };
 
-  const diffs = new Map<string, Promise<DiffFileInput[] | null>>();
+  const diffs = new Map<string, Promise<ViewDiffs | null>>();
   /** The scope diff of `revs`, read once per plan; null when git could not produce it. */
-  const viewFiles = (revs: ResolvedScopeOids): Promise<DiffFileInput[] | null> => {
+  const viewFiles = (revs: ResolvedScopeOids): Promise<ViewDiffs | null> => {
     const key = `${revs.base}\x1f${revs.head}`;
     let files = diffs.get(key);
     if (!files) {
-      files = marks.prefetchScopeDiff(session, revs).then(
-        () => marks.cachedScopeDiff(session, revs),
-        () => null,
-      );
+      files = Promise.all([
+        marks.prefetchScopeDiff(session, revs, "shown").then(
+          () => marks.cachedScopeDiff(session, revs, "shown"),
+          () => null,
+        ),
+        marks.prefetchScopeDiff(session, revs, "hidden").then(
+          () => marks.cachedScopeDiff(session, revs, "hidden"),
+          () => null,
+        ),
+      ]).then(([real, hidden]) => {
+        if (!real || !hidden) return null;
+        return {
+          real,
+          hidden,
+          hiddenByKey: new Map(hidden.map((f) => [marks.fileKeyOf(f), f])),
+        };
+      });
       diffs.set(key, files);
     }
     return files;
@@ -507,8 +531,15 @@ export const planCarryOver = async (
       if (recordBlobs.some((b) => blobsMissing.has(b))) return "stranded";
       const files = await viewFiles(headRevs);
       if (files === null) return gitFailed();
-      const file = placeFile(files, path);
-      return file ? { revs: headRevs, context, file, files } : "stranded";
+      const file = placeFile(files.real, path);
+      if (!file) return "stranded";
+      return {
+        revs: headRevs,
+        context,
+        file,
+        hiddenFile: hiddenOf(files, file),
+        files: files.real,
+      };
     }
 
     const target = targetOf(markedAt, context);
@@ -520,8 +551,9 @@ export const planCarryOver = async (
       if (p === undefined) return gitFailed();
       const files = await viewFiles(target.revs);
       if (files === null) return gitFailed();
-      const file = pick(files, p);
-      return file ? { ...target, file, files } : "lost";
+      const file = pick(files.real, p);
+      if (!file) return "lost";
+      return { ...target, file, hiddenFile: hiddenOf(files, file), files: files.real };
     }
 
     // No counterpart view: follow the path along the old chain to its tip,
@@ -537,8 +569,9 @@ export const planCarryOver = async (
     if (p === undefined) return gitFailed();
     const files = await viewFiles(headRevs);
     if (files === null) return gitFailed();
-    const file = pick(files, p);
-    return file ? { revs: headRevs, context, file, files } : "lost";
+    const file = pick(files.real, p);
+    if (!file) return "lost";
+    return { revs: headRevs, context, file, hiddenFile: hiddenOf(files, file), files: files.real };
   };
 
   /**
@@ -549,8 +582,10 @@ export const planCarryOver = async (
   const project = async (
     record: Mark,
     file: DiffFileInput,
+    hiddenFile: DiffFileInput,
   ): Promise<{ left: number[]; right: number[]; counted: string[]; kept: string[] }> => {
-    const { add, del } = changedLines(file);
+    const realLines = marks.changedLinesOf(file);
+    const hiddenLines = marks.changedLinesOf(hiddenFile);
     const counted: string[] = [];
     const kept: string[] = [];
     const side = async (
@@ -559,13 +594,18 @@ export const planCarryOver = async (
       range: readonly [number, number] | null,
       to: string,
       path: string,
-      changed: ReadonlySet<number>,
+      changedReal: ReadonlySet<number>,
+      changedHidden: ReadonlySet<number>,
     ): Promise<number[]> => {
       if (range === null) return [];
       counted.push(...rangeKeys(tag, from, range));
       const carried: number[] = [];
       const keep = (line: number, mapped: number): void => {
-        if (!changed.has(mapped)) return;
+        const ok =
+          record.hiddenOnly === true
+            ? changedHidden.has(mapped)
+            : changedReal.has(mapped) || changedHidden.has(mapped);
+        if (!ok) return;
         carried.push(mapped);
         kept.push(`${tag}:${from}:${line}`);
       };
@@ -583,7 +623,8 @@ export const planCarryOver = async (
       record.newRange,
       file.blob ?? ABSENT_BLOB,
       pathOf(file),
-      add,
+      realLines.add,
+      hiddenLines.add,
     );
     const left = await side(
       "L",
@@ -591,7 +632,8 @@ export const planCarryOver = async (
       record.oldRange,
       file.oldBlob ?? ABSENT_BLOB,
       file.oldPath ?? pathOf(file),
-      del,
+      realLines.del,
+      hiddenLines.del,
     );
     return { left, right, counted, kept };
   };
@@ -618,8 +660,8 @@ export const planCarryOver = async (
         ];
         return { kind: "mark", id: m.id, pieces: [], acks: [], counted, kept: [] };
       }
-      const { file, files } = place;
-      const { left, right, counted, kept } = await project(m, file);
+      const { file, hiddenFile, files } = place;
+      const { left, right, counted, kept } = await project(m, file, hiddenFile);
       const piece: CarryPiece = {
         oldBlob: file.oldBlob ?? ABSENT_BLOB,
         newBlob: file.blob ?? ABSENT_BLOB,
@@ -631,6 +673,7 @@ export const planCarryOver = async (
         left,
         right,
         ...(m.nameId ? { nameId: m.nameId } : {}),
+        ...(m.hiddenOnly ? { hiddenOnly: true as const } : {}),
       };
       const pieces = left.length + right.length > 0 ? [piece] : [];
       return { kind: "mark", id: m.id, pieces, acks: [], counted, kept };
@@ -793,7 +836,7 @@ export const planCarryOver = async (
       pairs.set(`${from}\x1f${to}\x1f${path}`, [from, to, path]);
     };
     for (const p of sources.flatMap((s) => s.pieces)) {
-      const h = placeFile(headFiles, p.path);
+      const h = placeFile(headFiles.real, p.path);
       if (!h) continue;
       want(p.newBlob, h.blob ?? ABSENT_BLOB, pathOf(h));
       want(p.oldBlob, h.oldBlob ?? ABSENT_BLOB, h.oldPath ?? pathOf(h));

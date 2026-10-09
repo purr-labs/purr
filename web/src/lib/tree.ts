@@ -7,6 +7,7 @@
 import type { ChurnFileEntry, ChurnPayload, FileView } from "@purr/api-types";
 
 import { defaultSortDirection, type FileSortMode, type SortDirection } from "./files.ts";
+import { countsForReview } from "./reviewProgress.ts";
 import { aggregateSuffixes } from "./suffix.ts";
 
 export interface DirNode {
@@ -71,18 +72,21 @@ const aggregate = (
   children: TreeNode[],
 ): { fileCount: number; reviewedCount: number; touchedCount: number } =>
   children.reduce(
-    (total, child) =>
-      child.kind === "file"
-        ? {
-            fileCount: total.fileCount + 1,
-            reviewedCount: total.reviewedCount + (child.file.reviewed ? 1 : 0),
-            touchedCount: total.touchedCount + (isTouched(child.file) ? 1 : 0),
-          }
-        : {
-            fileCount: total.fileCount + child.fileCount,
-            reviewedCount: total.reviewedCount + child.reviewedCount,
-            touchedCount: total.touchedCount + child.touchedCount,
-          },
+    (total, child) => {
+      if (child.kind === "file") {
+        const count = countsForReview(child.file);
+        return {
+          fileCount: total.fileCount + (count ? 1 : 0),
+          reviewedCount: total.reviewedCount + (count && child.file.reviewed ? 1 : 0),
+          touchedCount: total.touchedCount + (count && isTouched(child.file) ? 1 : 0),
+        };
+      }
+      return {
+        fileCount: total.fileCount + child.fileCount,
+        reviewedCount: total.reviewedCount + child.reviewedCount,
+        touchedCount: total.touchedCount + child.touchedCount,
+      };
+    },
     { fileCount: 0, reviewedCount: 0, touchedCount: 0 },
   );
 
@@ -262,7 +266,9 @@ export const visibleRows = (
  * in both modes — see the module doc comment).
  */
 export const filePathsInDir = (dir: DirNode): string[] =>
-  collectFiles(dir.children).map((file) => file.path);
+  collectFiles(dir.children)
+    .filter(countsForReview)
+    .map((file) => file.path);
 
 /** The files reachable without expanding any collapsed directory — the order j/k should
  * traverse in tree mode (files inside a collapsed directory are skipped, not visible). */

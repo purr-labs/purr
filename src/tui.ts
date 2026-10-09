@@ -9,6 +9,7 @@ import { createPrOwners, readOwner } from "./prOwners.ts";
 import { ownerClient, type OwnerClient } from "./ownerClient.ts";
 import * as store from "./state.ts";
 import { applyReviewWrite } from "./reviewWrites.ts";
+import { currentWhitespaceMode, loadWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import * as git from "./git.ts";
 import { ensureScope, resolvedScope } from "./scopeResolver.ts";
@@ -18,6 +19,7 @@ import type {
   FileView,
   ReviewedBulkResult,
   ReviewSummary,
+  WhitespaceMode,
 } from "@purr/api-types";
 import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
@@ -87,11 +89,11 @@ export const renderCommitLine = (entry: Scope, options: RenderCommitLineOptions)
   const { selected, pane, width, summary } = options;
   const badge =
     entry.oid !== null
-      ? `${entry.reviewedCount}/${entry.files.length}`
+      ? `${entry.reviewedCount}/${entry.fileCount}`
       : `${summary.reviewed}/${summary.total}`;
   const done =
     entry.oid !== null
-      ? entry.reviewedCount === entry.files.length && entry.files.length > 0
+      ? entry.reviewedCount === entry.fileCount && entry.fileCount > 0
       : summary.reviewed === summary.total && summary.total > 0;
   const label =
     entry.oid !== null
@@ -190,7 +192,59 @@ export const writeThroughOwner = async (
   return answer;
 };
 
+/**
+ * Formats a commit entry's badge and done state for the TUI rail.
+ */
+export const commitBadge = (entry: CommitView): { badge: string; done: boolean } => ({
+  badge: `${entry.reviewedCount}/${entry.fileCount}`,
+  done: entry.reviewedCount === entry.fileCount && entry.fileCount > 0,
+});
+
+/**
+ * Loads the current whitespace mode from disk and returns the updated summary
+ * and commit views for the TUI's redraw.
+ */
+export const redrawState = async (
+  session: review.Session,
+): Promise<{
+  summary: ReviewSummary;
+  commits: CommitView[];
+  mode: WhitespaceMode;
+  headFiles: FileView[];
+}> => {
+  loadWhitespaceMode();
+  const mode = currentWhitespaceMode();
+  const summary = await review.summary(session, mode);
+  const commits = await review.commitViews(session, mode);
+  const headFiles = await review.headView(session, mode);
+  return { summary, commits, mode, headFiles };
+};
+
+/**
+ * Executes a safe redraw step: reloads state, catches any error and forwards
+ * it to onError so unhandled rejections never crash the process.
+ */
+export const applyRedraw = async (
+  session: review.Session,
+  onState: (state: {
+    summary: ReviewSummary;
+    commits: CommitView[];
+    mode: WhitespaceMode;
+    headFiles: FileView[];
+  }) => void,
+  onError: (msg: string) => void,
+): Promise<void> => {
+  try {
+    const state = await redrawState(session);
+    onState(state);
+  } catch (error: unknown) {
+    onError(error instanceof Error ? error.message : String(error));
+  }
+};
+
 export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
+  loadWhitespaceMode();
+  const initialMode = currentWhitespaceMode();
   // This process's own owner registry: released on quit, so the owner file
   // goes with it (spec §2.5).
   const owners = createPrOwners();
@@ -205,12 +259,12 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
       }).catch((error: unknown) => (error instanceof Error ? error : new Error(String(error))))
     : null;
   const stopLease = remote && !(remote instanceof Error) ? remote.lease() : null;
-  const commits = await review.commitViews(session);
+  let commits = await review.commitViews(session, initialMode);
   let viewer = await resolveViewer(requestedViewer);
   // What the screen draws from, read up front and after every write: drawing
   // itself never waits on git.
-  let headFiles: FileView[] = await review.headView(session);
-  let summary: ReviewSummary = await review.summary(session);
+  let headFiles: FileView[] = await review.headView(session, initialMode);
+  let summary: ReviewSummary = await review.summary(session, initialMode);
 
   const scopes: Scope[] = [{ oid: null, label: "All changes (cumulative)" }, ...commits];
   let scopeIndex = 0;
@@ -318,6 +372,8 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     if (remote instanceof Error) {
       throw new Error(`${remote.message} Nothing was saved; restart the TUI once it closes.`);
     }
+    loadWhitespaceMode();
+    const mode = currentWhitespaceMode();
     const response = remote
       ? await writeThroughOwner(session, remote, oid, paths, reviewed)
       : (
@@ -326,6 +382,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
             expectedHead: oid ?? session.head,
             changes: [],
             files: paths.map((path) => ({ path, reviewed })),
+            mode,
           })
         ).response;
     for (const view of response.views) {
@@ -339,8 +396,8 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     for (const entry of commits) {
       entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
     }
-    headFiles = await review.headView(session);
-    summary = await review.summary(session);
+    headFiles = await review.headView(session, mode);
+    summary = await review.summary(session, mode);
     refreshFiles();
   };
 
@@ -382,6 +439,24 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
     "r toggle reviewed · a mark all · V cycle viewer · s sync · q quit",
   ].join("   ");
 
+  const redraw = async (): Promise<void> => {
+    await applyRedraw(
+      session,
+      (state) => {
+        summary = state.summary;
+        commits = state.commits;
+        headFiles = state.headFiles;
+        scopes.length = 0;
+        scopes.push({ oid: null, label: "All changes (cumulative)" }, ...commits);
+        refreshFiles();
+      },
+      (err) => {
+        message = err;
+      },
+    );
+    draw();
+  };
+
   /**
    * One action at a time: while an action awaits (a write, a sync, a viewer),
    * keys are ignored, so two never interleave and nothing redraws over a
@@ -396,7 +471,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
       })
       .finally(() => {
         busy = false;
-        draw();
+        void redraw();
       });
   };
 
@@ -450,6 +525,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
         act(markAll);
         return;
       case "s":
+        loadWhitespaceMode();
         message = "syncing…";
         act(async () => {
           const result = await review.syncViewed(session);
@@ -478,7 +554,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
           message = HELP;
         }
     }
-    draw();
+    void redraw();
   };
 
   emitKeypressEvents(process.stdin);
@@ -488,8 +564,8 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
   process.stdout.write(ALT_ON + HIDE_CURSOR);
   process.stdin.on("keypress", onKey);
   process.stdout.on("resize", () => {
-    if (!busy) draw();
+    if (!busy) void redraw();
   });
   process.on("exit", () => process.stdout.write(ALT_OFF + SHOW_CURSOR));
-  draw();
+  await redraw();
 };

@@ -33,8 +33,14 @@ import {
 
 void test("asReviewedBody carries the head the client saw, and rejects a malformed one", () => {
   assert.deepEqual(
-    asReviewedBody({ path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc" }),
-    { path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc" },
+    asReviewedBody({
+      path: "a.ts",
+      commit: "head",
+      reviewed: true,
+      expectedHead: "abc",
+      mode: "shown",
+    }),
+    { path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc", mode: "shown" },
   );
   assert.throws(() => asReviewedBody({ path: "a.ts", reviewed: false }), /expectedHead/);
   assert.throws(
@@ -45,8 +51,12 @@ void test("asReviewedBody carries the head the client saw, and rejects a malform
     () => asReviewedBody({ path: "a.ts", reviewed: true, expectedHead: 7 }),
     /expectedHead/,
   );
-  assert.throws(() => asReviewedBody({ path: "a.ts" }), /reviewed/);
+  assert.throws(() => asReviewedBody({ path: "a.ts", mode: "shown" }), /reviewed/);
   assert.throws(() => asReviewedBody(null), /object body/);
+  assert.throws(
+    () => asReviewedBody({ path: "a.ts", commit: "head", reviewed: true, expectedHead: "abc" }),
+    /mode/,
+  );
 });
 
 void test("requireRepoPath strips leading slashes and rejects empty, traversal, and NUL bytes", () => {
@@ -130,10 +140,14 @@ void test("POST reviewed rejects request body with path traversal or NUL with 40
 });
 
 void test("asUndoBody takes an optional transactionId string", () => {
-  assert.deepEqual(asUndoBody({ transactionId: "t" }), { transactionId: "t" });
-  assert.deepEqual(asUndoBody({}), {});
-  assert.throws(() => asUndoBody({ transactionId: 3 }), /transactionId/);
+  assert.deepEqual(asUndoBody({ transactionId: "t", mode: "shown" }), {
+    transactionId: "t",
+    mode: "shown",
+  });
+  assert.deepEqual(asUndoBody({ mode: "shown" }), { mode: "shown" });
+  assert.throws(() => asUndoBody({ transactionId: 3, mode: "shown" }), /transactionId/);
   assert.throws(() => asUndoBody(null), /object body/);
+  assert.throws(() => asUndoBody({}), /mode/);
 });
 
 void test("asReviewCommentBody accepts a single-line comment", () => {

@@ -59,6 +59,7 @@ import {
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { MoveStatusBanner } from "./MoveMarkers.tsx";
+import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 
 /** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
@@ -170,14 +171,20 @@ const SectionHeader = memo(function SectionHeader({
         </button>
       </Tooltip>
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
-      <label className="toggle-hide">
-        <input
-          type="checkbox"
-          checked={file.reviewed}
-          onChange={(event) => void setReviewed(file.path, event.target.checked, { advance: true })}
-        />
-        Reviewed
-      </label>
+      {file.nothingToReview ? (
+        <NothingToReview />
+      ) : (
+        <label className="toggle-hide">
+          <input
+            type="checkbox"
+            checked={file.reviewed}
+            onChange={(event) =>
+              void setReviewed(file.path, event.target.checked, { advance: true })
+            }
+          />
+          Reviewed
+        </label>
+      )}
     </header>
   );
 });

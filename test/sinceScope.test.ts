@@ -80,7 +80,11 @@ void test("ensureScopesForRequest resolves, then resolveScopeOids and rangeView 
   await ensureScopesForRequest(session, url, null, ALL_SCOPE_PARAMS);
   const oids = await resolvedScope(session, `since:${s4.reviewed}`);
   assert.deepEqual(patchLines(root, oids.left, oids.right), ["+s4 edited during rebase"]);
-  const view = await rangeView(session, await resolvedScope(session, `since:${s4.reviewed}`));
+  const view = await rangeView(
+    session,
+    await resolvedScope(session, `since:${s4.reviewed}`),
+    "shown",
+  );
   assert.equal(view.baseline, "replayed");
   assert.equal(view.files.find((f) => f.path === "d.txt")?.leftCommit, s4.reviewed);
 });
@@ -149,7 +153,11 @@ void test("rangeView receives a resolved since scope from the dispatcher rather 
   const session = sessionFor(root, s4, [s4.reviewed]);
   await assert.rejects(() => resolvedScope(session, `since:${s4.reviewed}`), ScopeNotResolvedError);
   await ensureScope(session, { kind: "since", oid: s4.reviewed });
-  const view = await rangeView(session, await resolvedScope(session, `since:${s4.reviewed}`));
+  const view = await rangeView(
+    session,
+    await resolvedScope(session, `since:${s4.reviewed}`),
+    "shown",
+  );
   assert.equal(view.baseline, "replayed");
   assert.deepEqual(
     view.sinceRevs?.toSorted(),

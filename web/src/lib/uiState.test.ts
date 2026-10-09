@@ -15,6 +15,7 @@ import {
   persistGlobal,
   persistPr,
   persistSession,
+  readBootWhitespaceMode,
   readGlobal,
   readSession,
   readPr,
@@ -106,6 +107,72 @@ describe("loadUiState", () => {
     served = { global: { sidebarSplit: 55 }, prs: {} };
     await loadUiState();
     expect(readGlobal()).toMatchObject({ sidebarSplit: 55 });
+  });
+
+  it("fetches /api/whitespace-mode on boot and exposes it", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        if (path === "/api/whitespace-mode") {
+          return Promise.resolve(new Response(JSON.stringify({ mode: "hidden" })));
+        }
+        return Promise.resolve(new Response(JSON.stringify({ global: {}, prs: {} })));
+      }),
+    );
+    await loadUiState();
+    expect(readBootWhitespaceMode()).toBe("hidden");
+  });
+
+  it("?whitespace=1 URL parameter calls the setter to enable hidden whitespace", async () => {
+    const originalUrl = window.location.href;
+    try {
+      window.history.replaceState(null, "", "/?whitespace=1");
+      const recorded: { path: string; method: string; body?: unknown }[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string, options?: RequestInit) => {
+          recorded.push({
+            path,
+            method: options?.method ?? "GET",
+            body: typeof options?.body === "string" ? JSON.parse(options.body) : undefined,
+          });
+          if (path === "/api/whitespace-mode" && options?.method === "PUT") {
+            return Promise.resolve(new Response(JSON.stringify({ mode: "hidden" })));
+          }
+          return Promise.resolve(new Response(JSON.stringify({ global: {}, prs: {} })));
+        }),
+      );
+      await loadUiState();
+      const put = recorded.find((r) => r.path === "/api/whitespace-mode" && r.method === "PUT");
+      expect(put).toBeDefined();
+      expect(put?.body).toEqual({ mode: "hidden" });
+      expect(readBootWhitespaceMode()).toBe("hidden");
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
+  });
+
+  it("?whitespace=1 adopts the mode the PUT answers (a stub answering shown leaves boot mode shown)", async () => {
+    const originalUrl = window.location.href;
+    try {
+      window.history.replaceState(null, "", "/?whitespace=1");
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((path: string, options?: RequestInit) => {
+          if (path === "/api/whitespace-mode" && options?.method === "PUT") {
+            return Promise.resolve(new Response(JSON.stringify({ mode: "shown" })));
+          }
+          if (path === "/api/whitespace-mode") {
+            return Promise.resolve(new Response(JSON.stringify({ mode: "hidden" })));
+          }
+          return Promise.resolve(new Response(JSON.stringify({ global: {}, prs: {} })));
+        }),
+      );
+      await loadUiState();
+      expect(readBootWhitespaceMode()).toBe("shown");
+    } finally {
+      window.history.replaceState(null, "", originalUrl);
+    }
   });
 
   it("imports the legacy sidebar split pref", async () => {
@@ -739,7 +806,6 @@ describe("the one-time localStorage import", () => {
   it("imports the legacy prefs and layouts when the server store is empty", async () => {
     localStorage.setItem("purr.theme", "dark");
     localStorage.setItem("purr.view", "split");
-    localStorage.setItem("purr.whitespace", "1");
     localStorage.setItem("purr.wrap", "0");
     localStorage.setItem("purr.filetree", "1");
     localStorage.setItem("purr.filesort", "size");
@@ -762,7 +828,6 @@ describe("the one-time localStorage import", () => {
     expect(readGlobal()).toMatchObject({
       theme: "dark",
       view: "split",
-      hideWhitespace: true,
       wrap: false,
       treeView: true,
       fileSort: "size",

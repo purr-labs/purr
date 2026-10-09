@@ -1011,7 +1011,7 @@ void test("a disk-restored session serves a merge commit's replayed view", async
   const { session, p2 } = await p2CachedSession(t);
   const { sessions, ref } = restoreHarness(t, { cachedSession: session });
   const entry = await sessions.open(ref);
-  const views = await entry.commitViews();
+  const views = await entry.commitViews("shown");
   const merge = views.find((v) => v.oid === p2.merge)!;
 
   assert.equal(merge.baseline, "replayed");

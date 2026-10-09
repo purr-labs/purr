@@ -12,6 +12,7 @@ import {
   type SessionWithRanges,
 } from "../lib/scope.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
+import { countsForReview } from "../lib/reviewProgress.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useCommitChecks, useRangeViewFailed, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
@@ -127,8 +128,9 @@ const SinceReviewEntry = ({
   const failed = useRangeViewFailed(pr, selectable);
   if (!last) return null;
   const view = selectable === null ? undefined : rangeViewOf(session, selectable);
-  const reviewed = view?.files.filter((file) => file.reviewed).length ?? 0;
-  const total = view?.files.length ?? 0;
+  const countingFiles = view?.files.filter(countsForReview) ?? [];
+  const reviewed = countingFiles.filter((file) => file.reviewed).length;
+  const total = countingFiles.length;
   const short = last.reviewedShort;
   const retry = failed && pr && selectable !== null ? () => retryScopeView(pr, selectable) : null;
   const inert = selectable === null;
@@ -267,7 +269,7 @@ export const CommitRail = (): ReactNode => {
           isCloneManaged,
           baseRefName,
         );
-        const done = commit.reviewedCount === commit.files.length && commit.files.length > 0;
+        const done = commit.reviewedCount === commit.fileCount && commit.fileCount > 0;
         const hasBody = commit.body.length > 0;
         const isExpanded = expanded.has(commit.oid);
         const fullMessage = hasBody ? `${commit.subject}\n\n${commit.body}` : commit.subject;
@@ -334,7 +336,7 @@ export const CommitRail = (): ReactNode => {
                 rollup={commitChecks?.[commit.oid] ?? commit.checks ?? NO_COMMIT_CHECKS}
               />
               <span className={`sb-count count commit-badge ${done ? "done" : ""}`}>
-                {commit.reviewedCount}/{commit.files.length}
+                {commit.reviewedCount}/{commit.fileCount}
               </span>
             </span>
             <span className="sb-sub sub commit-sub">

@@ -624,6 +624,8 @@ describe("DiffPane CI check annotations rendering", () => {
           },
         ],
         reviewedCount: 0,
+        fileCount: 1,
+        mode: "shown" as const,
         churn: {
           handwritten: { additions: 1, deletions: 0 },
           generated: { additions: 0, deletions: 0, totalFiles: 0, files: [] },

@@ -696,3 +696,58 @@ void test("hasPendingUnmark reports true for buffered, pending, and failed unmar
   for (const call of calls) call.resolve();
   await unmarkPromise;
 });
+
+/* ------------------------------------------- skipIfAlreadyPushed */
+
+import { recordConfirmed } from "../src/viewedSync.ts";
+
+void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes based on confirmed state", async (t) => {
+  t.after(resetForTests);
+  const { pusher, calls } = recordingPusher();
+  const head = headSource(SESSION_HEAD);
+  const options = {
+    sessionHeadOid: SESSION_HEAD,
+    fetchHeadOid: head.fetch,
+    push: pusher,
+    debounceMs: 5,
+    skipIfAlreadyPushed: true,
+  };
+
+  // (a) confirmed true + nothing pending -> skipped
+  recordConfirmed("o/r#1", "a.ts", true);
+  await queueViewedChanges("o/r#1", "PR_id", [{ path: "a.ts", reviewed: true }], options);
+  assert.deepEqual(calls, [], "confirmed true + nothing pending is skipped");
+
+  // (b) intent true but the push failed -> not skipped (since confirmed is not true)
+  const { pusher: failPusher } = recordingPusher(new Set(["b.ts"]));
+  await pushViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], failPusher);
+  assert.deepEqual(syncStatus("o/r#1").failed, ["b.ts"]);
+  await queueViewedChanges("o/r#1", "PR_id", [{ path: "b.ts", reviewed: true }], options);
+  assert.deepEqual(calls, [["PR_id", "b.ts", true]], "intent true but push failed is not skipped");
+
+  // (c) after recordConfirmed(key, path, false) -> a flip push of true is NOT skipped
+  await queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], {
+    ...options,
+    skipIfAlreadyPushed: false,
+  });
+  recordConfirmed("o/r#1", "c.ts", false);
+  await queueViewedChanges("o/r#1", "PR_id", [{ path: "c.ts", reviewed: true }], options);
+  assert.deepEqual(
+    calls.slice(1), // ignore b.ts call
+    [
+      ["PR_id", "c.ts", true], // first write-driven push
+      ["PR_id", "c.ts", true], // second flip push (NOT skipped)
+    ],
+    "after recordConfirmed false, true is not skipped",
+  );
+
+  // (d) write-driven pushes (no option) are never skipped
+  recordConfirmed("o/r#1", "d.ts", true);
+  const writeOptions = { ...options, skipIfAlreadyPushed: false };
+  await queueViewedChanges("o/r#1", "PR_id", [{ path: "d.ts", reviewed: true }], writeOptions);
+  assert.deepEqual(
+    calls.slice(3),
+    [["PR_id", "d.ts", true]],
+    "write-driven pushes are never skipped",
+  );
+});

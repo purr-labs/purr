@@ -16,6 +16,7 @@ import type { Server } from "node:http";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { postJson } from "./helpers/prServer.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { reportGhFailure, resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -197,10 +198,10 @@ void test("disk session cache restores session and review instantly on reopen, r
     assert.ok(Array.isArray(review1.threads));
 
     // Mark file.txt as reviewed in run 1
-    const markRes = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/reviewed`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ path: "file.txt", reviewed: true, expectedHead: headOid }),
+    const markRes = await postJson(`${run1.url}/api/pr/octo/diskcacheroute/1/reviewed`, {
+      path: "file.txt",
+      reviewed: true,
+      expectedHead: headOid,
     });
     assert.equal(markRes.status, 200);
   } finally {

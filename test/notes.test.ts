@@ -247,7 +247,7 @@ void test("resolveNotes resolves a note whose blob is still the head blob", asyn
     name: "keep",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
   assert.equal(resolved?.id, note.id);
   assert.deepEqual(resolved?.resolved, { scope: "head", path: "churn.ts" });
 });
@@ -263,7 +263,7 @@ void test("resolveNotes falls back to the commit where a since-rewritten blob st
     name: "old churn",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
   assert.deepEqual(resolved?.resolved, { scope: first, path: "churn.ts" });
 });
 
@@ -278,7 +278,7 @@ void test("resolveNotes marks a note stale when its blob matches no known commit
     name: "gone",
   });
   const session = fakeSession(root, base, first, head, state);
-  const [resolved] = await resolveNotes(session, await commitViews(session));
+  const [resolved] = await resolveNotes(session, await commitViews(session, "shown"));
   assert.equal(resolved?.resolved, null);
 });
 

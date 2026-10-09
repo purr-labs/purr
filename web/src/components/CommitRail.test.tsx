@@ -76,6 +76,8 @@ describe("CommitRail", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -100,6 +102,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -125,6 +129,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -159,6 +165,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -186,6 +194,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -216,6 +226,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -243,6 +255,8 @@ describe("CommitRail", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -284,6 +298,8 @@ describe("CommitRail", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -321,6 +337,8 @@ const rangeCommit = (oid: string) => ({
   body: "",
   files: [makeFile(`src/${oid}.ts`)],
   reviewedCount: 0,
+  fileCount: 1,
+  mode: "shown" as const,
   checks: null,
   left: "parent",
   baseline: "exact" as const,
@@ -588,6 +606,8 @@ const commitWith = (checks: ChecksRollupPayload | null) => ({
   body: "",
   files: [],
   reviewedCount: 0,
+  fileCount: 0,
+  mode: "shown" as const,
   checks,
   left: "parent",
   baseline: "exact" as const,
@@ -751,11 +771,13 @@ describe("CommitRail per-commit checks glyph", () => {
           subject: "fix",
           body: "",
           files: [],
+          fileCount: 0,
           reviewedCount: 0,
           left: "parent",
           baseline: "exact",
           resolution: "res",
           churn: emptyChurn,
+          mode: "shown",
         },
       ],
     });
@@ -887,6 +909,8 @@ describe("CommitRail copy commit hash", () => {
           body: "Some detail about why.",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -902,6 +926,8 @@ describe("CommitRail copy commit hash", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -1095,6 +1121,8 @@ describe("CommitRail copy commit hash", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -1124,6 +1152,8 @@ describe("CommitRail copy commit hash", () => {
             body: "",
             files: [],
             reviewedCount: 0,
+            fileCount: 0,
+            mode: "shown" as const,
             checks: null,
             left: "parent",
             baseline: "exact" as const,
@@ -1156,6 +1186,8 @@ describe("CommitRail copy commit hash", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -1183,6 +1215,8 @@ describe("CommitRail copy commit hash", () => {
           body: "",
           files: [],
           reviewedCount: 0,
+          fileCount: 0,
+          mode: "shown" as const,
           checks: null,
           left: "parent",
           baseline: "exact" as const,
@@ -1196,6 +1230,26 @@ describe("CommitRail copy commit hash", () => {
     const timeEl = container.querySelector(".commit-time")!;
     fireEvent.click(timeEl);
     expect(useUi.getState().scope).toBe("c1");
+  });
+
+  it("a commit whose only file is nothingToReview shows 0/0, not done, and its progress label reads from fileCount", () => {
+    const wsSession = makeSession({
+      commits: [
+        makeCommit({
+          oid: "c1",
+          files: [makeFile("src/ws.ts", { nothingToReview: true })],
+          fileCount: 0,
+          reviewedCount: 0,
+        }),
+      ],
+    });
+    resetUi({ scope: "head" });
+    const { container } = renderWithData(<CommitRail />, { session: wsSession });
+    const rows = [...container.querySelectorAll<HTMLElement>(".commit")];
+    const c1Row = rows.find((row) => row.textContent?.includes("c1"));
+    const badge = c1Row?.querySelector(".commit-badge");
+    expect(badge?.textContent).toBe("0/0");
+    expect(badge?.classList.contains("done")).toBe(false);
   });
 });
 

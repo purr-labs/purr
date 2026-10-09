@@ -210,6 +210,12 @@
   opacity: 0.9;
 }
 
+.sidebar:focus-within .sb-row.sb-sel .sb-nothing-to-review,
+.sidebar:focus-within .sb-row.active .sb-nothing-to-review,
+.sidebar:focus-within .srclist .row.sel .sb-nothing-to-review {
+  color: color-mix(in srgb, var(--accent-fg) 82%, transparent);
+}
+
 .sb-row.sb-reviewed .sb-name,
 .sb-row.sb-reverted .sb-name,
 .file.reviewed .file-name,
@@ -236,6 +242,17 @@
   background: var(--text-muted);
   opacity: 0.55;
   display: block;
+}
+
+.sb-nothing-to-review {
+  width: auto;
+  height: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-muted);
+  font-weight: 600;
+  line-height: 16px;
 }
 
 .sb-meta,

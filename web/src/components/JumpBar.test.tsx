@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
 import {
   emptyChurn,
@@ -171,19 +171,32 @@ describe("JumpBar whitespace toggle", () => {
     resetUi({ scope: "head", path: "src/widget.ts" });
   });
 
-  it("is off by default and flips on click, persisting the choice", () => {
+  it("is off by default and flips on click", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/api/whitespace-mode")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+          return Promise.resolve(
+            new Response(JSON.stringify({ mode: body.mode ?? "hidden" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({})));
+      }),
+    );
     renderWithData(<JumpBar />);
     const button = screen.getByRole("button", { name: "Whitespace" });
     expect(button.getAttribute("aria-pressed")).toBe("false");
 
     fireEvent.click(button);
-    expect(useUi.getState().hideWhitespace).toBe(true);
+    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(true));
     expect(button.getAttribute("aria-pressed")).toBe("true");
-    expect(readGlobal().hideWhitespace).toBe(true);
 
     fireEvent.click(button);
-    expect(useUi.getState().hideWhitespace).toBe(false);
-    expect(readGlobal().hideWhitespace).toBe(false);
+    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(false));
   });
 });
 
@@ -286,6 +299,8 @@ const rangeCommit = (oid: string) => ({
   body: "",
   files: [],
   reviewedCount: 0,
+  fileCount: 0,
+  mode: "shown" as const,
   checks: null,
   left: "parent",
   baseline: "exact" as const,
@@ -562,11 +577,91 @@ describe("JumpBar ⋯ menu", () => {
   });
 
   it("toggles whitespace and sets the context like the inline controls", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/api/whitespace-mode")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+          return Promise.resolve(
+            new Response(JSON.stringify({ mode: body.mode ?? "hidden" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({})));
+      }),
+    );
     renderWithData(<JumpBar />);
     await openMore();
     fireEvent.click(screen.getByRole("menuitemcheckbox", { name: /Hide whitespace/ }));
-    expect(useUi.getState().hideWhitespace).toBe(true);
+    await waitFor(() => expect(useUi.getState().hideWhitespace).toBe(true));
     fireEvent.click(screen.getByRole("menuitemradio", { name: /12 lines/ }));
     expect(useUi.getState().context).toBe(12);
+  });
+});
+
+describe("JumpBar nothingToReview file", () => {
+  beforeEach(() => {
+    resetUi({ scope: "head", path: "src/ws.ts" });
+  });
+  afterEach(() => {
+    queryClient.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("renders the neutral state, renders no Reviewed toggle, and omits Reviewed from the ⋯ menu", async () => {
+    const session = makeSession({
+      headFiles: [makeFile("src/ws.ts", { reviewed: false, nothingToReview: true })],
+      summary: {
+        total: 0,
+        reviewed: 0,
+        remaining: 0,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
+        carryOver: null,
+        mode: "shown",
+      },
+    });
+    renderWithData(<JumpBar />, { session });
+
+    // 1. In the bar: no checkbox toggle, renders neutral state
+    expect(screen.queryByRole("checkbox", { name: /Reviewed/ })).toBeNull();
+    const neutral = screen.getByTitle("Only whitespace changed. Show whitespace to review it.");
+    expect(neutral).toBeTruthy();
+    expect(neutral.classList.contains("sb-nothing-to-review")).toBe(true);
+    expect(neutral.textContent).toBe("≈");
+
+    // 2. In the ⋯ menu: CheckboxItem is omitted
+    await openMore();
+    expect(screen.queryByRole("menuitemcheckbox", { name: /Reviewed/ })).toBeNull();
+  });
+
+  it("reads All changes count from session.summary instead of headFiles.length", () => {
+    const session = makeSession({
+      headFiles: [
+        makeFile("src/ws.ts", { reviewed: false, nothingToReview: true }),
+        makeFile("src/a.ts", { reviewed: true }),
+      ],
+      summary: {
+        total: 1,
+        reviewed: 1,
+        remaining: 0,
+        size: { total: 0, reviewed: 0 },
+        sizeExcludingGenerated: { total: 0, reviewed: 0 },
+        changedSinceReview: [],
+        unplacedReviews: 0,
+        carryOver: null,
+        mode: "shown",
+      },
+    });
+    renderWithData(<JumpBar />, { session });
+
+    // Click scope button to open scope menu
+    fireEvent.click(screen.getByRole("button", { name: "Commit scope" }));
+    const count = document.querySelector(".jb-menu-count");
+    expect(count?.textContent).toBe("1/1");
   });
 });

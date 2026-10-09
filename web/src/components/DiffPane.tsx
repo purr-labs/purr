@@ -3751,10 +3751,6 @@ const CodeHtml = memo(function CodeHtml({ html }: { html: string }): ReactNode {
 const lineHtml = (lines: readonly string[] | null, number: number | null, text: string): string =>
   (number !== null ? lines?.[number - 1] : undefined) ?? escapeHtml(text);
 
-/** The hover on a row the server marked outside review (`DiffLine.outsideReview`). */
-const OUTSIDE_REVIEW_TITLE =
-  "Hiding whitespace shows this line as changed, but the full diff leaves it unchanged, so review progress leaves it out. Show whitespace to see the full diff.";
-
 /**
  * One unified-view diff row (plus its adjacent composer/note-form/threads
  * rows). Memoized, with the focus/flash/composer/note-form store lookups
@@ -4015,8 +4011,7 @@ const UnifiedRow = memo(function UnifiedRow({
               ? ` annotation-range-${rowAnnotations.strongest.toLowerCase()}`
               : ""
           }`}
-          data-outside-review={line.outsideReview ? "true" : undefined}
-          title={provenance ?? (line.outsideReview ? OUTSIDE_REVIEW_TITLE : undefined)}
+          title={provenance}
         >
           {/* Nowrap's horizontal scrollbox lives on THIS inner wrapper, not
               the cell — the gutter-hosted `.line-actions` sits outside it, so
@@ -4376,8 +4371,7 @@ const SplitCell = ({
         }`}
         data-side={side}
         data-reviewed={isCovered ? "true" : undefined}
-        data-outside-review={tone && line.outsideReview ? "true" : undefined}
-        title={provenance ?? (tone && line.outsideReview ? OUTSIDE_REVIEW_TITLE : undefined)}
+        title={provenance}
         onClick={(e) => {
           if (number !== null) {
             e.stopPropagation();
@@ -5597,24 +5591,44 @@ export const FileDiffBody = memo(function FileDiffBody({
         : NO_LINES;
 
     const map = new Map<number, MovedSinceReview[]>();
+    let reviewNewLines: Set<number> | null = null;
+    const getReviewNewLines = (): Set<number> => {
+      if (reviewNewLines !== null) return reviewNewLines;
+      reviewNewLines = new Set<number>();
+      if (file) {
+        for (const h of file.hunks) {
+          for (const l of h.lines) {
+            if (l.newNumber !== null && isReviewLine(l)) {
+              reviewNewLines.add(l.newNumber);
+            }
+          }
+        }
+      }
+      return reviewNewLines;
+    };
+
     for (const witness of moves) {
       if (witness.target.path !== targetPath || witness.anchorLine === null) {
         continue;
       }
+      const rnl = getReviewNewLines();
+      const targetReviewLines: number[] = [];
+      for (const [start, end] of witness.changed) {
+        for (let l = start; l <= end; l++) {
+          if (rnl.has(l)) targetReviewLines.push(l);
+        }
+      }
+      if (targetReviewLines.length === 0) {
+        continue;
+      }
       const allCovered =
-        coveredNewSet === "all" ||
-        (witness.changed.length > 0 &&
-          witness.changed.every(([start, end]) => {
-            for (let l = start; l <= end; l++) {
-              if (!coveredNewSet.has(l)) return false;
-            }
-            return true;
-          }));
+        coveredNewSet === "all" || targetReviewLines.every((l) => coveredNewSet.has(l));
 
       if (!allCovered) {
-        const list = map.get(witness.anchorLine) ?? [];
+        const anchor = targetReviewLines[0]!;
+        const list = map.get(anchor) ?? [];
         list.push(witness);
-        map.set(witness.anchorLine, list);
+        map.set(anchor, list);
       }
     }
     return map.size > 0 ? map : undefined;

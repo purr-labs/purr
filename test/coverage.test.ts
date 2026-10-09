@@ -37,7 +37,7 @@ void test("checking in a commit view covers that commit's lines only, not inheri
     identityAt: c2.oid,
   });
   const session = sessionFor(root, [base.oid, c1.oid, c2.oid], state);
-  assert.deepEqual((await scopeCoverage(session, "head")).get("a.ts"), {
+  assert.deepEqual((await scopeCoverage(session, "head", "shown")).get("a.ts"), {
     path: "a.ts",
     covered: 1,
     total: 5,
@@ -70,10 +70,11 @@ void test("a line-less change is reviewed only by an ack with an equal ChangeIde
     markedAt: c1,
   });
   const session = sessionFor(root, [base.oid, c1], state);
-  assert.equal((await scopeCoverage(session, "head")).get("run.sh")?.reviewed, true);
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("run.sh")?.reviewed, true);
   state.acks = [{ ...state.acks[0]!, change: { ...change, oldMode: "100755", newMode: "100644" } }];
   assert.equal(
-    (await scopeCoverage(sessionFor(root, [base.oid, c1], state), "head")).get("run.sh")?.reviewed,
+    (await scopeCoverage(sessionFor(root, [base.oid, c1], state), "head", "shown")).get("run.sh")
+      ?.reviewed,
     false,
   );
 });
@@ -105,7 +106,7 @@ void test("an ack made on another incarnation of the path does not review the fi
     markedAt: base.oid,
   });
   const session = sessionFor(root, [base.oid, c1, c2.oid, c3], state);
-  assert.equal((await scopeCoverage(session, "head")).get("run.sh")?.reviewed, false);
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("run.sh")?.reviewed, false);
 });
 
 void test("a legacy blob approval covers nothing: approvals are retired", async (t) => {
@@ -125,7 +126,10 @@ void test("a legacy blob approval covers nothing: approvals are retired", async 
     marks: [],
   });
   const session = sessionFor(root, [base.oid, c1.oid], load("octo/smoke", 1));
-  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed ?? false, false);
+  assert.equal(
+    (await scopeCoverage(session, "head", "shown")).get("a.ts")?.reviewed ?? false,
+    false,
+  );
 });
 
 void test("projectMarks reports every owner of a covered line", async () => {
@@ -158,7 +162,7 @@ void test("projectMarks reports every owner of a covered line", async () => {
     ],
   };
   const session = sessionFor("", ["b", "h"], state);
-  const cov = await projectMarks(session, undefined, {
+  const cov = await projectMarks(session, undefined, "shown", {
     diffFiles: [{ ...file, blob: "n", oldBlob: "o" }],
   });
   assert.deepEqual(cov.get("a.ts")?.newOwners.get(2), new Set(["all", "pair:x..y"]));
@@ -193,11 +197,11 @@ void test("scopeCoverage is cached until a record array is replaced", async (t) 
     identityAt: c1.oid,
   });
   const session = sessionFor(root, [base.oid, c1.oid], state);
-  const first = await scopeCoverage(session, "head");
-  assert.equal(await scopeCoverage(session, "head"), first);
+  const first = await scopeCoverage(session, "head", "shown");
+  assert.equal(await scopeCoverage(session, "head", "shown"), first);
   await session.ledger.publish({ fields: { marks: [] } });
-  assert.notEqual(await scopeCoverage(session, "head"), first);
-  const again = await scopeCoverage(session, "head");
+  assert.notEqual(await scopeCoverage(session, "head", "shown"), first);
+  const again = await scopeCoverage(session, "head", "shown");
   await session.ledger.publish({
     fields: {
       acks: [
@@ -217,7 +221,7 @@ void test("scopeCoverage is cached until a record array is replaced", async (t) 
       ],
     },
   });
-  assert.notEqual(await scopeCoverage(session, "head"), again);
+  assert.notEqual(await scopeCoverage(session, "head", "shown"), again);
 });
 
 void test("a commit scope named as a string and as { commit } shares one projection", async (t) => {
@@ -242,11 +246,19 @@ void test("a commit scope named as a string and as { commit } shares one project
   const session = sessionFor(root, [base.oid, c1.oid, c2.oid], state);
   assert.equal(scopeKeyOf(c1.oid), scopeKeyOf({ kind: "commit", oid: c1.oid }));
   assert.equal(scopeKeyOf(undefined), scopeKeyOf("head"));
-  const projected = await projectMarks(session, { kind: "commit", oid: c1.oid });
-  assert.equal(await projectMarks(session, c1.oid), projected, "one projection for both names");
-  const coverage = await scopeCoverage(session, { kind: "commit", oid: c1.oid });
+  const projected = await projectMarks(session, { kind: "commit", oid: c1.oid }, "shown");
+  assert.equal(
+    await projectMarks(session, c1.oid, "shown"),
+    projected,
+    "one projection for both names",
+  );
+  const coverage = await scopeCoverage(session, { kind: "commit", oid: c1.oid }, "shown");
   assert.equal(coverage.get("a.ts")?.covered, 1);
-  assert.equal(await scopeCoverage(session, c1.oid), coverage, "one coverage read for both names");
+  assert.equal(
+    await scopeCoverage(session, c1.oid, "shown"),
+    coverage,
+    "one coverage read for both names",
+  );
 });
 
 void test("a scope's diff files are read once per session, whatever the records do", async (t) => {
@@ -255,11 +267,11 @@ void test("a scope's diff files are read once per session, whatever the records 
   const c1 = commitFile(root, "a.ts", "1\n", "c1");
   const session = sessionFor(root, [base.oid, c1.oid], empty());
   const revs = { base: base.oid, head: c1.oid };
-  const files = await scopeDiffFiles(session, revs);
+  const files = await scopeDiffFiles(session, revs, "shown");
   assert.equal(files[0]?.blob, c1.blob);
   assert.equal(files[0]?.oldBlob, base.blob);
   session.state.marks = [];
-  assert.equal(await scopeDiffFiles(session, revs), files);
+  assert.equal(await scopeDiffFiles(session, revs, "shown"), files);
 });
 
 void test("a replaced marks array shows up in cached coverage", async (t) => {
@@ -278,14 +290,14 @@ void test("a replaced marks array shows up in cached coverage", async (t) => {
     context: "all",
   });
   const session = sessionFor(root, [base.oid, c1.oid], state);
-  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, false);
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("a.ts")?.reviewed, false);
   // Every writer publishes through ledger: that is what the cache keys on.
   await session.ledger.publish({
     fields: {
       marks: [...session.state.marks, { ...session.state.marks[0]!, id: "m2", newRange: [3, 3] }],
     },
   });
-  assert.equal((await scopeCoverage(session, "head")).get("a.ts")?.reviewed, true);
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("a.ts")?.reviewed, true);
 });
 
 void test("a failed blob lookup is neither cached nor baked into cached coverage", async (t) => {
@@ -313,17 +325,18 @@ void test("a failed blob lookup is neither cached nor baked into cached coverage
   const git = flakyCatFile(t);
 
   git.fail();
-  assert.equal((await scopeDiffFiles(session, revs))[0]?.blob, "absent");
-  assert.equal((await scopeCoverage(session, "head")).get("b.ts")?.reviewed, false);
+  assert.equal((await scopeDiffFiles(session, revs, "shown"))[0]?.blob, "absent");
+  assert.equal((await scopeCoverage(session, "head", "shown")).get("b.ts")?.reviewed, false);
 
   git.heal();
-  assert.equal((await scopeDiffFiles(session, revs))[0]?.blob, base.blob);
-  assert.deepEqual((await scopeCoverage(session, "head")).get("b.ts"), {
+  assert.equal((await scopeDiffFiles(session, revs, "shown"))[0]?.blob, base.blob);
+  assert.deepEqual((await scopeCoverage(session, "head", "shown")).get("b.ts"), {
     path: "b.ts",
     covered: 0,
     total: 0,
     outstanding: 0,
     reviewed: true,
+    lineless: true,
   });
 });
 
@@ -345,9 +358,9 @@ void test("a successful empty scope diff is cached like any other", async (t) =>
     context: "all",
   });
   const session = sessionFor(root, [base.oid, c1.oid, c2], state);
-  const first = await scopeCoverage(session, { kind: "commit", oid: c2 });
+  const first = await scopeCoverage(session, { kind: "commit", oid: c2 }, "shown");
   assert.equal(first.size, 0);
-  assert.equal(await scopeCoverage(session, { kind: "commit", oid: c2 }), first);
+  assert.equal(await scopeCoverage(session, { kind: "commit", oid: c2 }, "shown"), first);
 });
 
 const cov = (covered: number, total: number, outstanding: number): FileCoverage => ({

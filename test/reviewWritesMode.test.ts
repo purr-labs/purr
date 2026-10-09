@@ -1,0 +1,383 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { scenario } from "./helpers/reviewScenario.ts";
+import { sessionFor } from "./helpers/prServer.ts";
+import { applyReviewWrite, pushViewedForModeFlip } from "../src/reviewWrites.ts";
+
+const BEFORE = "x\nb\n  c\n  d\n";
+const AFTER = "x\nc\nd\nb\n";
+const ROW = 4;
+
+void test("a hidden-mode tick on a row the real diff calls unchanged is kept and counts only while hidden", async (t) => {
+  const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
+  await s.setMode("hidden");
+  const res = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const body = (await res.json()) as { mode: string };
+  assert.equal(body.mode, "hidden");
+  assert.deepEqual((await s.coverage("head", "a.ts", "hidden")).newLines, [ROW]);
+  await s.setMode("shown");
+  assert.deepEqual((await s.coverage("head", "a.ts", "shown")).newLines, []);
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+});
+
+void test("a hidden-mode tick on a line both diffs change is ordinary", async (t) => {
+  const BEFORE_BOTH = "x\nb\n  c\n  d\n\nz\n";
+  const AFTER_BOTH = "x\nc\nd\nb\n\nZ\n";
+  const BOTH_ROW = 6;
+  const s = await scenario(t, [{ "a.ts": BEFORE_BOTH }, { "a.ts": AFTER_BOTH }]);
+  await s.setMode("hidden");
+  const res = await s.lines("head", "a.ts", "RIGHT", BOTH_ROW, BOTH_ROW, true, "hidden");
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const body = (await res.json()) as { mode: string };
+  assert.equal(body.mode, "hidden");
+  assert.deepEqual((await s.coverage("head", "a.ts", "hidden")).newLines, [BOTH_ROW]);
+  await s.setMode("shown");
+  assert.deepEqual((await s.coverage("head", "a.ts", "shown")).newLines, [BOTH_ROW]);
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 0);
+});
+
+void test("a write made in the old mode is refused and changes nothing", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "2\n" }]);
+  await s.setMode("hidden");
+  const before = s.records().marks.length;
+  const res = await s.lines("head", "a.ts", "RIGHT", 1, 1, true, "shown");
+  assert.equal(res.status, 400);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const payload = (await res.json()) as { error: string; code?: string };
+  assert.equal(payload.code, "stale_mode");
+  assert.equal(s.records().marks.length, before);
+});
+
+void test("a write body without mode answers 400", async (t) => {
+  const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "2\n" }]);
+  const res = await fetch(`${s.pr}/reviewed`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      path: "a.ts",
+      reviewed: true,
+      expectedHead: s.oids[1],
+    }),
+  });
+  assert.equal(res.status, 400);
+});
+
+void test("a file entry for a file with nothing to review in hidden mode is a no-op", async (t) => {
+  const s = await scenario(t, [{ "ws.ts": "a\n  b\n" }, { "ws.ts": "a\n    b\n" }]);
+  await s.setMode("hidden");
+  const beforeAcks = s.records().acks.length;
+  const beforeMarks = s.records().marks.length;
+  const res = await s.check("ws.ts", "head", true, "hidden");
+  assert.equal(res.status, 200);
+  assert.equal(s.records().acks.length, beforeAcks);
+  assert.equal(s.records().marks.length, beforeMarks);
+});
+
+void test("Undo round-trip on a hidden-only mark clears and restores the record", async (t) => {
+  const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
+  await s.setMode("hidden");
+  const res = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
+  assert.equal(res.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const data = (await res.json()) as { transactionId: string };
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+
+  const undoRes = await s.write("review/undo", { transactionId: data.transactionId }, "hidden");
+  assert.equal(undoRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const undoData = (await undoRes.json()) as { undone: boolean; mode: string };
+  assert.equal(undoData.undone, true);
+  assert.equal(undoData.mode, "hidden");
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 0);
+
+  const againRes = await s.lines("head", "a.ts", "RIGHT", ROW, ROW, true, "hidden");
+  assert.equal(againRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const againData = (await againRes.json()) as { transactionId: string };
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 1);
+
+  const undoRes2 = await s.write(
+    "review/undo",
+    { transactionId: againData.transactionId },
+    "hidden",
+  );
+  assert.equal(undoRes2.status, 200);
+  assert.equal(s.records().marks.filter((m) => m.hiddenOnly).length, 0);
+});
+
+void test("whitespace toggle to hidden pushes Viewed true exactly for files it completes, and dedupes on flip back/forth", async (t) => {
+  const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = "10";
+  t.after(() => {
+    process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
+  });
+
+  const s = await scenario(t, [
+    { "a.ts": "x\n b\n", "b.ts": "1\n", "c.ts": "ws\n  y\n" },
+    { "a.ts": "x\n  b\nz\n", "b.ts": "2\n", "c.ts": "ws\n    y\n" },
+  ]);
+
+  s.gh.respondWhen(
+    "mergeStateStatus",
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      headRefOid: s.oids[1],
+      updatedAt: "2026-09-01T00:09:00Z",
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      reviews: [],
+      assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+    }),
+  );
+  s.gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+  s.gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+  s.gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await s.setMode("shown");
+  const wsRes = await s.check("c.ts", "head", true, "shown");
+  assert.equal(wsRes.status, 200);
+
+  const res2 = await s.lines("head", "a.ts", "RIGHT", 3, 3, true, "shown");
+  assert.equal(res2.status, 200);
+
+  for (let i = 0; i < 200; i++) {
+    const cList = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+    if (cList.length >= 2) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+
+  const callsBeforeHidden = s.gh
+    .calls()
+    .filter((c) => c.some((arg) => arg.includes("markFileAsViewed"))).length;
+
+  await s.setMode("hidden");
+  await new Promise((r) => setTimeout(r, 100));
+
+  let viewedCallsAfterHidden = s.gh
+    .calls()
+    .filter((c) =>
+      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
+    );
+
+  assert.equal(viewedCallsAfterHidden.length, callsBeforeHidden + 1);
+  assert.ok(
+    viewedCallsAfterHidden[viewedCallsAfterHidden.length - 1]!.some((arg: string) =>
+      arg.includes("markFileAsViewed"),
+    ),
+  );
+  assert.ok(
+    viewedCallsAfterHidden[viewedCallsAfterHidden.length - 1]!.some((arg: string) =>
+      arg.includes("a.ts"),
+    ),
+  );
+
+  const callsBeforeShown = viewedCallsAfterHidden.length;
+
+  await s.setMode("shown");
+  await new Promise((r) => setTimeout(r, 100));
+
+  let viewedCallsAfterShown = s.gh
+    .calls()
+    .filter((c) =>
+      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
+    );
+
+  assert.equal(viewedCallsAfterShown.length, callsBeforeShown);
+
+  const callsBeforeHidden2 = viewedCallsAfterShown.length;
+
+  await s.setMode("hidden");
+  await new Promise((r) => setTimeout(r, 100));
+
+  let viewedCallsAfterHidden2 = s.gh
+    .calls()
+    .filter((c) =>
+      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
+    );
+
+  assert.equal(viewedCallsAfterHidden2.length, callsBeforeHidden2);
+});
+
+void test("a whitespace flip pushes nothing for an already Viewed file", async (t) => {
+  const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = "10";
+  t.after(() => {
+    process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
+  });
+
+  const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "2\n" }]);
+  s.gh.respondWhen(
+    "mergeStateStatus",
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      headRefOid: s.oids[1],
+      updatedAt: "2026-09-01T00:09:00Z",
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      reviews: [],
+      assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+    }),
+  );
+  s.gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await s.setMode("shown");
+  const res = await s.check("a.ts", "head", true, "shown");
+  assert.equal(res.status, 200);
+
+  let viewedCalls: string[][] = [];
+  for (let i = 0; i < 200; i++) {
+    viewedCalls = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+    if (viewedCalls.length > 0) break;
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(viewedCalls.length, 1);
+
+  await s.setMode("hidden");
+  await new Promise((r) => setTimeout(r, 100));
+
+  viewedCalls = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+  assert.equal(viewedCalls.length, 1);
+});
+
+void test("a stale Undo after a mode toggle is rejected without withdrawing Viewed", async (t) => {
+  const prevDebounce = process.env.PURR_VIEWED_DEBOUNCE_MS;
+  process.env.PURR_VIEWED_DEBOUNCE_MS = "10";
+  t.after(() => {
+    process.env.PURR_VIEWED_DEBOUNCE_MS = prevDebounce;
+  });
+
+  const s = await scenario(t, [{ "a.ts": "1\n" }, { "a.ts": "2\n" }, { "b.ts": "x\n" }]);
+  s.gh.respondWhen(
+    "mergeStateStatus",
+    JSON.stringify({
+      id: "PR_smoke1",
+      number: 1,
+      headRefOid: s.oids[2],
+      updatedAt: "2026-09-01T00:09:00Z",
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      reviews: [],
+      assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+    }),
+  );
+  s.gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  await s.setMode("hidden");
+
+  // Re-sequenced per Task 7 Fix 2: hidden-mode writes now warm their hidden
+  // diffs in prefetchWriteDiffs, so answerReviewWrite makes no git calls.
+  // The write completes in hidden mode, the mode toggles to shown, and the
+  // subsequent Undo in the old mode is rejected as stale without withdrawing Viewed.
+  const writeRes = await s.check("a.ts", "head", true, "hidden");
+  assert.equal(writeRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion
+  const writeBody = (await writeRes.json()) as { mode: string };
+  assert.equal(writeBody.mode, "hidden");
+
+  await s.setMode("shown");
+
+  const undoRes = await s.write("review/undo", {}, "hidden");
+  assert.equal(undoRes.status, 400);
+
+  let viewedCalls: string[][] = [];
+  for (let i = 0; i < 200; i++) {
+    viewedCalls = s.gh
+      .calls()
+      .filter((c) =>
+        c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
+      );
+    if (viewedCalls.length > 0) {
+      await new Promise((r) => setTimeout(r, 50));
+      viewedCalls = s.gh
+        .calls()
+        .filter((c) =>
+          c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
+        );
+      break;
+    }
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(viewedCalls.length, 1);
+  assert.ok(viewedCalls[0]!.some((arg) => arg.includes("markFileAsViewed")));
+});
+
+void test("pushViewedForModeFlip excludes nothingToReview files and includes completed real files", async (t) => {
+  const s = await scenario(t, [
+    { "ws.ts": "a\n  b\n", "real.ts": BEFORE },
+    { "ws.ts": "a\n    b\n", "real.ts": AFTER },
+  ]);
+  const session = sessionFor(s.root, s.oids, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+  });
+
+  await applyReviewWrite(session, {
+    scope: "head",
+    changes: [],
+    files: [
+      { path: "ws.ts", reviewed: true },
+      { path: "real.ts", reviewed: true },
+    ],
+    mode: "shown",
+  });
+
+  const flips = await pushViewedForModeFlip(session, "hidden", "shown");
+  assert.equal(
+    flips.some((f) => f.path === "ws.ts"),
+    false,
+  );
+  assert.equal(
+    flips.some((f) => f.path === "real.ts"),
+    true,
+  );
+  assert.deepEqual(flips, [{ path: "real.ts", reviewed: true }]);
+});

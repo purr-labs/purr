@@ -3613,6 +3613,8 @@ describe("DiffPane scroll memory keyed by content", () => {
     for (const scope of ["head", "c1oid"]) {
       client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
       client.setQueryData(["diff", prKey, scope, "README.md", 3, true], DIFF_WITH_CONTEXT);
+      client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, false], DIFF_WITH_CONTEXT);
+      client.setQueryData(["diff", prKey, scope, "README.md", 3, false], DIFF_WITH_CONTEXT);
     }
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -3750,15 +3752,33 @@ describe("DiffPane scroll memory keyed by content", () => {
     spy.mockRestore();
   });
 
-  it("preserves scroll and realigns when toggling whitespace", () => {
+  it("preserves scroll and realigns when toggling whitespace", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/api/whitespace-mode")) {
+          const body = typeof init?.body === "string" ? JSON.parse(init.body) : {};
+          return Promise.resolve(
+            new Response(JSON.stringify({ mode: body.mode ?? "shown" }), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            }),
+          );
+        }
+        return Promise.resolve(new Response(JSON.stringify({})));
+      }),
+    );
     renderBothScopes();
     scrollTo(140);
     act(() => useUi.setState({ focusLine: "RIGHT:8" }));
     const spy = vi.spyOn(Element.prototype, "scrollIntoView");
-    act(() => setHideWhitespace(!useUi.getState().hideWhitespace));
+    await act(async () => {
+      await setHideWhitespace(!useUi.getState().hideWhitespace);
+    });
     expect(scroller().scrollTop).toBe(140);
     expect(spy, "the toggle opens a correction and realigns").toHaveBeenCalled();
     spy.mockRestore();
+    vi.unstubAllGlobals();
   });
 
   it("preserves position and focusLine when opening a split panel for the same file", () => {
@@ -3834,6 +3854,7 @@ describe("DiffPane scroll memory keyed by content", () => {
     stamp: { epoch: 1, revision: 1 },
     identity: "range-identity",
     complete: true,
+    mode: "shown",
     ...overrides,
   });
 

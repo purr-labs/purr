@@ -9,6 +9,7 @@ import type { Server } from "node:http";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { postJson } from "./helpers/prServer.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import {
   MoveService,
@@ -600,29 +601,25 @@ void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare
   assert.equal(sinceMoves.head, c2Oid);
 
   // 9. POST marks/batch to mark the moved code reviewed on both endpoints
-  const markBatchRes = await fetch(`${pr}/marks/batch`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      expectedBase: baseOid,
-      expectedHead: c2Oid,
-      changes: [
-        {
-          path: move.source.path,
-          side: "LEFT",
-          start: move.source.startLine,
-          end: move.source.endLine,
-          on: true,
-        },
-        {
-          path: move.target.path,
-          side: "RIGHT",
-          start: move.target.startLine,
-          end: move.target.endLine,
-          on: true,
-        },
-      ],
-    }),
+  const markBatchRes = await postJson(`${pr}/marks/batch`, {
+    expectedBase: baseOid,
+    expectedHead: c2Oid,
+    changes: [
+      {
+        path: move.source.path,
+        side: "LEFT",
+        start: move.source.startLine,
+        end: move.source.endLine,
+        on: true,
+      },
+      {
+        path: move.target.path,
+        side: "RIGHT",
+        start: move.target.startLine,
+        end: move.target.endLine,
+        on: true,
+      },
+    ],
   });
   assert.equal(markBatchRes.status, 200, await markBatchRes.clone().text());
   const markBatchData = await json<MarkBatchResponse>(markBatchRes);

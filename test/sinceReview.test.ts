@@ -960,7 +960,7 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   const { root, base, c1, c2, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
   await ensureScope(session, { kind: "since", oid: c1 });
-  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`));
+  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`), "shown");
 
   const expected = shell(root, `git diff --name-only ${c1}..${c3}`).trim().split("\n").toSorted();
   assert.deepEqual(view.files.map((file) => file.path).toSorted(), expected);
@@ -972,7 +972,7 @@ void test("the since scope's file list is exactly git diff <reviewedOid>..<head>
   );
   await ensureScope(session, { kind: "range", from: c2, to: c3 });
   assert.deepEqual(
-    (await rangeView(session, await resolvedScope(session, `${c2}..${c3}`))).files.map(
+    (await rangeView(session, await resolvedScope(session, `${c2}..${c3}`), "shown")).files.map(
       (file) => file.path,
     ),
     ["b.ts", "c.ts"],
@@ -1006,8 +1006,9 @@ void test("since-scope blobs resolve at head, so files reviewed there stay revie
     expectedHead: c3,
     changes: [],
     files: [{ path: "b.ts", reviewed: true }],
+    mode: "shown",
   });
-  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`));
+  const view = await rangeView(session, await resolvedScope(session, `since:${c1}`), "shown");
   assert.equal(view.files.find((file) => file.path === "b.ts")?.reviewed, true);
   assert.equal(view.files.find((file) => file.path === "c.ts")?.reviewed, false);
   assert.equal(view.to, c3);

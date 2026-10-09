@@ -72,17 +72,17 @@ void test("the summary names the newest carry-over for the current head that cou
   const head = commitFile(root, "a.txt", "1\n2\n", "c1").oid;
   const state: store.ReviewState = { marks: [], acks: [], notes: [], collapsed: [] };
   const session = sessionFor(root, [base, head], state);
-  assert.equal((await review.summary(session)).carryOver, null);
+  assert.equal((await review.summary(session, "shown")).carryOver, null);
 
   const older = entry({ head, at: "2026-09-28T09:00:00.000Z" });
   const newer = entry({ head, mode: "content", reason: "shallow", at: "2026-09-28T11:00:00.000Z" });
   const empty = entry({ head, keptLines: 0, lostLines: 0, at: "2026-09-28T12:00:00.000Z" });
   state.carryOvers = [older, newer, empty];
   const { revisions: _revisions, ...shown } = newer;
-  assert.deepEqual((await review.summary(session)).carryOver, shown);
+  assert.deepEqual((await review.summary(session, "shown")).carryOver, shown);
 
   state.carryOvers = [entry({ head: "d".repeat(40) })];
-  assert.equal((await review.summary(session)).carryOver, null);
+  assert.equal((await review.summary(session, "shown")).carryOver, null);
 });
 
 void test("load keeps a heads list of strings and drops anything else", (t) => {
