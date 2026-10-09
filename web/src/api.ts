@@ -32,11 +32,15 @@ export class ApiError extends Error {
    * is opening a PR or refreshing one, and can say so.
    */
   readonly code: string | undefined;
+  readonly committed: number | undefined;
+  readonly epoch: number | undefined;
 
-  constructor(message: string, status: number, code?: string) {
+  constructor(message: string, status: number, code?: string, committed?: number, epoch?: number) {
     super(message);
     this.status = status;
     this.code = code;
+    this.committed = committed;
+    this.epoch = epoch;
   }
 }
 
@@ -106,13 +110,18 @@ const text = (value: unknown): string | undefined =>
 
 /** The error a non-ok response stands for. */
 const failureOf = (status: number, payload: Record<string, unknown>): Error => {
-  if (status === 503 && payload.offline === true) {
+  const actualStatus = typeof status === "number" ? status : 500;
+  if (actualStatus === 503 && payload.offline === true) {
     return new OfflineError(text(payload.error) ?? "You're offline");
   }
+  const committed = typeof payload.committed === "number" ? payload.committed : undefined;
+  const epoch = typeof payload.epoch === "number" ? payload.epoch : undefined;
   return new ApiError(
     text(payload.detail) ?? text(payload.error) ?? "request failed",
-    status,
+    actualStatus,
     text(payload.code),
+    committed,
+    epoch,
   );
 };
 

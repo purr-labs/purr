@@ -39,6 +39,9 @@ import type {
 import { defaultSortDirection } from "../lib/files.ts";
 import { scopeRevs } from "../lib/scope.ts";
 import { resetActionLatches } from "../actions.ts";
+import { resetReviewOwners } from "../lib/reviewOwners.ts";
+import { resetReviewQueue } from "../lib/reviewQueue.ts";
+import { resetReviewReads } from "../lib/reviewReads.ts";
 import { resetInflight } from "../lib/inflight.ts";
 import { initialMergeBoxUi, type MergeBoxUi } from "../lib/mergeBox.ts";
 import { clearPendingUiWrites } from "../lib/uiState.ts";
@@ -706,6 +709,9 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
   // stale-viewed toast epochs) leak exactly the same way, so they reset here too.
   resetInflight();
   resetActionLatches();
+  resetReviewOwners();
+  resetReviewReads();
+  resetReviewQueue();
   // The identity hook's own page-session latch (`queries.ts`) is module state
   // of exactly the same kind: without this, the FIRST test to render `PrTabs`
   // marks the fixture refs "already asked about" for every test after it.

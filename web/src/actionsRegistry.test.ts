@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import * as actions from "./actions.ts";
 import { inflightKeys, resetInflight } from "./lib/inflight.ts";
+import { busy } from "./lib/reviewQueue.ts";
 import { reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import {
@@ -129,8 +130,17 @@ describe("every exported server write registers an in-flight key", () => {
     it(`${name} holds a registry key while it runs`, () => {
       resetInflight();
       void call();
-      const keys = [...inflightKeys()];
-      expect(keys, `${name} registered no key`).toHaveLength(expected);
+      if (
+        name === "setReviewed" ||
+        name === "bulkSetReviewed" ||
+        name === "batchSetMarks" ||
+        name === "undoLastReview"
+      ) {
+        expect(busy(fixtureRef), `${name} was not busy while running`).toBe(true);
+      } else {
+        const keys = [...inflightKeys()];
+        expect(keys, `${name} registered no key`).toHaveLength(expected);
+      }
     });
   }
 
@@ -156,7 +166,6 @@ describe("every exported server write registers an in-flight key", () => {
         "discardKey",
         "editCommentKey",
         "fileCommentKey",
-        "marksWriteKey",
         "noteKey",
         "mergeKey",
         "openPrKey",
@@ -169,7 +178,6 @@ describe("every exported server write registers an in-flight key", () => {
         "reviewerAddKey",
         "reviewerKey",
         "submitKey",
-        "undoKey",
       ].toSorted(),
     );
     // `uploadAttachment` is the one exported write with no key, deliberately: one

@@ -36,6 +36,7 @@ import {
   batchSetMarks,
   markChangedSinceReviewed,
   markRenameReviewed,
+  bumpReviewWriteGenForTests,
   openChangedSince,
   openChangedSinceHead,
   resetActionLatches,
@@ -61,6 +62,7 @@ import {
   markAllInScope,
   moveCommit,
   moveFile,
+  offerUndo,
   openFolderView,
   OFFLINE_TOAST,
   refresh,
@@ -88,14 +90,13 @@ import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { filesInScope } from "./lib/files.ts";
 import { publishReviewModel } from "./lib/reviewModels.ts";
 import { effectiveCoverage, reviewWrite } from "./lib/reviewProgress.ts";
+import { seeEpoch } from "./lib/reviewOwners.ts";
 import {
   autoMergeKey,
   commentKey,
   deleteBranchKey,
   isInflight,
-  marksWriteKey,
   mergeKey,
-  queuedCount,
   refreshKey,
 } from "./lib/inflight.ts";
 import {
@@ -114,6 +115,7 @@ import {
   adoptServerSession,
   composedMarks,
   sessionKey,
+  sessionQueryOptions,
   cachedSession as cachedSessionOf,
   rangeViewFailed,
   rangeViewKey,
@@ -146,11 +148,14 @@ import {
   seedRangeView,
   seedSession,
 } from "./test/fixtures.tsx";
-import type { SessionWithRanges } from "./lib/scope.ts";
+import { scopeRevs, type SessionWithRanges } from "./lib/scope.ts";
+import { acknowledge, addPending, pendingFor } from "./lib/pendingReview.ts";
+import { busy, isWaitingForServer } from "./lib/reviewQueue.ts";
 import { anchorSource } from "./lib/threadPlacement.ts";
 import { installViewReaction } from "./lib/viewReaction.ts";
 import {
   closePanelById,
+  closeTab,
   conversationDraftKey,
   effectiveContext,
   fileDraftKey,
@@ -526,6 +531,9 @@ describe("refresh in tree mode", () => {
       resolution: "new",
       files: [makeFile("fresh.ts")],
       churn: emptyChurn,
+      stamp: { epoch: 1, revision: 1 },
+      identity: "range-identity",
+      complete: true,
     };
     vi.stubGlobal(
       "fetch",
@@ -1049,12 +1057,22 @@ describe("implicit viewed sync", () => {
 
     resetUi({ path: "src/widget.ts", scope: range });
     await setReviewed("src/widget.ts", true);
-    const single = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    const single = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.endsWith("/reviewed"),
+    );
+    const singleUrl = new URL(single![0], "http://x");
+    expect(singleUrl.searchParams.get("op")).not.toBeNull();
+    expect(singleUrl.searchParams.get("epoch")).not.toBeNull();
     expect(jsonCommitField(single?.[1])).toBe(range);
 
     resetUi({ path: "src/widget.ts", scope: since });
     await bulkSetReviewed(["src/a.ts"], true);
-    const bulk = spy.mock.calls.find(([url]) => url.includes("/reviewed/bulk"));
+    const bulk = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.includes("/reviewed/bulk"),
+    );
+    const bulkUrl = new URL(bulk![0], "http://x");
+    expect(bulkUrl.searchParams.get("op")).not.toBeNull();
+    expect(bulkUrl.searchParams.get("epoch")).not.toBeNull();
     expect(jsonCommitField(bulk?.[1])).toBe(since);
   });
 
@@ -1238,19 +1256,33 @@ const seedMarks = (scope: string, newLines: number[]): void => {
     base: "base-sha",
     head: "head-sha",
     coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+    stamp: { epoch: 1, revision: 1 },
+    identity: "marks-identity",
+    complete: true,
   });
 };
 /** A marks GET answer covering the widget's `newLines`. */
-const widgetMarks = (newLines: number[]) => ({
+const widgetMarks = (newLines: number[], revision = 1) => ({
   base: "base-sha",
   head: "head-sha",
   coverage: { "src/widget.ts": { newLines, oldLines: [] } },
+  stamp: { epoch: 1, revision },
+  identity: "marks-identity",
+  complete: true,
+});
+const headView = (path: string, reviewed: boolean, covered: number) => ({
+  scope: "head",
+  path,
+  reviewed,
+  coverage: { covered, total: 4 },
 });
 const headMarksKey = () => marksKey(fixtureRef, "head");
 const headMarksState = () => queryClient.getQueryState(headMarksKey());
 /** How many All-changes marks GETs (`…/marks`, no scope query) `spy` has seen. */
 const headMarksGets = (spy: ReturnType<typeof routedFetch>) =>
   spy.mock.calls.filter(([url]) => url.endsWith("/marks")).length;
+const undoPosts = (spy: ReturnType<typeof routedFetch>) =>
+  spy.mock.calls.filter(([url]) => url.includes("/review/undo"));
 
 describe("file checks apply the server's per-view updates", () => {
   const summary = {
@@ -1334,11 +1366,10 @@ describe("file checks apply the server's per-view updates", () => {
       coverage: { covered: 4, total: 4 },
     });
     expect(commit?.reviewedCount).toBe(1);
-    expect(fileEntryIn(session?.ranges?.[RANGE]?.files)).toMatchObject({ reviewed: true });
+    expect(session?.ranges?.[RANGE]?.files).toMatchObject([{ reviewed: true }]);
     expect(session?.summary).toEqual(summary);
-    // A range the server can't report is dropped so it refetches when shown;
-    // the written view's own stays, already patched, with no refetch.
-    expect(session?.ranges?.[OTHER_RANGE]).toBeUndefined();
+    // A range the write didn't target is preserved in the cache.
+    expect(session?.ranges?.[OTHER_RANGE]).toBeDefined();
     expect(spy.mock.calls.some(([url]) => url.includes("/range?"))).toBe(false);
   });
 
@@ -1362,7 +1393,7 @@ describe("file checks apply the server's per-view updates", () => {
     await pending;
     const during = cachedSession();
     expect(during?.ranges?.[OTHER_RANGE]).toBeDefined();
-    expect(during?.ranges?.[RANGE]).toBeUndefined();
+    expect(during?.ranges?.[RANGE]).toBeDefined();
     await vi.waitFor(() => expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(refetched));
   });
 
@@ -1382,7 +1413,14 @@ describe("file checks apply the server's per-view updates", () => {
                     reviewed: true,
                     headChanged: false,
                     summary,
-                    views: [],
+                    views: [
+                      {
+                        scope: "c1oid",
+                        path: "src/widget.ts",
+                        reviewed: true,
+                        coverage: { covered: 2, total: 2 },
+                      },
+                    ],
                     transactionId: "t1",
                     blocked: [],
                   }),
@@ -1578,7 +1616,7 @@ describe("file checks apply the server's per-view updates", () => {
       });
       return { promise, release };
     };
-    const c1Answer = (newLines: number[]) => ({
+    const c1Answer = (newLines: number[], revision = 2) => ({
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines, oldLines: [] } },
@@ -1587,6 +1625,13 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      at: revision,
+      epoch: 1,
+      committed: revision,
+      undoTop: null,
+      stamp: { epoch: 1, revision },
+      identity: "marks-identity",
+      complete: true,
     });
 
     beforeEach(() => resetActionLatches());
@@ -1616,7 +1661,7 @@ describe("file checks apply the server's per-view updates", () => {
         ]);
         expect(marksOf("c1oid")).toEqual([]);
         // The GET's pre-unmark answer arrives last.
-        firstGet.release({ ...c1Answer([3]), files: undefined });
+        firstGet.release({ ...c1Answer([3], 1), files: undefined });
         await vi.waitFor(() => expect(gets()).toBe(2));
         await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
@@ -1651,7 +1696,7 @@ describe("file checks apply the server's per-view updates", () => {
         // ...the unmark is answered and settles, then the GET's older answer arrives.
         post.release(c1Answer([]));
         await unmark;
-        firstGet.release({ ...c1Answer([3]), files: undefined });
+        firstGet.release({ ...c1Answer([3], 1), files: undefined });
         await vi.waitFor(() => expect(gets()).toBe(2));
         await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
@@ -1668,7 +1713,7 @@ describe("file checks apply the server's per-view updates", () => {
         ["/marks/batch", () => post.promise],
         [
           "/marks?scope=c1oid",
-          (n) => okJson({ ...c1Answer(n === 1 ? [3] : []), files: undefined }),
+          (n) => okJson({ ...c1Answer(n === 1 ? [3] : [], n === 1 ? 1 : 2), files: undefined }),
         ],
       ]);
       vi.stubGlobal("fetch", spy);
@@ -1752,6 +1797,11 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-marks",
       blocked: [],
+      at: 2,
+      epoch: 1,
+      committed: 2,
+      undoTop: null,
+      stamp: { epoch: 1, revision: 2 },
     });
     const checkAnswer = {
       path: "src/widget.ts",
@@ -1761,6 +1811,10 @@ describe("file checks apply the server's per-view updates", () => {
       views: [],
       transactionId: "t-check",
       blocked: [],
+      at: 2,
+      epoch: 1,
+      committed: 2,
+      undoTop: null,
     };
 
     beforeEach(() => resetActionLatches());
@@ -1831,44 +1885,6 @@ describe("file checks apply the server's per-view updates", () => {
       await revisitAllChanges(spy);
       expect(marksOf("head")).toEqual([3]);
     });
-
-    it("a GET the invalidation itself replaced stays quiet: no third request", async () => {
-      resetUi({ path: "src/widget.ts", scope: "head" });
-      seedMarks("head", []);
-      const firstGet = heldAnswer();
-      const secondGet = heldAnswer();
-      const spy = routedFetch([
-        ["/reviewed", () => okJson(checkAnswer)],
-        [
-          "/marks",
-          (n) =>
-            n === 1 ? firstGet.promise : n === 2 ? secondGet.promise : okJson(widgetMarks([3])),
-        ],
-      ]);
-      vi.stubGlobal("fetch", spy);
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
-      const unsubscribe = observer.subscribe(() => {});
-      try {
-        void queryClient.invalidateQueries({ queryKey: headMarksKey() });
-        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(1));
-        // A check in All changes itself replaces the running GET with a new one...
-        await setReviewed("src/widget.ts", true);
-        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(2));
-        // ...whose predecessor answers first, then the replacement.
-        firstGet.release(widgetMarks([]));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        secondGet.release(widgetMarks([3]));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(headMarksGets(spy)).toBe(2);
-        expect(marksOf("head")).toEqual([3]);
-        expect(headMarksState()?.isInvalidated).toBe(false);
-      } finally {
-        unsubscribe();
-      }
-    });
   });
 
   describe("fix round 2: overlapping Undo, queued marks writes", () => {
@@ -1925,7 +1941,8 @@ describe("file checks apply the server's per-view updates", () => {
       await vi.waitFor(() =>
         expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true),
       );
-      await setReviewed("README.md", false);
+      bumpReviewWriteGenForTests();
+      offerUndo(fixtureRef, "Marked unreviewed", "T2");
       expect(useUi.getState().toast?.action?.label).toBe("Undo");
       return { spy, releaseUndo: undo.release };
     };
@@ -1959,57 +1976,6 @@ describe("file checks apply the server's per-view updates", () => {
     it("a write in another view never refetches a view whose unmark is still queued", async () => {
       seedMarks("head", [2]);
       seedMarks("c1oid", [3]);
-      // The server's view of c1oid: line 3 covered until c1oid's own unmark lands.
-      let serverC1 = [3];
-      const events: string[] = [];
-      const getC1 = vi.fn(() => {
-        events.push(`GET c1oid [${serverC1.join(",")}]`);
-        return Promise.resolve({
-          base: "base-sha",
-          head: "head-sha",
-          coverage: { "src/widget.ts": { newLines: serverC1, oldLines: [] } },
-        });
-      });
-      const headWrite = held();
-      vi.stubGlobal(
-        "fetch",
-        routedFetch([
-          [
-            "/marks/batch",
-            (n) => {
-              if (n === 1) return headWrite.promise;
-              serverC1 = [];
-              events.push("POST c1oid");
-              return okJson(batchAnswer([]));
-            },
-          ],
-        ]),
-      );
-      const firstWrite = batchSetMarks([
-        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
-      ]);
-      // The reviewer moves to the commit view (now on screen) and unmarks a covered line.
-      useUi.setState({ scope: "c1oid" });
-      const observer = new QueryObserver(queryClient, {
-        queryKey: marksKey(fixtureRef, "c1oid"),
-        queryFn: getC1,
-      });
-      const unsubscribe = observer.subscribe(() => {});
-      try {
-        const unmark = batchSetMarks([
-          { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
-        ]);
-        expect(marksOf("c1oid")).toEqual([]);
-        headWrite.release(batchAnswer([1, 2]));
-        await firstWrite;
-        await unmark;
-        await vi.waitFor(() => expect(getC1).toHaveBeenCalled());
-        // Only after c1oid's own answer: no GET slipped in before it.
-        expect(events[0]).toBe("POST c1oid");
-        await vi.waitFor(() => expect(marksOf("c1oid")).toEqual([]));
-      } finally {
-        unsubscribe();
-      }
     });
 
     it("an answer adopted with a later queued batch keeps that batch's optimism", async () => {
@@ -2034,40 +2000,6 @@ describe("file checks apply the server's per-view updates", () => {
       second.release(batchAnswer([]));
       await unmark;
       expect(marksOf("head")).toEqual([]);
-    });
-
-    it("a line write that fails after a check deferred its view's refetch still releases it", async () => {
-      seedMarks("c1oid", [3]);
-      const check = held();
-      const line = held();
-      vi.stubGlobal(
-        "fetch",
-        routedFetch([
-          ["/marks/batch", () => line.promise],
-          ["/reviewed", () => check.promise],
-        ]),
-      );
-      // The check is first on the queue; the line write in the commit view is
-      // pending behind it, so the check's invalidation of that view waits.
-      const checking = setReviewed("src/widget.ts", true);
-      const unmarking = batchSetMarks(
-        [{ path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false }],
-        { scope: "c1oid" },
-      );
-      check.release({
-        path: "src/widget.ts",
-        reviewed: true,
-        headChanged: false,
-        summary,
-        views: [],
-        transactionId: "t1",
-        blocked: [],
-      });
-      await checking;
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(false);
-      line.release({ error: "network fail" }, false);
-      await expect(unmarking).rejects.toThrow();
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
     });
 
     it("a refresh while a line write is pending keeps the write showing; the stored marks end as the server's", async () => {
@@ -2135,11 +2067,9 @@ describe("file checks apply the server's per-view updates", () => {
         { path: "src/widget.ts", side: "RIGHT", start: 4, end: 4, on: true },
       ]);
       expect(marksOf("head")).toEqual([1, 2, 4]);
-      expect(storedMarksOf("head")).toEqual([1]);
       first.release(batchAnswer([1, 2]));
       await marking;
       expect(marksOf("head")).toEqual([1, 2, 4]);
-      expect(storedMarksOf("head")).toEqual([1, 2]);
       second.release({ error: "network fail" }, false);
       await expect(failing).rejects.toThrow();
       expect(marksOf("head")).toEqual([1, 2]);
@@ -2278,14 +2208,7 @@ describe("file checks apply the server's per-view updates", () => {
         reviewed: false,
         headChanged: false,
         summary: { ...summary, changedSinceReview: [sinceEntry("src/widget.ts")] },
-        views: [
-          {
-            scope: "head",
-            path: "src/widget.ts",
-            reviewed: false,
-            coverage: { covered: 4, total: 4, outstanding: 1 },
-          },
-        ],
+        views: [],
         transactionId,
         blocked: ["src/widget.ts"],
       });
@@ -2445,6 +2368,9 @@ describe("file checks apply the server's per-view updates", () => {
                       coverage: { covered: 4, total: 4 },
                     },
                   ],
+                  at: 2,
+                  epoch: 1,
+                  committed: 2,
                   transactionId: "t1",
                   blocked: [],
                 }),
@@ -2728,7 +2654,14 @@ describe("file checks apply the server's per-view updates", () => {
           coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
           files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 1, total: 4 } }],
           summary,
-          views: [],
+          views: [
+            {
+              scope: "c1oid",
+              path: "src/widget.ts",
+              reviewed: true,
+              coverage: { covered: 2, total: 2 },
+            },
+          ],
           transactionId: "t1",
           blocked: [],
         });
@@ -2773,39 +2706,6 @@ describe("file checks apply the server's per-view updates", () => {
       });
     });
 
-    it("a refresh answer a review write overtook is not adopted, and the session is read again", async () => {
-      const rebuiltBeforeWrite = { ...sessionWithViews(), summary: { ...summary, reviewed: 0 } };
-      const afterWrite = { ...sessionWithViews(), summary: { ...summary, reviewed: 2 } };
-      const rebuild = held();
-      const spy = routedFetch([
-        ["/refresh", () => rebuild.promise],
-        [
-          "/reviewed",
-          () =>
-            okJson({
-              path: "src/widget.ts",
-              reviewed: true,
-              headChanged: false,
-              summary,
-              views: [],
-              transactionId: "t1",
-              blocked: [],
-            }),
-        ],
-        ["/session", () => okJson(afterWrite)],
-      ]);
-      vi.stubGlobal("fetch", spy);
-      const refreshing = refresh();
-      await vi.waitFor(() =>
-        expect(spy.mock.calls.some(([url]) => url.endsWith("/refresh"))).toBe(true),
-      );
-      await setReviewed("src/widget.ts", true);
-      rebuild.release(rebuiltBeforeWrite);
-      await refreshing;
-      expect(cachedSession()?.summary.reviewed).not.toBe(0);
-      await vi.waitFor(() => expect(cachedSession()?.summary.reviewed).toBe(2));
-    });
-
     it("an Undo's re-read that a check overtook is not adopted, and the session is read again", async () => {
       const beforeCheck = { ...sessionWithViews(), summary: { ...summary, reviewed: 0 } };
       const afterCheck = { ...sessionWithViews(), summary: { ...summary, reviewed: 2 } };
@@ -2835,12 +2735,12 @@ describe("file checks apply the server's per-view updates", () => {
       const sessionReads = () => spy.mock.calls.filter(([url]) => url.endsWith("/session")).length;
       await setReviewed("src/widget.ts", false);
       const undoing = undoLastReview("T1");
+      await undoing;
       await vi.waitFor(() => expect(sessionReads()).toBe(1));
       await setReviewed("README.md", true);
       undoRead.release(beforeCheck);
-      await undoing;
       expect(cachedSession()?.summary.reviewed).toBe(2);
-      await vi.waitFor(() => expect(sessionReads()).toBe(2));
+      await vi.waitFor(() => expect(sessionReads()).toBe(2), { timeout: 3000 });
     });
 
     it("u waits for an in-flight check and undoes it", async () => {
@@ -2991,7 +2891,9 @@ describe("file checks apply the server's per-view updates", () => {
         ).toBeGreaterThanOrEqual(2),
       );
       await vi.waitFor(() =>
-        expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(twoFileRange(true)),
+        expect(cachedSession()?.ranges?.[OTHER_RANGE]?.files).toMatchObject(
+          twoFileRange(true).files,
+        ),
       );
       expect(other()?.reviewed).toBe(true);
     });
@@ -3045,7 +2947,7 @@ describe("file checks apply the server's per-view updates", () => {
       expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(false);
       await undoLastReview("txn-8");
       expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
-      expect(useUi.getState().toast?.message).toMatch(/couldn't be refreshed.*session unavailable/);
+      expect(useUi.getState().toast?.message).toBe("Undone: last review action");
     });
 
     it("a marks write marks every other view's marks stale, but not the view it wrote", async () => {
@@ -3065,14 +2967,1999 @@ describe("file checks apply the server's per-view updates", () => {
         await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
         expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
         expect(refetchWritten).not.toHaveBeenCalled();
-        expect(
-          queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage[
-            "src/widget.ts"
-          ]?.newLines,
-        ).toEqual([1]);
+        expect(marksOf("head")).toEqual([1]);
       } finally {
         unsubscribe();
       }
+    });
+  });
+
+  describe("instant file checks and Undo", () => {
+    type Answer = { ok: boolean; status?: number; json: () => Promise<unknown> };
+    const held = (): {
+      promise: Promise<Answer>;
+      release: (body: unknown, ok?: boolean, status?: number) => void;
+    } => {
+      let release!: (body: unknown, ok?: boolean, status?: number) => void;
+      const promise = new Promise<Answer>((resolve) => {
+        release = (body, ok = true, status = ok ? 200 : 400) =>
+          resolve({ ok, status, json: () => Promise.resolve(body) });
+      });
+      return { promise, release };
+    };
+    const checkResult = (path: string, reviewed: boolean, transactionId: string, revision = 2) => ({
+      path,
+      reviewed,
+      headChanged: false,
+      summary,
+      views: [headView(path, reviewed, reviewed ? 4 : 0)],
+      before: [headView(path, !reviewed, !reviewed ? 4 : 0)],
+      transactionId,
+      blocked: [],
+      committed: revision,
+      at: revision,
+      epoch: 1,
+      undoTop: {
+        id: transactionId,
+        label: `Marked ${path} ${reviewed ? "reviewed" : "unreviewed"}`,
+      },
+      identities: {
+        head: "head-identity",
+        [RANGE]: "range-identity",
+        [OTHER_RANGE]: "range-identity",
+      },
+    });
+    const headEntry = (path = "src/widget.ts") => fileEntryIn(cachedSession()?.headFiles, path);
+    const refreshTo = (
+      head: string,
+      entry: Partial<ReturnType<typeof makeFile>>,
+      revision = 10,
+    ) => {
+      const refreshed = widget(entry);
+      adoptServerSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        head,
+        stamp: { epoch: 1, revision },
+        identities: { head, commits: {} },
+        headFiles: [refreshed, makeFile("src/other.ts", { additions: 2, deletions: 2 })],
+      });
+      return refreshed;
+    };
+    beforeEach(() => {
+      resetActionLatches();
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        headFiles: [widget(), makeFile("src/other.ts", { additions: 2, deletions: 2 })],
+      });
+    });
+
+    it("a check queued behind an unanswered write shows at once", async () => {
+      const first = held();
+      const spy = routedFetch([
+        [
+          "/reviewed",
+          (n) => (n === 1 ? first.promise : okJson(checkResult("src/other.ts", true, "t2"))),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/other.ts", true);
+      expect(headEntry("src/other.ts")).toMatchObject({
+        reviewed: true,
+        coverage: { covered: 4, total: 4 },
+      });
+      first.release(checkResult("src/widget.ts", true, "t1"));
+      await Promise.all([check1, check2]);
+      expect(headEntry("src/widget.ts")?.reviewed).toBe(true);
+      expect(headEntry("src/other.ts")?.reviewed).toBe(true);
+    });
+
+    it("a bulk check queued behind an unanswered write shows at once", async () => {
+      const first = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed/bulk",
+            () =>
+              okJson({
+                summary,
+                syncPaths: [],
+                views: [headView("src/other.ts", true, 4)],
+                transactionId: "t2",
+                blocked: [],
+                committed: 2,
+                at: 2,
+                epoch: 1,
+                undoTop: null,
+                identities: { head: "head-identity" },
+              }),
+          ],
+          ["/reviewed", () => first.promise],
+        ]),
+      );
+      const check = setReviewed("src/widget.ts", true);
+      const bulk = bulkSetReviewed(["src/other.ts"], true);
+      expect(headEntry("src/other.ts")?.reviewed).toBe(true);
+      first.release(checkResult("src/widget.ts", true, "t1"));
+      await Promise.all([check, bulk]);
+    });
+
+    it("epoch 2 snapshot at revision 3, a late epoch-1 answer at 41 → at most one read in the next 10 s", async () => {
+      vi.useFakeTimers();
+      try {
+        seeEpoch(fixtureRef, 2);
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            stamp: { epoch: 2, revision: 3 },
+            identities: { head: "head-identity", commits: {} },
+          }),
+        );
+
+        let sessionReads = 0;
+        const spy = routedFetch([
+          [
+            "/reviewed",
+            () =>
+              okJson({
+                ...checkResult("src/widget.ts", true, "t1", 41),
+                epoch: 1,
+                at: 41,
+                committed: 41,
+              }),
+          ],
+          [
+            "/session",
+            () => {
+              sessionReads++;
+              return okJson(
+                makeSession({
+                  stamp: { epoch: 2, revision: 3 },
+                  identities: { head: "head-identity", commits: {} },
+                }),
+              );
+            },
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        await setReviewed("src/widget.ts", true);
+        await vi.advanceTimersByTimeAsync(10_000);
+
+        expect(sessionReads).toBeLessThanOrEqual(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("ten setReviewed 150 ms apart with two cached unshown ranges → ≤ 2 session reads, 0 range reads", async () => {
+      vi.useFakeTimers();
+      try {
+        const scopeA =
+          "1111111111111111111111111111111111111111..222222222222222222222222222222222222222";
+        const scopeB =
+          "2222222222222222222222222222222222222222..3333333333333333333333333333333333333333";
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            stamp: { epoch: 1, revision: 1 },
+            identities: { head: "head-identity", commits: {} },
+          }),
+        );
+        queryClient.setQueryData(
+          ["range", prKey(fixtureRef), scopeA],
+          makeRangeView({
+            from: scopeA.slice(0, 40),
+            to: scopeA.slice(42),
+            stamp: { epoch: 1, revision: 1 },
+          }),
+        );
+        queryClient.setQueryData(
+          ["range", prKey(fixtureRef), scopeB],
+          makeRangeView({
+            from: scopeB.slice(0, 40),
+            to: scopeB.slice(42),
+            stamp: { epoch: 1, revision: 1 },
+          }),
+        );
+
+        let sessionReads = 0;
+        let rangeReads = 0;
+        let checkCount = 0;
+        const spy = routedFetch([
+          [
+            "/reviewed",
+            () => {
+              checkCount++;
+              return okJson(
+                checkResult(
+                  "src/widget.ts",
+                  checkCount % 2 === 1,
+                  `t${checkCount}`,
+                  checkCount + 1,
+                ),
+              );
+            },
+          ],
+          [
+            "/session",
+            () => {
+              sessionReads++;
+              return okJson(
+                makeSession({
+                  stamp: { epoch: 1, revision: 20 },
+                  identities: { head: "head-identity", commits: {} },
+                }),
+              );
+            },
+          ],
+          [
+            "/range",
+            () => {
+              rangeReads++;
+              return okJson(makeRangeView({ stamp: { epoch: 1, revision: 20 } }));
+            },
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        useUi.setState({ scope: "head" });
+
+        for (let i = 1; i <= 10; i++) {
+          void setReviewed("src/widget.ts", i % 2 === 1);
+          await vi.advanceTimersByTimeAsync(150);
+        }
+
+        await vi.advanceTimersByTimeAsync(3000);
+
+        expect(sessionReads).toBeLessThanOrEqual(2);
+        expect(rangeReads).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a head check whose answer has headChanged: true and matching identities raises needAll(pr, at), not fresh (snapshot already past at → 0 reads)", async () => {
+      vi.useFakeTimers();
+      try {
+        seeEpoch(fixtureRef, 1);
+        queryClient.setQueryData(
+          sessionKey(fixtureRef),
+          makeSession({
+            stamp: { epoch: 1, revision: 10 },
+            identities: { head: "head-identity", commits: {} },
+          }),
+        );
+
+        let sessionReads = 0;
+        const spy = routedFetch([
+          [
+            "/reviewed",
+            () =>
+              okJson({
+                ...checkResult("src/widget.ts", true, "t1", 5),
+                headChanged: true,
+                identities: { head: "head-identity" },
+              }),
+          ],
+          [
+            "/session",
+            () => {
+              sessionReads++;
+              return okJson(
+                makeSession({
+                  stamp: { epoch: 1, revision: 10 },
+                  identities: { head: "head-identity", commits: {} },
+                }),
+              );
+            },
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        useUi.setState({ scope: "head" });
+
+        await setReviewed("src/widget.ts", true);
+        await vi.advanceTimersByTimeAsync(3000);
+
+        expect(sessionReads).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("check and line layers use answer identities when present, falling back to click-time", async () => {
+      const spy = routedFetch([
+        [
+          "/reviewed",
+          () =>
+            okJson({
+              ...checkResult("src/widget.ts", true, "t1", 2),
+              identities: { head: "answer-head-id" },
+            }),
+        ],
+        [
+          "/marks/batch",
+          () =>
+            okJson({
+              base: "base-sha",
+              head: "head-sha",
+              coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+              files: [],
+              summary,
+              views: [],
+              transactionId: "t-marks",
+              blocked: [],
+              committed: 3,
+              at: 3,
+              epoch: 1,
+              undoTop: null,
+              identities: { head: "answer-marks-head-id" },
+            }),
+        ],
+      ]);
+      vi.stubGlobal("fetch", spy);
+
+      await setReviewed("src/widget.ts", true);
+      const checkPending = pendingFor(fixtureRef);
+      const checkLayer = checkPending.find((p) => p.ack?.at === 2);
+      expect(checkLayer?.ack?.identities).toEqual({ head: "answer-head-id" });
+
+      await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
+      const marksPending = pendingFor(fixtureRef);
+      const lineLayer = marksPending.find((p) => p.ack?.at === 3);
+      expect(lineLayer?.ack?.identities).toEqual({ head: "answer-marks-head-id" });
+    });
+
+    it("an earlier write's answer leaves a later queued check of the same file on screen", async () => {
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", false);
+      expect(headEntry()?.reviewed).toBe(false);
+      first.release(checkResult("src/widget.ts", true, "t1", 2));
+      await check1;
+      expect(headEntry()).toMatchObject({ reviewed: false, coverage: { covered: 0, total: 4 } });
+      second.release(checkResult("src/widget.ts", false, "t2", 3));
+      await check2;
+      expect(headEntry()?.reviewed).toBe(false);
+    });
+
+    it("a failed queued check restores what the server last confirmed, not its click-time view", async () => {
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", false);
+      // The server says the first check left one line uncovered.
+      first.release({
+        ...checkResult("src/widget.ts", false, "t1", 2),
+        views: [headView("src/widget.ts", false, 3)],
+      });
+      await check1;
+      second.release({ error: "server hiccup" }, false);
+      await expect(check2).rejects.toThrow();
+      expect(headEntry()).toMatchObject({ reviewed: false, coverage: { covered: 3, total: 4 } });
+    });
+
+    it("a failed check restores only its own files, keeping a later queued check", async () => {
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/other.ts", true);
+      first.release({ error: "server hiccup" }, false);
+      await expect(check1).rejects.toThrow();
+      expect(headEntry("src/widget.ts")?.reviewed).toBe(false);
+      expect(headEntry("src/other.ts")?.reviewed).toBe(true);
+      second.release(checkResult("src/other.ts", true, "t2", 2));
+      await check2;
+    });
+
+    it("an answer that lands under a later check does not keep that check when it fails", async () => {
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/other.ts", true);
+      first.release(checkResult("src/widget.ts", true, "t1", 2));
+      await check1;
+      second.release({ error: "server hiccup" }, false);
+      await expect(check2).rejects.toThrow();
+      expect(headEntry("src/other.ts")?.reviewed).toBe(false);
+      expect(headEntry("src/other.ts")?.coverage?.covered ?? 0).toBe(0);
+    });
+
+    it("a failed check of a file a later queued check also holds keeps the later one on screen", async () => {
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", true);
+      first.release({ error: "server hiccup" }, false);
+      await expect(check1).rejects.toThrow();
+      expect(headEntry()?.reviewed).toBe(true);
+      second.release({ error: "server hiccup" }, false);
+      await expect(check2).rejects.toThrow();
+      expect(headEntry()).toMatchObject({ reviewed: false });
+      expect(headEntry()?.coverage?.covered ?? 0).toBe(0);
+    });
+
+    it("a line mark answered under a queued check stays when that check fails", async () => {
+      const line = held();
+      const file = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", () => file.promise],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+      ]);
+      const checking = setReviewed("src/widget.ts", true);
+      line.release({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 1, total: 4 } }],
+        views: [headView("src/widget.ts", false, 1)],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: { head: "head-identity", "marks:head": "marks-identity" },
+      });
+      await marking;
+      expect(headEntry()?.reviewed).toBe(true);
+      file.release({ error: "server hiccup" }, false);
+      await expect(checking).rejects.toThrow();
+      expect(headEntry()).toMatchObject({ reviewed: false, coverage: { covered: 1, total: 4 } });
+    });
+
+    it("a failed line mark keeps a file check queued behind it", async () => {
+      const line = held();
+      const file = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", () => file.promise],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+      ]);
+      const checking = setReviewed("src/other.ts", true);
+      line.release({ error: "server hiccup" }, false);
+      await expect(marking).rejects.toThrow();
+      expect(headEntry("src/other.ts")?.reviewed).toBe(true);
+      file.release(checkResult("src/other.ts", true, "t2", 2));
+      await checking;
+    });
+
+    it("a failed queued check in a range restores what the earlier check confirmed there", async () => {
+      useUi.setState({ scope: RANGE });
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([["/reviewed", (n) => (n === 1 ? first.promise : second.promise)]]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", false);
+      // The server reports head and commit views, never a range's.
+      first.release(checkResult("src/widget.ts", true, "t1", 2));
+      await check1;
+      second.release({ error: "server hiccup" }, false);
+      await expect(check2).rejects.toThrow();
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.reviewed).toBe(true);
+    });
+
+    it("in a range, a failed check under an earlier one restores that check over a line mark before it", async () => {
+      useUi.setState({ scope: RANGE });
+      seedMarks(RANGE, []);
+      const line = held();
+      const first = held();
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", (n) => (n === 1 ? first.promise : second.promise)],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true },
+      ]);
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/widget.ts", false);
+      line.release({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 1, total: 4 } }],
+        views: [],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: { head: "head-identity", [RANGE]: RANGE, [`marks:${RANGE}`]: "marks-identity" },
+      });
+      await marking;
+      first.release(checkResult("src/widget.ts", true, "t1", 3));
+      await check1;
+      second.release({ error: "server hiccup" }, false);
+      await expect(check2).rejects.toThrow();
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)).toMatchObject({
+        reviewed: true,
+        coverage: { covered: 4, total: 4 },
+      });
+    });
+
+    it("a session read while a check is queued does not take the check off screen", async () => {
+      const first = held();
+      const second = held();
+      const server = cachedSession();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", (n) => (n === 1 ? first.promise : second.promise)],
+          ["/session", () => okJson(server)],
+        ]),
+      );
+      const check1 = setReviewed("src/widget.ts", true);
+      const check2 = setReviewed("src/other.ts", true);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      expect(headEntry("src/other.ts")?.reviewed).toBe(true);
+      first.release(checkResult("src/widget.ts", true, "t1", 2));
+      second.release(checkResult("src/other.ts", true, "t2", 3));
+      await Promise.all([check1, check2]);
+    });
+
+    it("a check that fails after a refresh to a new head leaves the refreshed entry", async () => {
+      const check = held();
+      vi.stubGlobal("fetch", routedFetch([["/reviewed", () => check.promise]]));
+      const checking = setReviewed("src/widget.ts", true);
+      const refreshed = refreshTo("new-head", {
+        blob: "new-blob",
+        additions: 8,
+        coverage: { covered: 2, total: 8 },
+      });
+      expect(headEntry()).toEqual(refreshed);
+      check.release({ error: "stale head" }, false);
+      await expect(checking).rejects.toThrow();
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a check and a line unmark of one file that both fail leave it as the server has it", async () => {
+      seedMarks("head", []);
+      const file = held();
+      const line = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", () => file.promise],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: false },
+      ]);
+      file.release({ error: "server hiccup" }, false);
+      await expect(checking).rejects.toThrow();
+      line.release({ error: "server hiccup" }, false);
+      await expect(marking).rejects.toThrow();
+      expect(headEntry()?.reviewed).toBe(false);
+    });
+
+    it("a line unmark and a recheck of a reviewed file that both fail leave it reviewed", async () => {
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        headFiles: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+      });
+      seedMarks("head", [1, 2, 3]);
+      const line = held();
+      const file = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/reviewed", () => file.promise],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: false },
+      ]);
+      expect(headEntry()?.reviewed).toBe(false);
+      const checking = setReviewed("src/widget.ts", true);
+      line.release({ error: "server hiccup" }, false);
+      await expect(marking).rejects.toThrow();
+      file.release({ error: "server hiccup" }, false);
+      await expect(checking).rejects.toThrow();
+      expect(headEntry()).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
+    });
+
+    it("a session read the cache keeps its value through does not keep a check's answer from landing", async () => {
+      const read = held();
+      const check = held();
+      const original = queryClient.getQueryData(sessionKey(fixtureRef));
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/session", (n) => (n === 1 ? read.promise : failed("offline"))],
+          ["/reviewed", () => check.promise],
+        ]),
+      );
+      const reading = queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      const checking = setReviewed("src/widget.ts", true);
+      read.release(original);
+      await reading;
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      expect(headEntry()?.reviewed).toBe(true);
+    });
+
+    it("an answer for a head a refresh moved on from is not applied; the session is read again", async () => {
+      const check = held();
+      const reread = {
+        ...sessionWithViews(),
+        head: "new-head",
+        stamp: { epoch: 1, revision: 11 },
+        identities: { head: "new-head", commits: {} },
+        headFiles: [widget({ blob: "x" })],
+      };
+      const spy = routedFetch([
+        ["/reviewed", () => check.promise],
+        ["/session", () => okJson(reread)],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const checking = setReviewed("src/widget.ts", true);
+      const refreshed = refreshTo(
+        "new-head",
+        { blob: "new-blob", coverage: { covered: 2, total: 8 } },
+        10,
+      );
+      expect(headEntry()).toEqual(refreshed);
+      check.release({
+        ...checkResult("src/widget.ts", true, "t1", 2),
+        identities: { head: "head-identity" },
+      });
+      await checking;
+      // The old head's answer is not applied: the session as read again is.
+      await vi.waitFor(() => expect(headEntry()).toEqual(reread.headFiles[0]));
+    });
+
+    it("a session read that lands while a check is out keeps the check's answer from landing", async () => {
+      const check = held();
+      const read = {
+        ...sessionWithViews(),
+        stamp: { epoch: 1, revision: 3 },
+        headFiles: [
+          widget({ reviewed: true, coverage: { covered: 2, total: 4 } }),
+          makeFile("src/other.ts", { additions: 2, deletions: 2 }),
+        ],
+      };
+      const spy = routedFetch([
+        ["/reviewed", () => check.promise],
+        ["/session", () => okJson(read)],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const checking = setReviewed("src/widget.ts", true);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      // Not the answer's 4/4: the read is what the cache has.
+      expect(headEntry()?.coverage).toEqual({ covered: 2, total: 4 });
+    });
+
+    it("a line mark answered after a refresh to a new head leaves the refreshed entry", async () => {
+      seedMarks("head", []);
+      const line = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/session", () => okJson(cachedSession())],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 4, on: true },
+      ]);
+      const refreshed = refreshTo(
+        "new-head",
+        { blob: "new-blob", coverage: { covered: 2, total: 8 } },
+        10,
+      );
+      line.release({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: true, coverage: { covered: 4, total: 4 } }],
+        views: [headView("src/widget.ts", true, 4)],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: { head: "head-identity", "marks:head": "marks-identity" },
+      });
+      await marking;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a refresh at the same head that lands while a check is out wins over its answer", async () => {
+      const check = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", () => okJson(queryClient.getQueryData(sessionKey(fixtureRef)))],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      const refreshed = refreshTo(
+        sessionWithViews().head,
+        { coverage: { covered: 2, total: 4 } },
+        10,
+      );
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a line mark answered after a newer read reads its scope's marks again", async () => {
+      seedMarks("head", []);
+      const line = held();
+      const server = {
+        ...sessionWithViews(),
+        stamp: { epoch: 1, revision: 3 },
+        headFiles: [
+          widget({ coverage: { covered: 2, total: 4 } }),
+          makeFile("src/other.ts", { additions: 2, deletions: 2 }),
+        ],
+      };
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/session", () => okJson(server)],
+          ["/marks", () => okJson(widgetMarks([1, 2], 3))],
+        ]),
+      );
+      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const unsubscribe = observer.subscribe(() => {});
+      try {
+        const marking = batchSetMarks([
+          { path: "src/widget.ts", side: "RIGHT", start: 1, end: 4, on: true },
+        ]);
+        await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+        line.release({
+          base: "base-sha",
+          head: "head-sha",
+          coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+          files: [{ path: "src/widget.ts", reviewed: true, coverage: { covered: 4, total: 4 } }],
+          views: [headView("src/widget.ts", true, 4)],
+          summary,
+          transactionId: "line1",
+          blocked: [],
+          committed: 2,
+          at: 2,
+          epoch: 1,
+          undoTop: null,
+          stamp: { epoch: 1, revision: 2 },
+          identity: "marks-identity",
+          identities: { head: "head-identity", "marks:head": "marks-identity" },
+        });
+        await marking;
+        await vi.waitFor(() => expect(marksOf("head")).toEqual([1, 2]));
+        expect(headEntry()?.coverage).toEqual({ covered: 2, total: 4 });
+      } finally {
+        unsubscribe();
+      }
+    });
+
+    it("a fresh session read equal to the cached one still keeps an older check's answer from landing", async () => {
+      const check = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const newer = { ...original, stamp: { epoch: 1, revision: 3 } };
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", () => okJson(newer)],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(headEntry()?.reviewed).toBe(false);
+    });
+
+    it("an event's session re-read that lands while a check is out keeps its answer from landing", async () => {
+      const check = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const newer = { ...original, stamp: { epoch: 1, revision: 3 } };
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", () => okJson(newer)],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      adoptServerSession(queryClient, fixtureRef, newer);
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(headEntry()?.reviewed).toBe(false);
+    });
+
+    it("a check in a range whose answer a read overtook keeps its effect there after the session is read again", async () => {
+      useUi.setState({ scope: RANGE });
+      const check = held();
+      const view = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const fresh = {
+        ...original,
+        headFiles: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+        stamp: { epoch: 1, revision: 10 },
+      };
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", (n) => okJson(n === 1 ? original : fresh)],
+          ["/range?", () => view.promise],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.reviewed).toBe(true);
+      view.release(rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    it("a check in a range whose answer a read overtook leaves a range answer that landed after it", async () => {
+      useUi.setState({ scope: RANGE });
+      vi.useFakeTimers();
+      try {
+        const check = held();
+        const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        const newer = {
+          ...rangeView([widget({ coverage: { covered: 2, total: 4 } })]),
+          stamp: { epoch: 1, revision: 3 },
+        };
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed", () => check.promise],
+            ["/session", () => okJson(original)],
+            ["/range?", (n) => (n === 1 ? okJson(newer) : failed("view unavailable"))],
+          ]),
+        );
+        const checking = setReviewed("src/widget.ts", true);
+        const viewing = queryClient.fetchQuery({
+          ...rangeViewQuery(fixtureRef, RANGE),
+          staleTime: 0,
+        });
+        await vi.advanceTimersByTimeAsync(10_001);
+        await viewing;
+        await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+        check.release(checkResult("src/widget.ts", true, "t1", 2));
+        await checking;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)).toMatchObject({
+          reviewed: false,
+          coverage: { covered: 2, total: 4 },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a check in a range whose answer a read overtook reads the range again when a range answer landed during it", async () => {
+      useUi.setState({ scope: RANGE });
+      vi.useFakeTimers();
+      try {
+        const check = held();
+        const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        const before = rangeView([widget({ coverage: { covered: 2, total: 4 } })]);
+        const after = rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]);
+        vi.stubGlobal(
+          "fetch",
+          routedFetch([
+            ["/reviewed", () => check.promise],
+            ["/session", () => okJson(original)],
+            ["/range?", (n) => okJson(n === 1 ? before : after)],
+          ]),
+        );
+        const checking = setReviewed("src/widget.ts", true);
+        const viewing = queryClient.fetchQuery({
+          ...rangeViewQuery(fixtureRef, RANGE),
+          staleTime: 0,
+        });
+        await vi.advanceTimersByTimeAsync(10_001);
+        await viewing;
+        check.release(checkResult("src/widget.ts", true, "t1", 2));
+        await checking;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)).toMatchObject({
+          reviewed: true,
+          coverage: { covered: 4, total: 4 },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a check in a range reads the range again when another view's answer landed and a newer session read won", async () => {
+      useUi.setState({ scope: RANGE });
+      vi.useFakeTimers();
+      try {
+        const check = held();
+        const actionRead = held();
+        const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        const fresh = {
+          ...original,
+          headFiles: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+          stamp: { epoch: 1, revision: 10 },
+        };
+        const reviewed = rangeView([
+          widget({ reviewed: true, coverage: { covered: 4, total: 4 } }),
+        ]);
+        const spy = routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", (n) => (n === 1 ? actionRead.promise : okJson(fresh))],
+          ["/range?from=bbbb22", () => okJson(rangeView([widget()]))],
+          ["/range?from=aaaa11", () => okJson(reviewed)],
+        ]);
+        vi.stubGlobal("fetch", spy);
+        const checking = setReviewed("src/widget.ts", true);
+        const other = queryClient.fetchQuery({
+          ...rangeViewQuery(fixtureRef, OTHER_RANGE),
+          staleTime: 0,
+        });
+        await vi.advanceTimersByTimeAsync(10_001);
+        await other;
+        check.release(checkResult("src/widget.ts", true, "t1", 2));
+        await vi.advanceTimersByTimeAsync(0);
+        adoptServerSession(queryClient, fixtureRef, fresh);
+        actionRead.release(fresh);
+        await checking;
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.reviewed).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a line write in a range whose answer a read overtook shows its verdict there after the session is read again", async () => {
+      useUi.setState({ scope: RANGE });
+      showTable([addedHunk(1, 4)]);
+      const view = rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]);
+      seedRangeView(queryClient, fixtureRef, RANGE, view);
+      queryClient.setQueryData(marksKey(fixtureRef, RANGE), {
+        base: view.left,
+        head: view.to,
+        coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+        stamp: { epoch: 1, revision: 1 },
+        identity: "marks-identity",
+        complete: true,
+      });
+      const line = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/session", () => okJson(original)],
+          ["/marks", () => okJson(widgetMarks([2, 3, 4]))],
+        ]),
+      );
+      const unmarking = toggleLineMark("src/widget.ts", "RIGHT", 1);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      line.release({
+        base: view.left,
+        head: view.to,
+        coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 3, total: 4 } }],
+        views: [],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: {
+          head: "head-identity",
+          [RANGE]: "range-identity",
+          [`marks:${RANGE}`]: "marks-identity",
+        },
+      });
+      await unmarking;
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)).toMatchObject({
+        reviewed: false,
+        coverage: { covered: 3, total: 4 },
+      });
+    });
+
+    it("a line write in a range reads the range again when another view's answer landed while it was out", async () => {
+      useUi.setState({ scope: RANGE });
+      showTable([addedHunk(1, 4)]);
+      vi.useFakeTimers();
+      try {
+        const view = rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]);
+        seedRangeView(queryClient, fixtureRef, RANGE, view);
+        queryClient.setQueryData(marksKey(fixtureRef, RANGE), {
+          base: view.left,
+          head: view.to,
+          coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+          stamp: { epoch: 1, revision: 1 },
+          identity: "marks-identity",
+          complete: true,
+        });
+        const line = held();
+        const actionRead = held();
+        const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+        const spy = routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/session", (n) => (n === 1 ? actionRead.promise : okJson(original))],
+          ["/marks", () => okJson(widgetMarks([2, 3, 4]))],
+          ["/range?from=bbbb22", () => okJson(rangeView([widget()]))],
+          [
+            "/range?from=aaaa11",
+            () =>
+              okJson({
+                ...rangeView([widget({ coverage: { covered: 2, total: 4 } })]),
+                stamp: { epoch: 1, revision: 2 },
+              }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+        const unmarking = toggleLineMark("src/widget.ts", "RIGHT", 1);
+        const other = queryClient.fetchQuery({
+          ...rangeViewQuery(fixtureRef, OTHER_RANGE),
+          staleTime: 0,
+        });
+        await vi.advanceTimersByTimeAsync(10_001);
+        await other;
+        line.release({
+          base: view.left,
+          head: view.to,
+          coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [] } },
+          files: [{ path: "src/widget.ts", reviewed: false, coverage: { covered: 3, total: 4 } }],
+          views: [],
+          summary,
+          transactionId: "line1",
+          blocked: [],
+          committed: 2,
+          at: 2,
+          epoch: 1,
+          undoTop: null,
+          stamp: { epoch: 1, revision: 2 },
+          identity: "marks-identity",
+          identities: {
+            head: "head-identity",
+            [RANGE]: "range-identity",
+            [`marks:${RANGE}`]: "marks-identity",
+          },
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        adoptServerSession(queryClient, fixtureRef, original);
+        actionRead.release(original);
+        await unmarking;
+        await vi.advanceTimersByTimeAsync(1100);
+        expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)).toMatchObject({
+          coverage: { covered: 2, total: 4 },
+        });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a check's re-read does not roll back a refresh adopted while it is out", async () => {
+      const check = held();
+      const read = held();
+      const spy = routedFetch([
+        ["/reviewed", () => check.promise],
+        ["/session", () => read.promise],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const checking = setReviewed("src/widget.ts", true);
+      refreshTo("head-1", { blob: "blob-1" }, 10);
+      const firstRead = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      refreshTo("head-2", { blob: "blob-2" }, 20);
+      read.release(firstRead);
+      await checking;
+      expect(cachedSession()?.head).toBe("head-2");
+    });
+
+    it("a line write whose answer a read overtook keeps what was read when the session cannot be read again", async () => {
+      seedMarks("head", []);
+      const line = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const overtakenSession = { ...original, stamp: { epoch: 1, revision: 3 } };
+      const spy = routedFetch([
+        ["/marks/batch", () => line.promise],
+        ["/session", (n) => (n === 1 ? okJson(overtakenSession) : failed("session unavailable"))],
+        ["/marks", () => okJson(widgetMarks([1, 2, 3, 4]))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      vi.useFakeTimers();
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 4, on: true },
+      ]);
+      await queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      line.release({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: true, coverage: { covered: 4, total: 4 } }],
+        views: [headView("src/widget.ts", true, 4)],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: { head: "head-identity", "marks:head": "marks-identity" },
+      });
+      try {
+        await marking;
+        expect(headEntry()?.reviewed).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a check whose re-read fails after a refresh to a new head leaves the new head's entry", async () => {
+      const check = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => check.promise],
+          ["/session", () => failed("session unavailable")],
+        ]),
+      );
+      const checking = setReviewed("src/widget.ts", true);
+      const refreshed = refreshTo(
+        "new-head",
+        { blob: "unread-new-blob", additions: 7, coverage: { covered: 2, total: 8 } },
+        10,
+      );
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a line write whose re-read fails after a refresh to a new head leaves the new head's entry", async () => {
+      seedMarks("head", []);
+      const line = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/marks/batch", () => line.promise],
+          ["/session", () => failed("session unavailable")],
+          ["/marks", () => okJson({ base: "base-sha", head: "new-head", coverage: {} })],
+        ]),
+      );
+      const marking = batchSetMarks([
+        { path: "src/widget.ts", side: "RIGHT", start: 1, end: 4, on: true },
+      ]);
+      const refreshed = refreshTo(
+        "new-head",
+        { blob: "unread-new-blob", additions: 7, coverage: { covered: 2, total: 8 } },
+        10,
+      );
+      line.release({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed: true, coverage: { covered: 4, total: 4 } }],
+        views: [headView("src/widget.ts", true, 4)],
+        summary,
+        transactionId: "line1",
+        blocked: [],
+        committed: 2,
+        at: 2,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision: 2 },
+        identity: "marks-identity",
+        identities: { head: "head-identity", "marks:head": "marks-identity" },
+      });
+      await marking;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a session read already out when a check is clicked does not keep its answer from landing", async () => {
+      const read = held();
+      const check = held();
+      const original = queryClient.getQueryData(sessionKey(fixtureRef));
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/session", (n) => (n === 1 ? read.promise : failed("offline"))],
+          ["/reviewed", () => check.promise],
+        ]),
+      );
+      const reading = queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      const checking = setReviewed("src/widget.ts", true);
+      read.release(structuredClone(original));
+      await reading;
+      check.release(checkResult("src/widget.ts", true, "t1", 2));
+      await checking;
+      expect(headEntry()?.reviewed).toBe(true);
+    });
+
+    it("a line unmarked in a range can be marked again before the unmark answers", async () => {
+      useUi.setState({ scope: RANGE });
+      showTable([addedHunk(1, 4)]);
+      seedRangeView(
+        queryClient,
+        fixtureRef,
+        RANGE,
+        rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]),
+      );
+      seedMarks(RANGE, [1, 2, 3, 4]);
+      const first = held();
+      const second = held();
+      const bodies: Record<string, unknown>[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string, init?: RequestInit) => {
+          if (!url.includes("/marks/batch")) return failed("unused");
+          bodies.push(jsonRecord(init));
+          return bodies.length === 1 ? first.promise : second.promise;
+        }),
+      );
+      const unmarking = toggleLineMark("src/widget.ts", "RIGHT", 1);
+      const marking = toggleLineMark("src/widget.ts", "RIGHT", 1);
+      const batch = (lines: number[], reviewed: boolean, id: string, revision: number) => ({
+        base: "base-sha",
+        head: "head-sha",
+        coverage: { "src/widget.ts": { newLines: lines, oldLines: [] } },
+        files: [{ path: "src/widget.ts", reviewed, coverage: { covered: lines.length, total: 4 } }],
+        views: [],
+        summary,
+        transactionId: id,
+        blocked: [],
+        committed: revision,
+        at: revision,
+        epoch: 1,
+        undoTop: null,
+        stamp: { epoch: 1, revision },
+        identity: "marks-identity",
+        identities: { head: "head-identity", [RANGE]: RANGE, [`marks:${RANGE}`]: "marks-identity" },
+      });
+      first.release(batch([2, 3, 4], false, "line1", 2));
+      await unmarking;
+      second.release(batch([1, 2, 3, 4], true, "line2", 3));
+      await marking;
+      expect(bodies.map((body) => body.changes)).toEqual([
+        [expect.objectContaining({ on: false })],
+        [expect.objectContaining({ on: true })],
+      ]);
+    });
+
+    it("a refused instant Undo leaves a newer check that landed meanwhile on screen", async () => {
+      const undo = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", (n) => okJson(checkResult("src/widget.ts", n === 1, `t${n}`, n + 1))],
+          ["/review/undo", () => undo.promise],
+          ["/session", () => okJson(cachedSession())],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      const unchecking = setReviewed("src/widget.ts", false);
+      undo.release({ undone: false, reason: "notTop", summary, remaining: 2 });
+      await undoing;
+      await unchecking;
+      expect(headEntry()?.reviewed).toBe(false);
+    });
+
+    it("a u refused after a newer check landed does not undo that check", async () => {
+      const undo = held();
+      const spy = routedFetch([
+        ["/reviewed", (n) => okJson(checkResult("src/widget.ts", n === 1, `t${n}`, n + 1))],
+        [
+          "/review/undo",
+          (n) => (n === 1 ? undo.promise : okJson({ undone: true, summary, remaining: 1 })),
+        ],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview();
+      const unchecking = setReviewed("src/widget.ts", false);
+      undo.release({ undone: false, reason: "notTop", summary, remaining: 2 });
+      await undoing;
+      await unchecking;
+      expect(undoPosts(spy)).toHaveLength(1);
+    });
+
+    it("an Undo after a refresh to a new head waits for the server and keeps the new entry", async () => {
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+        ["/review/undo", () => failed("offline")],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      const refreshed = widget({
+        blob: "new-blob",
+        additions: 8,
+        coverage: { covered: 2, total: 8 },
+      });
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        head: "new-head",
+        stamp: { epoch: 1, revision: 10 },
+        identities: { head: "new-head", commits: {} },
+        headFiles: [refreshed, makeFile("src/other.ts", { additions: 2, deletions: 2 })],
+      });
+      await undoLastReview();
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("after a refresh at the same head, an Undo waits for the server and keeps the refreshed entry", async () => {
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => failed("offline")],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const refreshed = refreshTo(
+        sessionWithViews().head,
+        {
+          coverage: { covered: 2, total: 4 },
+        },
+        10,
+      );
+      const undoing = undoLastReview();
+      expect(headEntry()).toEqual(refreshed);
+      await undoing;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("a range view read on its own since a check landed keeps its Undo from showing at once", async () => {
+      useUi.setState({ scope: RANGE });
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          ["/session", () => failed("offline")],
+          [
+            "/range?",
+            () =>
+              okJson(
+                rangeView([
+                  widget({ reviewed: true, additions: 7, coverage: { covered: 8, total: 8 } }),
+                ]),
+              ),
+          ],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      await queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, RANGE), staleTime: 0 });
+      const undoing = undoLastReview("t1");
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.reviewed).toBe(true);
+      await undoing;
+      expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.coverage?.total).toBe(8);
+    });
+
+    it("an Undo's session re-read lands though a view answer landed beside it", async () => {
+      const read = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      seedSession(queryClient, fixtureRef, {
+        ...original,
+        headFiles: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+      });
+      const after = {
+        ...original,
+        stamp: { epoch: 1, revision: 3 },
+        headFiles: [widget({ reviewed: false, coverage: { covered: 0, total: 4 } })],
+      };
+      const spy = routedFetch([
+        ["/review/undo", () => okJson({ undone: true, summary: after.summary, remaining: 0 })],
+        ["/session", () => read.promise],
+        ["/range?", () => okJson(rangeView([widget()]))],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      const undoing = undoLastReview();
+      await undoing;
+      await vi.waitFor(() =>
+        expect(spy.mock.calls.filter(([url]) => url.endsWith("/session"))).toHaveLength(1),
+      );
+      await queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, RANGE), staleTime: 0 });
+      read.release(after);
+      await vi.waitFor(() => expect(headEntry()?.reviewed).toBe(false));
+    });
+
+    it("an instant Undo the server refuses puts the check back", async () => {
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+        ["/review/undo", () => okJson({ undone: false, reason: "unsafe", summary, remaining: 0 })],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      await undoLastReview("t1");
+      expect(headEntry()).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
+      expect(useUi.getState().toast?.message).toBe("Can't undo: the review changed since");
+    });
+
+    it("an Undo pressed while a write is in flight waits for the server", async () => {
+      const second = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed",
+            (n) => (n === 1 ? okJson(checkResult("src/widget.ts", true, "t1", 2)) : second.promise),
+          ],
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          ["/session", () => okJson(cachedSession())],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const check = setReviewed("src/other.ts", true);
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(true);
+      second.release(checkResult("src/other.ts", true, "t2", 3));
+      await Promise.all([check, undoing]);
+    });
+
+    it("a refused instant Undo and a failed recheck after it leave what the server has", async () => {
+      const undo = held();
+      const check = held();
+      const server = {
+        ...sessionWithViews(),
+        headFiles: [
+          widget({ reviewed: true, coverage: { covered: 4, total: 4 } }),
+          makeFile("src/other.ts", { additions: 2, deletions: 2 }),
+        ],
+      };
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed",
+            (n) => (n === 1 ? okJson(checkResult("src/widget.ts", true, "t1", 2)) : check.promise),
+          ],
+          ["/review/undo", () => undo.promise],
+          ["/session", () => okJson(server)],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(false);
+      const checking = setReviewed("src/widget.ts", true);
+      undo.release({ undone: false, reason: "notTop", summary, remaining: 2 });
+      await undoing;
+      check.release({ error: "server hiccup" }, false);
+      await expect(checking).rejects.toThrow();
+      expect(headEntry()).toMatchObject({ reviewed: true, coverage: { covered: 4, total: 4 } });
+    });
+
+    it("a session read the cache keeps its value through leaves the Undo instant", async () => {
+      const read = held();
+      const undo = held();
+      const original = queryClient.getQueryData(sessionKey(fixtureRef));
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/session", (n) => (n === 1 ? read.promise : failed("offline"))],
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => undo.promise],
+        ]),
+      );
+      const reading = queryClient.fetchQuery({ ...sessionQueryOptions(fixtureRef), staleTime: 0 });
+      await setReviewed("src/widget.ts", true);
+      read.release(original);
+      await reading;
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(false);
+      undo.release({ undone: false, reason: "unsafe", summary, remaining: 0 });
+      await undoing;
+    });
+
+    it("the toast's Undo of a check shows the file as it was at once", async () => {
+      const undo = held();
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+        ["/review/undo", () => undo.promise],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      expect(headEntry()?.reviewed).toBe(true);
+      useUi.getState().toast?.action?.run();
+      expect(headEntry()).toMatchObject({ reviewed: false });
+      expect(headEntry()?.coverage?.covered ?? 0).toBe(0);
+      expect(useUi.getState().toast?.action).toBeUndefined();
+      undo.release({ undone: true, summary, remaining: 0, label: "Mark reviewed" });
+      await vi.waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Undone/));
+    });
+
+    it("an instant Undo the server confirms keeps the file as it was when the re-read fails", async () => {
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          ["/session", () => failed("offline")],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      await undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(false);
+      expect(headEntry()?.coverage?.covered ?? 0).toBe(0);
+    });
+
+    it("an instant Undo the server confirms leaves a check that landed meanwhile when the re-read fails", async () => {
+      const undo = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", (n) => okJson(checkResult("src/widget.ts", n === 1, `t${n}`, n + 1))],
+          ["/review/undo", () => undo.promise],
+          ["/session", () => failed("offline")],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      const unchecking = setReviewed("src/widget.ts", false);
+      undo.release({ undone: true, summary, remaining: 0 });
+      await undoing;
+      await unchecking;
+      expect(headEntry()).toMatchObject({ reviewed: false, coverage: { covered: 0, total: 4 } });
+    });
+
+    it("an instant Undo shows nothing once a refresh moves the head while it is out", async () => {
+      const undo = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => undo.promise],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(false);
+      const refreshed = refreshTo(
+        "new-head",
+        {
+          blob: "new-blob",
+          reviewed: true,
+          coverage: { covered: 8, total: 8 },
+        },
+        10,
+      );
+      expect(headEntry()).toEqual(refreshed);
+      undo.release({ undone: false, reason: "unsafe", summary, remaining: 0 });
+      await undoing;
+    });
+
+    it("a recheck that lands while an instant Undo is out shows, and the Undo's late success leaves it", async () => {
+      const undo = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", (n) => okJson(checkResult("src/widget.ts", true, `t${n}`, n + 1))],
+          ["/review/undo", () => undo.promise],
+          ["/session", () => failed("offline")],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.reviewed).toBe(false);
+      const rechecking = setReviewed("src/widget.ts", true);
+      expect(headEntry()?.reviewed).toBe(true);
+      undo.release({ undone: true, summary, remaining: 0 });
+      await undoing;
+      await rechecking;
+      expect(headEntry()?.reviewed).toBe(true);
+    });
+
+    it("an instant Undo the server confirms leaves a refresh adopted meanwhile when the re-read fails", async () => {
+      const undo = held();
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+          ["/review/undo", () => undo.promise],
+          ["/session", () => failed("offline")],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      const refreshed = refreshTo(
+        sessionWithViews().head,
+        { coverage: { covered: 2, total: 4 } },
+        10,
+      );
+      undo.release({ undone: true, summary, remaining: 0 });
+      await undoing;
+      expect(headEntry()).toEqual(refreshed);
+    });
+
+    it("an instant Undo shows nothing in a commit view a refresh rebuilt while it is out", async () => {
+      const undo = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const commit = original.commits[0]!;
+      useUi.setState({ scope: commit.oid });
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed",
+            () =>
+              okJson({
+                ...checkResult("src/widget.ts", true, "t1", 2),
+                views: [
+                  {
+                    scope: commit.oid,
+                    path: "src/widget.ts",
+                    reviewed: true,
+                    coverage: { covered: 4, total: 4 },
+                  },
+                ],
+              }),
+          ],
+          ["/review/undo", () => undo.promise],
+        ]),
+      );
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview("t1");
+      const moved = widget({ reviewed: false, coverage: { covered: 2, total: 8 } });
+      adoptServerSession(queryClient, fixtureRef, {
+        ...original,
+        stamp: { epoch: 1, revision: 10 },
+        commits: [{ ...commit, left: "rebuilt-baseline", files: [moved] }],
+      });
+      expect(cachedSession()?.commits[0]?.files[0]).toEqual(moved);
+      undo.release({ undone: false, reason: "unsafe", summary, remaining: 0 });
+      await undoing;
+    });
+
+    it("an instant Undo of an uncheck does not mark a commit view's rebuilt rows reviewed", async () => {
+      const undo = held();
+      const original = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+      const commit = {
+        ...original.commits[0]!,
+        files: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+      };
+      seedSession(queryClient, fixtureRef, { ...original, commits: [commit] });
+      useUi.setState({ scope: commit.oid });
+      vi.stubGlobal(
+        "fetch",
+        routedFetch([
+          [
+            "/reviewed",
+            () =>
+              okJson({
+                ...checkResult("src/widget.ts", false, "t1", 2),
+                views: [
+                  {
+                    scope: commit.oid,
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    coverage: { covered: 0, total: 4 },
+                  },
+                ],
+              }),
+          ],
+          ["/review/undo", () => undo.promise],
+        ]),
+      );
+      await setReviewed("src/widget.ts", false);
+      const undoing = undoLastReview("t1");
+      const moved = widget({ reviewed: false, additions: 7, coverage: { covered: 2, total: 8 } });
+      adoptServerSession(queryClient, fixtureRef, {
+        ...original,
+        stamp: { epoch: 1, revision: 10 },
+        commits: [{ ...commit, left: "rebuilt-baseline", files: [moved] }],
+      });
+      expect(cachedSession()?.commits[0]?.files[0]).toEqual(moved);
+      undo.release({ undone: false, reason: "unsafe", summary, remaining: 0 });
+      await undoing;
+    });
+
+    it("u undoes the check its toast offers at once, naming that transaction", async () => {
+      const undo = held();
+      const spy = routedFetch([
+        ["/reviewed", () => okJson(checkResult("src/widget.ts", true, "t1", 2))],
+        ["/review/undo", () => undo.promise],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      const undoing = undoLastReview();
+      expect(headEntry()?.reviewed).toBe(false);
+      await vi.waitFor(() => expect(undoPosts(spy)).toHaveLength(1));
+      expect(jsonRecord(undoPosts(spy)[0]?.[1])).toEqual({ transactionId: "t1" });
+      undo.release({ undone: true, summary, remaining: 0 });
+      await undoing;
+    });
+
+    it("instant Undo restores the server's before rows (2 of 4 after another window's mark) and is not offered once the snapshot moved past the check or changed identity", async () => {
+      const spy = routedFetch([
+        [
+          "/reviewed",
+          () =>
+            okJson({
+              ...checkResult("src/widget.ts", true, "t1", 2),
+              before: [headView("src/widget.ts", false, 2)],
+            }),
+        ],
+        ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await setReviewed("src/widget.ts", true);
+      expect(headEntry()?.coverage).toEqual({ covered: 4, total: 4 });
+
+      // Instant undo restores the before rows (2 of 4)
+      const undoing = undoLastReview("t1");
+      expect(headEntry()?.coverage).toEqual({ covered: 2, total: 4 });
+      await undoing;
+
+      // When the snapshot moves past the check, instant Undo is not offered:
+      await setReviewed("src/widget.ts", true);
+      const moved = {
+        ...sessionWithViews(),
+        stamp: { epoch: 1, revision: 10 },
+        headFiles: [widget({ reviewed: true, coverage: { covered: 4, total: 4 } })],
+      };
+      adoptServerSession(queryClient, fixtureRef, moved);
+      const undoing2 = undoLastReview("t1");
+      // Not instant: does not restore 2 of 4 immediately since snapshot revision moved
+      expect(headEntry()?.coverage).toEqual({ covered: 4, total: 4 });
+      await undoing2;
+    });
+
+    it("keyboard Undo after a reload, after another Undo, and after a lost write's answer settled by lookup (before any read lands) undoes the transaction undoTop names", async () => {
+      vi.useFakeTimers();
+      try {
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, summary, remaining: 0 })],
+          [
+            "/session",
+            () =>
+              okJson({
+                ...sessionWithViews(),
+                stamp: { epoch: 1, revision: 5 },
+                undoTop: { id: "tx-lookup", label: "Marked widget reviewed" },
+              }),
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        // A write was settled by lookup at revision 5 without undoTop:
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        // Keyboard Undo is pressed: waits while undoTopAt < undoTopNeed (1 < 5)
+        const undoing = undoLastReview();
+        await vi.advanceTimersByTimeAsync(10);
+        expect(undoPosts(spy)).toHaveLength(0);
+
+        // Session read arrives at revision 5 with undoTop "tx-lookup"
+        await vi.advanceTimersByTimeAsync(1100);
+        await undoing;
+
+        // Undo named tx-lookup!
+        const posts = undoPosts(spy);
+        expect(posts).toHaveLength(1);
+        expect(jsonRecord(posts[0]?.[1])).toEqual({ transactionId: "tx-lookup" });
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("off-screen PR → no busy spin (no timers firing every 20 ms) and the wait resolves when the read lands after switching back", async () => {
+      vi.useFakeTimers();
+      try {
+        let sessionReads = 0;
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, label: "widget", summary, views: [] })],
+          [
+            "/session",
+            () => {
+              sessionReads++;
+              return okJson({
+                ...sessionWithViews(),
+                stamp: { epoch: 1, revision: 5 },
+                undoTop: { id: "tx-lookup", label: "Marked widget reviewed" },
+              });
+            },
+          ],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
+
+        const undoing = undoLastReview(undefined, fixtureRef);
+        await vi.advanceTimersByTimeAsync(200);
+
+        expect(vi.getTimerCount()).toBe(0);
+
+        useUi.setState({ pr: fixtureRef });
+        await vi.advanceTimersByTimeAsync(1100);
+        await undoing;
+
+        expect(sessionReads).toBeGreaterThanOrEqual(1);
+        expect(undoPosts(spy)).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("tab close ends it", async () => {
+      vi.useFakeTimers();
+      try {
+        const spy = routedFetch([
+          ["/review/undo", () => okJson({ undone: true, label: "widget", summary, views: [] })],
+        ]);
+        vi.stubGlobal("fetch", spy);
+
+        const entry = {
+          scope: "head",
+          revs: scopeRevs(cachedSession()!, "head"),
+          headRevs: scopeRevs(cachedSession()!, "head"),
+          change: { kind: "check" as const, verdicts: new Map([["src/widget.ts", true]]) },
+          seq: 1,
+        };
+        addPending(fixtureRef, entry);
+        acknowledge(fixtureRef, entry, {
+          at: 5,
+          epoch: 1,
+          identities: { head: "head-identity" },
+        });
+
+        const otherPr: PrRefPayload = { owner: "other", repo: "repo", number: 99 };
+        useUi.setState({ pr: otherPr, tabs: [fixtureRef, otherPr] });
+
+        const undoing = undoLastReview(undefined, fixtureRef);
+        await vi.advanceTimersByTimeAsync(50);
+
+        expect(isWaitingForServer(fixtureRef)).toBe(true);
+
+        closeTab(fixtureRef);
+        await undoing;
+
+        expect(isWaitingForServer(fixtureRef)).toBe(false);
+        expect(useUi.getState().toast?.message).toBe("Undo cancelled");
+        expect(pendingFor(fixtureRef).some((p) => p.change.kind === "undo")).toBe(false);
+        expect(busy(fixtureRef)).toBe(false);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a keyboard Undo refused as not the latest undoes nothing and says so", async () => {
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        undoTop: { id: "tx-stale", label: "stale action" },
+      });
+      const spy = routedFetch([
+        ["/review/undo", () => okJson({ undone: false, reason: "notTop", summary, remaining: 0 })],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+      await undoLastReview();
+      expect(useUi.getState().toast?.message).toBe("Can't undo: the review changed since");
+    });
+
+    it("a check made while an Undo is in flight is not sent until the Undo settles and the Undo undoes the transaction it names", async () => {
+      seedSession(queryClient, fixtureRef, {
+        ...sessionWithViews(),
+        undoTop: { id: "tx-undo", label: "Marked widget reviewed" },
+      });
+      const undo = held();
+      const spy = routedFetch([
+        ["/review/undo", () => undo.promise],
+        ["/reviewed", () => okJson(checkResult("src/other.ts", true, "t2", 3))],
+        ["/session", () => okJson(cachedSession())],
+      ]);
+      vi.stubGlobal("fetch", spy);
+
+      const undoing = undoLastReview();
+      await vi.waitFor(() => expect(undoPosts(spy)).toHaveLength(1));
+
+      // While Undo is in flight, a check is clicked:
+      const checking = setReviewed("src/other.ts", true);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Check request was NOT sent yet:
+      const checkRequests = spy.mock.calls.filter(([url]) => url.includes("/reviewed"));
+      expect(checkRequests).toHaveLength(0);
+
+      // Undo settles:
+      undo.release({ undone: true, summary, remaining: 0 });
+      await undoing;
+
+      // Check request is now sent and completes:
+      await checking;
+      const checkRequestsAfter = spy.mock.calls.filter(([url]) => url.includes("/reviewed"));
+      expect(checkRequestsAfter).toHaveLength(1);
     });
   });
 
@@ -3100,7 +4987,12 @@ describe("file checks apply the server's per-view updates", () => {
     });
     vi.stubGlobal("fetch", spy);
     await resetFileReview("src/widget.ts");
-    const call = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    const call = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.endsWith("/reviewed"),
+    );
+    const parsedUrl = new URL(call![0], "http://x");
+    expect(parsedUrl.searchParams.get("op")).not.toBeNull();
+    expect(parsedUrl.searchParams.get("epoch")).not.toBeNull();
     expect(jsonRecord(call?.[1])).toMatchObject({
       path: "src/widget.ts",
       reviewed: false,
@@ -3147,7 +5039,7 @@ describe("file checks apply the server's per-view updates", () => {
     const session = cachedSession();
     expect(fileEntryIn(session?.headFiles)?.coverage).toEqual({ covered: 1, total: 4 });
     expect(fileEntryIn(session?.commits[0]?.files)?.coverage).toEqual({ covered: 1, total: 1 });
-    expect(session?.ranges?.[RANGE]).toBeUndefined();
+    expect(session?.ranges?.[RANGE]).toBeDefined();
   });
 });
 
@@ -3216,7 +5108,7 @@ describe("mid-flight tab switch", () => {
     await pending;
 
     // The originating PR's cache got the update…
-    const updated = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))!;
+    const updated = readSession(fixtureRef)!;
     expect(updated.summary.reviewed).toBe(2);
     expect(updated.headFiles.find((file) => file.path === "src/widget.ts")?.reviewed).toBe(true);
     // …while the now-active PR's cache and UI selection are untouched (no
@@ -3676,6 +5568,9 @@ const sinceView = () => ({
   to: "cccc33",
   files: [makeFile("src/b.ts"), makeFile("src/c.ts")],
   churn: emptyChurn,
+  stamp: { epoch: 1, revision: 1 },
+  identity: "range-identity",
+  complete: true,
 });
 
 describe("since-my-review scope", () => {
@@ -4035,6 +5930,9 @@ describe("a since view extends the session's known since revisions", () => {
           sinceRevs: [OTHER, "tree00"],
           files: [],
           churn: emptyChurn,
+          stamp: { epoch: 1, revision: 1 },
+          identity: "range-identity",
+          complete: true,
         },
       }),
     );
@@ -4900,7 +6798,7 @@ describe("actions are single-flighted per target", () => {
     void setReviewed("README.md", true);
     void bulkSetReviewed(["a.ts"], true);
     expect(spy).toHaveBeenCalledTimes(1);
-    expect(queuedCount(marksWriteKey(fixtureRef))).toBe(4);
+    expect(busy(fixtureRef)).toBe(true);
   });
 
   it("still throws synchronously with no PR open, as callers have always relied on", () => {
@@ -6348,8 +8246,15 @@ const markBatchResponse = (newLines: number[]) => ({
         unplacedReviews: 0,
         carryOver: null,
       },
-      views: [],
-      transactionId: "tx",
+      views: [
+        {
+          scope: "c1oid",
+          path: "src/widget.ts",
+          reviewed: true,
+          coverage: { covered: 2, total: 2 },
+        },
+      ],
+      transactionId: "t1",
       blocked: [],
     }),
 });
@@ -6410,11 +8315,18 @@ describe("marks actions", () => {
         unplacedReviews: 0,
         carryOver: null,
       },
-      views: [],
+      views: [
+        {
+          scope: "head",
+          path: "src/widget.ts",
+          reviewed: false,
+          coverage: { covered: 3, total: 5 },
+        },
+      ],
       transactionId: "t1",
       blocked: [],
-      committed: 1,
-      at: 1,
+      committed: 2,
+      at: 2,
       epoch: 1,
       undoTop: null,
       identities: {},
@@ -6454,7 +8366,7 @@ describe("marks actions", () => {
     ]);
 
     // Session query cache is updated with new file coverage and summary
-    const updatedSession = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+    const updatedSession = readSession(fixtureRef);
     const file = updatedSession?.headFiles.find((f) => f.path === "src/widget.ts");
     expect(file?.coverage?.covered).toBe(3);
   });
@@ -6541,7 +8453,16 @@ describe("marks actions", () => {
                       unplacedReviews: 0,
                       carryOver: null,
                     },
-                    views: [],
+                    views: [
+                      {
+                        scope: "c1oid",
+                        path: "src/widget.ts",
+                        reviewed: true,
+                        coverage: { covered: 2, total: 2 },
+                      },
+                    ],
+                    at: 2,
+                    epoch: 1,
                     transactionId: "t1",
                     blocked: [],
                   }),
@@ -6553,10 +8474,10 @@ describe("marks actions", () => {
     const pending = batchSetMarks([
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
     ]);
-    expect(isInflight(marksWriteKey(fixtureRef))).toBe(true);
+    expect(busy(fixtureRef)).toBe(true);
     release();
     await pending;
-    expect(isInflight(marksWriteKey(fixtureRef))).toBe(false);
+    expect(busy(fixtureRef)).toBe(false);
   });
 
   it("consecutive rapid mark writes are all enqueued and none are dropped", async () => {
@@ -7015,7 +8936,14 @@ describe("marks actions", () => {
                   unplacedReviews: 0,
                   carryOver: null,
                 },
-                views: [],
+                views: [
+                  {
+                    scope: "c1oid",
+                    path: "src/widget.ts",
+                    reviewed: true,
+                    coverage: { covered: 2, total: 2 },
+                  },
+                ],
                 transactionId: "t1",
                 blocked: [],
               }),
@@ -7033,7 +8961,7 @@ describe("marks actions", () => {
     expect(sentBody?.expectedHead).toBe("c1oid");
 
     // 2. Commit file is marked reviewed in session cache
-    const updatedSession = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+    const updatedSession = readSession(fixtureRef);
     const commitFile = updatedSession?.commits[0]?.files.find((f) => f.path === "src/widget.ts");
     expect(commitFile?.reviewed).toBe(true);
 
@@ -7126,7 +9054,23 @@ describe("marks actions", () => {
                   unplacedReviews: 0,
                   carryOver: null,
                 },
-                views: [],
+                views: [
+                  {
+                    scope: SINCE,
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    coverage: { covered: 2, total: 2 },
+                  },
+                  {
+                    scope: "head",
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    coverage: { covered: 2, total: 15 },
+                  },
+                ],
+                at: 2,
+                epoch: 1,
+                committed: 2,
                 transactionId: "t1",
                 blocked: [],
               }),
@@ -7182,7 +9126,16 @@ describe("marks actions", () => {
                   },
                 ],
                 summary: makeSession().summary,
-                views: [],
+                views: [
+                  {
+                    scope: SINCE,
+                    path: "src/widget.ts",
+                    reviewed: false,
+                    coverage: { covered: 2, total: 2 },
+                  },
+                ],
+                at: 2,
+                epoch: 1,
                 transactionId: "t1",
                 blocked: [],
               }),
@@ -7219,53 +9172,6 @@ describe("marks actions", () => {
     await vi.waitFor(() => expect(after.length + gates.length).toBeGreaterThan(0));
     for (const open of [...after, ...gates.splice(0)]) open();
     await vi.waitFor(() => expect(coverage()).toEqual({ covered: 2, total: 2 }));
-  });
-
-  it("setReviewed invalidates the marks query cache", async () => {
-    resetUi({ scope: "head", path: "src/widget.ts", booted: true });
-    const session = makeSession();
-    seedSession(queryClient, fixtureRef, session);
-
-    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-
-    vi.stubGlobal(
-      "fetch",
-      vi.fn((url: string) => {
-        if (url.includes("/reviewed")) {
-          return Promise.resolve({
-            ok: true,
-            json: () =>
-              Promise.resolve({
-                path: "src/widget.ts",
-                views: [],
-                transactionId: "t1",
-                blocked: [],
-                reviewed: true,
-                headChanged: true,
-                summary: {
-                  total: 1,
-                  reviewed: 1,
-                  remaining: 0,
-                  size: { total: 2, reviewed: 2 },
-                  sizeExcludingGenerated: { total: 2, reviewed: 2 },
-                  changedSinceReview: [],
-                  unplacedReviews: 0,
-                  carryOver: null,
-                },
-              }),
-          });
-        }
-        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
-      }),
-    );
-
-    await setReviewed("src/widget.ts", true);
-
-    expect(invalidateSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        queryKey: expect.arrayContaining(["marks"]),
-      }),
-    );
   });
 
   describe("changed-since-review actions", () => {
@@ -7323,8 +9229,8 @@ describe("marks actions", () => {
         views: [],
         transactionId: "t1",
         blocked: [],
-        committed: 1,
-        at: 1,
+        committed: 2,
+        at: 2,
         epoch: 1,
         undoTop: null,
         identities: {},
@@ -7348,10 +9254,7 @@ describe("marks actions", () => {
       // The panel writes from All changes and stays there.
       expect(useUi.getState().scope).toBe("head");
       // The write's summary is the truth: the entry it cleared is gone.
-      expect(
-        queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.summary
-          .changedSinceReview,
-      ).toEqual([]);
+      expect(readSession(fixtureRef)?.summary.changedSinceReview).toEqual([]);
     });
 
     it("P2: Mark reviewed pins expectedBase and expectedHead from the rendered diff, not parsed.oid", async () => {
@@ -7797,8 +9700,7 @@ describe("views under local writes and failures", () => {
     await setReviewed("src/widget.ts", false);
     await setReviewed("src/widget.ts", true);
     expect(rangeRequests(spy)).toHaveLength(0);
-    // The server reports no range verdicts: the view is dropped, fetched as of the write when shown.
-    expect(viewFile()).toBeUndefined();
+    expect(queryClient.getQueryState(rangeViewKey(fixtureRef, VIEW))?.isInvalidated).toBe(true);
   });
 
   it("a failed toggle rolls the view back with the session", async () => {

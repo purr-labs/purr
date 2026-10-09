@@ -12,7 +12,8 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { CONNECTIVITY_DEPENDENT_KEYS, connectivityKey, useConnectivity } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { toast } from "../store.ts";
+import { toast, useUi } from "../store.ts";
+import { useWaitingForServer } from "../lib/reviewQueue.ts";
 import { Tooltip } from "./Tooltip.tsx";
 
 /** A small cloud-with-a-slash glyph, shared with the local-comment chips. */
@@ -131,6 +132,17 @@ export const OfflineIndicator = ({
     }
     void queryClient.invalidateQueries({ queryKey: ["review"] });
   }, [lastSync]);
+
+  const pr = useUi((s) => s.pr);
+  const waitingForServer = useWaitingForServer(pr);
+
+  if (waitingForServer) {
+    return (
+      <span className="chip offline-chip waiting-server-chip" role="status">
+        Waiting for the server…
+      </span>
+    );
+  }
 
   if (!offline) return null;
   const tooltip =

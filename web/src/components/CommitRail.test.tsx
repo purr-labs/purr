@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 
-import type { ChecksRollupPayload, RangeViewPayload } from "@purr/api-types";
+import type { ChecksRollupPayload, CommitChecksPayload, RangeViewPayload } from "@purr/api-types";
 
 import {
   emptyChurn,
@@ -19,6 +19,7 @@ import {
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { moveCommit } from "../actions.ts";
+import { handleCheckAnnotationsUpdated } from "../lib/events.ts";
 import { rangeViewQuery } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -736,6 +737,81 @@ describe("CommitRail per-commit checks glyph", () => {
     const { container } = renderWithData(<CommitRail />, { session });
     const chips = [...container.querySelectorAll(".checks-chip")];
     expect(chips.map((chip) => chip.textContent)).toEqual(["✗ 1", "✓ 1"]);
+  });
+
+  it("a poller refresh of a commit's checks shows without a session read", async () => {
+    const c1 = "c1oid";
+    const session = makeSession({
+      commits: [
+        {
+          oid: c1,
+          short: "c1",
+          author: "octocat",
+          date: "2026-08-30",
+          subject: "fix",
+          body: "",
+          files: [],
+          reviewedCount: 0,
+          left: "parent",
+          baseline: "exact",
+          resolution: "res",
+          churn: emptyChurn,
+        },
+      ],
+    });
+    seedSession(queryClient, fixtureRef, session);
+
+    let sessionCalls = 0;
+    let commitChecksCalls = 0;
+    let currentChecks: CommitChecksPayload = { checks: {} };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/session")) {
+          sessionCalls++;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(session) });
+        }
+        if (url.includes("/commit-checks")) {
+          commitChecksCalls++;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(currentChecks) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const { container } = renderWithData(<CommitRail />, { session, client: queryClient });
+    await waitFor(() => expect(commitChecksCalls).toBe(1));
+    expect(container.querySelector(".checks-chip")).toBeNull();
+
+    // Poller refresh arrives: updates commit-checks without reading session
+    currentChecks = {
+      checks: {
+        [c1]: {
+          overall: "failure",
+          checks: [makeCheckStatus({ name: "ci", status: "COMPLETED", conclusion: "FAILURE" })],
+        },
+      },
+    };
+    handleCheckAnnotationsUpdated(
+      JSON.stringify({
+        owner: fixtureRef.owner,
+        repo: fixtureRef.repo,
+        number: fixtureRef.number,
+        commit: c1,
+      }),
+      queryClient,
+    );
+
+    // Wait for the checks chip to show the failure
+    await waitFor(() => {
+      const chip = container.querySelector(".checks-chip");
+      expect(chip).not.toBeNull();
+      expect(chip?.textContent).toBe("✗ 1");
+    });
+
+    // Zero session reads occurred during the checks refresh!
+    expect(sessionCalls).toBe(0);
   });
 });
 

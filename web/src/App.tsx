@@ -52,6 +52,7 @@ import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
+import { markPrefetchedRangeScope } from "./lib/reviewReads.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
 import { reviewNavKey } from "./lib/reviewNavKeys.ts";
@@ -314,6 +315,7 @@ const useRangeScope = (): void => {
   useEffect(() => {
     if (!pr || !session) return;
     ensureRangeView(pr, scope);
+    markPrefetchedRangeScope(pr, since);
     if (since !== null) ensureRangeView(pr, since);
   }, [pr, scope, session, since]);
 };

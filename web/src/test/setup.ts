@@ -4,12 +4,15 @@ import { afterEach, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 
 import { resetLandingScope } from "../lib/landingScope.ts";
+import { resetReviewOwners } from "../lib/reviewOwners.ts";
+import { resetReviewQueue } from "../lib/reviewQueue.ts";
+import { resetReviewReads } from "../lib/reviewReads.ts";
+import { resetUndoIntentToken } from "../lib/undoToken.ts";
 import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
 import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { resetEventsCoalescingForTests } from "../lib/events.ts";
 import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 import { queryClient } from "../queryClient.ts";
-import { resetViewHolds } from "../queries.ts";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -23,7 +26,6 @@ afterEach(cleanup);
 // before the next runs, as re-seeding the session used to do.
 beforeEach(() => {
   queryClient.removeQueries({ queryKey: ["range"] });
-  resetViewHolds();
 });
 
 // The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND
@@ -61,6 +63,10 @@ beforeEach(() => {
   // `PrSelector` render leaks into the next test entirely — this is not
   // hypothetical, it is what the first version of this change did.
   resetLandingScope();
+  resetReviewOwners();
+  resetReviewReads();
+  resetReviewQueue();
+  resetUndoIntentToken();
 });
 
 // jsdom has no ResizeObserver; Dockview requires one. A no-op stand-in is

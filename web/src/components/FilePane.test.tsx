@@ -978,9 +978,16 @@ describe("FilePane file row menu", () => {
     fireEvent.click(item);
 
     await vi.waitFor(() =>
-      expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed"))).toBe(true),
+      expect(
+        spy.mock.calls.some(([url]) => new URL(url, "http://x").pathname.endsWith("/reviewed")),
+      ).toBe(true),
     );
-    const call = spy.mock.calls.find(([url]) => url.endsWith("/reviewed"));
+    const call = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.endsWith("/reviewed"),
+    );
+    const parsedUrl = new URL(call![0], "http://x");
+    expect(parsedUrl.searchParams.get("op")).not.toBeNull();
+    expect(parsedUrl.searchParams.get("epoch")).not.toBeNull();
     const sent = call?.[1]?.body;
     const body: unknown = typeof sent === "string" ? JSON.parse(sent) : null;
     expect(body).toMatchObject({ path: "src/widget.ts", reviewed: false, commit: "head" });
@@ -1082,9 +1089,19 @@ describe("FilePane folder row menu", () => {
     expect(item.getAttribute("aria-disabled")).not.toBe("true");
     fireEvent.click(item);
     await vi.waitFor(() =>
-      expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed/bulk"))).toBe(true),
+      expect(
+        spy.mock.calls.some(([url]) =>
+          new URL(url, "http://x").pathname.endsWith("/reviewed/bulk"),
+        ),
+      ).toBe(true),
     );
-    const sent = spy.mock.calls.find(([url]) => url.endsWith("/reviewed/bulk"))?.[1]?.body;
+    const bulkCall = spy.mock.calls.find(([url]) =>
+      new URL(url, "http://x").pathname.endsWith("/reviewed/bulk"),
+    );
+    const parsedBulkUrl = new URL(bulkCall![0], "http://x");
+    expect(parsedBulkUrl.searchParams.get("op")).not.toBeNull();
+    expect(parsedBulkUrl.searchParams.get("epoch")).not.toBeNull();
+    const sent = bulkCall?.[1]?.body;
     const body: unknown = typeof sent === "string" ? JSON.parse(sent) : null;
     expect(body).toMatchObject({ reviewed: false, commit: "head" });
     expect(

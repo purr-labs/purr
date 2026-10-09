@@ -598,7 +598,6 @@ export const commitViews = async (session: Session): Promise<CommitView[]> => {
       ...shape,
       files,
       reviewedCount: files.filter((file) => file.reviewed).length,
-      checks: commitChecksFor(session.commitChecks, shape.oid),
     });
   }
   return views;

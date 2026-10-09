@@ -1047,6 +1047,15 @@ export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): voi
   });
 };
 
+type TabCloseListener = (pr: PrRefPayload) => void;
+const tabCloseListeners = new Set<TabCloseListener>();
+export const onTabClose = (listener: TabCloseListener): (() => void) => {
+  tabCloseListeners.add(listener);
+  return () => {
+    tabCloseListeners.delete(listener);
+  };
+};
+
 /** Helper for closing multiple tabs and pruning tabGroups cleanly */
 const closeTabsInternal = (
   state: UiState,
@@ -1054,6 +1063,12 @@ const closeTabsInternal = (
 ): Partial<UiState> => {
   const tabsToClose = state.tabs.filter(predicate);
   if (tabsToClose.length === 0) return state;
+
+  for (const tab of tabsToClose) {
+    for (const listener of tabCloseListeners) {
+      listener(tab);
+    }
+  }
 
   const closeKeys = new Set(tabsToClose.map(prTabKey));
   const remainingTabs = state.tabs.filter((t) => !closeKeys.has(prTabKey(t)));

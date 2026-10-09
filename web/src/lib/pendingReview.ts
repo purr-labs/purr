@@ -7,9 +7,12 @@ import { create } from "zustand";
 import type {
   FileCoveragePayload,
   FileView,
+  FileViewUpdate,
   MarkChange,
   MarksPayload,
   PrRefPayload,
+  ReviewSummary,
+  UndoTop,
 } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "@purr/scope";
 
@@ -31,7 +34,23 @@ export type PendingChange =
    * payload for `scope` while it is for `marks`' revisions; every file with
    * an unmarked line reads unchecked at head and in its commit.
    */
-  | { kind: "lines"; changes: readonly MarkChange[]; marks: { base: string; head: string } };
+  | { kind: "lines"; changes: readonly MarkChange[]; marks: { base: string; head: string } }
+  /** An undo intent (revision 12), composing to nothing. */
+  | { kind: "undo" }
+  /** An instant undo intent (revision 6), restoring previous rows. */
+  | { kind: "restore"; rows: readonly FileViewUpdate[] };
+
+export interface PendingReviewAck {
+  readonly at: number;
+  readonly epoch: number;
+  readonly identities: Readonly<Record<string, string>>;
+  readonly rows?:
+    | ReadonlyMap<string, ReadonlyMap<string, FileViewUpdate>>
+    | readonly FileViewUpdate[];
+  readonly summary?: ReviewSummary;
+  readonly marks?: { scope: string; coverage: MarksPayload["coverage"] };
+  readonly undoTop?: UndoTop | null;
+}
 
 export interface PendingReview {
   readonly scope: string;
@@ -40,13 +59,24 @@ export interface PendingReview {
   /** All changes' diff as the gesture saw it (a line write's head-files effect). */
   readonly headRevs: ScopeRevs;
   readonly change: PendingChange;
+  readonly ack?: PendingReviewAck;
+  readonly seq?: number;
 }
 
 export const NO_PENDING: readonly PendingReview[] = [];
 
+let nextSeq = 1;
+export const nextPendingSeq = (): number => nextSeq++;
+export const resetPendingSeq = (): void => {
+  nextSeq = 1;
+};
+
 const usePendingStore = create<{ byPr: Readonly<Record<string, readonly PendingReview[]>> }>(
   () => ({ byPr: {} }),
 );
+
+export const subscribePending = (listener: () => void): (() => void) =>
+  usePendingStore.subscribe(listener);
 
 export const pendingFor = (ref: PrRefPayload): readonly PendingReview[] =>
   usePendingStore.getState().byPr[prRefKey(ref)] ?? NO_PENDING;
@@ -67,8 +97,11 @@ const setFor = (ref: PrRefPayload, list: readonly PendingReview[]): void => {
   });
 };
 
-export const addPending = (ref: PrRefPayload, entry: PendingReview): void =>
-  setFor(ref, [...pendingFor(ref), entry]);
+export const addPending = (ref: PrRefPayload, entry: PendingReview): void => {
+  const withSeq: PendingReview =
+    entry.seq !== undefined ? entry : { ...entry, seq: nextPendingSeq() };
+  setFor(ref, [...pendingFor(ref), withSeq]);
+};
 
 export const removePending = (ref: PrRefPayload, entry: PendingReview): void => {
   const list = pendingFor(ref);
@@ -79,8 +112,100 @@ export const removePending = (ref: PrRefPayload, entry: PendingReview): void => 
     );
 };
 
+const isFileViewUpdateList = (val: unknown): val is readonly FileViewUpdate[] => Array.isArray(val);
+
+export const normalizeRows = (
+  rows?: ReadonlyMap<string, ReadonlyMap<string, FileViewUpdate>> | readonly FileViewUpdate[],
+): ReadonlyMap<string, ReadonlyMap<string, FileViewUpdate>> | undefined => {
+  if (!rows) return undefined;
+  if (!isFileViewUpdateList(rows)) return rows;
+  const map = new Map<string, Map<string, FileViewUpdate>>();
+  for (const update of rows) {
+    let byScope = map.get(update.scope);
+    if (!byScope) {
+      byScope = new Map();
+      map.set(update.scope, byScope);
+    }
+    byScope.set(update.path, update);
+  }
+  return map;
+};
+
+export const acknowledge = (
+  ref: PrRefPayload,
+  entry: PendingReview,
+  ack: NonNullable<PendingReview["ack"]>,
+): PendingReview => {
+  const normalizedAck: NonNullable<PendingReview["ack"]> = {
+    ...ack,
+    rows: normalizeRows(ack.rows),
+  };
+  const acknowledged: PendingReview = { ...entry, ack: normalizedAck };
+  const list = pendingFor(ref);
+  const nextList = list.map((item) =>
+    item === entry || (item.seq !== undefined && item.seq === entry.seq) ? acknowledged : item,
+  );
+  setFor(ref, nextList);
+  return acknowledged;
+};
+
+export const dropLayersUpTo = (ref: PrRefPayload, epoch: number, revision: number): void => {
+  const list = pendingFor(ref);
+  const remaining = list.filter((item) => {
+    if (!item.ack) return true;
+    if (item.ack.epoch !== epoch) return true;
+    return item.ack.at > revision;
+  });
+  if (remaining.length !== list.length) {
+    setFor(ref, remaining);
+  }
+};
+
+export const dropAllLayers = (ref: PrRefPayload): void => {
+  const list = pendingFor(ref);
+  const remaining = list.filter((item) => !item.ack);
+  if (remaining.length !== list.length) {
+    setFor(ref, remaining);
+  }
+};
+
+export const captureIdentities = (
+  session: SessionWithRanges | undefined,
+  scope?: string,
+  marksPayload?: MarksPayload,
+): Record<string, string> => {
+  const identities: Record<string, string> = {};
+  if (session?.identities?.head) {
+    identities["head"] = session.identities.head;
+  } else if (session) {
+    identities["head"] = "head";
+  }
+  if (session?.commits) {
+    for (const commit of session.commits) {
+      identities[commit.oid] = session.identities?.commits?.[commit.oid] ?? commit.oid;
+    }
+  }
+  if (session?.ranges) {
+    for (const [rng, view] of Object.entries(session.ranges)) {
+      if (view?.identity) identities[rng] = view.identity;
+      else identities[rng] = rng;
+    }
+  }
+  if (marksPayload?.identity) {
+    const norm = marksScopeOf(scope ?? "head");
+    identities[`marks:${norm}`] = marksPayload.identity;
+    if (identities[norm] === undefined) {
+      identities[norm] = marksPayload.identity;
+    }
+  }
+  return identities;
+};
+
 /** Drops every PR's pending list — test isolation only. */
-export const resetPendingReview = (): void => usePendingStore.setState({ byPr: {} });
+export const resetPendingReview = (): void => {
+  resetPendingSeq();
+  usePendingStore.setState({ byPr: {} });
+};
 
 const sameRevs = (a: ScopeRevs, b: ScopeRevs): boolean => a.base === b.base && a.head === b.head;
 
@@ -118,10 +243,76 @@ const checkEdit =
         };
   };
 
-const uncheckEdit =
-  (paths: ReadonlySet<string>) =>
-  (file: FileView): FileView | null =>
-    paths.has(file.path) ? { ...file, reviewed: false } : null;
+const linesEdit =
+  (changes: readonly MarkChange[]) =>
+  (file: FileView): FileView | null => {
+    const fileChanges = changes.filter((c) => c.path === file.path);
+    if (fileChanges.length === 0) return null;
+    let delta = 0;
+    let hasUnmark = false;
+    for (const c of fileChanges) {
+      const count = Math.max(1, c.end - c.start + 1);
+      if (c.on) {
+        delta += count;
+      } else {
+        delta -= count;
+        hasUnmark = true;
+      }
+    }
+    if (!hasUnmark) return null;
+
+    const total = file.coverage?.total ?? file.additions + file.deletions;
+    const currentCovered = file.coverage?.covered ?? (file.reviewed ? total : 0);
+    const covered = Math.max(0, Math.min(total, currentCovered + delta));
+    const reviewed = hasUnmark ? false : covered === total && total > 0;
+    if (file.reviewed === reviewed && file.coverage?.covered === covered) {
+      return null;
+    }
+    return {
+      ...file,
+      reviewed,
+      coverage: file.coverage ? { ...file.coverage, covered } : { covered, total, outstanding: 0 },
+    };
+  };
+
+const layerFileEdit =
+  (scope: string, layer: PendingReview, rowsForScope?: ReadonlyMap<string, FileViewUpdate>) =>
+  (file: FileView): FileView | null => {
+    const row = rowsForScope?.get(file.path);
+    if (row) {
+      if (
+        file.reviewed === row.reviewed &&
+        file.coverage?.covered === row.coverage?.covered &&
+        file.coverage?.total === row.coverage?.total &&
+        file.coverage?.outstanding === row.coverage?.outstanding
+      ) {
+        return null;
+      }
+      return {
+        ...file,
+        reviewed: row.reviewed,
+        coverage: row.coverage,
+      };
+    }
+    if (layer.change.kind === "check" && layer.scope === scope) {
+      return checkEdit(layer.change.verdicts, scope === "head")(file);
+    }
+    if (layer.change.kind === "lines") {
+      return linesEdit(layer.change.changes)(file);
+    }
+    if (layer.change.kind === "restore") {
+      const rowsMap = normalizeRows(layer.change.rows);
+      const restoredRow = rowsMap?.get(scope)?.get(file.path);
+      if (restoredRow) {
+        return {
+          ...file,
+          reviewed: restoredRow.reviewed,
+          coverage: restoredRow.coverage,
+        };
+      }
+    }
+    return null;
+  };
 
 /** Replaces `scope`'s file list in `session` (head, a commit, or a fetched view), recounting a commit. */
 const withScopeFiles = (
@@ -149,33 +340,275 @@ const withScopeFiles = (
   return { ...session, ranges: { ...session.ranges, [scope]: { ...view, files: after } } };
 };
 
+const sessionMemo = new WeakMap<
+  SessionWithRanges,
+  WeakMap<readonly PendingReview[], SessionWithRanges>
+>();
+
+const getSessionMemo = (
+  session: SessionWithRanges,
+  pending: readonly PendingReview[],
+): SessionWithRanges | undefined => sessionMemo.get(session)?.get(pending);
+
+const setSessionMemo = (
+  session: SessionWithRanges,
+  pending: readonly PendingReview[],
+  result: SessionWithRanges,
+): void => {
+  let byPending = sessionMemo.get(session);
+  if (!byPending) {
+    byPending = new WeakMap();
+    sessionMemo.set(session, byPending);
+  }
+  byPending.set(pending, result);
+};
+
+const UNDEFINED_MARKS_TARGET = Object.freeze({});
+const marksMemo = new WeakMap<
+  object,
+  Map<string, WeakMap<readonly PendingReview[], MarksPayload | undefined>>
+>();
+
+const getMarksMemo = (
+  stored: MarksPayload | undefined,
+  scope: string,
+  pending: readonly PendingReview[],
+): MarksPayload | undefined => {
+  const target = stored ?? UNDEFINED_MARKS_TARGET;
+  return marksMemo.get(target)?.get(scope)?.get(pending);
+};
+
+const setMarksMemo = (
+  stored: MarksPayload | undefined,
+  scope: string,
+  pending: readonly PendingReview[],
+  result: MarksPayload | undefined,
+): void => {
+  const target = stored ?? UNDEFINED_MARKS_TARGET;
+  let byScope = marksMemo.get(target);
+  if (!byScope) {
+    byScope = new Map();
+    marksMemo.set(target, byScope);
+  }
+  let byPending = byScope.get(scope);
+  if (!byPending) {
+    byPending = new WeakMap();
+    byScope.set(scope, byPending);
+  }
+  byPending.set(pending, result);
+};
+
 /**
- * The session with every pending entry applied in click order, each only
- * while the view it touches still resolves to the revisions it saw; the
- * input itself when nothing applies. Copies only what changes.
+ * The session with every pending entry applied in revision order for layers
+ * and click order for intents, each only while the view it touches still
+ * matches its identity or revisions; the input itself when nothing applies.
+ * Copies only what changes.
  */
+const hasAck = (
+  item: PendingReview,
+): item is PendingReview & { ack: NonNullable<PendingReview["ack"]> } => item.ack !== undefined;
+
 export const applyPendingReview = (
   session: SessionWithRanges,
   pending: readonly PendingReview[],
 ): SessionWithRanges => {
-  let out = session;
-  for (const entry of pending) {
-    const { change, scope } = entry;
-    const scopeHolds = sameRevs(scopeRevs(out, scope), entry.revs);
-    if (change.kind === "check") {
-      if (scopeHolds)
-        out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
-      continue;
-    }
-    const unmarked = new Set(change.changes.filter((c) => !c.on).map((c) => c.path));
-    if (unmarked.size === 0) continue;
-    const edit = uncheckEdit(unmarked);
-    if (sameRevs(scopeRevs(out, "head"), entry.headRevs)) out = withScopeFiles(out, "head", edit);
-    if (scope !== "head" && scopeHolds) {
-      const commit = out.commits.find((c) => c.oid === scope);
-      if (commit) out = withScopeFiles(out, scope, edit);
+  if (pending.length === 0) return session;
+
+  const cached = getSessionMemo(session, pending);
+  if (cached) return cached;
+
+  const epoch = session.stamp?.epoch ?? 1;
+  const revision = session.stamp?.revision ?? 0;
+
+  const rangeRevisions: number[] = [];
+  if (session.ranges) {
+    for (const view of Object.values(session.ranges)) {
+      if (view?.stamp?.revision !== undefined) {
+        rangeRevisions.push(view.stamp.revision);
+      }
     }
   }
+  const minRevision = Math.min(revision, ...rangeRevisions);
+
+  let hasOutdatedLayers = false;
+  let hasOutdatedEpoch = false;
+  const ackedLayers: (PendingReview & { ack: NonNullable<PendingReview["ack"]> })[] = [];
+  const intents: PendingReview[] = [];
+
+  for (const item of pending) {
+    if (hasAck(item)) {
+      if (item.ack.epoch < epoch) {
+        hasOutdatedEpoch = true;
+        continue;
+      }
+      if (item.ack.epoch === epoch) {
+        if (item.ack.at <= minRevision) {
+          hasOutdatedLayers = true;
+        } else {
+          ackedLayers.push(item);
+        }
+      }
+    } else {
+      intents.push(item);
+    }
+  }
+
+  if (hasOutdatedEpoch || hasOutdatedLayers) {
+    const [owner, repo] = (session.repo || "").split("/");
+    if (owner && repo && session.pr?.number) {
+      const prRef: PrRefPayload = { owner, repo, number: session.pr.number };
+      if (hasOutdatedEpoch) {
+        setTimeout(() => dropAllLayers(prRef), 0);
+      } else {
+        setTimeout(() => dropLayersUpTo(prRef, epoch, minRevision), 0);
+      }
+    }
+  }
+
+  ackedLayers.sort((a, b) => {
+    const atDiff = a.ack.at - b.ack.at;
+    if (atDiff !== 0) return atDiff;
+    return (a.seq ?? 0) - (b.seq ?? 0);
+  });
+
+  intents.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+
+  let out = session;
+
+  for (const layer of ackedLayers) {
+    const ack = layer.ack;
+    const identities = ack.identities ?? {};
+    const rowsMap = ack.rows instanceof Map ? ack.rows : normalizeRows(ack.rows);
+
+    // Head and Commits compare with the session's own snapshot (epoch, revision)
+    if (ack.epoch === epoch && ack.at > revision) {
+      // Head
+      const headIdentity = session.identities?.head ?? "head";
+      const headMatches =
+        identities["head"] !== undefined
+          ? identities["head"] === headIdentity
+          : sameRevs(scopeRevs(out, "head"), layer.headRevs);
+      if (headMatches) {
+        out = withScopeFiles(out, "head", layerFileEdit("head", layer, rowsMap?.get("head")));
+        if (ack.summary) {
+          out = { ...out, summary: ack.summary };
+        }
+        if (ack.undoTop !== undefined) {
+          out = { ...out, undoTop: ack.undoTop };
+        }
+      }
+
+      // Commits
+      for (const commit of session.commits) {
+        const commitIdentity = session.identities?.commits?.[commit.oid] ?? commit.oid;
+        const commitMatches =
+          identities[commit.oid] !== undefined
+            ? identities[commit.oid] === commitIdentity
+            : rowsMap?.has(commit.oid) ||
+              (layer.scope === commit.oid && sameRevs(scopeRevs(out, commit.oid), layer.revs));
+        if (commitMatches) {
+          out = withScopeFiles(
+            out,
+            commit.oid,
+            layerFileEdit(commit.oid, layer, rowsMap?.get(commit.oid)),
+          );
+        }
+      }
+    }
+  }
+
+  // Ranges: each range view compares with its own snapshot stamp (viewEpoch, viewRevision)
+  if (session.ranges) {
+    for (const [scope, view] of Object.entries(session.ranges)) {
+      if (!view) continue;
+      const viewEpoch = view.stamp?.epoch ?? epoch;
+      const viewRevision = view.stamp?.revision ?? 0;
+      const rangeIdentity = view.identity ?? scope;
+
+      for (const layer of ackedLayers) {
+        const ack = layer.ack;
+        if (ack.epoch !== viewEpoch || ack.at <= viewRevision) continue;
+        const identities = ack.identities ?? {};
+        const rowsMap = ack.rows instanceof Map ? ack.rows : normalizeRows(ack.rows);
+
+        const rangeMatches =
+          identities[scope] !== undefined
+            ? identities[scope] === rangeIdentity
+            : rowsMap?.has(scope) ||
+              (layer.scope === scope && sameRevs(scopeRevs(out, scope), layer.revs));
+        if (rangeMatches) {
+          out = withScopeFiles(out, scope, layerFileEdit(scope, layer, rowsMap?.get(scope)));
+        }
+      }
+    }
+  }
+
+  for (const intent of intents) {
+    if (intent.change.kind === "undo") {
+      continue;
+    }
+    const { change, scope } = intent;
+    if (change.kind === "restore") {
+      const intentIndex = intents.indexOf(intent);
+      const isRestoredOver = intents.slice(intentIndex + 1).some((i) => i.change.kind !== "undo");
+      if (isRestoredOver) continue;
+
+      const rowsMap = normalizeRows(change.rows);
+      if (!rowsMap) continue;
+      const headRows = rowsMap.get("head");
+      if (headRows && sameRevs(scopeRevs(out, "head"), intent.headRevs)) {
+        out = withScopeFiles(out, "head", (file) => {
+          const row = headRows.get(file.path);
+          return row ? { ...file, reviewed: row.reviewed, coverage: row.coverage } : null;
+        });
+      }
+      for (const commit of out.commits) {
+        const commitRows = rowsMap.get(commit.oid);
+        if (commitRows) {
+          out = withScopeFiles(out, commit.oid, (file) => {
+            const row = commitRows.get(file.path);
+            return row ? { ...file, reviewed: row.reviewed, coverage: row.coverage } : null;
+          });
+        }
+      }
+      if (out.ranges) {
+        for (const scopeKey of Object.keys(out.ranges)) {
+          const rangeRows = rowsMap.get(scopeKey);
+          if (rangeRows) {
+            out = withScopeFiles(out, scopeKey, (file) => {
+              const row = rangeRows.get(file.path);
+              return row ? { ...file, reviewed: row.reviewed, coverage: row.coverage } : null;
+            });
+          }
+        }
+      }
+      continue;
+    }
+    const scopeHolds = sameRevs(scopeRevs(out, scope), intent.revs);
+    if (change.kind === "check") {
+      if (scopeHolds) {
+        out = withScopeFiles(out, scope, checkEdit(change.verdicts, scope === "head"));
+      }
+      continue;
+    }
+    if (change.kind === "lines") {
+      if (!change.changes.some((c) => !c.on)) continue;
+      const edit = linesEdit(change.changes);
+      if (sameRevs(scopeRevs(out, "head"), intent.headRevs)) {
+        out = withScopeFiles(out, "head", edit);
+      }
+      if (scope !== "head" && scopeHolds) {
+        const commit = out.commits.find((c) => c.oid === scope);
+        if (commit) {
+          out = withScopeFiles(out, scope, edit);
+        } else if (out.ranges && scope in out.ranges) {
+          out = withScopeFiles(out, scope, edit);
+        }
+      }
+    }
+  }
+
+  setSessionMemo(session, pending, out);
   return out;
 };
 
@@ -263,34 +696,108 @@ const sameMarksRevs = (
 
 /**
  * The marks of `scope` as the reviewer sees them: the stored payload (what
- * the server said) with the line writes still pending in that scope applied
- * in click order, each only while the payload is for the revisions it
- * pinned. With nothing stored yet, the writes apply over an empty payload
- * at the first write's revisions. The stored payload itself when nothing
- * applies (pending-optimism spec §2.7).
+ * the server said) with layers and line writes still pending in that scope
+ * applied. Memoized on (stored, scope, pending).
  */
 export const composeMarks = (
   stored: MarksPayload | undefined,
   scope: string,
   pending: readonly PendingReview[],
 ): MarksPayload | undefined => {
-  const writes = lineWritesIn(pending, scope);
-  if (writes.length === 0) return stored;
-  const first = writes[0]!.change;
-  if (first.kind !== "lines") return stored;
-  const base: MarksPayload = stored ?? {
-    base: first.marks.base,
-    head: first.marks.head,
-    coverage: {},
-    stamp: { epoch: 0, revision: 0 },
-    identity: "",
-    complete: true,
-  };
-  const changes = writes.flatMap((entry) =>
+  const normScope = marksScopeOf(scope);
+  const cached = getMarksMemo(stored, normScope, pending);
+  if (cached !== undefined) return cached;
+
+  let base = stored;
+
+  const validLayers: PendingReview[] = [];
+  const lineIntents: PendingReview[] = [];
+
+  for (const item of pending) {
+    if (item.ack) {
+      const ack = item.ack;
+      if (ack.marks && marksScopeOf(ack.marks.scope) === normScope) {
+        if (
+          !base ||
+          !base.stamp ||
+          (ack.epoch === base.stamp.epoch && ack.at > base.stamp.revision)
+        ) {
+          const targetId = ack.identities[`marks:${normScope}`] ?? ack.identities[normScope];
+          const identityMatches =
+            !base || !base.identity || !targetId || targetId === base.identity;
+          if (identityMatches) {
+            validLayers.push(item);
+          }
+        }
+      }
+    } else {
+      if (item.change.kind === "lines" && marksScopeOf(item.scope) === normScope) {
+        lineIntents.push(item);
+      }
+    }
+  }
+
+  // Sort layers by at then seq
+  validLayers.sort((a, b) => {
+    const atDiff = a.ack!.at - b.ack!.at;
+    if (atDiff !== 0) return atDiff;
+    return (a.seq ?? 0) - (b.seq ?? 0);
+  });
+
+  // Apply latest layer's coverage
+  if (validLayers.length > 0) {
+    const latest = validLayers[validLayers.length - 1]!;
+    const ack = latest.ack!;
+    base = base
+      ? {
+          ...base,
+          coverage: ack.marks!.coverage,
+          stamp: { epoch: ack.epoch, revision: ack.at },
+        }
+      : {
+          base: latest.change.kind === "lines" ? latest.change.marks.base : "base-sha",
+          head: latest.change.kind === "lines" ? latest.change.marks.head : "head-sha",
+          coverage: ack.marks!.coverage,
+          stamp: { epoch: ack.epoch, revision: ack.at },
+          identity: ack.identities[normScope] ?? "",
+          complete: true,
+        };
+  }
+
+  if (!base && lineIntents.length === 0) {
+    setMarksMemo(stored, normScope, pending, stored);
+    return stored;
+  }
+
+  if (!base && lineIntents.length > 0) {
+    const first = lineIntents[0]!.change;
+    if (first.kind === "lines") {
+      base = {
+        base: first.marks.base,
+        head: first.marks.head,
+        coverage: {},
+        stamp: { epoch: 0, revision: 0 },
+        identity: "",
+        complete: true,
+      };
+    }
+  }
+
+  if (!base) {
+    setMarksMemo(stored, normScope, pending, stored);
+    return stored;
+  }
+
+  // Line intents in click order
+  lineIntents.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0));
+  const changes = lineIntents.flatMap((entry) =>
     entry.change.kind === "lines" && sameMarksRevs(base, entry.change.marks)
       ? entry.change.changes
       : [],
   );
-  if (changes.length === 0) return stored;
-  return { ...base, coverage: withMarkChanges(base.coverage, changes) };
+
+  const result =
+    changes.length === 0 ? base : { ...base, coverage: withMarkChanges(base.coverage, changes) };
+  setMarksMemo(stored, normScope, pending, result);
+  return result;
 };

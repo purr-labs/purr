@@ -13,11 +13,9 @@ import type { FileData } from "./lib/reviewNav.ts";
 import { fetchedScopeQuery, isFetchedScope } from "./lib/scope.ts";
 import {
   diffQueryOptions,
-  marksGen,
   marksQueryOptions,
   rangeViewKey,
   rangeViewQuery,
-  reviewWriteGen,
   sessionKey,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
@@ -43,8 +41,8 @@ export interface Generations {
 export const generations = (i: NavInputs): Generations => ({
   session: queryClient.getQueryData(sessionKey(i.pr)),
   rangeView: isFetchedScope(i.scope) ? queryClient.getQueryData(rangeViewKey(i.pr, i.scope)) : null,
-  writeGen: reviewWriteGen(i.pr),
-  marksGen: marksGen(i.pr, i.scope),
+  writeGen: 0,
+  marksGen: 0,
   pending: pendingFor(i.pr),
 });
 

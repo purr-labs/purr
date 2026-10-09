@@ -165,7 +165,7 @@ export interface CommitView {
    * to the user: "no checks" and "don't know" both mean there is nothing
    * useful to show.
    */
-  checks: ChecksRollupPayload | null;
+  checks?: ChecksRollupPayload | null;
 }
 
 /**

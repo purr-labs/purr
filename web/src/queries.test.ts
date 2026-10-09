@@ -2,11 +2,12 @@
 // answer and re-arming useTabIdentities's next pass to re-ask for it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { render, renderHook, waitFor, act } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactElement, ReactNode } from "react";
 import type {
+  CarryOverEntry,
   PrActivityPayload,
   PrIdentitiesPayload,
   PrIdentity,
@@ -14,17 +15,21 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 import { queryClient } from "./queryClient.ts";
+import { need, resetReviewReads } from "./lib/reviewReads.ts";
+import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
-import { makeSession, resetUi } from "./test/fixtures.tsx";
+import { makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
 import {
   activityKey,
-  bumpReviewWriteGen,
   diffQueryOptions,
   identityQueryKey,
   identityRequestParam,
+  marksKey,
+  marksQueryOptions,
   prKey,
+  rangeViewKey,
+  rangeViewQuery,
   refreshIdentities,
-  resetReviewWriteGens,
   resetTabIdentityAttempts,
   sessionKey,
   sessionQueryOptions,
@@ -32,7 +37,8 @@ import {
   useStackIdentityRefresh,
   useTabIdentities,
 } from "./queries.ts";
-import { openTab, prTabKey } from "./store.ts";
+import { openTab, prTabKey, useUi } from "./store.ts";
+import { SupersededAnswer } from "./lib/adoption.ts";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
 
@@ -246,43 +252,311 @@ describe("the session query", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     queryClient.clear();
-    resetReviewWriteGens();
   });
 
-  it("keeps the cache over an answer a review write overtook, and reads again", async () => {
-    const cached = makeSession({ head: "after-write" });
-    const stale = makeSession({ head: "before-write" });
-    queryClient.setQueryData(sessionKey(prA), cached);
-    let release: (() => void) | undefined;
-    const fetchMock = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ ok: true, json: () => Promise.resolve(stale) });
-        }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const read = queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
-    await waitFor(() => expect(release).toBeDefined());
-    bumpReviewWriteGen(prA);
-    release?.();
-    expect((await read).head).toBe("after-write");
-    expect(queryClient.getQueryData<SessionPayload>(sessionKey(prA))?.head).toBe("after-write");
-    await waitFor(() =>
-      expect(queryClient.getQueryState(sessionKey(prA))?.isInvalidated).toBe(true),
-    );
+  it("keeps the cache over an answer a review write overtook", async () => {
+    vi.useFakeTimers();
+    try {
+      resetReviewReads();
+      resetReviewOwners();
+      seeEpoch(prA, 1);
+      resetUi({ pr: prA, scope: "head" });
+
+      const cached = makeSession({ head: "after-write", stamp: { epoch: 1, revision: 2 } });
+      const stale = makeSession({ head: "before-write", stamp: { epoch: 1, revision: 1 } });
+      queryClient.setQueryData(sessionKey(prA), cached);
+      let release: (() => void) | undefined;
+      const fetchMock = vi.fn(
+        () =>
+          new Promise((resolve) => {
+            release = () => resolve({ ok: true, json: () => Promise.resolve(stale) });
+          }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      const read = queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+      release?.();
+      expect((await read).head).toBe("after-write");
+      expect(queryClient.getQueryData<SessionPayload>(sessionKey(prA))?.head).toBe("after-write");
+      await vi.advanceTimersByTimeAsync(1100);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("adopts an answer no review write overtook", async () => {
-    queryClient.setQueryData(sessionKey(prA), makeSession({ head: "old" }));
+    queryClient.setQueryData(
+      sessionKey(prA),
+      makeSession({ head: "old", stamp: { epoch: 1, revision: 1 } }),
+    );
     vi.stubGlobal(
       "fetch",
       vi.fn(() =>
-        Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession({ head: "new" })) }),
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(makeSession({ head: "new", stamp: { epoch: 1, revision: 2 } })),
+        }),
       ),
     );
     const read = await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
     expect(read.head).toBe("new");
     expect(queryClient.getQueryState(sessionKey(prA))?.isInvalidated).toBe(false);
+  });
+
+  it("a session read answering revision 3 after revision 5 is cached leaves 5", async () => {
+    const cached = makeSession({ head: "head-5", stamp: { epoch: 1, revision: 5 } });
+    const older = makeSession({ head: "head-3", stamp: { epoch: 1, revision: 3 } });
+    queryClient.setQueryData(sessionKey(prA), cached);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(older) })),
+    );
+    const read = await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+    expect(read.head).toBe("head-5");
+    expect(read.stamp.revision).toBe(5);
+    expect(queryClient.getQueryData<SessionPayload>(sessionKey(prA))?.stamp.revision).toBe(5);
+  });
+
+  it("a session server answering below the cached stamp is read with backoff, not every second", async () => {
+    vi.useFakeTimers();
+    try {
+      resetReviewReads();
+      resetReviewOwners();
+      seeEpoch(prA, 1);
+      resetUi({ pr: prA, scope: "head" });
+
+      const cached = makeSession({ stamp: { epoch: 1, revision: 5 } });
+      queryClient.setQueryData(sessionKey(prA), cached);
+
+      const gets: number[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (url.includes("/session")) {
+            gets.push(Date.now());
+            return Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 3 } })),
+            });
+          }
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }),
+      );
+
+      const observer = new QueryObserver(queryClient, sessionQueryOptions(prA));
+      const unsubscribe = observer.subscribe(() => {});
+
+      need(prA, { kind: "session" }, 6);
+
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(gets.length).toBe(5);
+      const gaps = gets.slice(1).map((t, i) => t - gets[i]!);
+      expect(gaps).toEqual([1000, 2000, 5000, 10000]);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a refused session answer with no need outstanding reads nothing more", async () => {
+    vi.useFakeTimers();
+    try {
+      resetReviewReads();
+      resetReviewOwners();
+      seeEpoch(prA, 1);
+      resetUi({ pr: prA, scope: "head" });
+
+      const cached = makeSession({ stamp: { epoch: 1, revision: 5 } });
+      queryClient.setQueryData(sessionKey(prA), cached);
+
+      let sessionGets = 0;
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((url: string) => {
+          if (url.includes("/session")) {
+            sessionGets++;
+            return Promise.resolve({
+              ok: true,
+              json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 3 } })),
+            });
+          }
+          return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+        }),
+      );
+
+      const observer = new QueryObserver(queryClient, sessionQueryOptions(prA));
+      const unsubscribe = observer.subscribe(() => {});
+
+      await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+      expect(sessionGets).toBe(1);
+
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(sessionGets).toBe(1);
+
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a range read at an older revision leaves the newer one", async () => {
+    const scope = "c111..c222";
+    const cached = makeRangeView({ files: [], stamp: { epoch: 1, revision: 5 } });
+    const older = makeRangeView({ files: [], stamp: { epoch: 1, revision: 3 } });
+    queryClient.setQueryData(rangeViewKey(prA, scope), cached);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(older) })),
+    );
+    const read = await queryClient.fetchQuery({ ...rangeViewQuery(prA, scope), staleTime: 0 });
+    expect(read.stamp.revision).toBe(5);
+    expect(queryClient.getQueryData(rangeViewKey(prA, scope))).toBe(cached);
+  });
+
+  it("a stale marks answer → 0 session reads", async () => {
+    vi.useFakeTimers();
+    try {
+      const cachedSession = makeSession({ stamp: { epoch: 1, revision: 5 } });
+      const cachedMarks = {
+        base: "b",
+        head: "h",
+        coverage: {},
+        stamp: { epoch: 1, revision: 5 },
+      };
+      const staleMarks = {
+        base: "b",
+        head: "h",
+        coverage: {},
+        stamp: { epoch: 1, revision: 3 },
+      };
+
+      queryClient.setQueryData(sessionKey(prA), cachedSession);
+      queryClient.setQueryData(marksKey(prA, "head"), cachedMarks);
+
+      let sessionReads = 0;
+      const fetchMock = vi.fn((url: string) => {
+        if (url.includes("/session")) {
+          sessionReads++;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(cachedSession) });
+        }
+        if (url.includes("/marks")) {
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(staleMarks) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const observer = new QueryObserver(queryClient, sessionQueryOptions(prA));
+      const unsubscribe = observer.subscribe(() => {});
+
+      await queryClient.fetchQuery({ ...marksQueryOptions(prA, "head"), staleTime: 0 });
+
+      await vi.advanceTimersByTimeAsync(100);
+
+      expect(sessionReads).toBe(0);
+      unsubscribe();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("first load with a carry-over does not toast; adoption of different carryOver over cached snapshot toasts once and does not re-read session", async () => {
+    vi.useFakeTimers();
+    try {
+      queryClient.clear();
+      resetReviewReads();
+      resetReviewOwners();
+      seeEpoch(prA, 1);
+      resetUi({ pr: prA, scope: "head" });
+
+      const carried1: CarryOverEntry = {
+        oldTips: ["a".repeat(40)],
+        head: "head-sha",
+        mode: "commits",
+        matched: 3,
+        unmatched: 0,
+        keptLines: 12,
+        lostLines: 1,
+        at: "2026-09-28T10:00:00.000Z",
+      };
+      const carried2: CarryOverEntry = {
+        ...carried1,
+        keptLines: 4,
+        at: "2026-09-28T11:00:00.000Z",
+      };
+
+      let sessionReads = 0;
+      let nextSession = makeSession({
+        stamp: { epoch: 1, revision: 1 },
+        summary: { ...makeSession().summary, carryOver: carried1 },
+      });
+
+      const fetchMock = vi.fn((url: string) => {
+        if (url.includes("/session")) {
+          sessionReads++;
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(nextSession) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      // 1. One session read with carry-over on empty cache -> no toast
+      await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+      expect(sessionReads).toBe(1);
+      expect(useUi.getState().toast).toBeNull();
+
+      // 2. An adoption with a different carryOver over cached snapshot -> toasts once
+      nextSession = makeSession({
+        stamp: { epoch: 1, revision: 2 },
+        summary: { ...makeSession().summary, carryOver: carried2 },
+      });
+
+      await queryClient.fetchQuery({ ...sessionQueryOptions(prA), staleTime: 0 });
+      expect(sessionReads).toBe(2);
+      expect(useUi.getState().toast?.message).toBe(
+        "Carried your review across the rewrite: 4 lines kept, 1 changed",
+      );
+
+      // 3. And no second session read follows from raising needs!
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(sessionReads).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a lower-epoch answer with nothing cached rejects with SupersededAnswer", async () => {
+    seeEpoch(prA, 2);
+    const lowerEpoch = makeSession({ stamp: { epoch: 1, revision: 10 } });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(lowerEpoch) })),
+    );
+    await expect(
+      queryClient.fetchQuery({ ...sessionQueryOptions(prA), retry: false, staleTime: 0 }),
+    ).rejects.toThrow(SupersededAnswer);
+  });
+
+  it("retries SupersededAnswer and owner_changed up to 5 times with backoff", () => {
+    const sessionOpts = sessionQueryOptions(prA);
+    const rangeOpts = rangeViewQuery(prA, "c111..c222");
+    const marksOpts = marksQueryOptions(prA, "head");
+
+    const err = new SupersededAnswer();
+    expect(sessionOpts.retry(0, err)).toBe(true);
+    expect(sessionOpts.retry(4, err)).toBe(true);
+    expect(sessionOpts.retry(5, err)).toBe(false);
+    expect(sessionOpts.retryDelay(2)).toBe(1000);
+
+    expect(rangeOpts.retry(0, err)).toBe(true);
+    expect(rangeOpts.retry(5, err)).toBe(false);
+    expect(rangeOpts.retryDelay(1)).toBe(500);
+
+    expect(marksOpts.retry(0, err)).toBe(true);
+    expect(marksOpts.retry(5, err)).toBe(false);
+    expect(marksOpts.retryDelay(0)).toBe(250);
   });
 });
 

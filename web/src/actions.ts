@@ -42,8 +42,8 @@ import type {
   SyncStatusPayload,
   UndoLocation,
   UndoResult,
+  UndoTop,
   ChangedSinceReviewEntry,
-  CarryOverEntry,
   DiffHunk,
   DiffLine,
   DiffResponse,
@@ -56,9 +56,10 @@ import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
 
 import { isCancelledError, type Query } from "@tanstack/react-query";
-import { api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
+import { api, ApiError, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
-import { carryOverLine } from "./lib/carryOver.ts";
+import { onNewCarryOver } from "./lib/carryOver.ts";
+import { bumpUndoIntentToken, getUndoIntentToken } from "./lib/undoToken.ts";
 import { CONTEXT_STEPS, nextContext } from "./lib/diff.ts";
 import { directoryOf, filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
@@ -74,11 +75,8 @@ import {
   discardKey,
   editCommentKey,
   fileCommentKey,
-  inflightKeys,
-  isReviewWriteOf,
   noteKey,
   openPrKey,
-  marksWriteKey,
   placementRetryKey,
   reactionKey,
   refreshKey,
@@ -89,10 +87,7 @@ import {
   reviewerAddKey,
   reviewerKey,
   runExclusive,
-  runQueued,
   submitKey,
-  undoKey,
-  whenSettled,
 } from "./lib/inflight.ts";
 import { mapLine } from "./lib/lineMap.ts";
 import {
@@ -134,7 +129,6 @@ import {
 } from "./lib/scopeMemory.ts";
 import { ancestorDirKeys, buildTree, visibleFilesInTree } from "./lib/tree.ts";
 import {
-  bumpReviewWriteGen,
   checkAnnotationsKey,
   checkAnnotationsPrefix,
   checksKey,
@@ -142,8 +136,6 @@ import {
   fetchCloneState,
   fetchLineMap,
   fetchReview,
-  guardedSessionRead,
-  invalidateMarks,
   invalidatePlacementFetches,
   settleReviewMountedReads,
   marksPrefix,
@@ -158,31 +150,33 @@ import {
   prefetchFullDiff,
   prKey as prQueryKey,
   prPath,
-  resetMarksWrites,
-  resetReviewWriteGens,
   adoptServerSession,
-  cachedRangeViews,
   cachedSession,
-  serverCachedSession,
-  holdRangeViewFetches,
   rangeViewFailed,
   rangeViewKey,
   rangeViewQuery,
   retryFailedPlacementFetches,
   reviewKey,
-  reviewWriteGen,
+  prKey as queryPrKey,
   sessionKey,
-  marksWriteSettled,
   statusKey,
 } from "./queries.ts";
 import {
+  acknowledge,
   addPending,
-  applyPendingReview,
+  captureIdentities,
   marksScopeOf,
+  nextPendingSeq,
+  normalizeRows,
+  pendingFor,
   removePending,
   resetPendingReview,
+  subscribePending,
   type PendingReview,
 } from "./lib/pendingReview.ts";
+import { need, needAll } from "./lib/reviewReads.ts";
+import { busy, enqueue, setWaitingForServer } from "./lib/reviewQueue.ts";
+import { epochOf } from "./lib/reviewOwners.ts";
 import { queryClient } from "./queryClient.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
@@ -219,6 +213,7 @@ import {
   lineDraftKey,
   loadLargeDiff,
   markSeen,
+  onTabClose,
   openBlobPanel,
   openFileComposer,
   openSinceNotice,
@@ -362,10 +357,6 @@ export const updatePrDescription = async (body: string): Promise<boolean> => {
 const getSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
   cachedSession(queryClient, ref);
 
-/** The session as the server has it: the stored payload plus its cached views, without pending review writes. */
-const serverSessionFor = (ref: PrRefPayload): SessionWithRanges | undefined =>
-  serverCachedSession(queryClient, ref);
-
 const getSession = (): SessionWithRanges | undefined => {
   const pr = useUi.getState().pr;
   return pr ? getSessionFor(pr) : undefined;
@@ -373,25 +364,6 @@ const getSession = (): SessionWithRanges | undefined => {
 
 /** The open PR's composed session (payload plus loaded views), as read now. */
 export const getSessionNow = getSession;
-
-/**
- * A local patch of a composed session: the session is stored without its
- * views (and with its own known revisions, not the composed union), and each
- * view the patch changed is written to its own query. Never refreshes views:
- * that is for server payloads (`adoptServerSession`).
- */
-const setSessionFor = (ref: PrRefPayload, session: SessionWithRanges): void => {
-  const { ranges, ...plain } = session;
-  const stored = queryClient.getQueryData<SessionPayload>(sessionKey(ref));
-  queryClient.setQueryData(sessionKey(ref), {
-    ...plain,
-    sinceRevs: stored?.sinceRevs ?? plain.sinceRevs,
-  });
-  const cached = cachedRangeViews(queryClient, ref);
-  for (const [scope, view] of Object.entries(ranges ?? {})) {
-    if (cached[scope] !== view) queryClient.setQueryData(rangeViewKey(ref, scope), view);
-  }
-};
 
 /**
  * How many times each PR's review cache has been written, ever. Every write goes
@@ -477,10 +449,6 @@ export const resetActionLatches = (): void => {
   reviewWrites.clear();
   checksWrites.clear();
   resetPendingReview();
-  resetMarksWrites();
-  resetReviewWriteGens();
-  for (const timer of sessionReconciles.values()) clearTimeout(timer);
-  sessionReconciles.clear();
   offeredUndo = null;
   staleToastedEpoch.clear();
   pendingResolve = null;
@@ -1038,7 +1006,13 @@ const viewLanded = (ref: PrRefPayload, scope: string, _payload: RangeViewPayload
 export const ensureRangeView = (ref: PrRefPayload, scope: string): void => {
   if (fetchedScopeQuery(scope) === null) return;
   if (!queryClient.getQueryData(sessionKey(ref))) return;
-  if (queryClient.getQueryData(rangeViewKey(ref, scope)) !== undefined) return;
+  const cached = queryClient.getQueryData(rangeViewKey(ref, scope));
+  if (cached !== undefined) {
+    if (queryClient.getQueryState(rangeViewKey(ref, scope))?.isInvalidated) {
+      need(ref, { kind: "range", scope }, "fresh");
+    }
+    return;
+  }
   // A recorded failure waits for an explicit retry, never every re-render.
   if (rangeViewFailed(queryClient, ref, scope)) return;
   // A refresh cancels a fetch in flight and asks again: wait for that one.
@@ -1256,101 +1230,14 @@ const REVIEW_NOT_READY_TOAST = "Review marks are not ready yet";
 const expectedHeadFor = (session: SessionWithRanges, scope: string): string =>
   scopeRevs(session, scope).head;
 
-/**
- * Refetches a view that may be on screen, keeping what it shows until the
- * answer lands (its query keeps its data); a failure is the query's error
- * state, as for every view. Writes in flight hold view answers
- * (`holdRangeViewFetches`), so none lands over a write.
- */
-const refreshRangeView = (ref: PrRefPayload, scope: string): void => {
-  if (fetchedScopeQuery(scope) === null) return;
-  void queryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {});
-};
-
-/**
- * Applies a review write's per-view verdicts to `pr`'s cached session: a
- * `head` entry patches `headFiles`, a commit oid that commit's files (and its
- * `reviewedCount`), a cached range key that range's files. The server does
- * not report range views, so a cached range listing a written path is
- * dropped and refetches when next shown — except the written scope's own
- * (its caller patched it), and the one on screen, which is refetched in
- * place. The one owner of this for every review write.
- */
-const applyViewUpdates = (
-  pr: PrRefPayload,
-  write: {
-    scope: string;
-    paths: Iterable<string>;
-    views: readonly FileViewUpdate[];
-    summary?: ReviewSummary;
-  },
-): void => {
-  const { views, summary } = write;
-  const cached = serverSessionFor(pr);
-  if (!cached) return;
-  const byScope = new Map<string, Map<string, FileViewUpdate>>();
-  for (const view of views) {
-    let forScope = byScope.get(view.scope);
-    if (!forScope) byScope.set(view.scope, (forScope = new Map()));
-    forScope.set(view.path, view);
-  }
-  const patch = (files: FileView[], scope: string): FileView[] => {
-    const updates = byScope.get(scope);
-    if (!updates) return files;
-    return files.map((file) => {
-      const update = updates.get(file.path);
-      return update ? { ...file, reviewed: update.reviewed, coverage: update.coverage } : file;
-    });
-  };
-  const written = new Set([...write.paths, ...views.map((view) => view.path)]);
-  const onScreen = isActive(pr) ? useUi.getState().scope : null;
-  const ranges: NonNullable<SessionWithRanges["ranges"]> = {};
-  const refetch: string[] = [];
-  const dropped: string[] = [];
-  for (const [scope, range] of Object.entries(cached.ranges ?? {})) {
-    const files = patch(range.files, scope);
-    if (scope === write.scope || !files.some((file) => written.has(file.path))) {
-      ranges[scope] = files === range.files ? range : { ...range, files };
-    } else if (scope === onScreen) {
-      ranges[scope] = { ...range, files };
-      refetch.push(scope);
-    } else {
-      dropped.push(scope);
+const payloadHeadIdentity = (value: unknown): string | undefined => {
+  if (typeof value === "object" && value !== null && "identities" in value) {
+    const ids = value.identities;
+    if (typeof ids === "object" && ids !== null && "head" in ids && typeof ids.head === "string") {
+      return ids.head;
     }
   }
-  setSessionFor(pr, {
-    ...cached,
-    ...(summary ? { summary } : {}),
-    headFiles: patch(cached.headFiles, "head"),
-    commits: cached.commits.map((commit) => {
-      const files = patch(commit.files, commit.oid);
-      return files === commit.files
-        ? commit
-        : { ...commit, files, reviewedCount: files.filter((file) => file.reviewed).length };
-    }),
-    ranges,
-  });
-  // A view's query outlives the session payload: a dropped view is removed,
-  // so the next time it is shown it is fetched as of this write.
-  for (const scope of dropped) {
-    queryClient.removeQueries({ queryKey: rangeViewKey(pr, scope), exact: true });
-  }
-  for (const scope of refetch) refreshRangeView(pr, scope);
-};
-
-/**
- * Writes a settled check's own effect into the stored view it was made in
- * when that is a fetched view (a range, since my review): the server reports
- * no verdicts for those, so the view holds the check's effect until it is
- * refetched (pending-optimism spec §2.1).
- */
-const keepOwnFetchedView = (pr: PrRefPayload, entry: PendingReview): void => {
-  if (!isFetchedScope(entry.scope)) return;
-  const server = serverSessionFor(pr);
-  const view = server?.ranges?.[entry.scope];
-  if (!server || !view) return;
-  const kept = applyPendingReview(server, [entry]).ranges?.[entry.scope];
-  if (kept && kept !== view) queryClient.setQueryData(rangeViewKey(pr, entry.scope), kept);
+  return undefined;
 };
 
 /**
@@ -1362,52 +1249,99 @@ const keepOwnFetchedView = (pr: PrRefPayload, entry: PendingReview): void => {
  * the optimism leaves the list and `landed` sees it. A failed request only
  * removes the optimism, and rejects.
  */
-const queueCheck = <R extends { views: readonly FileViewUpdate[]; summary: ReviewSummary }>(
+const queueCheck = <
+  R extends {
+    views: readonly FileViewUpdate[];
+    summary: ReviewSummary;
+    at?: number;
+    epoch?: number;
+    undoTop?: UndoTop | null;
+    identities?: Record<string, string>;
+  },
+>(
   pr: PrRefPayload,
   cached: SessionWithRanges,
   scope: string,
   verdicts: ReadonlyMap<string, boolean>,
-  request: (expectedHead: string) => Promise<R>,
+  request: (expectedHead: string, op: string, epoch: number) => Promise<R>,
   landed: (result: R) => void,
 ): Promise<void> => {
+  const identities = captureIdentities(cached, scope);
   const entry: PendingReview = {
     scope,
     revs: scopeRevs(cached, scope),
     headRevs: scopeRevs(cached, "head"),
     change: { kind: "check", verdicts },
+    seq: nextPendingSeq(),
   };
-  // A view response asked for before this write must not land over it.
-  const releaseViews = holdRangeViewFetches(queryClient, pr);
-  bumpReviewWriteGen(pr);
+  bumpUndoIntentToken();
   addPending(pr, entry);
   const expectedHead = expectedHeadFor(cached, scope);
-  return runQueued(marksWriteKey(pr), async () => {
-    try {
-      let result: R;
-      try {
-        result = await request(expectedHead);
-      } catch (err) {
-        bumpReviewWriteGen(pr);
-        removePending(pr, entry);
-        throw err;
-      }
+
+  return enqueue<R>(pr, {
+    intent: entry,
+    send: (op, epoch) => request(expectedHead, op, epoch),
+    landed: (outcome) => {
       reviewWriteLanded(pr);
-      if (getSessionFor(pr)) {
-        applyViewUpdates(pr, {
-          scope,
-          paths: verdicts.keys(),
-          views: result.views,
-          summary: result.summary,
+      if (outcome.kind === "answered") {
+        const answer = outcome.answer;
+        const currentRev = cached?.stamp?.revision ?? 0;
+        const currentEpoch = cached?.stamp?.epoch ?? 1;
+        const at = typeof answer.at === "number" ? answer.at : currentRev + 1;
+        const epoch = typeof answer.epoch === "number" ? answer.epoch : currentEpoch;
+        acknowledge(pr, entry, {
+          at,
+          epoch,
+          identities: answer.identities ?? identities,
+          rows: answer.views,
+          summary: answer.summary,
+          undoTop: answer.undoTop ?? null,
         });
-        keepOwnFetchedView(pr, entry);
-        invalidateMarks(pr);
+        if (epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          const latest = getSessionFor(pr);
+          const currentHeadId = latest?.identities?.head ?? latest?.head;
+          const answerHeadId = payloadHeadIdentity(answer) ?? identities["head"];
+          const headMoved =
+            latest !== undefined &&
+            currentHeadId !== undefined &&
+            answerHeadId !== undefined &&
+            answerHeadId !== currentHeadId;
+          if (headMoved) {
+            needAll(pr, "fresh");
+          } else {
+            needAll(pr, at);
+          }
+        }
+        landed(answer);
+      } else if (outcome.kind === "committed") {
+        acknowledge(pr, entry, {
+          at: outcome.committed,
+          epoch: outcome.epoch,
+          identities,
+        });
+        if (outcome.epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          needAll(pr, outcome.committed);
+        }
+        toast("Saved");
+      } else if (outcome.kind === "refused") {
+        removePending(pr, entry);
+        failureToast("Mark failed", outcome.reason);
+      } else if (outcome.kind === "owner") {
+        removePending(pr, entry);
+        needAll(pr, "fresh");
+        toast("Your change wasn't saved: purr restarted. Try again.");
       }
-      removePending(pr, entry);
-      landed(result);
-    } finally {
-      // Whatever applying the answer did, the optimism never outlives the write.
-      removePending(pr, entry);
-      releaseViews();
+    },
+  }).then((outcome) => {
+    if (outcome.kind === "refused") {
+      throw new Error(outcome.reason);
+    }
+    if (outcome.kind === "owner") {
+      throw new Error("purr restarted");
     }
   });
 };
@@ -1437,13 +1371,16 @@ const setReviewedFor = (
     cached,
     scope,
     new Map([[path, reviewed]]),
-    (expectedHead) =>
-      post<ReviewedResult>(prUrl(pr, "/reviewed"), {
-        path,
-        commit: scope,
-        reviewed,
-        expectedHead,
-      }),
+    (expectedHead, op, epoch) =>
+      post<ReviewedResult>(
+        `${prUrl(pr, "/reviewed")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        {
+          path,
+          commit: scope,
+          reviewed,
+          expectedHead,
+        },
+      ),
     (result) => {
       landedReviewed(pr, path, reviewed, result, syncStatusUrl);
       // A check the optimism kept unchecked advances once its answer
@@ -1523,14 +1460,15 @@ const landedCheck = (
   remainder: string,
   blocked: readonly string[],
   transactionId: string,
+  undoInfo?: OfferedUndoInfo,
 ): void => {
   if (blocked.length === 0) {
-    offerUndo(pr, marked, transactionId);
+    offerUndo(pr, marked, transactionId, undoInfo);
     return;
   }
   const text = transactionId === "" ? remainder : `${marked}; ${remainder}`;
   if (isActive(pr) && useUi.getState().scope === "head") {
-    offerUndo(pr, text, transactionId);
+    offerUndo(pr, text, transactionId, undoInfo);
     openSinceNotice(blocked);
     return;
   }
@@ -1552,15 +1490,35 @@ const landedReviewed = (
   result: ReviewedResult,
   syncStatusUrl: string,
 ): void => {
+  const undoInfo: OfferedUndoInfo = {
+    at: result.at,
+    committed: result.committed,
+    identities: result.identities,
+    before: result.before,
+  };
   if (reviewed) {
     const blocked = result.blocked;
     const remainder = blocked[0] === undefined ? "" : standingDetail(result.summary, blocked[0]);
-    landedCheck(pr, "Marked reviewed", remainder, blocked, result.transactionId);
+    landedCheck(pr, "Marked reviewed", remainder, blocked, result.transactionId, undoInfo);
   } else {
-    offerUndo(pr, "Marked unreviewed", result.transactionId);
+    offerUndo(pr, "Marked unreviewed", result.transactionId, undoInfo);
   }
   if (result.headChanged) checkSyncStatus(syncStatusUrl, [path]);
 };
+
+export interface OfferedUndoInfo {
+  at?: number;
+  committed?: number;
+  identities?: Record<string, string>;
+  before?: readonly FileViewUpdate[];
+}
+
+interface OfferedUndo extends OfferedUndoInfo {
+  prKey: string;
+  transactionId: string;
+  action: ToastAction;
+  token: number;
+}
 
 /**
  * The Undo toast on screen and the PR it belongs to. The toast's Undo
@@ -1568,7 +1526,7 @@ const landedReviewed = (
  * stack, so any later review write on that PR withdraws it (spec §7.2);
  * `u` keeps going further back.
  */
-let offeredUndo: { prKey: string; transactionId: string; action: ToastAction } | null = null;
+let offeredUndo: OfferedUndo | null = null;
 
 /**
  * Withdraws `pr`'s Undo toast, if one is still up — or, given
@@ -1582,14 +1540,26 @@ const withdrawUndo = (pr: PrRefPayload, transactionId?: string): void => {
   offeredUndo = null;
 };
 
+onNewCarryOver((pr, _before, _after, readToken) => {
+  if (offeredUndo && (readToken === undefined || offeredUndo.token <= readToken)) {
+    withdrawUndo(pr);
+  }
+});
+
+export const bumpReviewWriteGenForTests = (): number => bumpUndoIntentToken();
+
 /** What every successful review write does first: newer than any range answer in flight, and the end of the previous write's Undo. */
 const reviewWriteLanded = (pr: PrRefPayload): void => {
-  bumpReviewWriteGen(pr);
   withdrawUndo(pr);
 };
 
 /** Toasts `text` with an Undo of `transactionId` (none when the write recorded no transaction). */
-export const offerUndo = (pr: PrRefPayload, text: string, transactionId: string): void => {
+export const offerUndo = (
+  pr: PrRefPayload,
+  text: string,
+  transactionId: string,
+  info?: OfferedUndoInfo,
+): void => {
   if (transactionId === "") {
     toast(text);
     return;
@@ -1598,206 +1568,331 @@ export const offerUndo = (pr: PrRefPayload, text: string, transactionId: string)
     label: "Undo",
     run: () => void undoLastReview(transactionId, pr),
   };
-  offeredUndo = { prKey: prTabKey(pr), transactionId, action };
+  offeredUndo = {
+    prKey: prTabKey(pr),
+    transactionId,
+    action,
+    token: getUndoIntentToken(),
+    at: info?.at,
+    committed: info?.committed,
+    identities: info?.identities,
+    before: info?.before,
+  };
   toast(text, action);
-};
-
-/**
- * Adopts a refetched session after a review write that touched too much to
- * patch: every view keeps what it shows and is refetched in place, so no
- * file list blanks (`adoptServerSession`).
- */
-const adoptReviewedSession = (pr: PrRefPayload, fresh: SessionPayload): void => {
-  adoptServerSession(queryClient, pr, fresh);
-};
-
-/** PRs with a reconciling session re-read scheduled and not yet started. */
-const sessionReconciles = new Map<string, ReturnType<typeof setTimeout>>();
-
-/**
- * One session re-read after the writes now in flight settle: the reply to a
- * read a later write overtook. Coalesced per PR; a failure leaves the
- * session as the writes patched it (their own feedback already spoke).
- */
-const scheduleSessionReconcile = (pr: PrRefPayload): void => {
-  const key = prTabKey(pr);
-  if (sessionReconciles.has(key)) return;
-  sessionReconciles.set(
-    key,
-    setTimeout(() => {
-      sessionReconciles.delete(key);
-      rereadSession(pr).catch(() => undefined);
-    }, 0),
-  );
-};
-
-/**
- * Re-reads the session after a review write, an Undo, or a refresh, and
- * adopts it — unless a later write or Undo overtook the read (the shared
- * `guardedSessionRead`), in which case that answer may predate it and one
- * reconciling re-read is scheduled instead. Resolves to the session it
- * read, adopted or not. Throws when the read fails.
- */
-const rereadSession = async (pr: PrRefPayload): Promise<SessionPayload> => {
-  const { value, current } = await guardedSessionRead(pr, () =>
-    api<SessionPayload>(prUrl(pr, "/session")),
-  );
-  if (current) adoptReviewedSession(pr, value);
-  else scheduleSessionReconcile(pr);
-  return value;
-};
-
-/** Whether two summaries name the same carry-over (or both none). */
-const sameCarryOver = (a: CarryOverEntry | null, b: CarryOverEntry | null): boolean =>
-  a === null || b === null ? a === b : a.at === b.at && a.head === b.head;
-
-/** Toasts `after` on its own tab when it is a carry-over `before` did not show. */
-const toastNewCarryOver = (
-  pr: PrRefPayload,
-  before: CarryOverEntry | null,
-  after: CarryOverEntry | null,
-): void => {
-  if (after === null || sameCarryOver(before, after) || !isActive(pr)) return;
-  toast(carryOverLine(after));
 };
 
 /**
  * The server rewrote `pr`'s review records outside any request of ours (a
  * carry-over across a rebase, rebase carry-over spec §4.6). That rewrite
  * cleared the PR's undo stack, so the Undo on screen goes, and every marks
- * view and the session are re-read; a carry-over the re-read shows for the
- * first time is toasted on the PR's own tab — unless a review write started
- * or landed during the read: that write is newer, and its own toast and Undo
- * stand. A PR with no session cached reads nothing: its first read is fresh.
- * Never rejects: a failed re-read leaves the session as it was until the
- * stream's next reconnect rechecks it, or a review write or refresh reads it.
+ * view and the session are re-read.
  */
 export const reviewRecordsUpdated = async (pr: PrRefPayload): Promise<void> => {
-  reviewWriteLanded(pr);
-  invalidateMarks(pr);
   const cached = getSessionFor(pr);
   if (!cached) return;
-  const before = cached.summary.carryOver;
-  const gen = reviewWriteGen(pr);
-  let fresh: SessionPayload;
-  try {
-    fresh = await rereadSession(pr);
-  } catch {
-    return;
-  }
-  // A review write that started or landed during the read is newer than the
-  // carry-over: its own toast and Undo stand.
-  if (reviewWriteGen(pr) !== gen) return;
-  toastNewCarryOver(pr, before, fresh.summary.carryOver);
+  reviewWriteLanded(pr);
+  needAll(pr, "fresh");
 };
 
 /**
  * After the event stream reconnects: a carry-over may have been announced
- * while it was down. Re-reads `pr`'s session; when its carry-over is not the
- * one cached, finishes as `reviewRecordsUpdated` would have (the Undo goes,
- * marks are re-read, the toast shows). A review write that started or landed
- * during the read is newer than the carry-over: its toast and Undo stand, and
- * only an Undo offered before the read goes. With the same carry-over,
- * changes nothing else. Never rejects.
+ * while it was down. Raises fresh needs for the session.
  */
 export const recheckReviewRecords = async (pr: PrRefPayload): Promise<void> => {
-  const cached = getSessionFor(pr);
-  if (!cached) return;
-  const before = cached.summary.carryOver;
-  const gen = reviewWriteGen(pr);
-  const undoBefore = offeredUndo?.prKey === prTabKey(pr) ? offeredUndo.transactionId : undefined;
-  let fresh: SessionPayload;
-  try {
-    fresh = await rereadSession(pr);
-  } catch {
-    return;
-  }
-  const after = fresh.summary.carryOver;
-  if (sameCarryOver(before, after)) return;
-  invalidateMarks(pr);
-  if (reviewWriteGen(pr) !== gen) {
-    // A review write started or landed during the read: it is newer than the
-    // carry-over, so its toast and Undo stand. Only an Undo offered before
-    // the read goes (the carry-over cleared its transaction).
-    if (undoBefore !== undefined) withdrawUndo(pr, undoBefore);
-    return;
-  }
-  reviewWriteLanded(pr);
-  toastNewCarryOver(pr, before, after);
+  needAll(pr, "fresh");
 };
 
-/**
- * Reverts `pr`'s newest review action or, given `transactionId`, that one
- * only while it is still the newest (a toast's Undo). The server refuses,
- * and changes nothing, when the stack is empty, a later action came after
- * the toast's, or a background write touched its records. After an undo
- * the reviewer is told what was undone and taken back to where it happened.
- */
-const undoLastReviewFor = async (
-  pr: PrRefPayload,
-  transactionId: string | undefined,
-): Promise<void> => {
-  // A review write that starts after this Undo supersedes it: its own toast
-  // (and Undo) is the one the reviewer is looking at, and this one's outcome
-  // must not replace it.
-  let asOf = reviewWriteGen(pr);
-  const superseded = (): boolean => reviewWriteGen(pr) !== asOf;
-  let result: UndoResult;
-  try {
-    result = await post<UndoResult>(
-      prUrl(pr, "/review/undo"),
-      transactionId === undefined ? {} : { transactionId },
-    );
-  } catch (error) {
-    // Nothing was undone that we know of, and the server keeps the entry:
-    // offer the toast's Undo again, unless a later write happened.
-    if (superseded()) return;
-    if (transactionId === undefined) failureToast("Undo failed", error);
-    else offerUndo(pr, failureText("Undo failed", error), transactionId);
-    return;
+const canInstantUndo = (pr: PrRefPayload, transactionId?: string): boolean => {
+  if (!offeredUndo || offeredUndo.prKey !== prTabKey(pr)) {
+    return false;
   }
-  if (transactionId !== undefined) withdrawUndo(pr, transactionId);
-  else if (!superseded()) withdrawUndo(pr);
-  if (!result.undone) {
-    if (superseded()) return;
-    toast(result.reason === "empty" ? "Nothing to undo" : "Can't undo: the review changed since");
-    return;
+  if (transactionId !== undefined && offeredUndo.transactionId !== transactionId) {
+    return false;
   }
-  const quiet = superseded();
-  bumpReviewWriteGen(pr);
-  asOf = reviewWriteGen(pr);
-  // The undo happened; a failed refresh must not hide that the coverage moved.
-  invalidateMarks(pr);
-  if (!quiet) {
-    toast(`Undone: ${result.label ?? "last review action"}`);
-    // Before the refetch: `adoptReviewedSession` keeps the range on screen,
-    // which is then the one the reviewer is taken to.
-    if (result.location) jumpToUndoLocation(pr, result.location);
+  const { at, committed, before, identities } = offeredUndo;
+  if (
+    at === undefined ||
+    committed === undefined ||
+    before === undefined ||
+    before.length === 0 ||
+    at !== committed ||
+    !identities
+  ) {
+    return false;
   }
-  try {
-    await rereadSession(pr);
-  } catch (error) {
-    if (!quiet && !superseded()) {
-      failureToast("Undone, but the review couldn't be refreshed", error);
+  if (busy(pr)) {
+    return false;
+  }
+  const pending = pendingFor(pr);
+  const hasLayerAboveAt = pending.some((l) => l.ack !== undefined && l.ack.at > at);
+  if (hasLayerAboveAt) {
+    return false;
+  }
+
+  const rowsMap = normalizeRows(before);
+  if (!rowsMap) {
+    return false;
+  }
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+
+  for (const scope of rowsMap.keys()) {
+    if (scope === "head") {
+      if (!session) return false;
+      const headRev = session.stamp?.revision ?? 0;
+      if (headRev > at) return false;
+      const headId = session.identities?.head ?? "head";
+      if (identities["head"] !== undefined && identities["head"] !== headId) return false;
+    } else if (session?.commits?.some((c) => c.oid === scope)) {
+      if (!session) return false;
+      const commitRev = session.stamp?.revision ?? 0;
+      if (commitRev > at) return false;
+      const commitId = session.identities?.commits?.[scope] ?? scope;
+      if (identities[scope] !== undefined && identities[scope] !== commitId) return false;
+    } else {
+      const rangeView = queryClient.getQueryData<RangeViewPayload>(rangeViewKey(pr, scope));
+      if (!rangeView) return false;
+      const rangeRev = rangeView.stamp?.revision ?? 0;
+      if (rangeRev > at) return false;
+      const rangeId = rangeView.identity ?? scope;
+      if (identities[scope] !== undefined && identities[scope] !== rangeId) return false;
     }
   }
+
+  return true;
+};
+
+const getUndoTopState = (pr: PrRefPayload) => {
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const sessionEpoch = session?.stamp?.epoch ?? 1;
+  const currentEpoch = epochOf(pr) || sessionEpoch;
+  const sessionRev = session?.stamp?.revision ?? 0;
+
+  const pending = pendingFor(pr);
+  const ackedLayers = pending.filter(
+    (item): item is PendingReview & { ack: NonNullable<PendingReview["ack"]> } =>
+      item.ack !== undefined && item.ack.epoch === currentEpoch,
+  );
+
+  let undoTopNeed = 0;
+  for (const layer of ackedLayers) {
+    if (layer.ack.undoTop === undefined) {
+      if (layer.ack.at > undoTopNeed) {
+        undoTopNeed = layer.ack.at;
+      }
+    }
+  }
+
+  let undoTopAt = sessionEpoch === currentEpoch ? sessionRev : 0;
+  for (const layer of ackedLayers) {
+    if (layer.ack.undoTop !== undefined && layer.ack.at > undoTopAt) {
+      undoTopAt = layer.ack.at;
+    }
+  }
+
+  return {
+    undoTopAt,
+    undoTopNeed,
+    epochMatches: sessionEpoch === currentEpoch,
+  };
+};
+
+const waitForUndoTop = (pr: PrRefPayload, intent: PendingReview): Promise<boolean> => {
+  const isTabOpen = useUi.getState().tabs.some((t) => prTabKey(t) === prTabKey(pr));
+  if (!isTabOpen) {
+    removePending(pr, intent);
+    toast("Undo cancelled");
+    setWaitingForServer(pr, false);
+    return Promise.resolve(false);
+  }
+
+  const check = (): boolean => {
+    const { undoTopAt, undoTopNeed, epochMatches } = getUndoTopState(pr);
+    return undoTopAt >= undoTopNeed && epochMatches;
+  };
+
+  if (check()) {
+    setWaitingForServer(pr, false);
+    return Promise.resolve(true);
+  }
+
+  setWaitingForServer(pr, true);
+  const { undoTopNeed } = getUndoTopState(pr);
+  if (undoTopNeed > 0) {
+    need(pr, { kind: "session" }, undoTopNeed);
+  }
+
+  return new Promise<boolean>((resolve) => {
+    function cleanup(): void {
+      unsubQuery();
+      unsubPending();
+      unsubTabClose();
+    }
+
+    const onEvent = () => {
+      const { undoTopNeed: currentNeed } = getUndoTopState(pr);
+      if (currentNeed > 0) {
+        need(pr, { kind: "session" }, currentNeed);
+      }
+      if (check()) {
+        cleanup();
+        setWaitingForServer(pr, false);
+        resolve(true);
+      }
+    };
+
+    const unsubQuery = queryClient.getQueryCache().subscribe((event) => {
+      const qKey = event.query.queryKey;
+      if (qKey[0] === "session" && qKey[1] === queryPrKey(pr)) {
+        onEvent();
+      }
+    });
+
+    const unsubPending = subscribePending(() => {
+      onEvent();
+    });
+
+    const unsubTabClose = onTabClose((closedPr) => {
+      if (prTabKey(closedPr) === prTabKey(pr)) {
+        cleanup();
+        removePending(pr, intent);
+        toast("Undo cancelled");
+        setWaitingForServer(pr, false);
+        resolve(false);
+      }
+    });
+  });
 };
 
 /**
  * Undoes `pr`'s newest review action — `transactionId`'s only, from a
- * toast. Presses queue, so each goes one step further back, and each waits
- * for every review write of the PR still landing: Undo reverts the newest
- * action, never an older one that happened to land first.
+ * toast, or resolved from `undoTop` for keyboard Undo (`u`).
+ * Enqueues on the PR's review write queue in click order.
  */
-export const undoLastReview = (
+export const undoLastReview = async (
   transactionId?: string,
   pr: PrRefPayload = activePr(),
-): Promise<void> =>
-  runQueued(undoKey(pr), async () => {
-    const isPrWrite = isReviewWriteOf(pr);
-    while ([...inflightKeys()].some(isPrWrite)) await whenSettled(isPrWrite);
-    await undoLastReviewFor(pr, transactionId);
+): Promise<void> => {
+  const cached = getSessionFor(pr);
+  if (!cached) return;
+
+  const myToken = bumpUndoIntentToken();
+  const superseded = (): boolean => getUndoIntentToken() > myToken;
+
+  const beforeRows = offeredUndo?.before;
+  const targetTransactionId =
+    transactionId ?? (canInstantUndo(pr) ? offeredUndo?.transactionId : undefined);
+  const isInstant = canInstantUndo(pr, targetTransactionId);
+
+  if (targetTransactionId !== undefined) {
+    withdrawUndo(pr, targetTransactionId);
+  }
+
+  const intent: PendingReview = {
+    scope: "head",
+    revs: scopeRevs(cached, "head"),
+    headRevs: scopeRevs(cached, "head"),
+    change: isInstant && beforeRows ? { kind: "restore", rows: beforeRows } : { kind: "undo" },
+    seq: nextPendingSeq(),
+  };
+
+  addPending(pr, intent);
+
+  await enqueue<UndoResult>(pr, {
+    intent,
+    send: async (op, epoch) => {
+      let targetId = targetTransactionId;
+      if (targetId === undefined) {
+        const ok = await waitForUndoTop(pr, intent);
+        if (!ok) {
+          throw new ApiError("Undo cancelled", 400, "cancelled");
+        }
+        const composed = getSessionFor(pr);
+        const top = composed?.undoTop;
+        if (top) {
+          targetId = top.id;
+        }
+      }
+      return post<UndoResult>(
+        `${prUrl(pr, "/review/undo")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        targetId !== undefined ? { transactionId: targetId } : {},
+      );
+    },
+    landed: (out) => {
+      const quiet = superseded();
+
+      if (out.kind === "answered") {
+        const answer = out.answer;
+        if (!answer.undone) {
+          removePending(pr, intent);
+          if (!quiet) {
+            toast(
+              answer.reason === "empty"
+                ? "Nothing to undo"
+                : "Can't undo: the review changed since",
+            );
+          }
+          if (answer.reason === "notTop") {
+            needAll(pr, "fresh");
+          }
+          return;
+        }
+        if (targetTransactionId !== undefined) {
+          withdrawUndo(pr, targetTransactionId);
+        } else if (!quiet) {
+          withdrawUndo(pr);
+        }
+        const currentRev = cached.stamp?.revision ?? 0;
+        const currentEpoch = cached.stamp?.epoch ?? 1;
+        const at = typeof answer.at === "number" ? answer.at : currentRev + 1;
+        const epoch = typeof answer.epoch === "number" ? answer.epoch : currentEpoch;
+        acknowledge(pr, intent, {
+          at,
+          epoch,
+          identities: answer.identities ?? captureIdentities(cached, "head"),
+          rows: answer.views,
+          summary: answer.summary,
+          undoTop: answer.undoTop ?? null,
+        });
+        if (epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          needAll(pr, at);
+        }
+        if (!quiet) {
+          toast(`Undone: ${answer.label ?? "last review action"}`);
+          if (answer.location) {
+            jumpToUndoLocation(pr, answer.location);
+          }
+        }
+      } else if (out.kind === "committed") {
+        acknowledge(pr, intent, {
+          at: out.committed,
+          epoch: out.epoch,
+          identities: captureIdentities(cached, "head"),
+        });
+        if (out.epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          needAll(pr, out.committed);
+        }
+        toast("Saved");
+      } else if (out.kind === "refused") {
+        removePending(pr, intent);
+        if (!quiet && out.reason !== "Undo cancelled") {
+          if (targetTransactionId === undefined) {
+            failureToast("Undo failed", out.reason);
+          } else {
+            offerUndo(pr, failureText("Undo failed", out.reason), targetTransactionId);
+          }
+        }
+      } else if (out.kind === "owner") {
+        removePending(pr, intent);
+        needAll(pr, "fresh");
+        toast("Your change wasn't saved: purr restarted. Try again.");
+      }
+    },
   });
+};
 
 /**
  * Toggles one file's reviewed verdict. Applies optimistically at once; the
@@ -1844,14 +1939,23 @@ const bulkSetReviewedFor = (
     cached,
     scope,
     new Map(paths.map((path) => [path, reviewed])),
-    (expectedHead) =>
-      post<ReviewedBulkResult>(prUrl(pr, "/reviewed/bulk"), {
-        paths,
-        commit: scope,
-        reviewed,
-        expectedHead,
-      }),
+    (expectedHead, op, epoch) =>
+      post<ReviewedBulkResult>(
+        `${prUrl(pr, "/reviewed/bulk")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        {
+          paths,
+          commit: scope,
+          reviewed,
+          expectedHead,
+        },
+      ),
     (result) => {
+      const undoInfo: OfferedUndoInfo = {
+        at: result.at,
+        committed: result.committed,
+        identities: result.identities,
+        before: result.before,
+      };
       const files = `${paths.length} ${paths.length === 1 ? "file" : "files"}`;
       if (reviewed) {
         // A blocked file may still have had lines written, so the toast
@@ -1865,9 +1969,10 @@ const bulkSetReviewedFor = (
             : `${blockedCount} of them still changed since your review`,
           result.blocked,
           result.transactionId,
+          undoInfo,
         );
       } else {
-        offerUndo(pr, `Marked ${files} unreviewed`, result.transactionId);
+        offerUndo(pr, `Marked ${files} unreviewed`, result.transactionId, undoInfo);
       }
       checkSyncStatus(syncStatusUrl, result.syncPaths);
     },
@@ -3274,6 +3379,7 @@ export const batchSetMarks = async (
   // spec §2.7). Every line write adds one, a names-only write too: the
   // marks freshness guards count it as queued.
   const composed = getSessionFor(pr) ?? session;
+  const identities = captureIdentities(composed, scope, prevMarks);
   const entry: PendingReview = {
     scope: marksScopeOf(scope),
     revs: scopeRevs(composed, scope),
@@ -3286,142 +3392,93 @@ export const batchSetMarks = async (
         ? { base: prevMarks.base, head: prevMarks.head }
         : { base: expectedBase, head: expectedHead },
     },
+    seq: nextPendingSeq(),
   };
-  bumpReviewWriteGen(pr);
+  bumpUndoIntentToken();
   addPending(pr, entry);
 
-  const changedPaths = new Set([
-    ...changes.map((ch) => ch.path),
-    ...(options?.names ?? []).map((n) => n.path),
-  ]);
-  return runQueued(marksWriteKey(pr), async () => {
-    // A view response asked for before this write must not land over it.
-    const releaseViews = holdRangeViewFetches(queryClient, pr);
-    try {
-      const res = await post<MarkBatchResponse>(prUrl(pr, "/marks/batch"), {
-        scope,
-        expectedBase,
-        expectedHead,
-        changes,
-        ...(options?.names ? { names: options.names } : {}),
-      });
+  const outcome = await enqueue<MarkBatchResponse>(pr, {
+    intent: entry,
+    send: (op, epoch) =>
+      post<MarkBatchResponse>(
+        `${prUrl(pr, "/marks/batch")}?op=${encodeURIComponent(op)}&epoch=${epoch}`,
+        {
+          scope,
+          expectedBase,
+          expectedHead,
+          changes,
+          ...(options?.names ? { names: options.names } : {}),
+        },
+      ),
+    landed: (out) => {
       reviewWriteLanded(pr);
-      // Every other view's owners (its hover provenance) may have changed:
-      // refetch them when next shown. The written scope's stored marks are
-      // the answer, below.
-      invalidateMarks(pr, scope);
-
-      {
-        // The answer is the scope's whole projection, as the server has it:
-        // it replaces the stored marks (the writes still pending compose
-        // over it on read).
-        queryClient.setQueryData<MarksPayload>(currentMarksKey, (prev) =>
-          prev
-            ? {
-                ...prev,
-                base: res.base,
-                head: res.head,
-                coverage: res.coverage,
-                stamp: { epoch: res.epoch, revision: res.at },
-              }
-            : {
-                base: res.base,
-                head: res.head,
-                coverage: res.coverage,
-                stamp: { epoch: res.epoch, revision: res.at },
-                identity: "",
-                complete: true,
-              },
+      if (out.kind === "answered") {
+        const res = out.answer;
+        const currentRev = Math.max(
+          composed?.stamp?.revision ?? 0,
+          prevMarks?.stamp?.revision ?? 0,
         );
-
-        const filesMap = new Map(res.files.map((f) => [f.path, f]));
-        if (scope !== "head") {
-          // A FETCHED scope — a commit range, or "since my last review" —
-          // renders neither `headFiles` nor `commits`: `filesForScope`
-          // (lib/files.ts) routes it to its view's files, the only place the
-          // file tree's tri-state coverage checkbox reads a `coverage` from for
-          // that scope. Only THIS scope's view, by its exact key, unlike
-          // `setReviewedFor`'s sweep over every view: a whole-file verdict is
-          // per blob and so true in every view showing that blob, but
-          // `res.files[].coverage` was projected onto this scope's own
-          // revisions and means nothing against another range's.
-          queryClient.setQueryData(
-            rangeViewKey(pr, scope),
-            (view: RangeViewPayload | undefined) =>
-              view && {
-                ...view,
-                files: view.files.map((f) => {
-                  const updated = filesMap.get(f.path);
-                  return updated
-                    ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
-                    : f;
-                }),
-              },
-          );
-        }
-        queryClient.setQueryData(sessionKey(pr), (old: SessionPayload | undefined) => {
-          if (!old) return old;
-          if (scope === "head") {
-            return {
-              ...old,
-              headFiles: old.headFiles.map((f) => {
-                const updated = filesMap.get(f.path);
-                return updated
-                  ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
-                  : f;
-              }),
-              summary: res.summary,
-            };
-          } else {
-            return {
-              ...old,
-              headFiles: old.headFiles.map((f) => {
-                const updated = filesMap.get(f.path);
-                if (updated?.headChanged) {
-                  return {
-                    ...f,
-                    reviewed: updated.headReviewed ?? f.reviewed,
-                    ...(updated.headCoverage ? { coverage: updated.headCoverage } : {}),
-                  };
-                }
-                return f;
-              }),
-              commits: old.commits.map((c) => {
-                if (c.oid !== scope) return c;
-                const updatedFiles = c.files.map((f) => {
-                  const updated = filesMap.get(f.path);
-                  return updated
-                    ? { ...f, reviewed: updated.reviewed, coverage: updated.coverage }
-                    : f;
-                });
-                return {
-                  ...c,
-                  files: updatedFiles,
-                  reviewedCount: updatedFiles.filter((f) => f.reviewed).length,
-                };
-              }),
-              summary: res.summary,
-            };
-          }
+        const currentEpoch = composed?.stamp?.epoch ?? 1;
+        const at = typeof res.at === "number" ? res.at : currentRev + 1;
+        const epoch = typeof res.epoch === "number" ? res.epoch : currentEpoch;
+        acknowledge(pr, entry, {
+          at,
+          epoch,
+          identities: res.identities ?? identities,
+          rows: res.views,
+          summary: res.summary,
+          marks: { scope: marksScopeOf(scope), coverage: res.coverage },
+          undoTop: res.undoTop,
         });
-        applyViewUpdates(pr, { scope, paths: changedPaths, views: res.views });
+        if (epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          const latest = getSessionFor(pr);
+          const currentHeadId = latest?.identities?.head ?? latest?.head;
+          const answerHeadId = payloadHeadIdentity(res) ?? identities["head"];
+          const headMoved =
+            (latest !== undefined && res.head !== latest.head) ||
+            (latest !== undefined &&
+              currentHeadId !== undefined &&
+              answerHeadId !== undefined &&
+              answerHeadId !== currentHeadId);
+          if (headMoved) {
+            needAll(pr, "fresh");
+          } else {
+            needAll(pr, at);
+          }
+        }
+      } else if (out.kind === "committed") {
+        acknowledge(pr, entry, {
+          at: out.committed,
+          epoch: out.epoch,
+          identities,
+        });
+        if (out.epoch !== epochOf(pr)) {
+          needAll(pr, "fresh");
+        } else {
+          needAll(pr, out.committed);
+        }
+        toast("Saved");
+      } else if (out.kind === "refused") {
+        removePending(pr, entry);
+        failureToast("Mark failed", out.reason);
+      } else if (out.kind === "owner") {
+        removePending(pr, entry);
+        needAll(pr, "fresh");
+        toast("Your change wasn't saved: purr restarted. Try again.");
       }
-      // Settled only once the answer is stored: settling may release a
-      // deferred refetch, which must ask after it.
-      removePending(pr, entry);
-      marksWriteSettled(pr, scope);
-      return res;
-    } catch (err) {
-      bumpReviewWriteGen(pr);
-      removePending(pr, entry);
-      marksWriteSettled(pr, scope);
-      throw err;
-    } finally {
-      // Whatever applying the answer did, the optimism never outlives the write.
-      removePending(pr, entry);
-      releaseViews();
-    }
+    },
   });
+
+  if (outcome.kind === "refused") {
+    throw new Error(outcome.reason);
+  }
+  if (outcome.kind === "owner") {
+    throw new Error("purr restarted");
+  }
+
+  return outcome.kind === "answered" ? outcome.answer : undefined;
 };
 
 /**
@@ -4412,11 +4469,8 @@ const refreshPr = async (
 ): Promise<void> => {
   if (!options?.quiet) toast(REFRESHING_TOAST);
   let refreshed: SessionPayload;
-  let current: boolean;
   try {
-    ({ value: refreshed, current } = await guardedSessionRead(pr, () =>
-      post<SessionPayload>(prUrl(pr, "/refresh")),
-    ));
+    refreshed = await post<SessionPayload>(prUrl(pr, "/refresh"));
   } catch (error) {
     // `clone_busy` is neither offline nor a failure: nothing was attempted,
     // because this repo's history download is in its closing fetch and holds the
@@ -4434,8 +4488,7 @@ const refreshPr = async (
     failureToast("Refresh failed", error);
     return;
   }
-  if (current) adoptServerSession(queryClient, pr, refreshed);
-  else scheduleSessionReconcile(pr);
+  adoptServerSession(queryClient, pr, refreshed);
   // The server just reset this PR's poller baseline to the rebuilt session —
   // clear the badge now rather than waiting for the next 30s status poll.
   queryClient.setQueryData(statusKey(pr), {

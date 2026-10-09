@@ -54,7 +54,7 @@ describe("range views as queries", () => {
     expect(new Set(composed?.sinceRevs)).toEqual(new Set(["r-rev", "t-rev"]));
   });
 
-  it("keeps a cached view through a session refetch, and refreshes it", async () => {
+  it("keeps a cached view through a session refetch without refetching it", async () => {
     const client = newClient();
     const old = makeRangeView({ left: "old-left" });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -69,17 +69,19 @@ describe("range views as queries", () => {
     // During the refetch the view is still readable.
     expect(cachedRangeViews(client, fixtureRef)[RANGE]).toBe(old);
     await refetch;
-    await waitFor(() => expect(cachedRangeViews(client, fixtureRef)[RANGE]?.left).toBe("new-left"));
-    expect(calls.some((url) => url.includes("/range?"))).toBe(true);
+    expect(cachedRangeViews(client, fixtureRef)[RANGE]).toBe(old);
+    expect(calls.some((url) => url.includes("/range?"))).toBe(false);
   });
 
-  it("adoptServerSession refreshes every view of the PR, observed or not", async () => {
+  it("adoptServerSession marks every cached view of the PR invalidated without refetching", async () => {
     const client = newClient();
     client.setQueryData(rangeViewKey(fixtureRef, RANGE), makeRangeView());
     client.setQueryData(rangeViewKey(fixtureRef, SINCE), makeRangeView());
     const calls = stubFetch({ "/range?": makeRangeView() });
     adoptServerSession(client, fixtureRef, makeSession());
-    await waitFor(() => expect(calls.filter((url) => url.includes("/range?"))).toHaveLength(2));
+    expect(calls.filter((url) => url.includes("/range?"))).toHaveLength(0);
+    expect(client.getQueryState(rangeViewKey(fixtureRef, RANGE))?.isInvalidated).toBe(true);
+    expect(client.getQueryState(rangeViewKey(fixtureRef, SINCE))?.isInvalidated).toBe(true);
     expect(client.getQueryData(sessionKey(fixtureRef))).toEqual(makeSession());
   });
 

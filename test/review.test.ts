@@ -8,6 +8,7 @@ import { execFileSync } from "node:child_process";
 import {
   attachCommitChecks,
   churnBreakdown,
+  commitChecksPayload,
   commitViews,
   diffFor,
   headView,
@@ -475,8 +476,10 @@ void test("commitViews' checks is null for every commit when nothing was ever fe
   const session = fakeSessionWithCommits(root, base, second, [{ oid: first }, { oid: second }]);
   // `commitChecks` left undefined — the "built offline, never resolved" case.
   const [firstView, secondView] = await commitViews(session);
-  assert.equal(firstView!.checks, null);
-  assert.equal(secondView!.checks, null);
+  assert.equal(firstView!.checks, undefined);
+  assert.equal(secondView!.checks, undefined);
+  const payload = await commitChecksPayload(session);
+  assert.deepEqual(payload.checks, {});
 });
 
 void test("commitViews' checks normalizes a mixed-state commit through the SAME logic as the header chip", async (t) => {
@@ -505,13 +508,16 @@ void test("commitViews' checks normalizes a mixed-state commit through the SAME 
     [second, null],
   ]);
   const [firstView, secondView] = await commitViews(session);
-  assert.equal(firstView!.checks?.overall, "failure");
-  assert.equal(firstView!.checks?.checks.length, 3);
+  assert.equal(firstView!.checks, undefined);
+  assert.equal(secondView!.checks, undefined);
+  const payload = await commitChecksPayload(session);
+  assert.equal(payload.checks[first]?.overall, "failure");
+  assert.equal(payload.checks[first]?.checks.length, 3);
   assert.deepEqual(
-    firstView!.checks?.checks.map((c) => c.name),
+    payload.checks[first]?.checks.map((c) => c.name),
     ["lint", "build", "ci/legacy"],
   );
-  assert.equal(secondView!.checks, null);
+  assert.equal(payload.checks[second], undefined);
 });
 
 void test("commitViews' checks carries every context it's given, honestly — no second truncation on top of the query's own first:100 cap", async (t) => {
@@ -529,8 +535,10 @@ void test("commitViews' checks carries every context it's given, honestly — no
   }));
   session.commitChecks = new Map([[first, many]]);
   const [firstView] = await commitViews(session);
-  assert.equal(firstView!.checks?.checks.length, 100);
-  assert.equal(firstView!.checks?.overall, "success");
+  assert.equal(firstView!.checks, undefined);
+  const payload = await commitChecksPayload(session);
+  assert.equal(payload.checks[first]?.checks.length, 100);
+  assert.equal(payload.checks[first]?.overall, "success");
 });
 
 void test("attachCommitChecks is a no-op while offline, carrying the previous map forward", async (t) => {

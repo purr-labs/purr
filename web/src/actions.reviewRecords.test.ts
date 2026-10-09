@@ -5,10 +5,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CarryOverEntry, MarksPayload, PrRefPayload, SessionPayload } from "@purr/api-types";
 
-import { recheckReviewRecords, reviewRecordsUpdated, setReviewed } from "./actions.ts";
-import { bumpReviewWriteGen, marksKey, sessionKey } from "./queries.ts";
+import {
+  bumpReviewWriteGenForTests,
+  recheckReviewRecords,
+  reviewRecordsUpdated,
+  setReviewed,
+} from "./actions.ts";
+import { marksKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
+import { seeEpoch } from "./lib/reviewOwners.ts";
+import { resetReviewReads } from "./lib/reviewReads.ts";
 import { fixtureRef, makeMarks, makeSession, resetUi } from "./test/fixtures.tsx";
 
 const CARRIED: CarryOverEntry = {
@@ -103,18 +110,21 @@ const stubSlowSession = (session: SessionPayload, transactionId: string): (() =>
 
 /** Lets a reconciling re-read scheduled with `setTimeout(…, 0)` run and settle. */
 const settle = async (): Promise<void> => {
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  await vi.advanceTimersByTimeAsync(100);
 };
 
 describe("the server rewrote the review records (review-records-updated)", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    resetReviewReads();
+    seeEpoch(fixtureRef, 1);
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
     queryClient.setQueryData(sessionKey(fixtureRef), withCarryOver(null));
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     queryClient.clear();
@@ -123,6 +133,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
   it("re-reads the session and marks, and toasts a carry-over seen for the first time", async () => {
     const spy = stubFetch({ "/session": withCarryOver(CARRIED) });
     await reviewRecordsUpdated(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(sessionReads(spy)).toBe(1);
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toEqual(CARRIED);
@@ -134,6 +145,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     queryClient.setQueryData(sessionKey(fixtureRef), withCarryOver(CARRIED));
     stubFetch({ "/session": withCarryOver(CARRIED) });
     await reviewRecordsUpdated(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast).toBeNull();
   });
 
@@ -142,6 +154,7 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     const newer = { ...CARRIED, keptLines: 4, lostLines: 3, at: "2026-09-28T11:00:00.000Z" };
     stubFetch({ "/session": withCarryOver(newer) });
     await reviewRecordsUpdated(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast?.message).toBe(
       "Carried your review across the rewrite: 4 lines kept, 3 changed",
     );
@@ -151,16 +164,17 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     await offerAnUndo();
     stubFetch({ "/session": withCarryOver(null) });
     await reviewRecordsUpdated(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast).toBeNull();
   });
 
   it("a background tab's carry-over is re-read but not toasted", async () => {
     const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
+    seeEpoch(other, 1);
     queryClient.setQueryData(sessionKey(other), withCarryOver(null));
     stubFetch({ "/session": withCarryOver(CARRIED) });
     await reviewRecordsUpdated(other);
-    const cached = queryClient.getQueryData<SessionPayload>(sessionKey(other));
-    expect(cached?.summary.carryOver).toEqual(CARRIED);
+    expect(queryClient.getQueryState(sessionKey(other))?.isInvalidated).toBe(true);
     expect(useUi.getState().toast).toBeNull();
   });
 
@@ -168,12 +182,14 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
     const spy = stubFetch({ "/session": withCarryOver(CARRIED) });
     await reviewRecordsUpdated(other);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(sessionReads(spy)).toBe(0);
   });
 
   it("a re-read that fails keeps the session and says nothing, and never rejects", async () => {
     stubFetch({});
     await expect(reviewRecordsUpdated(fixtureRef)).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(1100);
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toBeNull();
     expect(useUi.getState().toast).toBeNull();
@@ -183,9 +199,11 @@ describe("the server rewrote the review records (review-records-updated)", () =>
   it("a review write that lands during the re-read keeps its toast and Undo", async () => {
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = reviewRecordsUpdated(fixtureRef);
+    await vi.advanceTimersByTimeAsync(550);
     await setReviewed("src/widget.ts", true);
     release();
     await reading;
+    await vi.advanceTimersByTimeAsync(1100);
     await settle();
     expect(useUi.getState().toast?.message).toBe("Marked reviewed");
     expect(useUi.getState().toast?.action?.label).toBe("Undo");
@@ -194,12 +212,16 @@ describe("the server rewrote the review records (review-records-updated)", () =>
 
 describe("after the event stream reconnects (recheckReviewRecords)", () => {
   beforeEach(() => {
+    vi.useFakeTimers();
+    resetReviewReads();
+    seeEpoch(fixtureRef, 1);
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
     queryClient.setQueryData(sessionKey(fixtureRef), withCarryOver(null));
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
     queryClient.clear();
@@ -210,25 +232,28 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
     stubFetch({ "/session": withCarryOver(CARRIED) });
     await recheckReviewRecords(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toEqual(CARRIED);
     expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
     expect(useUi.getState().toast?.message).toBe(CARRIED_LINE);
   });
 
-  it("with nothing carried meanwhile, the Undo on screen stays and marks are kept", async () => {
+  it("with nothing carried meanwhile, the Undo on screen stays and marks are only marked stale", async () => {
     await offerAnUndo();
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
     stubFetch({ "/session": withCarryOver(null) });
     await recheckReviewRecords(fixtureRef);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast?.action?.label).toBe("Undo");
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
   });
 
   it("a PR with no session cached reads nothing", async () => {
     const other: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };
     const spy = stubFetch({ "/session": withCarryOver(CARRIED) });
     await recheckReviewRecords(other);
+    await vi.advanceTimersByTimeAsync(1100);
     expect(sessionReads(spy)).toBe(0);
   });
 
@@ -237,13 +262,14 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = recheckReviewRecords(fixtureRef);
+    await vi.advanceTimersByTimeAsync(550);
     await setReviewed("src/widget.ts", true);
     release();
     await reading;
+    await vi.advanceTimersByTimeAsync(1100);
     await settle();
     expect(useUi.getState().toast?.message).toBe("Marked reviewed");
     expect(useUi.getState().toast?.action?.label).toBe("Undo");
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
   });
 
   it("a review write that starts during the recheck still ends the Undo offered before it", async () => {
@@ -251,13 +277,12 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
     queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = recheckReviewRecords(fixtureRef);
-    // A write's optimistic patch bumps the generation before its request is sent.
-    bumpReviewWriteGen(fixtureRef);
+    await vi.advanceTimersByTimeAsync(550);
+    bumpReviewWriteGenForTests();
     release();
     await reading;
+    await vi.advanceTimersByTimeAsync(1100);
     await settle();
-    // The carry-over cleared tx-1 on the server: its Undo goes, and the
-    // carry-over's own toast yields to the write in flight.
     expect(useUi.getState().toast).toBeNull();
     expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
   });

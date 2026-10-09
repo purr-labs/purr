@@ -4,6 +4,7 @@ import {
   moveIndexUpdatedEventSchema,
   lastReviewChangedEventSchema,
   reviewChangedEventSchema,
+  reviewPublishedEventSchema,
   reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
   type MoveIndexUpdatedEvent,
@@ -17,8 +18,9 @@ import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../a
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  commitChecksKey,
+  fetchSession,
   movedSinceReviewKey,
-  rereadSession,
   movesKey,
   prKey,
   rangeViewKey,
@@ -26,11 +28,50 @@ import {
   reviewKey,
   sessionKey,
 } from "../queries.ts";
+import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
+import { need, needAll } from "./reviewReads.ts";
 import { installViewReaction } from "./viewReaction.ts";
 import { parsePrRefKey } from "./prRef.ts";
 import { parseScope } from "./scope.ts";
 import { prTabKey, useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
+
+const sessionFetch =
+  (ref: PrRefPayload, client: QueryClient, views: boolean) => (): Promise<SessionPayload> =>
+    fetchSession(ref, client, { views });
+
+const refetchSession = (
+  currentQueryClient: QueryClient,
+  ref: PrRefPayload,
+  { views = true }: { views?: boolean } = {},
+): void => {
+  if (currentQueryClient === queryClient) {
+    if (views) needAll(ref, "fresh");
+    else need(ref, { kind: "session" }, "fresh");
+  } else {
+    void currentQueryClient
+      .cancelQueries({ queryKey: sessionKey(ref), exact: true }, { revert: false, silent: true })
+      .then(() =>
+        currentQueryClient.fetchQuery({
+          queryKey: sessionKey(ref),
+          queryFn: sessionFetch(ref, currentQueryClient, views),
+          staleTime: 0,
+        }),
+      )
+      .catch(() => {});
+  }
+};
+
+const refetchView = (currentQueryClient: QueryClient, ref: PrRefPayload, scope: string): void => {
+  if (currentQueryClient === queryClient) {
+    need(ref, { kind: "range", scope }, "fresh");
+  } else {
+    void currentQueryClient
+      .cancelQueries({ queryKey: rangeViewKey(ref, scope), exact: true })
+      .then(() => currentQueryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }))
+      .catch(() => {});
+  }
+};
 
 /**
  * Validates whether an incoming move-index-updated event matches the
@@ -192,6 +233,9 @@ export const handleCheckAnnotationsUpdated = (
     pendingAnnotationPrs.clear();
     for (const pending of refs) {
       void currentQueryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pending) });
+      if (currentQueryClient.getQueryCache().find({ queryKey: commitChecksKey(pending) })) {
+        void currentQueryClient.invalidateQueries({ queryKey: commitChecksKey(pending) });
+      }
     }
   }, COALESCE_WINDOW_MS);
   return true;
@@ -221,22 +265,6 @@ const viewQueriesOf = (
  * for the old resolution) and a new one runs, the old data staying on screen
  * until the answer lands. The view-moved reaction does the rest.
  */
-const refetchView = (currentQueryClient: QueryClient, ref: PrRefPayload, scope: string): void => {
-  void currentQueryClient
-    .cancelQueries({ queryKey: rangeViewKey(ref, scope), exact: true })
-    .then(() => currentQueryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }))
-    .catch(() => {});
-};
-
-/** Asks for the session again (its since entry and merge-commit rows live there), and with it its views unless `views` is false. */
-const refetchSession = (
-  currentQueryClient: QueryClient,
-  ref: PrRefPayload,
-  { views = true }: { views?: boolean } = {},
-): void => {
-  void rereadSession(currentQueryClient, ref, { views }).catch(() => {});
-};
-
 /**
  * Handles `last-review-changed`: purr published a review GitHub records (a
  * review, a single comment, a reply), and the viewer's last review moved
@@ -261,7 +289,7 @@ export const handleLastReviewChanged = (
   const state = currentQueryClient.getQueryState<SessionPayload>(sessionKey(ref));
   if (state === undefined) return true;
   const reread = rereadFor(state.data, { kind: "last-review", anchor });
-  if (reread) refetchSession(currentQueryClient, ref, reread);
+  if (reread) refetchSession(currentQueryClient, ref);
   return true;
 };
 
@@ -346,15 +374,26 @@ export const handleScopeBaselineChanged = (
           : views.filter(
               ({ scope: other, view }) => view === undefined && other.startsWith("since:"),
             );
-      for (const each of new Set([...stale, ...inFlight].map((v) => v.scope)))
-        refetchView(currentQueryClient, ref, each);
+      for (const each of new Set([...stale, ...inFlight].map((v) => v.scope))) {
+        if (currentQueryClient === queryClient) {
+          need(ref, { kind: "range", scope: each }, "fresh");
+        } else {
+          refetchView(currentQueryClient, ref, each);
+        }
+      }
       const lastReviewMoved =
         reviewed !== null &&
         session?.lastReview?.reviewedOid === reviewed &&
         (stale.length > 0 || matching.length === 0);
       // The views this event names are asked above; the session is asked for
       // its own summary of the review.
-      if (lastReviewMoved) refetchSession(currentQueryClient, ref, { views: false });
+      if (lastReviewMoved) {
+        if (currentQueryClient === queryClient) {
+          need(ref, { kind: "session" }, "fresh");
+        } else {
+          refetchSession(currentQueryClient, ref);
+        }
+      }
     }, COALESCE_WINDOW_MS),
   );
   return true;
@@ -414,7 +453,16 @@ export const rereadCachedSessions = (
   currentQueryClient: QueryClient,
   reason: StaleReason,
 ): void => {
-  for (const query of currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] })) {
+  const onScreen = useUi.getState().pr;
+  const onScreenKey = onScreen ? sessionKey(onScreen)[1] : null;
+  const queries = currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] });
+  const sorted = queries.toSorted((a, b) => {
+    if (a.queryKey[1] === onScreenKey) return -1;
+    if (b.queryKey[1] === onScreenKey) return 1;
+    return 0;
+  });
+
+  for (const query of sorted) {
     const [, key] = query.queryKey;
     const ref = typeof key === "string" ? parsePrRefKey(key) : null;
     if (!ref) continue;
@@ -422,7 +470,25 @@ export const rereadCachedSessions = (
       currentQueryClient.getQueryData<SessionPayload>(query.queryKey),
       reason,
     );
-    if (reread) refetchSession(currentQueryClient, ref, reread);
+    if (reread) {
+      if (currentQueryClient === queryClient) {
+        if (reread.views) {
+          needAll(ref, "fresh");
+        } else {
+          need(ref, { kind: "session" }, "fresh");
+        }
+      } else {
+        refetchSession(currentQueryClient, ref, reread);
+        if (reread.views) {
+          for (const q of currentQueryClient
+            .getQueryCache()
+            .findAll({ queryKey: ["range", prKey(ref)] })) {
+            if (typeof q.queryKey[2] === "string")
+              refetchView(currentQueryClient, ref, q.queryKey[2]);
+          }
+        }
+      }
+    }
   }
 };
 
@@ -486,9 +552,35 @@ export const handleReviewRecordsUpdated = (data: string): boolean => {
 };
 
 /**
+ * Handles `review-published`: a review change was published to the PR's ledger.
+ * The event carries the PR's stamp { epoch, revision }.
+ * - Same epoch: raises needAll(pr, stamp.revision).
+ * - Higher epoch: raises needAll(pr, "fresh") (and seeEpoch notifies owner change).
+ * - Lower epoch: ignored.
+ */
+export const handleReviewPublished = (data: string): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const parsed = reviewPublishedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  const { owner, repo, number, stamp } = parsed.data;
+  const pr: PrRefPayload = { owner, repo, number };
+  const status = seeEpoch(pr, stamp.epoch);
+  if (status === "same") {
+    needAll(pr, stamp.revision);
+  } else if (status === "higher") {
+    needAll(pr, "fresh");
+  }
+  return true;
+};
+
+/**
  * Rechecks each open tab's review records after a reconnect: `onScreen`
- * first, then the others one at a time, so a reconnect never fires every
- * tab's session read at once.
+ * first, then the others one at a time, raising needs via `recheckReviewRecords`.
  */
 const recheckTabs = async (
   onScreen: PrRefPayload | null,
@@ -498,9 +590,6 @@ const recheckTabs = async (
   for (const tab of onScreen ? [onScreen, ...rest] : rest) await recheckReviewRecords(tab);
 };
 
-/**
- * Refetches moves for the currently viewed scope when the stream opens or reconnects.
- */
 export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = true): void => {
   resetEventsCoalescingForTests();
   // Events sent while the stream was down are gone; annotations are
@@ -508,13 +597,7 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   // Not on the stream's FIRST open: nothing was missed, and the queries are
   // loading anyway — re-asking would fetch every one of them twice.
   if (reconnect) void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
-  // Same for the sessions: a missed history completion or last-review
-  // change would otherwise leave them stale indefinitely.
-  if (reconnect) rereadCachedSessions(currentQueryClient, { kind: "reconnect" });
   const { pr, scope, tabs } = useUi.getState();
-  // A carry-over announced while the stream was down: every open tab
-  // rechecks its review, the one on screen first.
-  if (reconnect) void recheckTabs(pr, tabs);
   // Any review-changed event missed while offline is recovered on reconnect for all open tabs.
   if (reconnect) {
     for (const tab of tabs) {
@@ -524,6 +607,11 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
       void currentQueryClient.invalidateQueries({ queryKey: reviewKey(pr) });
     }
   }
+  if (currentQueryClient !== queryClient) {
+    if (reconnect) rereadCachedSessions(currentQueryClient, { kind: "reconnect" });
+    return;
+  }
+  if (reconnect) void recheckTabs(pr, tabs);
   if (!pr) return;
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return;
@@ -549,6 +637,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     const es = new EventSource(url);
     const stopPresence = startPresence();
     const stopReaction = installViewReaction(queryClient, scopeViewMoved);
+    const stopOwner = installOwnerListener();
 
     const onMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
@@ -565,6 +654,12 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     const onRecordsMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
         handleReviewRecordsUpdated(e.data);
+      }
+    };
+
+    const onReviewPublished = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleReviewPublished(e.data);
       }
     };
 
@@ -597,6 +692,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("review-records-updated", onRecordsMessage);
+    es.addEventListener("review-published", onReviewPublished);
     es.addEventListener("scope-baseline-changed", onSinceMessage);
     es.addEventListener("last-review-changed", onLastReviewMessage);
     es.addEventListener("review-changed", onReviewChangedMessage);
@@ -608,6 +704,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("review-records-updated", onRecordsMessage);
+      es.removeEventListener("review-published", onReviewPublished);
       es.removeEventListener("scope-baseline-changed", onSinceMessage);
       es.removeEventListener("last-review-changed", onLastReviewMessage);
       es.removeEventListener("review-changed", onReviewChangedMessage);
@@ -616,6 +713,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       es.close();
       stopPresence();
       stopReaction();
+      stopOwner();
     };
   }, [url]);
 };

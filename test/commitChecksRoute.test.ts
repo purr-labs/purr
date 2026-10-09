@@ -22,6 +22,12 @@ void test("GET commit-checks answers each commit's rollup; assigning session.com
 
   const sessionRes = await fetch(`${server.pr}/session`);
   assert.equal(sessionRes.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- test response
+  const sessionBody = (await sessionRes.json()) as { commits: { checks?: unknown }[] };
+  assert.ok(sessionBody.commits.length > 0);
+  for (const c of sessionBody.commits) {
+    assert.equal(c.checks, undefined, "session payload carries no checks on commits");
+  }
 
   const session = sessionsOf(server.server)?.peek?.(server.ref);
   assert.ok(session, "session exists");

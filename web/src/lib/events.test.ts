@@ -2,12 +2,14 @@ import { windowId } from "./presence.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as actions from "../actions.ts";
 import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import {
   checkAnnotationsPrefix,
   fetchSession,
+  marksKey,
+  marksQueryOptions,
   movesKey,
   prKey,
   rangeViewKey,
@@ -20,6 +22,7 @@ import {
   fixtureRef,
   makeCommit,
   makeLastReview,
+  makeMarks,
   makeRangeView,
   makeSession,
   resetUi,
@@ -35,6 +38,7 @@ import {
   handleCheckAnnotationsUpdated,
   handleLastReviewChanged,
   handleReviewChanged,
+  handleReviewPublished,
   handleReviewRecordsUpdated,
   handleScopeBaselineChanged,
   handleEventsHello,
@@ -42,6 +46,8 @@ import {
   resetBootIdForTests,
   rereadCachedSessions,
 } from "./events.ts";
+import { resetReviewOwners, seeEpoch } from "./reviewOwners.ts";
+import { need, resetReviewReads } from "./reviewReads.ts";
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -1050,5 +1056,279 @@ describe("isCurrentScopeMatch", () => {
     expect(handleMoveIndexUpdated('"not an object"')).toBe(false);
     expect(handleMoveIndexUpdated("[]")).toBe(false);
     expect(handleMoveIndexUpdated("invalid json {")).toBe(false);
+  });
+
+  describe("review-published and reconnect", () => {
+    beforeEach(() => {
+      queryClient.clear();
+    });
+
+    it("a review-published from another window raises the shown session's need so it is read within about a second, with no read before the event", async () => {
+      vi.useFakeTimers();
+      try {
+        resetReviewReads();
+        resetReviewOwners();
+        const pr = { owner: "octo", repo: "purr", number: 7 };
+        resetUi({ pr, scope: "head" });
+        seedSession(queryClient, pr, makeSession({ stamp: { epoch: 1, revision: 1 } }));
+        seeEpoch(pr, 1);
+
+        let sessionReads = 0;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            if (url.includes("/session")) {
+              sessionReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+          }),
+        );
+
+        // Advance time before the event: no reads occur.
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(sessionReads).toBe(0);
+
+        // Event from another window arrives.
+        handleReviewPublished(
+          JSON.stringify({
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            stamp: { epoch: 1, revision: 2 },
+          }),
+        );
+
+        // Paced: queue idle delay 500ms, read happens within about a second.
+        await vi.advanceTimersByTimeAsync(400);
+        expect(sessionReads).toBe(0);
+        await vi.advanceTimersByTimeAsync(700);
+        expect(sessionReads).toBe(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a lower-epoch event is ignored", async () => {
+      vi.useFakeTimers();
+      try {
+        resetReviewReads();
+        resetReviewOwners();
+        const pr = { owner: "octo", repo: "purr", number: 7 };
+        resetUi({ pr, scope: "head" });
+        seedSession(queryClient, pr, makeSession({ stamp: { epoch: 2, revision: 5 } }));
+        seeEpoch(pr, 2);
+
+        let sessionReads = 0;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            if (url.includes("/session")) {
+              sessionReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 2, revision: 6 } })),
+              });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+          }),
+        );
+
+        // Lower-epoch event from another window arrives.
+        handleReviewPublished(
+          JSON.stringify({
+            owner: pr.owner,
+            repo: pr.repo,
+            number: pr.number,
+            stamp: { epoch: 1, revision: 10 },
+          }),
+        );
+
+        // Advance time: no read occurs because event was ignored.
+        await vi.advanceTimersByTimeAsync(5000);
+        expect(sessionReads).toBe(0);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a reconnect reads every shown entry once", async () => {
+      vi.useFakeTimers();
+      try {
+        resetReviewReads();
+        resetReviewOwners();
+        const prA = { owner: "octo", repo: "purr", number: 7 };
+        const prB = { owner: "octo", repo: "other", number: 9 };
+        // User is viewing prA on scope "head"
+        resetUi({ pr: prA, scope: "head", tabs: [prA, prB] });
+        seedSession(queryClient, prA, makeSession({ stamp: { epoch: 1, revision: 1 } }));
+        seedRangeView(
+          queryClient,
+          prA,
+          "c1..c2",
+          makeRangeView({ stamp: { epoch: 1, revision: 1 } }),
+        );
+        seedSession(queryClient, prB, makeSession({ stamp: { epoch: 1, revision: 1 } }));
+
+        let prASessionReads = 0;
+        let prARangeReads = 0;
+        let prBSessionReads = 0;
+
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            if (url.includes("/pr/octo/purr/7/session")) {
+              prASessionReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            if (url.includes("/range?")) {
+              prARangeReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeRangeView({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            if (url.includes("/pr/octo/other/9/session")) {
+              prBSessionReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+          }),
+        );
+
+        // Reconnect occurs (open with reconnect = true).
+        handleEventsOpen(queryClient, true);
+
+        // Advance time past the read delay (~1000ms).
+        await vi.advanceTimersByTimeAsync(1500);
+
+        // Only the shown entry (prA's session) is read eagerly, and exactly once!
+        expect(prASessionReads).toBe(1);
+        // Unshown entries (prA's range view, prB's session) are only marked stale.
+        expect(prARangeReads).toBe(0);
+        expect(prBSessionReads).toBe(0);
+        expect(queryClient.getQueryState(rangeViewKey(prA, "c1..c2"))?.isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(sessionKey(prB))?.isInvalidated).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("hold the first session GET, handleEventsOpen(queryClient, true), release → a second read follows", async () => {
+      vi.useFakeTimers();
+      try {
+        resetReviewReads();
+        resetReviewOwners();
+        const pr = { owner: "octo", repo: "purr", number: 7 };
+        resetUi({ pr, scope: "head", tabs: [pr] });
+
+        let sessionReads = 0;
+        let releaseFirstRead!: () => void;
+        const firstReadPromise = new Promise<{ ok: boolean; json: () => Promise<SessionPayload> }>(
+          (resolve) => {
+            releaseFirstRead = () =>
+              resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 1 } })),
+              });
+          },
+        );
+
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            if (url.includes("/session")) {
+              sessionReads++;
+              if (sessionReads === 1) return firstReadPromise;
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+          }),
+        );
+
+        need(pr, { kind: "session" }, "fresh");
+        await vi.advanceTimersByTimeAsync(550);
+        expect(sessionReads).toBe(1);
+
+        handleEventsOpen(queryClient, true);
+
+        releaseFirstRead();
+        await vi.advanceTimersByTimeAsync(10);
+
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(sessionReads).toBe(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("a cached marks entry with an enabled observer, for the shown PR, is read again after handleEventsOpen(queryClient, true)", async () => {
+      vi.useFakeTimers();
+      try {
+        resetReviewReads();
+        resetReviewOwners();
+        const pr = { owner: "octo", repo: "purr", number: 7 };
+        resetUi({ pr, scope: "head", tabs: [pr] });
+        seedSession(queryClient, pr, makeSession({ stamp: { epoch: 1, revision: 1 } }));
+        seeEpoch(pr, 1);
+        queryClient.setQueryData(
+          marksKey(pr, "head"),
+          makeMarks(
+            { "src/a.ts": { newLines: [1], oldLines: [] } },
+            { stamp: { epoch: 1, revision: 1 } },
+          ),
+        );
+        const observer = new QueryObserver(queryClient, marksQueryOptions(pr, "head"));
+        const unsubscribe = observer.subscribe(() => {});
+
+        let marksReads = 0;
+        vi.stubGlobal(
+          "fetch",
+          vi.fn((url: string) => {
+            if (url.includes("/marks")) {
+              marksReads++;
+              return Promise.resolve({
+                ok: true,
+                json: () =>
+                  Promise.resolve(
+                    makeMarks(
+                      { "src/a.ts": { newLines: [1], oldLines: [] } },
+                      { stamp: { epoch: 1, revision: 2 } },
+                    ),
+                  ),
+              });
+            }
+            if (url.includes("/session")) {
+              return Promise.resolve({
+                ok: true,
+                json: () => Promise.resolve(makeSession({ stamp: { epoch: 1, revision: 2 } })),
+              });
+            }
+            return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+          }),
+        );
+
+        handleEventsOpen(queryClient, true);
+
+        await vi.advanceTimersByTimeAsync(1500);
+        expect(marksReads).toBe(1);
+
+        unsubscribe();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });

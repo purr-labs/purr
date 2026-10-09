@@ -22,6 +22,7 @@ import type {
   ClonePayload,
   BrowsePayload,
   CheckAnnotationsPayload,
+  CommitChecksPayload,
   CommitDetailPayload,
   ConnectivityPayload,
   DiffFile,
@@ -82,6 +83,10 @@ import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
 import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts";
+import { adopts, SupersededAnswer } from "./lib/adoption.ts";
+import { handleNewCarryOver, sameCarryOver, toastNewCarryOver } from "./lib/carryOver.ts";
+import { getUndoIntentToken } from "./lib/undoToken.ts";
+import { need, needAll, needViews } from "./lib/reviewReads.ts";
 import {
   applyPendingReview,
   composeMarks,
@@ -121,6 +126,10 @@ export const checkAnnotationsKey = (ref: PrRefPayload, scope: string = "head") =
 /** Every commit's annotations for one PR — the prefix an explicit refresh invalidates. */
 export const checkAnnotationsPrefix = (ref: PrRefPayload) =>
   ["check-annotations", prKey(ref)] as const;
+export const commitChecksKey = (ref: PrRefPayload) => ["commit-checks", prKey(ref)] as const;
+
+export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
+  api<CommitChecksPayload>(`${prPath(ref)}/commit-checks`);
 
 export const fetchCheckAnnotations = (
   ref: PrRefPayload,
@@ -331,41 +340,6 @@ export const useCommentLinkContext = (): CommentLinkContext => {
 };
 
 /**
- * Each PR's review-write generation: bumped when a review write starts (its
- * optimistic patch), when it lands, and when an Undo lands. Any read of
- * review state that was out across a bump may predate that write, so it is
- * never adopted over it.
- */
-const reviewWriteGens = new Map<string, number>();
-
-export const reviewWriteGen = (ref: PrRefPayload): number =>
-  reviewWriteGens.get(prTabKey(ref)) ?? 0;
-
-export const bumpReviewWriteGen = (ref: PrRefPayload): void => {
-  reviewWriteGens.set(prTabKey(ref), reviewWriteGen(ref) + 1);
-};
-
-/** Test-only: forgets every PR's generation. */
-export const resetReviewWriteGens = (): void => {
-  reviewWriteGens.clear();
-};
-
-/**
- * The one guard every session read shares: runs `read` and reports whether
- * a review write started or landed (or an Undo landed) while it was out. An
- * answer that is not `current` may predate that write — its caller must not
- * put it in the cache, and reads again instead.
- */
-export const guardedSessionRead = async <T>(
-  ref: PrRefPayload,
-  read: () => Promise<T>,
-): Promise<{ value: T; current: boolean }> => {
-  const gen = reviewWriteGen(ref);
-  const value = await read();
-  return { value, current: reviewWriteGen(ref) === gen };
-};
-
-/**
  * The raw `/range` fetch for a fetched scope (a commit range, or "since my
  * last review"); `null` for any other scope. The view query below is the
  * ordinary way in.
@@ -390,55 +364,25 @@ export const rangeViewKey = (ref: PrRefPayload, scope: string) =>
 
 const rangeViewsKey = (ref: PrRefPayload) => ["range", prKey(ref)] as const;
 
-/** A PR's local writes into its views that are still in flight (`holdRangeViewFetches`). */
-interface ViewHold {
-  count: number;
-  /** Views whose fetch a hold stopped: asked again once the last write settles. */
-  stopped: Set<string>;
-  settled: Promise<void>;
-  settle: () => void;
-}
-
-const viewHolds = new Map<string, ViewHold>();
-
-/**
- * The longest a view fetch waits on local writes: a write whose request
- * stalls must not freeze its PR's views. A view that goes ahead is at worst
- * as stale as it was before holds existed.
- */
-const VIEW_HOLD_MAX_MS = 10_000;
-
-/** Waits until no local write holds `ref`'s views, or `VIEW_HOLD_MAX_MS` has passed. */
-const viewsSettled = async (ref: PrRefPayload): Promise<void> => {
-  if (!viewHolds.has(prKey(ref))) return;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const expired = new Promise<void>((resolve) => (timer = setTimeout(resolve, VIEW_HOLD_MAX_MS)));
-  for (let hold = viewHolds.get(prKey(ref)); hold; hold = viewHolds.get(prKey(ref))) {
-    const timedOut = await Promise.race([hold.settled.then(() => false), expired.then(() => true)]);
-    if (timedOut) break;
-  }
-  clearTimeout(timer);
-};
-
-/** Drops every view hold (between tests: a write left pending must not hold the next test's views). */
-export const resetViewHolds = (): void => {
-  for (const hold of viewHolds.values()) hold.settle();
-  viewHolds.clear();
-};
-
 export const rangeViewQuery = (ref: PrRefPayload, scope: string) => ({
   queryKey: rangeViewKey(ref, scope),
-  queryFn: async ({ signal }: { signal?: AbortSignal } = {}): Promise<RangeViewPayload> => {
-    // A view asked for during a local write is asked after it: the server's
-    // answer then includes the write.
-    await viewsSettled(ref);
+  queryFn: async ({
+    signal,
+    client = queryClient,
+  }: { signal?: AbortSignal; client?: QueryClient } = {}): Promise<RangeViewPayload> => {
     if (signal?.aborted) throw new Error("view fetch stopped");
     const fetch = fetchRangeView(ref, scope);
     if (fetch === null) throw new Error(`not a fetched scope: ${scope}`);
-    return fetch;
+    const fresh = await fetch;
+    const cached = client.getQueryData<RangeViewPayload>(rangeViewKey(ref, scope));
+    if (adopts(ref, cached, fresh)) return fresh;
+    if (cached !== undefined) return cached;
+    throw new SupersededAnswer();
   },
   staleTime: Infinity,
-  retry: false,
+  retry: (failures: number, error: Error) =>
+    (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
+  retryDelay: (failures: number) => 250 * 2 ** failures,
   retryOnMount: false,
 });
 
@@ -461,44 +405,6 @@ export const useRangeViewFailed = (ref: PrRefPayload | null, scope: string | nul
     ref !== null && scope !== null ? rangeViewKey(ref, scope) : ["range", "none"],
   );
   return view.isError && view.data === undefined;
-};
-
-/**
- * Holds `ref`'s views for a local write into them: every view fetch in flight
- * is stopped (a response asked for before the write can't land over it), and
- * any asked while the hold lasts waits for it. Holds overlap: the views are
- * asked again, as of the server's answer after every write, when the LAST
- * one is released. Returns the release.
- */
-export const holdRangeViewFetches = (client: QueryClient, ref: PrRefPayload): (() => void) => {
-  const key = prKey(ref);
-  let hold = viewHolds.get(key);
-  if (hold === undefined) {
-    let resolve: (() => void) | undefined;
-    const settled = new Promise<void>((done) => (resolve = done));
-    hold = { count: 0, stopped: new Set(), settled, settle: () => resolve?.() };
-    viewHolds.set(key, hold);
-  }
-  const current = hold;
-  current.count += 1;
-  for (const query of client
-    .getQueryCache()
-    .findAll({ queryKey: rangeViewsKey(ref), fetchStatus: "fetching" })) {
-    if (typeof query.queryKey[2] === "string") current.stopped.add(query.queryKey[2]);
-  }
-  void client.cancelQueries({ queryKey: rangeViewsKey(ref), fetchStatus: "fetching" });
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    current.count -= 1;
-    if (current.count > 0) return;
-    viewHolds.delete(key);
-    current.settle();
-    for (const scope of current.stopped) {
-      void client.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {});
-    }
-  };
 };
 
 /** Every view of `ref` the cache holds data for, by scope string. */
@@ -532,7 +438,8 @@ export const composeSession = (
   const sinceRevs = new Set(session.sinceRevs);
   for (const view of Object.values(views))
     for (const rev of view.sinceRevs ?? []) sinceRevs.add(rev);
-  const composed = { ...session, ranges: views, sinceRevs: [...sinceRevs] };
+  const mergedRanges = { ...(session as SessionWithRanges).ranges, ...views };
+  const composed = { ...session, ranges: mergedRanges, sinceRevs: [...sinceRevs] };
   return pending.length === 0 ? composed : applyPendingReview(composed, pending);
 };
 
@@ -557,110 +464,52 @@ export const serverCachedSession = (
     cachedRangeViews(client, ref),
   );
 
-/**
- * Refreshes every view of `ref` after a server session payload: in-flight
- * fetches are cancelled (they'd answer for the old state) and every view is
- * refetched, observed or not, keeping its data on screen until the new data
- * lands. Local optimistic patches never call this.
- */
-export const refreshRangeViews = (client: QueryClient, ref: PrRefPayload): void => {
-  const scopes = client
-    .getQueryCache()
-    .findAll({ queryKey: rangeViewsKey(ref) })
-    .flatMap((query) => (typeof query.queryKey[2] === "string" ? [query.queryKey[2]] : []));
-  void client.cancelQueries({ queryKey: rangeViewsKey(ref) }).then(() =>
-    Promise.all(
-      // Each through its own definition: a view written by a local patch
-      // carries no query function of its own. `staleTime: 0` forces the
-      // fetch; the query keeps its data until the new data lands.
-      scopes.map((scope) =>
-        client.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }).catch(() => {}),
-      ),
-    ),
-  );
+export const invalidateMarks = (ref: PrRefPayload): void => {
+  void queryClient.invalidateQueries({ queryKey: ["marks", prKey(ref)] });
 };
 
-/** A server session payload lands: stored as is (no views), and the views refreshed. */
-/** How many sessions each client adopted per PR (a refresh's answer), to fence out older reads. */
-const adoptions = new WeakMap<QueryClient, Map<string, number>>();
-const adoptionsOf = (client: QueryClient, ref: PrRefPayload): number =>
-  adoptions.get(client)?.get(prKey(ref)) ?? 0;
-
+/** A server session payload lands: adopted through `adopts` and views driven by needs. */
 export const adoptServerSession = (
   client: QueryClient,
   ref: PrRefPayload,
   payload: SessionPayload,
 ): void => {
-  const { ranges: _ranges, ...plain } = payload as SessionWithRanges;
-  const counts = adoptions.get(client) ?? new Map<string, number>();
-  counts.set(prKey(ref), adoptionsOf(client, ref) + 1);
-  adoptions.set(client, counts);
-  client.setQueryData(sessionKey(ref), plain);
-  refreshRangeViews(client, ref);
-};
-
-/** PRs with a re-read scheduled behind a review write, not yet started. */
-const rereadsAfterWrites = new Set<string>();
-
-/**
- * A session read that gives way to a refresh landing first, or to a review
- * write that started or landed while it was out (pending-optimism spec
- * §2.5): the cached (newer) session is the answer, and after a write one
- * more read follows once the write has settled.
- */
-const sessionReadSince =
-  (ref: PrRefPayload, at: number, gen: number, views: boolean) =>
-  async ({ client }: { client: QueryClient }): Promise<SessionPayload> => {
-    const fresh = await fetchSession(ref, client, { views });
-    const cached = client.getQueryData<SessionPayload>(sessionKey(ref));
-    if (reviewWriteGen(ref) !== gen) {
-      const key = prKey(ref);
-      if (!rereadsAfterWrites.has(key)) {
-        rereadsAfterWrites.add(key);
-        setTimeout(() => {
-          rereadsAfterWrites.delete(key);
-          void rereadSession(client, ref, { views }).catch(() => {});
-        }, 0);
+  const cached = client.getQueryData<SessionPayload>(sessionKey(ref));
+  if (adopts(ref, cached, payload)) {
+    const { ranges: _ranges, ...plain } = payload as SessionWithRanges;
+    client.setQueryData(sessionKey(ref), plain);
+    void client.cancelQueries({ queryKey: ["range", prKey(ref)] });
+    for (const query of client.getQueryCache().findAll({
+      predicate: (q) => q.queryKey[0] === "range" && q.queryKey[1] === prKey(ref),
+    })) {
+      const scope = query.queryKey[2];
+      if (typeof scope === "string") {
+        if (client === queryClient) {
+          need(ref, { kind: "range", scope }, "fresh");
+        } else {
+          void client.invalidateQueries({
+            queryKey: rangeViewKey(ref, scope),
+            refetchType: "none",
+          });
+        }
       }
-      return cached ?? fresh;
     }
-    if (adoptionsOf(client, ref) === at) return fresh;
-    return cached ?? fresh;
-  };
-
-/**
- * Asks for `ref`'s session again after something the server changed in it
- * (an event: a moved scope, a moved last review), its views too only when
- * `views` says so. A read already under way was asked before the change, so
- * it is stopped (its data stays) rather than reused; and if a refresh lands
- * a newer session first, this answer gives way to it. Every background
- * session read goes through here.
- */
-export const rereadSession = async (
-  client: QueryClient,
-  ref: PrRefPayload,
-  { views = false }: { views?: boolean } = {},
-): Promise<void> => {
-  await client.cancelQueries(
-    { queryKey: sessionKey(ref), exact: true },
-    { revert: false, silent: true },
-  );
-  await client.fetchQuery({
-    queryKey: sessionKey(ref),
-    staleTime: 0,
-    queryFn: sessionReadSince(ref, adoptionsOf(client, ref), reviewWriteGen(ref), views),
-  });
+    if (cached !== undefined) {
+      toastNewCarryOver(ref, cached.summary.carryOver, payload.summary.carryOver);
+    }
+  }
+  if (client === queryClient) {
+    needAll(ref, "fresh");
+  }
 };
 
-/** The session query's fetch: the payload, with the PR's views refreshed beside it. */
+/** The session query's fetch. */
 export const fetchSession = async (
   ref: PrRefPayload,
-  client: QueryClient = queryClient,
-  { views = true }: { views?: boolean } = {},
+  _client: QueryClient = queryClient,
+  _options: { views?: boolean } = {},
 ): Promise<SessionPayload> => {
-  const fresh = await api<SessionPayload>(`${prPath(ref)}/session`);
-  if (views) refreshRangeViews(client, ref);
-  return fresh;
+  return api<SessionPayload>(`${prPath(ref)}/session`);
 };
 
 /**
@@ -721,15 +570,35 @@ export const sessionQueryOptions = (ref: PrRefPayload) => ({
   queryKey: sessionKey(ref),
   // The server was letting the PR go when this read came: read it again,
   // which acquires it afresh, once the release has had a moment to finish.
-  retry: (failures: number, error: Error) => isOwnerChanged(error) && failures < 5,
+  retry: (failures: number, error: Error) =>
+    (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
   retryDelay: (failures: number) => 250 * 2 ** failures,
-  queryFn: async (): Promise<SessionPayload> => {
-    const { value, current } = await guardedSessionRead(ref, () => fetchSession(ref));
-    if (current) return value;
-    const cached = queryClient.getQueryData<SessionPayload>(sessionKey(ref));
-    if (!cached) return value;
-    setTimeout(() => void queryClient.invalidateQueries({ queryKey: sessionKey(ref) }), 0);
-    return cached;
+  queryFn: async ({
+    client = queryClient,
+  }: { client?: QueryClient } = {}): Promise<SessionPayload> => {
+    const startToken = getUndoIntentToken();
+    const fresh = await fetchSession(ref, client);
+    const cached = client.getQueryData<SessionPayload>(sessionKey(ref));
+    if (adopts(ref, cached, fresh)) {
+      if (cached !== undefined) {
+        const beforeCarry = cached.summary.carryOver;
+        if (
+          fresh.summary.carryOver !== null &&
+          !sameCarryOver(beforeCarry, fresh.summary.carryOver)
+        ) {
+          handleNewCarryOver(ref, beforeCarry, fresh.summary.carryOver, startToken);
+          needViews(ref, "fresh");
+        }
+        if (getUndoIntentToken() === startToken) {
+          toastNewCarryOver(ref, beforeCarry, fresh.summary.carryOver);
+        }
+      }
+      return fresh;
+    }
+    if (cached !== undefined) {
+      return cached;
+    }
+    throw new SupersededAnswer();
   },
 });
 
@@ -839,119 +708,28 @@ export const useNotes = (): UseQueryResult<NotesPayload> => {
 // that has an observer; one running unobserved completes, lands, and
 // marks the query fresh.
 
-/** `<prKey>|<scope>` for the per-scope registries below. */
-const marksScopeKey = (ref: PrRefPayload, scope: string): string =>
-  `${prKey(ref)}|${scope || "head"}`;
-
-/** Each scope's marks generation (see the note above). */
-const marksGens = new Map<string, number>();
-/** Scopes whose refetch waits for their queue to drain. */
-const marksRefetchWhenIdle = new Set<string>();
-/** Each scope's latest marks GET, numbered per scope. */
-const marksGetSeqs = new Map<string, number>();
-
-export const marksGen = (ref: PrRefPayload, scope: string): number =>
-  marksGens.get(marksScopeKey(ref, scope)) ?? 0;
-
-const bumpMarksGen = (ref: PrRefPayload, scope: string): void => {
-  const key = marksScopeKey(ref, scope);
-  marksGens.set(key, (marksGens.get(key) ?? 0) + 1);
-};
-
-/** Numbers a new marks GET for `key`; the previous one, if still out, is superseded. */
-const startMarksGet = (key: string): number => {
-  const seq = (marksGetSeqs.get(key) ?? 0) + 1;
-  marksGetSeqs.set(key, seq);
-  return seq;
-};
-
-/** Whether line writes made in `scope` are still pending (queued or out): the one pending list. */
-const lineWritesQueued = (ref: PrRefPayload, scope: string): boolean =>
-  lineWritesIn(pendingFor(ref), scope).length > 0;
-
 /**
- * Refetches `scope`'s marks now (or marks them stale if not on screen), or
- * once its queue drains if batches are still queued. Either way the scope's
- * generation advances, so a GET already out — one that invalidation alone
- * would neither cancel nor restart while the scope has no observer — is
- * overtaken and cannot land its pre-write answer or mark the query fresh.
- */
-const refetchMarksWhenIdle = (ref: PrRefPayload, scope: string): void => {
-  bumpMarksGen(ref, scope);
-  if (lineWritesQueued(ref, scope)) {
-    marksRefetchWhenIdle.add(marksScopeKey(ref, scope));
-    return;
-  }
-  void queryClient.invalidateQueries({ queryKey: marksKey(ref, scope) });
-};
-
-/**
- * A line write in `scope` settled — call after its answer is stored (or,
- * on failure, at once) and its pending entry removed, never from a
- * subscription: the last write out releases a deferred refetch, which must
- * not run before the answer is stored.
- */
-export const marksWriteSettled = (ref: PrRefPayload, scope: string): void => {
-  bumpMarksGen(ref, scope);
-  const key = marksScopeKey(ref, scope);
-  if (!lineWritesQueued(ref, scope) && marksRefetchWhenIdle.delete(key)) {
-    refetchMarksWhenIdle(ref, scope);
-  }
-};
-
-/**
- * After a review write: every one of `ref`'s marks views except `except`
- * refetches (now if on screen, else when next shown); a view with batches
- * still queued does so once its queue drains.
- */
-export const invalidateMarks = (ref: PrRefPayload, except?: string): void => {
-  const scopes = queryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["marks", prKey(ref)] })
-    .map((query) => String(query.queryKey[2]))
-    .filter((scope) => scope !== except);
-  for (const scope of new Set(scopes)) refetchMarksWhenIdle(ref, scope);
-  invalidateMovedSinceReview(ref);
-};
-
-/** Test-only: drops the registry. */
-export const resetMarksWrites = (): void => {
-  marksGens.clear();
-  marksRefetchWhenIdle.clear();
-  marksGetSeqs.clear();
-};
-
-/**
- * The marks query for one scope. Its answer is adopted only if the scope's
- * generation did not move while it was out (no marks write for the scope
- * registered or settled, no write elsewhere invalidated it) and no batch is
- * queued now; otherwise the cache keeps what the writes left, and the scope
- * is asked again (once its queue drains, if batches are queued). A GET that
- * a later GET has already superseded — invalidation restarts an observed
- * query's fetch, and the abandoned one still runs to completion — returns
- * quietly: its answer is discarded by the query, and its replacement, which
- * started after the move, does the asking.
+ * The marks query for one scope.
  */
 export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
   const normalizedScope = scope || "head";
   return {
     queryKey: marksKey(ref, normalizedScope),
-    queryFn: async (): Promise<MarksPayload> => {
-      const key = marksScopeKey(ref, normalizedScope);
-      const seq = startMarksGet(key);
-      const gen = marksGen(ref, normalizedScope);
-      const payload = await api<MarksPayload>(
+    retry: (failures: number, error: Error) =>
+      (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
+    retryDelay: (failures: number) => 250 * 2 ** failures,
+    queryFn: async ({
+      client = queryClient,
+    }: { client?: QueryClient } = {}): Promise<MarksPayload> => {
+      const fresh = await api<MarksPayload>(
         `${prPath(ref)}/marks${normalizedScope !== "head" ? `?scope=${encodeURIComponent(normalizedScope)}` : ""}`,
       );
-      const current = queryClient.getQueryData<MarksPayload>(marksKey(ref, normalizedScope));
-      const overtaken =
-        marksGen(ref, normalizedScope) !== gen || lineWritesQueued(ref, normalizedScope);
-      if (!overtaken) return payload;
-      // Outside this fetch, so the refetch is a new request, not a cancel of this one.
-      if (marksGetSeqs.get(key) === seq) {
-        setTimeout(() => refetchMarksWhenIdle(ref, normalizedScope), 0);
+      const cached = client.getQueryData<MarksPayload>(marksKey(ref, normalizedScope));
+      if (adopts(ref, cached, fresh)) return fresh;
+      if (cached !== undefined) {
+        return cached;
       }
-      return current ?? payload;
+      throw new SupersededAnswer();
     },
   };
 };
@@ -1069,6 +847,20 @@ export const useCheckAnnotations = (
       : ["check-annotations", "none", targetScope],
     enabled,
     queryFn: () => fetchCheckAnnotations(pr!, targetScope),
+  });
+};
+
+/**
+ * CI checks rollups per commit for the PR (GET <pr>/commit-checks).
+ * Refetches on check-annotations-updated events.
+ */
+export const useCommitChecks = (): UseQueryResult<CommitChecksPayload> => {
+  const pr = useRoutedPr();
+  return useQuery({
+    queryKey: pr ? commitChecksKey(pr) : ["commit-checks", "none"],
+    enabled: pr !== null,
+    queryFn: () => fetchCommitChecks(pr!),
+    staleTime: Infinity,
   });
 };
 

@@ -13,7 +13,7 @@ import {
 } from "../lib/scope.ts";
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
-import { useRangeViewFailed, useSession } from "../queries.ts";
+import { useCommitChecks, useRangeViewFailed, useSession } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useCloneHistory } from "./HistoryIndicator.tsx";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
@@ -195,6 +195,7 @@ const SinceReviewEntry = ({
 
 export const CommitRail = (): ReactNode => {
   const session = useSession().data;
+  const commitChecks = useCommitChecks().data?.checks;
   const scope = useUi((state) => state.scope);
   const { clone, state: cloneState } = useCloneHistory(false);
   const baseRefName = session?.pr.baseRefName ?? "the base branch";
@@ -329,7 +330,9 @@ export const CommitRail = (): ReactNode => {
                   broke which check. Renders nothing for `null` (no checks at
                   all, or the lookup never resolved — see `CommitView.checks`'s
                   doc), same as the header chip does for an empty rollup. */}
-              <ChecksIndicator rollup={commit.checks ?? NO_COMMIT_CHECKS} />
+              <ChecksIndicator
+                rollup={commitChecks?.[commit.oid] ?? commit.checks ?? NO_COMMIT_CHECKS}
+              />
               <span className={`sb-count count commit-badge ${done ? "done" : ""}`}>
                 {commit.reviewedCount}/{commit.files.length}
               </span>

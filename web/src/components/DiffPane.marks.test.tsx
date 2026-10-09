@@ -23,6 +23,7 @@ import {
 } from "../test/fixtures.tsx";
 import { batchSetMarks, resetActionLatches } from "../actions.ts";
 import { isInflight, marksWriteKey } from "../lib/inflight.ts";
+import { busy } from "../lib/reviewQueue.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 
 const prKey = "octo/purr#7";
@@ -818,14 +819,14 @@ describe("DiffPane marks shading & interactions", () => {
     const [first, second] = document.querySelectorAll<HTMLInputElement>("input.hunk-check");
     fireEvent.click(first!);
     await vi.waitFor(() => expect(requests).toHaveLength(1));
-    expect(isInflight(marksWriteKey(fixtureRef))).toBe(true);
+    expect(busy(fixtureRef)).toBe(true);
 
     // The first write is still in flight: the other hunk must still take the click.
     expect(second!.disabled).toBe(false);
     fireEvent.click(second!);
 
     releaseFirst();
-    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    await vi.waitFor(() => expect(busy(fixtureRef)).toBe(false));
     expect(requests).toHaveLength(2);
     expect(requests[1]?.changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 11, end: 11, on: true },
@@ -1285,7 +1286,8 @@ describe("DiffPane marks shading & interactions", () => {
     expect(delMarkBtn).toBeTruthy();
     fireEvent.click(delMarkBtn!);
 
-    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    await vi.waitFor(() => expect(busy(fixtureRef)).toBe(false));
+    await frame();
     expect(requests[0]?.changes).toEqual([
       { path: "src/new-widget.ts", side: "LEFT", start: 1, end: 1, on: true },
     ]);
@@ -1294,7 +1296,7 @@ describe("DiffPane marks shading & interactions", () => {
     const hunkCheck = document.querySelector<HTMLInputElement>("input.hunk-check")!;
     fireEvent.click(hunkCheck);
 
-    await vi.waitFor(() => expect(isInflight(marksWriteKey(fixtureRef))).toBe(false));
+    await vi.waitFor(() => expect(busy(fixtureRef)).toBe(false));
     expect(requests[1]?.changes).toContainEqual({
       path: "src/new-widget.ts",
       side: "RIGHT",
