@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beginNav, expectAck } from "../navTransaction.ts";
+import { beginNav, openRequest } from "../navTransaction.ts";
+import { paneApi, paneKey } from "../navRegistry.ts";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -285,7 +286,7 @@ describe("DiffPane marks shading & interactions", () => {
   it("acknowledges a review-navigation landing once its row is shown, and a file start", async () => {
     renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
     const tx = beginNav("step", { record: true, departure: null });
-    const line = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "RIGHT:2" }, 2000);
+    const { id: lineId, outcome: line } = openRequest(tx, "line");
     act(() => {
       useUi.setState({
         revealRequest: {
@@ -293,14 +294,16 @@ describe("DiffPane marks shading & interactions", () => {
           panelId: "main",
           path: "src/widget.ts",
           scroll: "line",
+          target: "RIGHT:2",
           token: tx.token,
+          id: lineId,
         },
         focusLine: "RIGHT:2",
         flashLine: "RIGHT:2",
       });
     });
     expect(await line).toBe("ok");
-    const start = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "FILE" }, 2000);
+    const { id: startId, outcome: start } = openRequest(tx, "file");
     act(() => {
       useUi.setState({
         revealRequest: {
@@ -309,6 +312,7 @@ describe("DiffPane marks shading & interactions", () => {
           path: "src/widget.ts",
           scroll: "file-start",
           token: tx.token,
+          id: startId,
         },
       });
     });
@@ -318,11 +322,7 @@ describe("DiffPane marks shading & interactions", () => {
   it("carries out a Back/Forward restore for its document and acknowledges it once the anchor holds", async () => {
     renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
     const tx = beginNav("history", { record: false, departure: null });
-    const restored = expectAck(
-      tx,
-      { panelId: "main", path: "src/widget.ts", target: "RESTORE" },
-      3000,
-    );
+    const { id: restoredId, outcome: restored } = openRequest(tx, "restore");
     const context = {
       focusLine: null,
       focusedOffsetTop: null,
@@ -336,6 +336,7 @@ describe("DiffPane marks shading & interactions", () => {
           prTab: "t",
           panelId: "main",
           token: tx.token,
+          id: restoredId,
           place: {
             kind: "anchored",
             scope: "head",
@@ -352,20 +353,60 @@ describe("DiffPane marks shading & interactions", () => {
     expect(await restored).toBe("ok");
   });
 
-  it("does not take a restore whose revisions differ from what it shows", async () => {
+  it("stops holding a restore once a newer command drops it", async () => {
+    // A restore whose anchor never mounts keeps aligning for its whole
+    // window; a newer command (`n` after `g`, or a search jump into the same
+    // file) drops it, and the pane must let go at once, not pull the next
+    // landing back to the saved place.
     renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
     const tx = beginNav("history", { record: false, departure: null });
-    const restored = expectAck(
-      tx,
-      { panelId: "main", path: "src/widget.ts", target: "RESTORE" },
-      300,
-    );
+    const { id } = openRequest(tx, "restore");
+    const saved = { key: "RIGHT:999", sectionPath: null, offsetTop: 0 };
     act(() => {
       useUi.setState({
         restoreIntent: {
           prTab: "t",
           panelId: "main",
           token: tx.token,
+          id,
+          place: {
+            kind: "anchored",
+            scope: "head",
+            panelId: "main",
+            dir: null,
+            path: "src/widget.ts",
+            revs: { left: "base-sha", right: "head-sha" },
+            context: {
+              focusLine: null,
+              focusedOffsetTop: null,
+              focusedInView: false,
+              focusedSectionPath: null,
+              anchors: [saved],
+            },
+            anchor: { kind: "row", sectionPath: null, key: "RIGHT:999", offsetTop: 0 },
+          },
+        },
+      });
+    });
+    const pane = paneApi(paneKey("main")!)!;
+    await vi.waitFor(() => expect(pane.capture()?.anchors).toContainEqual(saved));
+    act(() => {
+      beginNav("step", { record: true, departure: null });
+    });
+    expect(pane.capture()?.anchors ?? []).not.toContainEqual(saved);
+  });
+
+  it("does not take a restore whose revisions differ from what it shows", async () => {
+    renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    const tx = beginNav("history", { record: false, departure: null });
+    const { id: restoredId, outcome: restored } = openRequest(tx, "restore");
+    act(() => {
+      useUi.setState({
+        restoreIntent: {
+          prTab: "t",
+          panelId: "main",
+          token: tx.token,
+          id: restoredId,
           place: {
             kind: "anchored",
             scope: "head",
@@ -385,7 +426,12 @@ describe("DiffPane marks shading & interactions", () => {
         },
       });
     });
-    expect(await restored).toBe("failed");
+    // The pane never takes it: the request is still unanswered.
+    const answer = await Promise.race([
+      restored,
+      new Promise((resolve) => setTimeout(() => resolve("unanswered"), 300)),
+    ]);
+    expect(answer).toBe("unanswered");
   });
 
   it("shows how many lines are left in a hunk, in a slot that keeps its box when done", () => {

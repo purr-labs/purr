@@ -43,7 +43,7 @@ import { diffBodyHeight, shapeBodyHeight } from "../lib/sectionEstimate.ts";
 import { cachedMonoCharPx } from "../lib/wrapEstimate.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
-import { ack as ackNav, LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
@@ -508,10 +508,8 @@ export const FolderDiff = ({
   }, [revealRequest]);
   useEffect(() => {
     if (!revealRequest || !active || revealRequest.scroll === "expand") return undefined;
-    const { path, token, scroll } = revealRequest;
-    const key = scroll === "line" ? useUi.getState().focusLine : null;
-    const target = scroll === "line" ? (key ?? "") : "FILE";
-    const what = { panelId: revealRequest.panelId, path, target };
+    const { path, id, scroll } = revealRequest;
+    const key = scroll === "line" ? (revealRequest.target ?? null) : null;
     const find = (): Element | null => {
       const section = sections.current.get(path);
       if (!section) return null;
@@ -525,9 +523,9 @@ export const FolderDiff = ({
     return whenPresent(find, LANDING_DEADLINE_MS, (element) => {
       if (element) {
         keeper.revealInPane(element, { block: scroll === "file-start" ? "start" : "center" });
-        ackNav(token, what, true);
+        ackRequest(id, true);
       } else {
-        ackNav(token, what, false);
+        ackRequest(id, false);
       }
     });
   }, [revealRequest, active, keeper]);

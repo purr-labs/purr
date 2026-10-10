@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DiffResponse, FileView, MarksPayload, PrRefPayload } from "@purr/api-types";
 
 import { addPending, resetPendingReview } from "./lib/pendingReview.ts";
-import { ack, currentNav, resetNav } from "./navTransaction.ts";
+import { ackRequest, currentNav, resetNav } from "./navTransaction.ts";
 import { diffQueryOptions, marksQueryOptions, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
@@ -77,21 +77,13 @@ const startAutoAck = (): void => {
   unsubscribe = useUi.subscribe((state, prev) => {
     const intent = state.restoreIntent;
     if (autoAck && intent && intent !== prev.restoreIntent) {
-      queueMicrotask(() =>
-        ack(
-          intent.token,
-          { panelId: intent.panelId, path: intent.place.path, target: "RESTORE" },
-          restoreOk,
-        ),
-      );
+      queueMicrotask(() => ackRequest(intent.id, restoreOk));
     }
     const request = state.revealRequest;
     if (!autoAck || !request || request === prev.revealRequest) return;
-    // The landing sets the focused line right after its request: read it once the landing is done.
-    queueMicrotask(() => {
-      const target = request.scroll === "line" ? (useUi.getState().focusLine ?? "") : "FILE";
-      ack(request.token, { panelId: request.panelId, path: request.path, target }, true);
-    });
+    // An `expand` only opens a section; a restore's own pane answers it.
+    if (request.scroll === "expand") return;
+    queueMicrotask(() => ackRequest(request.id, true));
   });
 };
 
@@ -331,7 +323,7 @@ describe("n / p", () => {
     await vi.waitFor(() => expect(useUi.getState().revealRequest).not.toBeNull());
     void navigateUnreviewed(1); // queued
     const request = useUi.getState().revealRequest!;
-    ack(request.token, { panelId: request.panelId, path: request.path, target: "RIGHT:2" }, false);
+    ackRequest(request.id, false);
     await step;
     expect(useUi.getState().visits).toBe(before);
     expect(currentNav()).toBeNull();

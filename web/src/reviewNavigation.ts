@@ -6,7 +6,7 @@
 
 import type { DiffHunk, DiffResponse, FileView, SessionPayload, Side } from "@purr/api-types";
 
-import { focusAndFlash, getSessionNow, navOrderFiles, selectFile, switchScope } from "./actions.ts";
+import { flashLine, getSessionNow, navOrderFiles, selectFile, switchScope } from "./actions.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { isFetchedScope, parseScope } from "./lib/scope.ts";
 import { commitStep, dropAt, stepTarget, VISIT_CAP, type Place } from "./lib/visitList.ts";
@@ -28,10 +28,9 @@ import {
   beginNav,
   currentNav,
   endNav,
-  expectAck,
   isCurrent,
-  LANDING_DEADLINE_MS,
   navMutate,
+  openRequest,
   queueStep,
   takeQueued,
   type AckOutcome,
@@ -65,21 +64,6 @@ const inputs = (): NavInputs | null => {
     hideWhitespace: state.hideWhitespace,
     view: state.view,
   };
-};
-
-/** The user's intent a navigation serves: if any of it changes, the navigation is cancelled. */
-const intentOf = (): string => {
-  const s = useUi.getState();
-  return JSON.stringify([
-    s.pr ? prTabKey(s.pr) : null,
-    s.scope,
-    s.panels.active,
-    s.dir,
-    s.filter,
-    s.view,
-    s.hideWhitespace,
-    effectiveContext(s),
-  ]);
 };
 
 const toNavFile = (
@@ -191,15 +175,7 @@ export const landOn = async (
   const state = useUi.getState();
   if (!isCurrent(tx) || !state.pr) return "cancelled";
   const prTab = prTabKey(state.pr);
-  const ack = expectAck(
-    tx,
-    {
-      panelId,
-      path: target.path,
-      target: target.kind === "line" ? `${target.side}:${String(target.line)}` : "FILE",
-    },
-    LANDING_DEADLINE_MS,
-  );
+  const { id, outcome } = openRequest(tx, target.kind);
   // The same line flashing already would not re-run the pane's flash: clear
   // it for a frame so the landing's own flash is seen.
   const key = target.kind === "line" ? `${target.side}:${String(target.line)}` : null;
@@ -223,19 +199,34 @@ export const landOn = async (
     if (target.kind === "line") {
       useUi.setState({
         navCursor: cursor,
-        revealRequest: { prTab, panelId, path: target.path, scroll: "line", token: tx.token },
+        revealRequest: {
+          prTab,
+          panelId,
+          path: target.path,
+          scroll: "line",
+          target: `${target.side}:${String(target.line)}`,
+          token: tx.token,
+          id,
+        },
       });
-      focusAndFlash(target.side, target.line);
+      flashLine(target.side, target.line);
     } else {
       useUi.setState({
         navCursor: cursor,
         focusLine: null,
         flashLine: null,
-        revealRequest: { prTab, panelId, path: target.path, scroll: "file-start", token: tx.token },
+        revealRequest: {
+          prTab,
+          panelId,
+          path: target.path,
+          scroll: "file-start",
+          token: tx.token,
+          id,
+        },
       });
     }
   });
-  return ack;
+  return outcome;
 };
 
 const NONE_TOASTS = {
@@ -251,12 +242,10 @@ const MAX_RESTARTS = 2;
 const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
   const i = inputs();
   if (!i) return "failed";
-  const intent = intentOf();
-  const stillOurs = (): boolean => isCurrent(tx) && intentOf() === intent;
   let restarts = 0;
   for (;;) {
     const scope = await readyScope(i);
-    if (!stillOurs()) return "cancelled";
+    if (!isCurrent(tx)) return "cancelled";
     if (scope !== "ready") {
       toast(FAILED_TOAST);
       return "failed";
@@ -295,11 +284,11 @@ const runStep = async (tx: NavTx, direction: 1 | -1): Promise<NavOutcome> => {
       }
       const file = byPath.get(r.path);
       if (!file || (await readyFile(i, file)) === "failed") {
-        if (!stillOurs()) return "cancelled";
+        if (!isCurrent(tx)) return "cancelled";
         toast(FAILED_TOAST);
         return "failed";
       }
-      if (!stillOurs()) return "cancelled";
+      if (!isCurrent(tx)) return "cancelled";
       if (changed()) {
         restart = true;
         break;
@@ -391,9 +380,6 @@ export const navigateHunk = async (
 
 // ------------------------------------------------------------- Back / Forward
 
-/** Longer than the reader place's restore window, so the pane's own verdict arrives first. */
-const RESTORE_DEADLINE_MS = 4500;
-
 type Validity = "ok" | "gone-scope" | "gone-file" | "failed";
 
 /** Whether a Place can still be restored (spec §2.7): its view still in the PR, its file still in that view. */
@@ -463,19 +449,29 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     anchor.kind === "thread"
       ? (place.context.anchors[0]?.key ?? place.context.focusLine)
       : anchor.key;
-  const ack = expectAck(tx, { panelId, path: place.path, target: "RESTORE" }, RESTORE_DEADLINE_MS);
+  const { id, outcome: restored } = openRequest(tx, "restore");
   navMutate(() =>
     useUi.setState({
       focusLine: place.context.focusLine,
       flashLine: null,
       navCursor: null,
-      revealRequest: { prTab, panelId, path: place.path, scroll: "expand", token: tx.token },
+      // Only opens a section; the restore's own request is answered by its pane.
+      revealRequest: {
+        prTab,
+        panelId,
+        path: place.path,
+        scroll: "expand",
+        token: tx.token,
+        id: {},
+      },
       restorePin:
-        pinKey !== null ? { prTab, panelId, path: place.path, key: pinKey, token: tx.token } : null,
-      restoreIntent: { prTab, panelId, place, token: tx.token },
+        pinKey !== null
+          ? { prTab, panelId, path: place.path, key: pinKey, token: tx.token, id }
+          : null,
+      restoreIntent: { prTab, panelId, place, token: tx.token, id },
     }),
   );
-  const outcome = await ack;
+  const outcome = await restored;
   if (outcome !== "failed" || !isCurrent(tx)) return outcome;
   toast("Couldn't restore the exact spot");
   return landOn(tx, { kind: "file", path: place.path }, panelId);

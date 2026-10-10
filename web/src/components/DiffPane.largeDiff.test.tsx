@@ -277,7 +277,7 @@ describe("windowed row chunks", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
     render(<DiffPane />, { wrapper });
-    const pin = { prTab: "t", path: "big.ts", key: "RIGHT:250", token: {} };
+    const pin = { prTab: "t", path: "big.ts", key: "RIGHT:250", token: {}, id: {} };
     act(() => useUi.setState({ restorePin: { ...pin, panelId: "other-panel" } }));
     expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeNull();
     act(() => useUi.setState({ restorePin: { ...pin, panelId: "main" } }));

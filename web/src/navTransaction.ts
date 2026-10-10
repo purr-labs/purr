@@ -1,8 +1,8 @@
 // One owner per navigation command (spec §3.5): `n`/`p`, Back/Forward, the
 // hunk button and every recorded jump each run as a transaction with its own
 // token. A newer command cancels the older; everything a transaction leaves
-// behind (its reveal and restore requests, its queued press, its pending
-// acknowledgements) is cleared by that transaction's token and no other's.
+// behind (its reveal and restore requests, its queued press, its one open
+// request) is cleared by that transaction's token and no other's.
 // See docs/superpowers/specs/2026-10-05-review-navigation-design.md.
 
 import type { Place } from "./lib/visitList.ts";
@@ -10,17 +10,25 @@ import { useUi } from "./store.ts";
 
 export type NavKind = "step" | "history" | "jump";
 
-/** How long a landing may take before it counts as failed (chunk mount, section expansion). */
+/** How long a pane or section waits for a landing's row to mount (chunk mount, section expansion). */
 export const LANDING_DEADLINE_MS = 3000;
 export type NavOutcome = "landed" | "failed" | "cancelled";
 export type AckOutcome = "ok" | "failed" | "cancelled";
 
-/** What a landing claims to have done: shown `target` ("SIDE:n", "FILE" or "RESTORE") in `path`, in `panelId`. */
-export interface AckWhat {
-  panelId: string;
-  path: string;
-  target: string;
-}
+/** What a command asks a pane or section to show: a line, a file's start, or a restored place. */
+export type RequestKind = "line" | "file" | "restore";
+
+/**
+ * How long a command waits for its request to be acknowledged; a deadline is
+ * a failure. A liveness backstop only: the pane or section that carries a
+ * request out answers within its own window (`LANDING_DEADLINE_MS`; the
+ * reader place's restore window), and a restore's is the longer one.
+ */
+const DEADLINE_MS: Record<RequestKind, number> = {
+  line: LANDING_DEADLINE_MS,
+  file: LANDING_DEADLINE_MS,
+  restore: 4500,
+};
 
 export interface NavTx {
   readonly token: object;
@@ -35,8 +43,10 @@ interface TxState {
   tx: NavTx;
   settle: (outcome: NavOutcome) => void;
   queued: 1 | -1 | null;
-  ack: {
-    what: AckWhat;
+  /** The one request the command is waiting on: answered by its `id`, and no other's. */
+  request: {
+    id: object;
+    outcome: Promise<AckOutcome>;
     resolve: (outcome: AckOutcome) => void;
     timer: ReturnType<typeof setTimeout>;
   } | null;
@@ -45,27 +55,34 @@ interface TxState {
 let current: TxState | null = null;
 let mutating = 0;
 
-const clearRequests = (token: object): void => {
+/** Drops the store's reveal and restore requests that `matches` (by their owner or their id). */
+const clearRequests = (matches: (request: { token: object; id: object }) => boolean): void => {
   const s = useUi.getState();
   const patch: Partial<Pick<typeof s, "revealRequest" | "restorePin" | "restoreIntent">> = {};
-  if (s.revealRequest?.token === token) patch.revealRequest = null;
-  if (s.restorePin?.token === token) patch.restorePin = null;
-  if (s.restoreIntent?.token === token) patch.restoreIntent = null;
+  if (s.revealRequest && matches(s.revealRequest)) patch.revealRequest = null;
+  if (s.restorePin && matches(s.restorePin)) patch.restorePin = null;
+  if (s.restoreIntent && matches(s.restoreIntent)) patch.restoreIntent = null;
   if (Object.keys(patch).length > 0) useUi.setState(patch);
 };
 
-const settleAck = (state: TxState, outcome: AckOutcome): void => {
-  if (!state.ack) return;
-  clearTimeout(state.ack.timer);
-  const { resolve } = state.ack;
-  state.ack = null;
+/**
+ * Settles the open request and drops the store fields that carry it: a
+ * request the pane answered (or that failed) is done with, so nothing — a
+ * restore's pin and intent, its pane's alignment — outlives it.
+ */
+const settleRequest = (state: TxState, outcome: AckOutcome): void => {
+  if (!state.request) return;
+  clearTimeout(state.request.timer);
+  const { id, resolve } = state.request;
+  state.request = null;
+  clearRequests((request) => request.id === id);
   resolve(outcome);
 };
 
 const finish = (state: TxState, outcome: NavOutcome): void => {
-  settleAck(state, outcome === "cancelled" ? "cancelled" : "failed");
+  settleRequest(state, outcome === "cancelled" ? "cancelled" : "failed");
   state.queued = null;
-  clearRequests(state.tx.token);
+  clearRequests((request) => request.token === state.tx.token);
   state.settle(outcome);
   if (current === state) current = null;
 };
@@ -81,7 +98,7 @@ export const beginNav = (
     settle = resolve;
   });
   const tx: NavTx = { token: {}, kind, departure: options.departure, record: options.record, done };
-  current = { tx, settle, queued: null, ack: null };
+  current = { tx, settle, queued: null, request: null };
   return tx;
 };
 
@@ -94,39 +111,50 @@ export const endNav = (tx: NavTx, outcome: NavOutcome): void => {
   if (current?.tx === tx) finish(current, outcome);
 };
 
-/** An outside change of the reader's own (a gesture, a click, another view): cancels the current command. */
-export const cancelNav = (_reason: string): void => {
+/**
+ * An outside change of the reader's own (a gesture, a click, another view):
+ * cancels the current command. The one way a command ends early; the view
+ * subscription below and the pane's gestures both come through here.
+ */
+export const cancelNav = (): void => {
   if (current) finish(current, "cancelled");
 };
 
 /**
- * Waits for the pane or section that carries out `what` to acknowledge it.
- * Registered before the caller changes anything; a deadline is a failure,
- * never a success.
+ * Opens `tx`'s one request of `kind`: its `id` goes on the store's reveal or
+ * restore request, and the pane or section that carries it out answers with
+ * `ackRequest(id, ok)`. Opened before the caller changes anything. A request
+ * still open is settled as failed first; however a request settles, its store
+ * fields go with it. A deadline is a failure, never a success.
  */
-export const expectAck = (tx: NavTx, what: AckWhat, deadlineMs: number): Promise<AckOutcome> => {
+export const openRequest = (
+  tx: NavTx,
+  kind: RequestKind,
+): { id: object; outcome: Promise<AckOutcome> } => {
+  const id = {};
   const state = current;
-  if (!state || state.tx !== tx) return Promise.resolve("cancelled");
-  settleAck(state, "failed");
-  return new Promise<AckOutcome>((resolve) => {
-    const timer = setTimeout(() => {
-      if (state.ack?.resolve === resolve) settleAck(state, "failed");
-    }, deadlineMs);
-    state.ack = { what, resolve, timer };
+  if (!state || state.tx !== tx) return { id, outcome: Promise.resolve("cancelled") };
+  settleRequest(state, "failed");
+  let resolve!: (outcome: AckOutcome) => void;
+  const outcome = new Promise<AckOutcome>((r) => {
+    resolve = r;
   });
+  const timer = setTimeout(() => {
+    if (state.request?.id === id) settleRequest(state, "failed");
+  }, DEADLINE_MS[kind]);
+  state.request = { id, outcome, resolve, timer };
+  return { id, outcome };
 };
 
-/** Whether `tx` is waiting on an acknowledgement right now. */
-export const hasPendingAck = (tx: NavTx): boolean => current?.tx === tx && current.ack !== null;
+/** The outcome of `tx`'s open request, if it has one. */
+export const openRequestOf = (tx: NavTx): Promise<AckOutcome> | null =>
+  current?.tx === tx ? (current.request?.outcome ?? null) : null;
 
-/** The pending acknowledgement of the command owning `token`, if it is for `what`. */
-export const ack = (token: object, what: AckWhat, ok: boolean): void => {
+/** Answers the request `id`, if it is still the one its command waits on. */
+export const ackRequest = (id: object, ok: boolean): void => {
   const state = current;
-  if (!state || state.tx.token !== token || !state.ack) return;
-  const want = state.ack.what;
-  if (want.panelId !== what.panelId || want.path !== what.path || want.target !== what.target)
-    return;
-  settleAck(state, ok ? "ok" : "failed");
+  if (!state || state.request?.id !== id) return;
+  settleRequest(state, ok ? "ok" : "failed");
 };
 
 /** Queues one press behind a running step; a second one, or one for another command, is refused. */
@@ -145,9 +173,8 @@ export const takeQueued = (tx: NavTx): 1 | -1 | null => {
 };
 
 /**
- * Runs navigation's own UI changes: the cancellation points (scope switches,
- * panel moves, filter and view changes) see `navMutating()` and leave the
- * command that made them running.
+ * Runs navigation's own UI changes: the view subscription below lets them
+ * through, leaving the command that made them running.
  */
 export const navMutate = <T>(fn: () => T): T => {
   mutating++;
@@ -156,13 +183,6 @@ export const navMutate = <T>(fn: () => T): T => {
   } finally {
     mutating--;
   }
-};
-
-export const navMutating = (): boolean => mutating > 0;
-
-/** An outside change cancels the current command, unless navigation itself is making it. */
-export const cancelUnlessNavigating = (reason: string): void => {
-  if (!navMutating()) cancelNav(reason);
 };
 
 /**
@@ -191,8 +211,8 @@ useUi.subscribe((state) => {
   const next = watched(state);
   const changed = next.some((value, i) => value !== last[i]);
   last = next;
-  if (!changed || navMutating()) return;
-  if (current) cancelNav("view changed");
+  if (!changed || mutating > 0) return;
+  if (current) cancelNav();
   // The cursor names where navigation last landed; once the reader moves the
   // view themselves, the next press starts from their place instead.
   if (state.navCursor !== null) useUi.setState({ navCursor: null });

@@ -6,7 +6,7 @@ import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
-import { beginNav, expectAck, resetNav } from "../navTransaction.ts";
+import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
 import { checkAnnotationsKey, marksKey, movesKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
@@ -574,7 +574,7 @@ describe("FolderDiff", () => {
     fireEvent.click(screen.getByLabelText("Collapse src/widget.ts"));
     expect(sectionFor("src/widget.ts").querySelector(".diff-table")).toBeNull();
     const tx = beginNav("step", { record: true, departure: null });
-    const landed = expectAck(tx, { panelId: "main", path: "src/widget.ts", target: "FILE" }, 2000);
+    const { id: landedId, outcome: landed } = openRequest(tx, "file");
     act(() => {
       useUi.setState({
         revealRequest: {
@@ -583,6 +583,7 @@ describe("FolderDiff", () => {
           path: "src/widget.ts",
           scroll: "file-start",
           token: tx.token,
+          id: landedId,
         },
       });
     });

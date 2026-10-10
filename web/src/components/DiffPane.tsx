@@ -106,7 +106,7 @@ import { AnnotationCard } from "./AnnotationCard.tsx";
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
-import { ack as ackNav, LANDING_DEADLINE_MS } from "../navTransaction.ts";
+import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "./Hovercard.tsx";
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
@@ -6584,7 +6584,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const consumedRestore = useRef<object | null>(null);
   useLayoutEffect(() => {
     if (!restoreIntent || !active || !hasContent) return;
-    if (consumedRestore.current === restoreIntent.token) return;
+    if (consumedRestore.current === restoreIntent.id) return;
     const { place } = restoreIntent;
     const state = useUi.getState();
     if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
@@ -6600,7 +6600,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     );
     if (!shown || shown.revs.left !== place.revs.left || shown.revs.right !== place.revs.right)
       return;
-    consumedRestore.current = restoreIntent.token;
+    consumedRestore.current = restoreIntent.id;
     paneApi(memoryKey)?.restore?.(restoreIntent);
   });
 
@@ -6678,6 +6678,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const owned =
       request !== null &&
       request.scroll === "line" &&
+      request.target === flashLine &&
       request.panelId === pane &&
       request.path === path;
     if (!owned) {
@@ -6688,14 +6689,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       else toast("Target line not visible");
       return undefined;
     }
-    const what = { panelId: pane, path: request.path, target: flashLine };
     return whenPresent(find, LANDING_DEADLINE_MS, (target) => {
       if (target) {
         placeKeeper.revealInPane(target, { block: "center" });
-        ackNav(request.token, what, true);
+        ackRequest(request.id, true);
       } else {
         toast("Target line not visible");
-        ackNav(request.token, what, false);
+        ackRequest(request.id, false);
       }
     });
   }, [flashLine, active, file]);
@@ -6716,11 +6716,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   useEffect(() => {
     if (!fileStartRequest) return;
     placeKeeper.scrollPaneTo(0);
-    ackNav(
-      fileStartRequest.token,
-      { panelId: fileStartRequest.panelId, path: fileStartRequest.path, target: "FILE" },
-      true,
-    );
+    ackRequest(fileStartRequest.id, true);
   }, [fileStartRequest]);
 
   useEffect(() => {

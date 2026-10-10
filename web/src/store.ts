@@ -281,7 +281,12 @@ export interface RevealRequest {
   path: string;
   /** `expand`: only open a collapsed section (a restore positions the pane itself). */
   scroll: "line" | "file-start" | "expand";
+  /** A line landing's row key (`SIDE:n`): what the pane must show to answer it. */
+  target?: string;
+  /** The command that owns it. */
   token: object;
+  /** The request a pane or section answers (`ackRequest`). */
+  id: object;
 }
 
 /** Keeps the chunk holding `key` mounted while a restore needs it (spec §3.7). */
@@ -290,7 +295,10 @@ export interface RestorePin {
   panelId: string;
   path: string;
   key: string;
+  /** The command that owns it. */
   token: object;
+  /** The request a pane or section answers (`ackRequest`). */
+  id: object;
 }
 
 /** A Back/Forward restore of a reading position, for the pane showing it (spec §3.7). */
@@ -298,7 +306,10 @@ export interface RestoreIntent {
   prTab: string;
   panelId: string;
   place: Extract<Place, { kind: "anchored" }>;
+  /** The command that owns it. */
   token: object;
+  /** The request a pane or section answers (`ackRequest`). */
+  id: object;
 }
 
 /**

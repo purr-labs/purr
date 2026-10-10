@@ -1,22 +1,21 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
-  ack,
+  ackRequest,
   beginNav,
   cancelNav,
-  cancelUnlessNavigating,
   currentNav,
   endNav,
-  expectAck,
   isCurrent,
+  LANDING_DEADLINE_MS,
   navMutate,
+  openRequest,
   queueStep,
   resetNav,
   takeQueued,
 } from "./navTransaction.ts";
 import { useUi } from "./store.ts";
 
-const what = { panelId: "main", path: "a.ts", target: "RIGHT:3" };
 const begin = (kind: "step" | "history" | "jump" = "step") =>
   beginNav(kind, { record: true, departure: null });
 
@@ -50,6 +49,7 @@ describe("one command at a time", () => {
         path: "a.ts",
         scroll: "line",
         token: now.token,
+        id: {},
       },
     });
     endNav(old, "landed");
@@ -61,8 +61,22 @@ describe("one command at a time", () => {
     const tx = begin();
     const other = {};
     useUi.setState({
-      revealRequest: { prTab: "t", panelId: "main", path: "a.ts", scroll: "line", token: tx.token },
-      restorePin: { prTab: "t", panelId: "main", path: "a.ts", key: "RIGHT:1", token: other },
+      revealRequest: {
+        prTab: "t",
+        panelId: "main",
+        path: "a.ts",
+        scroll: "line",
+        token: tx.token,
+        id: {},
+      },
+      restorePin: {
+        prTab: "t",
+        panelId: "main",
+        path: "a.ts",
+        key: "RIGHT:1",
+        token: other,
+        id: {},
+      },
     });
     endNav(tx, "landed");
     expect(useUi.getState().revealRequest).toBeNull();
@@ -70,40 +84,76 @@ describe("one command at a time", () => {
   });
 });
 
-describe("acknowledgements", () => {
-  it("resolve ok only for the same token, panel, path and target", async () => {
+describe("a command's one request", () => {
+  it("is answered by its own id only", async () => {
     const tx = begin();
-    const pending = expectAck(tx, what, 1000);
-    ack({}, what, true);
-    ack(tx.token, { ...what, panelId: "p2" }, true);
-    ack(tx.token, { ...what, path: "b.ts" }, true);
-    ack(tx.token, { ...what, target: "RIGHT:4" }, true);
-    ack(tx.token, what, true);
-    expect(await pending).toBe("ok");
+    const { id, outcome } = openRequest(tx, "line");
+    ackRequest({}, true);
+    ackRequest(id, true);
+    expect(await outcome).toBe("ok");
   });
 
-  it("fail at the deadline, never succeed", async () => {
+  it("fails at its deadline, never succeeds", async () => {
     vi.useFakeTimers();
     const tx = begin();
-    const pending = expectAck(tx, what, 1000);
-    vi.advanceTimersByTime(1000);
-    expect(await pending).toBe("failed");
+    const { outcome } = openRequest(tx, "line");
+    vi.advanceTimersByTime(LANDING_DEADLINE_MS);
+    expect(await outcome).toBe("failed");
   });
 
-  it("resolve cancelled when their command is cancelled, and ignore a late ack", async () => {
+  it("is cancelled with its command, and a late answer is ignored", async () => {
     const tx = begin();
-    const pending = expectAck(tx, what, 1000);
-    cancelNav("gesture");
-    expect(await pending).toBe("cancelled");
+    const { id, outcome } = openRequest(tx, "line");
+    cancelNav();
+    expect(await outcome).toBe("cancelled");
     expect(await tx.done).toBe("cancelled");
-    ack(tx.token, what, true);
+    ackRequest(id, true);
     expect(currentNav()).toBeNull();
   });
 
   it("is cancelled at once for a command that is no longer current", async () => {
     const tx = begin();
     begin();
-    expect(await expectAck(tx, what, 1000)).toBe("cancelled");
+    expect(await openRequest(tx, "line").outcome).toBe("cancelled");
+  });
+
+  it("takes its store requests with it however it settles", async () => {
+    // A restore the pane fails: its pin and intent go at once, before the
+    // fallback landing the command opens next (they used to outlive it).
+    const tx = begin("history");
+    const restore = openRequest(tx, "restore");
+    const base = { prTab: "t", panelId: "main", token: tx.token, id: restore.id };
+    useUi.setState({
+      restorePin: { ...base, path: "a.ts", key: "RIGHT:1" },
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the place is never read here
+      restoreIntent: { ...base, place: {} as never },
+    });
+    ackRequest(restore.id, false);
+    expect(await restore.outcome).toBe("failed");
+    expect(useUi.getState().restorePin).toBeNull();
+    expect(useUi.getState().restoreIntent).toBeNull();
+    expect(isCurrent(tx)).toBe(true);
+  });
+
+  it("a newer one fails the open one and drops its store requests", async () => {
+    const tx = begin("history");
+    const first = openRequest(tx, "restore");
+    useUi.setState({
+      restoreIntent: {
+        prTab: "t",
+        panelId: "main",
+        token: tx.token,
+        id: first.id,
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the place is never read here
+        place: {} as never,
+      },
+    });
+    const second = openRequest(tx, "file");
+    expect(await first.outcome).toBe("failed");
+    expect(useUi.getState().restoreIntent).toBeNull();
+    ackRequest(first.id, true);
+    ackRequest(second.id, true);
+    expect(await second.outcome).toBe("ok");
   });
 });
 
@@ -119,7 +169,7 @@ describe("the step queue", () => {
   it("is dropped with its command", () => {
     const tx = begin("step");
     queueStep(tx, 1);
-    cancelNav("gesture");
+    cancelNav();
     expect(takeQueued(tx)).toBeNull();
   });
 
@@ -173,9 +223,9 @@ describe("the reader's own view changes", () => {
 describe("navigation's own changes", () => {
   it("do not cancel the command making them; outside changes do", async () => {
     const tx = begin();
-    navMutate(() => cancelUnlessNavigating("scope"));
+    navMutate(() => useUi.setState({ scope: "c1" }));
     expect(isCurrent(tx)).toBe(true);
-    cancelUnlessNavigating("scope");
+    useUi.setState({ scope: "c2" });
     expect(await tx.done).toBe("cancelled");
   });
 });

@@ -196,11 +196,10 @@ import {
   beginNav,
   currentNav,
   endNav,
-  expectAck,
-  hasPendingAck,
   isCurrent,
-  LANDING_DEADLINE_MS,
   navMutate,
+  openRequest,
+  openRequestOf,
   type AckOutcome,
   type NavTx,
 } from "./navTransaction.ts";
@@ -3734,9 +3733,6 @@ export const toggleCurrentHunkReviewed = async (): Promise<void> => {
 /** How long a jump's target-line highlight stays visible. */
 const JUMP_FLASH_MS = 1500;
 
-/** The landing acknowledgement a recorded jump's `focusAndFlash` registered. */
-const jumpAcks = new WeakMap<NavTx, Promise<AckOutcome>>();
-
 let jumpDepth = 0;
 
 /**
@@ -3760,14 +3756,15 @@ const recordedJump =
     } finally {
       jumpDepth--;
     }
-    const landing = jumpAcks.get(tx) ?? fileLandingAck(tx, departure);
+    // A jump that landed on a line opened its request in `focusAndFlash`.
+    const landing = openRequestOf(tx) ?? fileLandingAck(tx, departure);
     if (!landing) {
       endNav(tx, "failed");
       return;
     }
     void landing.then((outcome) => {
       if (outcome === "ok" && isCurrent(tx)) recordVisit(tx);
-      if (outcome !== "cancelled") endNav(tx, outcome === "ok" ? "landed" : "failed");
+      endNav(tx, outcome === "ok" ? "landed" : "failed");
     });
   };
 
@@ -3784,7 +3781,7 @@ const fileLandingAck = (tx: NavTx, departure: Place | null): Promise<AckOutcome>
     departure.path !== path ||
     departure.panelId !== panels.active;
   if (!moved) return null;
-  const ack = expectAck(tx, { panelId: panels.active, path, target: "FILE" }, LANDING_DEADLINE_MS);
+  const { id, outcome } = openRequest(tx, "file");
   useUi.setState({
     revealRequest: {
       prTab: prTabKey(pr),
@@ -3792,9 +3789,10 @@ const fileLandingAck = (tx: NavTx, departure: Place | null): Promise<AckOutcome>
       path,
       scroll: "file-start",
       token: tx.token,
+      id,
     },
   });
-  return ack;
+  return outcome;
 };
 
 /**
@@ -3802,26 +3800,31 @@ const fileLandingAck = (tx: NavTx, departure: Place | null): Promise<AckOutcome>
  * "jump to a line" action (notes, pending comments, search results). Callers
  * are responsible for getting the right file/scope open FIRST; this only
  * handles the focus+flash, which `DiffPane`'s scroll-into-view effect reacts to.
+ * Inside a recorded jump it also opens the jump's landing request, from the
+ * state the jump has just set (spec 2026-10-05 §2.7).
  */
 export const focusAndFlash = (side: Side, line: number): void => {
-  // A recorded jump lands here, on the line it resolved: its acknowledgement
-  // and reveal request are published now, from the state the jump has just
-  // set, before the focus and flash (spec 2026-10-05 §2.7).
   const tx = currentNav();
   const { pr, path, panels } = useUi.getState();
-  if (tx?.kind === "jump" && !hasPendingAck(tx) && pr && path) {
-    const what = { panelId: panels.active, path, target: `${side}:${String(line)}` };
-    jumpAcks.set(tx, expectAck(tx, what, LANDING_DEADLINE_MS));
+  if (tx?.kind === "jump" && pr && path) {
+    const { id } = openRequest(tx, "line");
     useUi.setState({
       revealRequest: {
         prTab: prTabKey(pr),
         panelId: panels.active,
         path,
         scroll: "line",
+        target: `${side}:${String(line)}`,
         token: tx.token,
+        id,
       },
     });
   }
+  flashLine(side, line);
+};
+
+/** Focuses a gutter line and flashes it; the command that asked owns any landing request. */
+export const flashLine = (side: Side, line: number): void => {
   focusOn(side, line);
   const key = `${side}:${line}`;
   useUi.setState({ flashLine: key });

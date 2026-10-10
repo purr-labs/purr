@@ -5,7 +5,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from "react";
 
 import { registerPane } from "../navRegistry.ts";
-import { ack as ackNav, cancelNav } from "../navTransaction.ts";
+import { ackRequest, cancelNav } from "../navTransaction.ts";
 import { useUi, type RestoreIntent } from "../store.ts";
 import type { RestoreAnchor } from "./visitList.ts";
 import { cssEscape } from "./cssEscape.ts";
@@ -289,25 +289,16 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     reconcileFrameRef.current = null;
   }, []);
 
-  /** Ends this pane's restore: acknowledges it to the command that asked (or not), and drops its pin. */
+  /**
+   * Ends this pane's restore: answers it to the command that asked (which
+   * drops its pin and intent when it moves on or ends).
+   */
   const finishRestoreRef = useRef<(ok: boolean) => void>(() => {});
   finishRestoreRef.current = (ok: boolean): void => {
     const restoring = restoreRef.current;
     if (!restoring) return;
     restoreRef.current = null;
-    const { intent } = restoring;
-    ackNav(
-      intent.token,
-      { panelId: intent.panelId, path: intent.place.path, target: "RESTORE" },
-      ok,
-    );
-    const { restorePin, restoreIntent } = useUi.getState();
-    if (restorePin?.token === intent.token || restoreIntent?.token === intent.token) {
-      useUi.setState({
-        ...(restorePin?.token === intent.token ? { restorePin: null } : {}),
-        ...(restoreIntent?.token === intent.token ? { restoreIntent: null } : {}),
-      });
-    }
+    ackRequest(restoring.intent.id, ok);
   };
 
   const reconcile = useCallback((): void => {
@@ -428,7 +419,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         // The reader is driving: a navigation command still running is
         // theirs no longer, and the next `n` starts from where they go.
         restoreRef.current = null;
-        cancelNav("gesture");
+        cancelNav();
         if (useUi.getState().navCursor !== null) useUi.setState({ navCursor: null });
       }
     },
@@ -444,6 +435,21 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     placeRef.current = restoreContext(intent.place.context, intent.place.anchor);
     dispatchRef.current({ kind: "restore-begin", windowMs: RESTORE_WINDOW_MS });
   }, []);
+
+  // A restore ends with its request: once the store no longer carries it (a
+  // newer command, or this one moving on or ending), the pane stops holding
+  // the saved place, so a landing that follows is not pulled back to it.
+  useEffect(
+    () =>
+      useUi.subscribe((state) => {
+        const restoring = restoreRef.current;
+        if (!restoring || state.restoreIntent?.id === restoring.intent.id) return;
+        restoreRef.current = null;
+        stopLoop();
+        dispatchRef.current({ kind: "restore-cancel" });
+      }),
+    [stopLoop],
+  );
 
   // Review navigation asks the pane for the reader's place, and hands it
   // restores, through this registration: a synchronous capture, from the DOM,
