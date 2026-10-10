@@ -664,4 +664,29 @@ describe("JumpBar nothingToReview file", () => {
     const count = document.querySelector(".jb-menu-count");
     expect(count?.textContent).toBe("1/1");
   });
+
+  it("when active path is not in session files, renders Reviewed toggle area and comment button and includes Reviewed in the ⋯ menu", async () => {
+    resetUi({ scope: "head", path: "src/unknown.ts" });
+    const session = makeSession({
+      headFiles: [makeFile("src/a.ts", { reviewed: true })],
+    });
+    renderWithData(<JumpBar />, { session });
+
+    // Comment button is present and enabled
+    const commentBtn = screen.getByRole("button", { name: "Add file comment" });
+    expect(commentBtn).toBeTruthy();
+    expect(commentBtn.hasAttribute("disabled")).toBe(false);
+
+    // In the bar: renders the checkbox toggle (not NothingToReview)
+    const checkbox = screen.getByRole("checkbox", { name: "Reviewed" });
+    expect(checkbox).toBeTruthy();
+    expect(checkbox).toHaveProperty("checked", false);
+    expect(
+      screen.queryByTitle("Only whitespace changed. Show whitespace to review it."),
+    ).toBeNull();
+
+    // In the ⋯ menu: includes Reviewed
+    await openMore();
+    expect(screen.getByRole("menuitemcheckbox", { name: /Reviewed/ })).toBeTruthy();
+  });
 });

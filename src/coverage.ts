@@ -65,6 +65,7 @@ export const ackRelates = (inc: Incarnations, ack: FileAck, target: RelationTarg
     target,
   );
 
+/** The rule scopeCoverage uses to set `nothingToReview` (what countsForReview reads), and that prepareReviewWrite applies directly to diff files. */
 export const nothingToReviewWhileHidden = (
   file: DiffFileInput,
   real: DiffFileInput | undefined,
@@ -75,6 +76,61 @@ export const nothingToReviewWhileHidden = (
     (file.oldPath ?? null) !== (file.path ?? null) ||
     (file.oldMode ?? null) !== (file.newMode ?? null);
   return realTouched && !keepsAChange;
+};
+
+/** Whether a file asks something of the reader: everything but a file with nothing to review in this mode. The one predicate for counting. */
+export const countsForReview = (cov: FileCoverage | undefined): boolean =>
+  cov?.nothingToReview !== true;
+
+export interface TallyFile {
+  path: string;
+  additions: number;
+  deletions: number;
+  generated: boolean;
+}
+
+export interface ScopeTally {
+  /** Paths that count, in input order. */
+  counted: string[];
+  /** Counted files that read reviewed. */
+  reviewed: number;
+  lines: { total: number; reviewed: number };
+  linesExcludingGenerated: { total: number; reviewed: number };
+}
+
+/**
+ * What a scope's listed files ask of the reader and how much is done. Pure:
+ * callers already hold the files and the coverage map. A file's units are
+ * its numstat churn with whitespace shown and its coverage total with
+ * whitespace hidden (0 when absent); a reviewed file counts all of them.
+ */
+export const scopeTally = (
+  files: readonly TallyFile[],
+  coverage: ReadonlyMap<string, FileCoverage>,
+  mode: WhitespaceMode,
+): ScopeTally => {
+  const tally: ScopeTally = {
+    counted: [],
+    reviewed: 0,
+    lines: { total: 0, reviewed: 0 },
+    linesExcludingGenerated: { total: 0, reviewed: 0 },
+  };
+  for (const file of files) {
+    const cov = coverage.get(file.path);
+    if (!countsForReview(cov)) continue;
+    tally.counted.push(file.path);
+    const churn = file.additions + file.deletions;
+    const units = mode === "hidden" ? (cov?.total ?? 0) : churn;
+    const covered = cov?.reviewed ? units : (cov?.covered ?? 0);
+    if (cov?.reviewed) tally.reviewed += 1;
+    tally.lines.total += units;
+    tally.lines.reviewed += covered;
+    if (!file.generated) {
+      tally.linesExcludingGenerated.total += units;
+      tally.linesExcludingGenerated.reviewed += covered;
+    }
+  }
+  return tally;
 };
 
 /**

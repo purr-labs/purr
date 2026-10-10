@@ -31,6 +31,7 @@ import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
 import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
 import { collapseReason } from "../lib/largeDiff.ts";
+import { countsForReview } from "../lib/reviewProgress.ts";
 import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import {
   MIN_SECTION_HEIGHT,
@@ -171,7 +172,7 @@ const SectionHeader = memo(function SectionHeader({
         </button>
       </Tooltip>
       <SinceMarker path={file.path} outstanding={file.coverage?.outstanding ?? 0} />
-      {file.nothingToReview ? (
+      {!countsForReview(file) ? (
         <NothingToReview />
       ) : (
         <label className="toggle-hide">

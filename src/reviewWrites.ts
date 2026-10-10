@@ -61,6 +61,7 @@ import {
 import { BadRequest } from "./scope.ts";
 import * as store from "./state.ts";
 import { viewContextOf } from "./viewContext.ts";
+import { modeFlipChanges, verdictChanges, type Verdicts } from "./viewedPolicy.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import type { CarryOverPlan, CarryPiece } from "./carryOver.ts";
 
@@ -1107,6 +1108,9 @@ const currentSession = (requested: Session): Session => {
   }
 };
 
+const asVerdicts = (m: ReadonlyMap<string, boolean>): Verdicts =>
+  new Map([...m].map(([p, reviewed]) => [p, { reviewed }]));
+
 const applyReviewWriteNow = async (
   requested: Session,
   write: ReviewWrite,
@@ -1168,11 +1172,7 @@ const answerReviewWrite = async (
       for (const headPath of prepared.headBefore.keys()) {
         headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath, mode));
       }
-      const headChanges: ViewedChange[] = [];
-      for (const [headPath, was] of prepared.headBefore) {
-        const now = headAfter.get(headPath) ?? false;
-        if (now !== was) headChanges.push({ path: headPath, reviewed: now });
-      }
+      const headChanges = verdictChanges(asVerdicts(prepared.headBefore), asVerdicts(headAfter));
       const files: FileRollupResult[] = [];
       for (const [path, { file, headPaths }] of prepared.affected) {
         // The rollup's head fields follow the written path when it is one of
@@ -1307,20 +1307,6 @@ const answerReviewWrite = async (
   }
 };
 
-/** The files whose All-changes verdict differs between two coverage reads. */
-const viewedFlips = (
-  before: ReadonlyMap<string, { reviewed: boolean }>,
-  after: ReadonlyMap<string, { reviewed: boolean }>,
-): ViewedChange[] => {
-  const flips: ViewedChange[] = [];
-  for (const path of new Set([...before.keys(), ...after.keys()])) {
-    const was = before.get(path)?.reviewed ?? false;
-    const now = after.get(path)?.reviewed ?? false;
-    if (was !== now) flips.push({ path, reviewed: now });
-  }
-  return flips;
-};
-
 export interface UndoOutcome {
   undone: boolean;
   reason?: "empty" | "notTop" | "unsafe";
@@ -1406,7 +1392,9 @@ const undoReviewWriteNow = async (
       const top = undoTop(key);
       const remaining = stackDepth(key);
       const headChanges =
-        prepared.kind === "ok" ? viewedFlips(before, await scopeCoverage(s, undefined, mode)) : [];
+        prepared.kind === "ok"
+          ? verdictChanges(before, await scopeCoverage(s, undefined, mode))
+          : [];
       const location = prepared.kind === "ok" ? await locationNow(s, prepared.meta) : undefined;
       const views = prepared.kind === "ok" ? await rowsForPaths(s, paths, mode) : [];
       const identities: Record<string, string> = {};
@@ -1660,7 +1648,7 @@ const applyCarryOverNow = async (
     applied: true,
     changed: true,
     entry,
-    headChanges: viewedFlips(before, await scopeCoverage(session, undefined, mode)),
+    headChanges: verdictChanges(before, await scopeCoverage(session, undefined, mode)),
   };
 };
 
@@ -1673,10 +1661,5 @@ export const pushViewedForModeFlip = (
     const before = await scopeCoverage(session, undefined, beforeMode);
     const after = await scopeCoverage(session, undefined, afterMode);
 
-    return viewedFlips(before, after).filter(
-      (flip) =>
-        !before.get(flip.path)?.nothingToReview &&
-        flip.reviewed &&
-        !after.get(flip.path)?.nothingToReview,
-    );
+    return modeFlipChanges(before, after);
   });

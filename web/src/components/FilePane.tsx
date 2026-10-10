@@ -360,7 +360,7 @@ export const FileList = (): ReactNode => {
           }}
         >
           <span className="sb-lead lead">
-            {file.nothingToReview ? (
+            {!countsForReview(file) ? (
               <NothingToReview />
             ) : (
               <Tooltip

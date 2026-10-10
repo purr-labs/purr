@@ -1787,6 +1787,106 @@ void test("importViewedStates exits early and touches nothing if remote has no V
   assert.deepEqual(persisted.acks, []);
 });
 
+void test("importViewedStates in hidden mode imports an ordinary file and adds no mark/ack for a whitespace-only file", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  t.after(async () => {
+    await setWhitespaceMode("shown");
+  });
+
+  const root = tmpDir(t, "purr-review-ws-import-");
+  const commit = (message: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
+
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "ws.ts"), "a\n  b\n");
+  writeFileSync(join(root, "ord.ts"), "x\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+
+  writeFileSync(join(root, "ws.ts"), "a\n    b\n");
+  writeFileSync(join(root, "ord.ts"), "x\ny\n");
+  commit("head");
+  const head = shell(root, "git rev-parse HEAD").trim();
+
+  const session = fakeSession(root, base, head);
+  await setWhitespaceMode("hidden");
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [
+                  { path: "ws.ts", viewerViewedState: "VIEWED" },
+                  { path: "ord.ts", viewerViewedState: "VIEWED" },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  await importViewedStates(session);
+
+  assert.equal(await fileReviewedAt(session, undefined, "ord.ts", "hidden"), true);
+  assert.equal(session.state.marks.filter((m) => m.path === "ws.ts").length, 0);
+  assert.equal(
+    session.state.acks.filter((a) => a.change.newPath === "ws.ts" || a.change.oldPath === "ws.ts")
+      .length,
+    0,
+  );
+});
+
+void test("importViewedStates does not load hidden scope diff when every VIEWED file is reviewed in shown", async (t) => {
+  isolateState(t);
+  const gh = installFakeGh(t);
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head);
+
+  await applyReviewWrite(session, {
+    scope: "head",
+    expectedHead: head,
+    mode: "shown",
+    changes: [],
+    files: [{ path: "stable.ts", reviewed: true }],
+  });
+
+  gh.respondWhen(
+    "viewerViewedState",
+    JSON.stringify([
+      {
+        data: {
+          repository: {
+            pullRequest: {
+              files: {
+                nodes: [
+                  { path: "stable.ts", viewerViewedState: "VIEWED" },
+                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        },
+      },
+    ]),
+  );
+
+  const revs = { base, head };
+  assert.equal(marks.cachedScopeDiff(session, revs, "hidden"), null);
+
+  await importViewedStates(session);
+
+  assert.equal(marks.cachedScopeDiff(session, revs, "hidden"), null);
+});
+
 void test("syncViewed pushes local unreviewed state to GitHub even when remote is VIEWED", async (t) => {
   isolateState(t);
   const gh = installFakeGh(t);

@@ -466,7 +466,11 @@ export const stop = (): void => {
   pushWaiters.length = 0;
 };
 
-/** Records that a direct push to GitHub successfully set `path` to `viewed`. */
+/**
+ * Records that a direct push to GitHub successfully set `path` to `viewed`.
+ * `syncViewed` writes GitHub directly (outside the push queue) and records
+ * the confirmed state here; this bypass is deliberate and existing behaviour.
+ */
 export const recordConfirmed = (key: string, path: string, viewed: boolean): void => {
   const state = stateFor(key);
   const pathState = state.paths.get(path);

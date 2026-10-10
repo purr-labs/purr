@@ -243,3 +243,31 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   assert.equal(syncResult.total, 1); // whitespace-only file is excluded as it has nothing to review in hidden mode
   assert.equal(currentWhitespaceMode(), "hidden");
 });
+
+void test("summary and commit views in hidden mode count reviewed files and units", async (t) => {
+  const s = await scenario(t, [
+    {
+      "w.ts": "line1\n  line2\n",
+      "x.ts": "item1\n  item2\n",
+    },
+    {
+      "w.ts": "line1\n    line2-modified\n",
+      "x.ts": "item1\n    item2\n",
+    },
+  ]);
+
+  await s.setMode("hidden");
+  await s.check("w.ts", "head", true, "hidden");
+
+  const hiddenSession = await s.session();
+  assert.equal(hiddenSession.summary.total, 1);
+  assert.equal(hiddenSession.summary.reviewed, 1);
+  assert.equal(hiddenSession.summary.remaining, 0);
+  assert.ok((hiddenSession.summary.size.total ?? 0) > 0);
+  assert.equal(hiddenSession.summary.size.reviewed, hiddenSession.summary.size.total);
+
+  const [c1] = hiddenSession.commits;
+  assert.ok(c1);
+  assert.equal(c1.fileCount, 1);
+  assert.equal(c1.reviewedCount, 1);
+});

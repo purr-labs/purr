@@ -397,6 +397,8 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
         candidate.coverage = view.coverage;
       }
     }
+    // Recounts locally after a write while fileCount comes from the server,
+    // which is correct because a file with nothing to review never reads reviewed.
     for (const entry of commits) {
       entry.reviewedCount = entry.files.filter((candidate) => candidate.reviewed).length;
     }

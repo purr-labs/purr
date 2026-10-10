@@ -18,6 +18,7 @@ import { copyToClipboard } from "../lib/clipboard.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
 import { rangeViewOf, scopeChipLabel, sinceScopeOf } from "../lib/scope.ts";
+import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
 import {
@@ -613,7 +614,7 @@ export const JumpBar = (): ReactNode => {
           {path && dir === null && (
             <>
               <SinceMarker path={path} outstanding={file?.coverage?.outstanding ?? 0} />
-              {file?.nothingToReview ? (
+              {file && !countsForReview(file) ? (
                 <NothingToReview />
               ) : (
                 <label className="reviewed-toggle toggle-hide jb-reviewed-toggle">
@@ -677,7 +678,7 @@ export const JumpBar = (): ReactNode => {
                       </Menu.RadioItem>
                     ))}
                   </Menu.RadioGroup>
-                  {path && dir === null && !file?.nothingToReview && (
+                  {path && dir === null && (!file || countsForReview(file)) && (
                     <>
                       <div className={styles["jb-menu-sep"]} />
                       <Menu.CheckboxItem

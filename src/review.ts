@@ -33,13 +33,14 @@ import type { ReviewState } from "./state.ts";
 import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
 import { OwnedElsewhereError, type PrOwners } from "./prOwners.ts";
 import { changedSinceReview } from "./changedSinceReview.ts";
-import { coverageCounts, fileReviewedAt, scopeCoverage, type FileCoverage } from "./coverage.ts";
+import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./coverage.ts";
 import * as marks from "./marks.ts";
 import { unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
 import { baseChangedSince } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
+import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
 import { currentWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
@@ -599,12 +600,12 @@ export const commitViews = async (
       ...reviewedFields(file, coverage.get(file.path)),
       survivesToHead: headPaths.has(find(file.path)),
     }));
-    const counted = files.filter((f) => !f.nothingToReview);
+    const tally = scopeTally(files, coverage, mode);
     views.push({
       ...shape,
       files,
-      fileCount: counted.length,
-      reviewedCount: counted.filter((file) => file.reviewed).length,
+      fileCount: tally.counted.length,
+      reviewedCount: tally.reviewed,
       mode,
     });
   }
@@ -1434,25 +1435,9 @@ const currentCarryOver = (session: Session): CarryOverEntry | null => {
 export const summary = async (session: Session, mode: WhitespaceMode): Promise<ReviewSummary> => {
   const { files } = await headShape(session);
   const coverage = await scopeCoverage(session, undefined, mode);
-  let reviewed = 0;
-  let countedFiles = 0;
-  const size = { total: 0, reviewed: 0 };
-  const sizeExcludingGenerated = { total: 0, reviewed: 0 };
-  for (const file of files) {
-    const cov = coverage.get(file.path);
-    if (cov?.nothingToReview) continue;
-    countedFiles += 1;
-    const churn = file.additions + file.deletions;
-    const units = mode === "hidden" ? (cov?.total ?? 0) : churn;
-    const covered = cov?.reviewed ? units : (cov?.covered ?? 0);
-    if (cov?.reviewed) reviewed += 1;
-    size.total += units;
-    size.reviewed += covered;
-    if (!file.generated) {
-      sizeExcludingGenerated.total += units;
-      sizeExcludingGenerated.reviewed += covered;
-    }
-  }
+  const tally = scopeTally(files, coverage, mode);
+  const size = { ...tally.lines };
+  const sizeExcludingGenerated = { ...tally.linesExcludingGenerated };
   const signal = await changedSinceReview(session);
   let pending = 0;
   if (signal.entries.length > 0) {
@@ -1484,9 +1469,9 @@ export const summary = async (session: Session, mode: WhitespaceMode): Promise<R
     }
   }
   return {
-    total: countedFiles + pending,
-    reviewed,
-    remaining: countedFiles + pending - reviewed,
+    total: tally.counted.length + pending,
+    reviewed: tally.reviewed,
+    remaining: tally.counted.length + pending - tally.reviewed,
     size,
     sizeExcludingGenerated,
     changedSinceReview: signal.entries,
@@ -2198,19 +2183,19 @@ export const commitDiffFor = async (
  */
 export const syncViewed = async (session: Session): Promise<SyncViewedResult> => {
   const mode = currentWhitespaceMode();
-  const allFiles = await headView(session, mode);
-  const files = allFiles.filter((f) => !f.nothingToReview);
+  const paths = (await headShape(session)).files.map((f) => f.path);
+  const coverage = await scopeCoverage(session, undefined, mode);
   const remote = await github.viewedStates(session.repo, session.pr.number);
-  const changes = files.filter((file) => (remote[file.path] === "VIEWED") !== file.reviewed);
-  for (const file of changes) {
-    await github.setViewed(session.pr.id, file.path, file.reviewed);
+  const { changes, counted } = syncChanges(paths, coverage, remote);
+  for (const change of changes) {
+    await github.setViewed(session.pr.id, change.path, change.reviewed);
     viewedSync.recordConfirmed(
       `${session.repo}#${session.pr.number}`.toLowerCase(),
-      file.path,
-      file.reviewed,
+      change.path,
+      change.reviewed,
     );
   }
-  return { pushed: changes.length, total: files.length };
+  return { pushed: changes.length, total: counted };
 };
 
 /** The ids of `state`'s records on `path`, as one comparable string. */
@@ -2236,21 +2221,26 @@ const recordIdsOn = (state: store.ReviewState, path: string): string =>
  */
 const viewedToImport = async (
   session: Session,
-  remote: Awaited<ReturnType<typeof github.viewedStates>>,
+  remote: RemoteViewed,
 ): Promise<{ path: string }[]> => {
+  const EMPTY: Verdicts = new Map();
   const sessionKey = reviewKey(session);
-  const files: { path: string }[] = [];
-  for (const file of (await headShape(session)).files) {
-    if (
-      remote[file.path] === "VIEWED" &&
-      !(await fileReviewedAt(session, undefined, file.path, "shown")) &&
-      !(await fileReviewedAt(session, undefined, file.path, "hidden")) &&
-      !viewedSync.hasPendingUnmark(sessionKey, file.path)
-    ) {
-      files.push(file);
-    }
-  }
-  return files;
+  const files = (await headShape(session)).files;
+  const paths = files.map((f) => f.path);
+  const shown = await scopeCoverage(session, undefined, "shown");
+  // Stage 1: VIEWED and not reviewed in shown. Nothing left → the hidden coverage is never read.
+  const unreviewedInShown = viewedImports(remote, shown, EMPTY, paths);
+  if (unreviewedInShown.length === 0) return [];
+  const hidden = await scopeCoverage(session, undefined, "hidden");
+  // Pending local unmarks are read after the coverage reads, as today.
+  const effectiveRemote: RemoteViewed = Object.fromEntries(
+    Object.entries(remote).map(([p, status]) => [
+      p,
+      viewedSync.hasPendingUnmark(sessionKey, p) ? "UNVIEWED" : status,
+    ]),
+  );
+  const keep = new Set(viewedImports(effectiveRemote, shown, hidden, unreviewedInShown));
+  return files.filter((f) => keep.has(f.path));
 };
 
 /**
