@@ -19,9 +19,10 @@ import { queryClient } from "./queryClient.ts";
 import { need, resetReviewReads } from "./lib/reviewReads.ts";
 import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
-import { makeRangeView, makeSession, resetUi } from "./test/fixtures.tsx";
+import { makeRangeView, makeSearchResponse, makeSession, resetUi } from "./test/fixtures.tsx";
 import {
   activityKey,
+  adoptServerSession,
   diffQueryOptions,
   fetchBulkDiff,
   identityQueryKey,
@@ -33,12 +34,15 @@ import {
   rangeViewQuery,
   refreshIdentities,
   resetTabIdentityAttempts,
+  searchKey,
   sessionKey,
   sessionQueryOptions,
   useImageUrlResolver,
+  useSearch,
   useStackIdentityRefresh,
   useTabIdentities,
 } from "./queries.ts";
+import type { SearchParams } from "./queries.ts";
 import { openTab, prTabKey, useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
 
@@ -541,6 +545,24 @@ describe("the session query", () => {
     ).rejects.toThrow(SupersededAnswer);
   });
 
+  it("an adopted server session invalidates search queries for the PR", () => {
+    queryClient.clear();
+    resetReviewReads();
+    resetReviewOwners();
+    seeEpoch(prA, 1);
+    const cached = makeSession({ stamp: { epoch: 1, revision: 1 } });
+    queryClient.setQueryData(sessionKey(prA), cached);
+
+    const searchK = ["search", prKey(prA), "query", "diff", null, "head", null, false] as const;
+    queryClient.setQueryData(searchK, makeSearchResponse([]));
+    expect(queryClient.getQueryState(searchK)?.isInvalidated).toBe(false);
+
+    const higherEpoch = makeSession({ stamp: { epoch: 2, revision: 1 } });
+    adoptServerSession(queryClient, prA, higherEpoch);
+
+    expect(queryClient.getQueryState(searchK)?.isInvalidated).toBe(true);
+  });
+
   it("retries SupersededAnswer and owner_changed up to 5 times with backoff", () => {
     const sessionOpts = sessionQueryOptions(prA);
     const rangeOpts = rangeViewQuery(prA, "c111..c222");
@@ -659,5 +681,193 @@ describe("fetchBulkDiff", () => {
     } finally {
       process.off("unhandledRejection", onUnhandled);
     }
+  });
+});
+
+describe("searchKey", () => {
+  it("drops ctx outside context mode and includes scope, path, ws", () => {
+    const contextParams: SearchParams = {
+      q: "needle",
+      mode: "context",
+      ctx: 5,
+      scope: "c1..c2",
+      path: "src/file.ts",
+      hideWhitespace: true,
+    };
+    expect(searchKey(prA, contextParams)).toEqual([
+      "search",
+      prKey(prA),
+      "needle",
+      "context",
+      5,
+      "c1..c2",
+      "src/file.ts",
+      true,
+    ]);
+
+    const diffParams: SearchParams = {
+      q: "needle",
+      mode: "diff",
+      ctx: 5,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    };
+    expect(searchKey(prA, diffParams)).toEqual([
+      "search",
+      prKey(prA),
+      "needle",
+      "diff",
+      null,
+      "head",
+      null,
+      false,
+    ]);
+
+    const repoParams: SearchParams = {
+      q: "needle",
+      mode: "repo",
+      ctx: 5,
+      scope: "head",
+      path: "src/file.ts",
+      hideWhitespace: true,
+    };
+    expect(searchKey(prA, repoParams)).toEqual([
+      "search",
+      prKey(prA),
+      "needle",
+      "repo",
+      null,
+      "head",
+      "src/file.ts",
+      null,
+    ]);
+  });
+});
+
+describe("useSearch", () => {
+  beforeEach(() => {
+    resetUi({ pr: prA, tabs: [prA] });
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("requests /search with query parameters, omitting head scope, null path, and false ws", async () => {
+    const payload = makeSearchResponse([]);
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+
+    const { result } = renderHook(
+      () =>
+        useSearch(
+          {
+            q: "needle",
+            mode: "diff",
+            ctx: 3,
+            scope: "head",
+            path: null,
+            hideWhitespace: false,
+          },
+          true,
+        ),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
+    const calledUrl = new URL(String(firstCall[0]), "http://localhost");
+    expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.searchParams.get("q")).toBe("needle");
+    expect(calledUrl.searchParams.get("mode")).toBe("diff");
+    expect(calledUrl.searchParams.has("ctx")).toBe(false);
+    expect(calledUrl.searchParams.has("scope")).toBe(false);
+    expect(calledUrl.searchParams.has("path")).toBe(false);
+    expect(calledUrl.searchParams.has("ws")).toBe(false);
+  });
+
+  it("includes ctx in context mode, non-head scope, path, and ws=hide when hidden", async () => {
+    const payload = makeSearchResponse([]);
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+
+    const { result } = renderHook(
+      () =>
+        useSearch(
+          {
+            q: "needle",
+            mode: "context",
+            ctx: 7,
+            scope: "c1..c2",
+            path: "web/src/a.ts",
+            hideWhitespace: true,
+          },
+          true,
+        ),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
+    const calledUrl = new URL(String(firstCall[0]), "http://localhost");
+    expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.searchParams.get("q")).toBe("needle");
+    expect(calledUrl.searchParams.get("mode")).toBe("context");
+    expect(calledUrl.searchParams.get("ctx")).toBe("7");
+    expect(calledUrl.searchParams.get("scope")).toBe("c1..c2");
+    expect(calledUrl.searchParams.get("path")).toBe("web/src/a.ts");
+    expect(calledUrl.searchParams.get("ws")).toBe("hide");
+  });
+
+  it("omits ws parameter in repo mode even when hideWhitespace is true", async () => {
+    const payload = makeSearchResponse([]);
+    const fetchMock = vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload))));
+    vi.stubGlobal("fetch", fetchMock);
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+
+    const { result } = renderHook(
+      () =>
+        useSearch(
+          {
+            q: "needle",
+            mode: "repo",
+            ctx: 3,
+            scope: "head",
+            path: null,
+            hideWhitespace: true,
+          },
+          true,
+        ),
+      { wrapper },
+    );
+
+    await waitFor(() => expect(result.current.isSuccess).toBe(true));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
+    const calledUrl = new URL(String(firstCall[0]), "http://localhost");
+    expect(calledUrl.searchParams.has("ws")).toBe(false);
   });
 });

@@ -539,7 +539,12 @@ export const makeSearchResult = (overrides: Partial<SearchResult> = {}): SearchR
 export const makeSearchResponse = (
   results: SearchResult[],
   overrides: Partial<SearchResponse> = {},
-): SearchResponse => ({ results, truncated: false, ...overrides });
+): SearchResponse => ({
+  results,
+  truncated: false,
+  revs: { left: "0".repeat(40), right: "1".repeat(40) },
+  ...overrides,
+});
 
 export const unchangedStatus: PrStatusPayload = {
   changed: false,

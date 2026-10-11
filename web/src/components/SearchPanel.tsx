@@ -10,26 +10,35 @@ import type { SearchMode, SearchResult } from "@purr/api-types";
 
 import { jumpToSearchResult } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
+import { filesInScope } from "../lib/files.ts";
+import { scopeCrumbLabel } from "../lib/scope.ts";
+import {
+  axesLabel,
+  LINE_LABELS,
+  MODES,
+  pathMenuEntries,
+  revisionMenuEntries,
+  searchStatus,
+  summaryText,
+  viewSearchPath,
+  type SearchStatus,
+} from "../lib/searchSheet.ts";
+import { buildTree } from "../lib/tree.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
-import { isSearchResultOpenable } from "../lib/search.ts";
 import { useSearch, useSession } from "../queries.ts";
 import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
+import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { Sheet, SheetKeys } from "../ui/Sheet/Sheet.tsx";
+import { CommitIcon, FileIcon, FolderIcon } from "./icons.tsx";
 import { LoadingLine } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { SearchCrumbMenu } from "./SearchCrumbMenu.tsx";
+import jb from "./JumpBar.module.css";
 import styles from "./SearchPanel.module.css";
 
 /** How long after the last keystroke a search actually fires. */
 const SEARCH_DEBOUNCE_MS = 300;
-
-const MODE_LABELS: Record<SearchMode, string> = {
-  diff: "PR diff",
-  context: "PR diff + context",
-  repo: "Repo",
-};
-
-const MODES: SearchMode[] = ["diff", "context", "repo"];
 
 /** Renders `text` with `[start, end)` wrapped in `<mark>`, when a span is given. */
 const highlighted = (text: string, start?: number, end?: number): ReactNode => {
@@ -69,32 +78,134 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
   if (Number.isInteger(next) && next >= 0 && next <= SEARCH_MAX_CTX) setSearchCtx(next);
 };
 
+interface SearchStatusLineProps {
+  status: SearchStatus;
+  axes: string;
+  summary: string;
+  canWidenScope: boolean;
+  canWidenPath: boolean;
+  onWidenScope: () => void;
+  onWidenPath: () => void;
+}
+
+// oxlint-disable-next-line typescript/consistent-return
+const SearchStatusLine = ({
+  status,
+  axes,
+  summary,
+  canWidenScope,
+  canWidenPath,
+  onWidenScope,
+  onWidenPath,
+}: SearchStatusLineProps): ReactNode => {
+  switch (status) {
+    case "idle":
+      return <div className="empty">Type to search.</div>;
+    case "searching":
+      return <LoadingLine text="Searching…" className="empty" />;
+    case "failed":
+      return <div className="empty">Search failed</div>;
+    case "empty":
+      return (
+        <>
+          <div className="empty">No matches · {axes}</div>
+          {(canWidenScope || canWidenPath) && (
+            <div className={styles["search-widen"]}>
+              {canWidenScope && (
+                <Button variant="ghost" onClick={onWidenScope}>
+                  Search all changes
+                </Button>
+              )}
+              {canWidenPath && (
+                <Button variant="ghost" onClick={onWidenPath}>
+                  Search all files
+                </Button>
+              )}
+            </div>
+          )}
+        </>
+      );
+    case "results":
+      return <div className={styles["search-summary"]}>{summary}</div>;
+  }
+};
+
 /**
- * The diff-search sheet (s): search the head diff's changed lines, the same plus
- * nearby context lines, or the whole repo at head. Drops from the toolbar as a
- * Base UI Dialog sheet, preserving the three segmented scopes, query debounce,
- * keyboard navigation, and result opening behaviors.
+ * The diff-search sheet (s): searches the scope and path the view shows,
+ * which can be widened or narrowed from the crumbs. Opening a result switches
+ * the view to the searched scope. A failed refresh disables the earlier
+ * results. Drops from the toolbar as a Base UI Dialog sheet.
  */
 export const SearchPanel = (): ReactNode => {
   const open = useUi((state) => state.searchPanelOpen);
   const mode = useUi((state) => state.searchMode);
   const ctx = useUi((state) => state.searchCtx);
-  const session = useSession().data;
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
-  const search = useSearch(debouncedQuery, mode, ctx, open);
+  const session = useSession().data;
+  const viewScope = useUi((state) => state.scope);
+  const viewPath = useUi((state) => state.path);
+  const viewDir = useUi((state) => state.dir);
+  const hideWhitespace = useUi((state) => state.hideWhitespace);
+  const [prevOpen, setPrevOpen] = useState(open);
+  const [searchScope, setSearchScope] = useState(viewScope);
+  const [searchPath, setSearchPath] = useState(() => viewSearchPath(viewPath, viewDir));
+
+  // Reset on the open edge, during render: an effect would first fire one
+  // search with the previous open's scope and path (useSearch runs below,
+  // before the closed gate).
+  let currentScope = searchScope;
+  let currentPath = searchPath;
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      currentScope = viewScope;
+      currentPath = viewSearchPath(viewPath, viewDir);
+      setSearchScope(viewScope);
+      setSearchPath(currentPath);
+    }
+  }
+
+  const search = useSearch(
+    { q: debouncedQuery, mode, ctx, scope: currentScope, path: currentPath, hideWhitespace },
+    open,
+  );
   const results = search.data?.results ?? [];
   const groups = useMemo(() => groupByPath(results), [results]);
   const indexOfResult = useMemo(() => new Map(results.map((r, i) => [r, i])), [results]);
+
+  const tree = useMemo(
+    () => (session ? buildTree(filesInScope(session, viewScope)) : []),
+    [session, viewScope],
+  );
+
+  const revisionLabel = session ? scopeCrumbLabel(session, currentScope) : currentScope;
+  const axes = axesLabel(mode, ctx, revisionLabel, currentPath);
+  const canWidenScope = currentScope !== "head";
+  const canWidenPath = currentPath !== null;
+  const summary = summaryText(results.length, search.data?.truncated ?? false, axes);
+
+  const status = searchStatus({
+    query: debouncedQuery,
+    isError: search.isError,
+    isPending: search.isPending,
+    stale: search.isPlaceholderData,
+    resultCount: results.length,
+  });
+  const actionable = status === "results";
 
   // A fresh result set (new query, mode, or ctx) always starts the keyboard
   // cursor back at the top.
   useEffect(() => setActiveIndex(0), [search.data]);
 
   const openResult = (result: SearchResult, options?: { split?: boolean }): void => {
-    if (!session || !isSearchResultOpenable(session.headFiles, result)) return;
-    jumpToSearchResult(result, options);
+    if (!actionable) return;
+    jumpToSearchResult(result, {
+      scope: currentScope,
+      revs: search.data!.revs,
+      split: options?.split,
+    });
   };
 
   const onQueryKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -162,7 +273,7 @@ export const SearchPanel = (): ReactNode => {
             Escape that was supposed to close the whole panel, so closing it
             took two presses. A separate "?" affordance keeps the hint one
             hover/focus away without hijacking the input's own focus state. */}
-        <Tooltip content="Case-insensitive substring by default. Wrap in /regex/ for a regex — Repo mode runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there).">
+        <Tooltip content="Case-insensitive substring by default. Wrap in /regex/ for a regex — Whole tree runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there).">
           <Button
             variant="ghost"
             tabIndex={0}
@@ -173,86 +284,108 @@ export const SearchPanel = (): ReactNode => {
           </Button>
         </Tooltip>
       </div>
-      <div className={styles["search-mode"]} role="radiogroup" aria-label="Search scope">
-        {MODES.map((value) => (
-          <label key={value} className={styles["search-mode-option"]}>
-            <input
-              type="radio"
-              name="search-mode"
-              checked={mode === value}
-              onChange={() => setSearchMode(value)}
-            />
-            {MODE_LABELS[value]}
+      <div className={styles["search-lines"]}>
+        <Segmented<SearchMode>
+          size="mini"
+          aria-label="Search lines"
+          value={mode}
+          onValueChange={setSearchMode}
+          options={MODES.map((value) => ({ value, label: LINE_LABELS[value] }))}
+        />
+        {mode === "context" && (
+          <label className={styles["search-ctx"]}>
+            ±
+            <input type="number" min={0} max={SEARCH_MAX_CTX} value={ctx} onChange={ctxOnChange} />
+            lines
           </label>
-        ))}
+        )}
       </div>
-      {mode === "context" && (
-        <label className={styles["search-ctx"]}>
-          Context lines
-          <input type="number" min={0} max={SEARCH_MAX_CTX} value={ctx} onChange={ctxOnChange} />
-        </label>
-      )}
-      {debouncedQuery === "" && <div className="empty">Type to search.</div>}
-      {debouncedQuery !== "" && search.isPending && (
-        <LoadingLine text="Searching…" className="empty" />
-      )}
-      {debouncedQuery !== "" && search.isError && <div className="empty">Search failed</div>}
-      {debouncedQuery !== "" && search.data && results.length === 0 && (
-        <div className="empty">No matches</div>
-      )}
+      <div className={styles["search-crumbs"]}>
+        <SearchCrumbMenu
+          ariaLabel={`Search revision: ${revisionLabel}`}
+          icon={<CommitIcon />}
+          text={revisionLabel}
+          wide
+          heading="Search in"
+          hint="Opening a result switches the view to it."
+          items={revisionMenuEntries(session, viewScope).map((scope) => ({
+            key: scope,
+            label: session ? scopeCrumbLabel(session, scope) : scope,
+            checked: scope === currentScope,
+          }))}
+          onChoose={setSearchScope}
+        />
+        <span className={jb["jb-sepc"]}>/</span>
+        <SearchCrumbMenu
+          ariaLabel={`Search path: ${currentPath ?? "All files"}`}
+          icon={currentPath !== null && !currentPath.endsWith("/") ? <FileIcon /> : <FolderIcon />}
+          text={currentPath ?? "All files"}
+          items={pathMenuEntries(tree, currentPath).map((entry) => ({
+            key: entry ?? "",
+            label: entry ?? "All files",
+            icon: <FolderIcon />,
+          }))}
+          onChoose={(key) => setSearchPath(key === "" ? null : key)}
+        />
+        {currentPath !== null && (
+          <button
+            type="button"
+            className={cx("btn btn-quiet", jb["jb-seg-btn"], styles["search-clear-path"])}
+            onClick={() => setSearchPath(null)}
+          >
+            × all files
+          </button>
+        )}
+      </div>
+      <SearchStatusLine
+        status={status}
+        axes={axes}
+        summary={summary}
+        canWidenScope={canWidenScope}
+        canWidenPath={canWidenPath}
+        onWidenScope={() => setSearchScope("head")}
+        onWidenPath={() => setSearchPath(null)}
+      />
       {results.length > 0 && (
-        <div className={styles["search-summary"]}>
-          {results.length} match{results.length === 1 ? "" : "es"}
-          {search.data?.truncated && " — showing the first batch, refine your search"}
+        <div className={styles["search-results"]}>
+          {groups.map((group) => (
+            <div key={group.path} className={styles["search-group"]}>
+              <div className={styles["search-group-path"]}>{group.path}</div>
+              {group.results.map((result) => {
+                const index = indexOfResult.get(result) ?? 0;
+                return (
+                  <Tooltip key={index} content="Jump to this line">
+                    <button
+                      type="button"
+                      disabled={!actionable}
+                      className={cx(
+                        styles["search-result"],
+                        index === activeIndex && styles["active"],
+                      )}
+                      onFocus={() => setActiveIndex(index)}
+                      onClick={(event) =>
+                        openResult(result, { split: event.metaKey || event.ctrlKey })
+                      }
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          event.stopPropagation();
+                          openResult(result, { split: event.metaKey || event.ctrlKey });
+                        }
+                      }}
+                    >
+                      <span className={styles["search-result-line"]}>{result.line}</span>
+                      <span className={styles["search-result-text"]}>
+                        {highlighted(result.text, result.matchStart, result.matchEnd)}
+                      </span>
+                    </button>
+                  </Tooltip>
+                );
+              })}
+            </div>
+          ))}
         </div>
       )}
-      <div className={styles["search-results"]}>
-        {groups.map((group) => (
-          <div key={group.path} className={styles["search-group"]}>
-            <div className={styles["search-group-path"]}>{group.path}</div>
-            {group.results.map((result) => {
-              const index = indexOfResult.get(result) ?? 0;
-              const openable = session ? isSearchResultOpenable(session.headFiles, result) : true;
-              return (
-                <Tooltip
-                  key={index}
-                  content={
-                    openable
-                      ? "Jump to this line"
-                      : "Not part of the PR diff — nothing to open here"
-                  }
-                >
-                  <button
-                    type="button"
-                    className={cx(
-                      styles["search-result"],
-                      index === activeIndex && styles["active"],
-                      !openable && styles["unopenable"],
-                    )}
-                    disabled={!openable}
-                    onFocus={() => setActiveIndex(index)}
-                    onClick={(event) =>
-                      openResult(result, { split: event.metaKey || event.ctrlKey })
-                    }
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        event.stopPropagation();
-                        openResult(result, { split: event.metaKey || event.ctrlKey });
-                      }
-                    }}
-                  >
-                    <span className={styles["search-result-line"]}>{result.line}</span>
-                    <span className={styles["search-result-text"]}>
-                      {highlighted(result.text, result.matchStart, result.matchEnd)}
-                    </span>
-                  </button>
-                </Tooltip>
-              );
-            })}
-          </div>
-        ))}
-      </div>
       <SheetKeys>
         <span>
           <kbd>↑↓</kbd> move

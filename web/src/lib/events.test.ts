@@ -24,6 +24,7 @@ import {
   makeLastReview,
   makeMarks,
   makeRangeView,
+  makeSearchResponse,
   makeSession,
   resetUi,
   seedRangeView,
@@ -843,6 +844,24 @@ describe("handleScopeBaselineChanged", () => {
     const { calls } = stubFetch({ "/range?": makeRangeView({ resolution: "r3" }) });
     await deliver(client, eventFor(RANGE, "r2"), eventFor(RANGE, "r3"));
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
+  });
+
+  it("for a since: scope that has no range query in cache invalidates search after COALESCE_WINDOW_MS", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    const searchKey = ["search", prKey(fixtureRef), "term", "diff", null, "head", null, false];
+    client.setQueryData(searchKey, makeSearchResponse([]));
+    expect(client.getQueryState(searchKey)?.isInvalidated).toBe(false);
+
+    vi.useFakeTimers();
+    try {
+      expect(handleScopeBaselineChanged(eventFor(SINCE, "new"), client)).toBe(true);
+      expect(client.getQueryState(searchKey)?.isInvalidated).toBe(false);
+      await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
+      expect(client.getQueryState(searchKey)?.isInvalidated).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("rejects a malformed payload", () => {

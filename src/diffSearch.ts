@@ -1,14 +1,14 @@
-// GET /api/pr/.../search — three search modes over one query parser:
-// `diff` and `context` scan the parsed head diff (base..head) for changed
-// lines, optionally including nearby context lines; `repo` shells out to
-// `git grep` at the head commit. Repo-mode search runs at head regardless of
-// whatever commit/range scope the diff view is currently on — the alternative
-// (grepping at an arbitrary historical commit) would make results depend on
-// UI state the search panel doesn't even show, so head is the one predictable
-// answer. Validation and caps live here rather than in server.ts so they can
-// be unit-tested without booting an HTTP server.
+// GET /api/pr/.../search — three search modes over one query parser.
+// Every mode searches the scope the request names: diff modes the diff its
+// view renders (changed lines, optionally nearby context), whole tree the
+// tree at the scope's right side (via git grep). Validation and caps live
+// here rather than in server.ts so they can be unit-tested without booting
+// an HTTP server.
 
 import * as git from "./git.ts";
+import * as marks from "./marks.ts";
+import * as review from "./review.ts";
+import type { ResolvedScope } from "./scopeResolver.ts";
 import type { DiffFile, SearchMode, SearchResponse, SearchResult, Side } from "@purr/api-types";
 
 /** Thrown for a bad `q`, `mode`, or `ctx`, or an invalid repo-mode regex — mapped to an HTTP 400. */
@@ -144,6 +144,35 @@ export const parseCtx = (raw: string | null): number => {
   return value;
 };
 
+/** A validated search path: a file, or a folder matched at segment boundaries. */
+export interface SearchPath {
+  path: string;
+  folder: boolean;
+}
+
+/**
+ * Validates the `path` param. One trailing `/` marks a folder; a leading `/`
+ * is dropped. Empty, `.` and `..` segments and NUL are rejected, so nothing
+ * odd reaches a pathspec. Null or empty means "all files".
+ */
+export const parseSearchPath = (raw: string | null): SearchPath | null => {
+  if (raw === null || raw === "") return null;
+  const folder = raw.endsWith("/");
+  const path = (folder ? raw.slice(0, -1) : raw).replace(/^\/+/, "");
+  if (path === "" || path.includes("\0")) throw new SearchQueryError(`invalid path: ${raw}`);
+  if (path.split("/").some((segment) => segment === "" || segment === "." || segment === "..")) {
+    throw new SearchQueryError(`invalid path: ${raw}`);
+  }
+  return { path, folder };
+};
+
+/** Whether repo path `name` lies at `at`: equal, or under it when it's a folder. */
+export const pathMatches = (name: string | null | undefined, at: SearchPath): boolean => {
+  if (!name) return false;
+  if (name === at.path) return true;
+  return at.folder && name.startsWith(`${at.path}/`);
+};
+
 /**
  * Searches a parsed diff's lines. In `diff` mode only add/del lines are
  * candidates; in `context` mode, context lines within `ctx` positions of the
@@ -200,19 +229,20 @@ export const searchDiff = (
 export interface RepoSearchScope {
   rev: string;
   dir?: string;
+  paths?: readonly string[];
 }
 
 /** Runs `git grep` at `rev`, mapping its `-z --null` records into results. */
 export const searchRepo = async (
   query: ParsedQuery,
-  { rev, dir }: RepoSearchScope,
+  { rev, dir, paths }: RepoSearchScope,
 ): Promise<SearchResult[]> => {
   // `query.pattern` is JS-regex syntax (already validated by `parseQuery` via
   // `RegExp`); `git grep -E` speaks POSIX ERE, so it's translated on the way
   // in — never on `query.match`, which still highlights using the original
   // JS semantics.
   const pattern = query.isRegex ? toEreCompatible(query.pattern) : query.pattern;
-  const result = await git.grepAtRev(rev, pattern, { regex: query.isRegex, dir });
+  const result = await git.grepAtRev(rev, pattern, { regex: query.isRegex, dir, paths });
   if (result.status !== 0 && result.status !== 1) {
     const detail = (result.stderr || "git grep failed").trim();
     throw new SearchQueryError(
@@ -243,44 +273,110 @@ export const searchRepo = async (
   return results;
 };
 
-/** The two revisions (plus the clone dir) `runSearch` needs — a subset of `Session`. */
-export interface SearchScope {
-  base: string;
-  head: string;
+/**
+ * Where a search reads: the resolved scope's two sides and the diffs its view
+ * renders. The server wires these from its caches (`searchSourcesFor`); tests
+ * wire them from git directly.
+ */
+export interface SearchSources {
+  left: string;
+  right: string;
   dir?: string;
+  /** The scope's diff as the view renders it; its add/del rows are what `diff` mode reads. */
+  changedFiles: () => Promise<DiffFile[]>;
+  /** The scope's diff at `-U<ctx>`, for `context` mode. */
+  contextFiles: (ctx: number) => Promise<DiffFile[]>;
+  /** The paths of the scope's diff (each file's `path ?? oldPath`), for `inDiff`. */
+  scopePaths: () => Promise<ReadonlySet<string>>;
 }
+
+/**
+ * The view's own diffs for `resolved`: changed lines read the cached
+ * whole-scope load coverage uses (with `ws`, its hidden overlay); context
+ * reads GET diff's whole-scope producer at `-U<ctx>`; membership reads the
+ * "shown" load, whose file set the hidden overlay keeps (a whitespace-only
+ * file is still listed by the view). A load answering `cached: false` still
+ * carries valid files; search uses them.
+ */
+export const searchSourcesFor = (
+  session: review.Session,
+  resolved: ResolvedScope,
+  ws: boolean,
+): SearchSources => {
+  const revs = { base: resolved.left, head: resolved.right };
+  // Loads the whole-scope diff for `mode`. An uncached load with an empty
+  // file list means git diff failed (a successful empty diff is cached, and an
+  // uncached load with files only means the blob lookup was incomplete, and
+  // those files are valid).
+  const load = async (mode: "shown" | "hidden") => {
+    const l = await marks.scopeDiffLoad(session, revs, mode);
+    if (!l.cached && l.files.length === 0) throw new Error("git diff failed");
+    return l.files;
+  };
+  return {
+    left: resolved.left,
+    right: resolved.right,
+    dir: session.dir,
+    changedFiles: async () => load(ws ? "hidden" : "shown"),
+    contextFiles: async (ctx) =>
+      (await review.diffFor(session, { scope: resolved, context: ctx, ignoreWhitespace: ws }))
+        .files,
+    scopePaths: async () => scopePathsOf(await load("shown")),
+  };
+};
 
 export interface SearchOptions {
   q: string | null;
   mode: string | null;
   ctx: string | null;
+  path: string | null;
 }
+
+/** The paths a diff lists (each file's `path ?? oldPath`): what `inDiff` asks about. */
+export const scopePathsOf = (files: readonly DiffFile[]): Set<string> =>
+  new Set(
+    files.flatMap((f) => {
+      const name = f.path ?? f.oldPath;
+      return name ? [name] : [];
+    }),
+  );
+
+const withinPath = (files: DiffFile[], at: SearchPath | null): DiffFile[] =>
+  at === null ? files : files.filter((f) => pathMatches(f.path, at) || pathMatches(f.oldPath, at));
+
+const capped = (results: SearchResult[], revs: SearchResponse["revs"]): SearchResponse => ({
+  results: results.slice(0, MAX_RESULTS),
+  truncated: results.length > MAX_RESULTS,
+  revs,
+});
 
 /** Runs a validated search and caps the results, flagging truncation. */
 export const runSearch = async (
-  scope: SearchScope,
-  { q, mode, ctx }: SearchOptions,
+  sources: SearchSources,
+  { q, mode, ctx, path }: SearchOptions,
 ): Promise<SearchResponse> => {
   const query = parseQuery(q);
   const parsedMode = parseMode(mode);
   const parsedCtx = parseCtx(ctx);
+  const at = parseSearchPath(path);
+  const revs = { left: sources.left, right: sources.right };
 
   if (parsedMode === "repo") {
-    const results = await searchRepo(query, { rev: scope.head, dir: scope.dir });
-    const truncated = results.length > MAX_RESULTS;
-    return { results: results.slice(0, MAX_RESULTS), truncated };
+    const [results, inScope] = await Promise.all([
+      searchRepo(query, {
+        rev: sources.right,
+        dir: sources.dir,
+        paths: at ? [at.path] : undefined,
+      }),
+      sources.scopePaths(),
+    ]);
+    return capped(
+      results.map((r) => ({ ...r, inDiff: inScope.has(r.path) })),
+      revs,
+    );
   }
 
-  const raw = await git.rawDiffOrNull({
-    base: scope.base,
-    head: scope.head,
-    dir: scope.dir,
-    context: parsedMode === "context" ? parsedCtx : 0,
-  });
-  if (raw === null) throw new Error("git diff failed");
-
-  const results = searchDiff(git.parseDiff(raw), query, parsedMode, parsedCtx);
-
-  const truncated = results.length > MAX_RESULTS;
-  return { results: results.slice(0, MAX_RESULTS), truncated };
+  const files =
+    parsedMode === "context" ? await sources.contextFiles(parsedCtx) : await sources.changedFiles();
+  return capped(searchDiff(withinPath(files, at), query, parsedMode, parsedCtx), revs);
 };

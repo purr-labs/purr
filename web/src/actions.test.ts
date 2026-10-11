@@ -18,6 +18,7 @@ import type {
   DiffHunk,
   MarkBatchResponse,
   MarksPayload,
+  SearchResult,
   UndoResult,
 } from "@purr/api-types";
 
@@ -5997,7 +5998,20 @@ describe("a since view extends the session's known since revisions", () => {
   });
 });
 
+const searchAdd = (path: string, line: number): SearchResult =>
+  makeSearchResult({ path, line, side: "RIGHT", kind: "add" });
+const searchDel = (path: string, line: number): SearchResult =>
+  makeSearchResult({ path, line, side: "LEFT", kind: "del" });
+const searchRepoHit = (path: string, line: number): SearchResult =>
+  makeSearchResult({ path, line, side: undefined, kind: "repo" });
+
 describe("jumpToSearchResult", () => {
+  const revs = { left: "L", right: "R" };
+  const add = searchAdd;
+  const del = searchDel;
+  const repoHit = searchRepoHit;
+  const FULL_FILE_CONTEXT_VALUE = FULL_FILE_CONTEXT;
+
   beforeEach(() => {
     resetUi({ scope: "head", path: null, context: 3, booted: true });
     seedSession(queryClient, fixtureRef, makeSession({ headFiles: [makeFile("src/widget.ts")] }));
@@ -6007,6 +6021,7 @@ describe("jumpToSearchResult", () => {
     const chosen = useUi.getState().context;
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+      { scope: "head", revs },
     );
     // Widened for the jump, but as an OVERRIDE — the user's own pref is what gets
     // persisted, and it must be exactly as they left it.
@@ -6019,7 +6034,14 @@ describe("jumpToSearchResult", () => {
   it("widens the diff context for a repo-kind result whose file IS in the head diff", () => {
     const chosen = useUi.getState().context;
     jumpToSearchResult(
-      makeSearchResult({ path: "src/widget.ts", line: 12, side: undefined, kind: "repo" }),
+      makeSearchResult({
+        path: "src/widget.ts",
+        line: 12,
+        side: undefined,
+        kind: "repo",
+        inDiff: true,
+      }),
+      { scope: "head", revs },
     );
     expect(effectiveContext(useUi.getState())).toBe(FULL_FILE_CONTEXT);
     expect(useUi.getState().context).toBe(chosen);
@@ -6029,6 +6051,7 @@ describe("jumpToSearchResult", () => {
     resetUi({ context: 5 });
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+      { scope: "head", revs },
     );
     expect(effectiveContext(useUi.getState())).toBe(FULL_FILE_CONTEXT);
     // Only `context` is persisted, so this is what a relaunch restores.
@@ -6044,10 +6067,12 @@ describe("jumpToSearchResult", () => {
   it("leaves the diff context untouched for an add/del-kind result — always rendered regardless", () => {
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 4, side: "RIGHT", kind: "add" }),
+      { scope: "head", revs },
     );
     expect(useUi.getState().context).toBe(3);
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 4, side: "LEFT", kind: "del" }),
+      { scope: "head", revs },
     );
     expect(useUi.getState().context).toBe(3);
   });
@@ -6056,17 +6081,41 @@ describe("jumpToSearchResult", () => {
     resetUi({ scope: "head", path: null, context: FULL_FILE_CONTEXT, booted: true });
     jumpToSearchResult(
       makeSearchResult({ path: "src/widget.ts", line: 9, side: "RIGHT", kind: "context" }),
+      { scope: "head", revs },
     );
     expect(useUi.getState().context).toBe(FULL_FILE_CONTEXT);
   });
 
-  it("a repo-kind result outside the head diff toasts instead of jumping, and touches nothing", () => {
-    jumpToSearchResult(
-      makeSearchResult({ path: "docs/README.md", line: 1, side: undefined, kind: "repo" }),
-    );
-    expect(useUi.getState().toast?.message).toMatch(/not part of the pr diff/i);
-    expect(useUi.getState().path).toBeNull();
-    expect(useUi.getState().context).toBe(3);
+  it("keeps a commit scope when the search searched it", () => {
+    resetUi({ scope: "c1oid", booted: true });
+    jumpToSearchResult(add("src/a.ts", 4), { scope: "c1oid", revs });
+    expect(useUi.getState().scope).toBe("c1oid");
+    expect(useUi.getState().path).toBe("src/a.ts");
+    expect(useUi.getState().focusLine).toBe("RIGHT:4");
+  });
+
+  it("opens a whole-tree hit outside the diff as a blob panel at revs.right", () => {
+    resetUi({ scope: "head", booted: true });
+    jumpToSearchResult({ ...repoHit("README.md", 9), inDiff: false }, { scope: "head", revs });
+    const panels = useUi.getState().panels;
+    const active = panels.panels.find((p) => p.id === panels.active)!;
+    expect(active.kind).toBe("blob");
+    expect(active.rev).toBe(revs.right);
+    expect(active.line).toBe(9);
+  });
+
+  it("never opens a del hit as a blob panel", () => {
+    resetUi({ scope: "head", booted: true });
+    jumpToSearchResult(del("gone.ts", 3), { scope: "head", revs });
+    const panels = useUi.getState().panels;
+    expect(panels.panels.find((p) => p.id === panels.active)!.kind).not.toBe("blob");
+    expect(useUi.getState().focusLine).toBe("LEFT:3");
+  });
+
+  it("widens context for context and in-diff repo hits", () => {
+    resetUi({ scope: "head", booted: true });
+    jumpToSearchResult({ ...repoHit("src/a.ts", 50), inDiff: true }, { scope: "head", revs });
+    expect(useUi.getState().contextOverride).toBe(FULL_FILE_CONTEXT_VALUE);
   });
 });
 
@@ -7132,7 +7181,10 @@ describe("switchScope location memory", () => {
   it("a search jump does the same", () => {
     switchScope("bbbb22");
     selectFile("src/three.ts");
-    jumpToSearchResult(makeSearchResult({ path: "src/one.ts", line: 1 }));
+    jumpToSearchResult(makeSearchResult({ path: "src/one.ts", line: 1 }), {
+      scope: "head",
+      revs: { left: "L", right: "R" },
+    });
     expect(useUi.getState().scope).toBe("head");
     expect(useUi.getState().path).toBe("src/one.ts");
     switchScope("bbbb22");
@@ -7618,6 +7670,25 @@ describe("switchScope memory across a deferred fetched scope", () => {
     await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
     expect(useUi.getState().path).toBe("src/c.ts");
   });
+
+  it("a search hit in a range not loaded yet lands on the hit's file, not the range's remembered one", async () => {
+    // The range remembers src/b.ts…
+    switchScope(RANGE);
+    selectFile("src/b.ts");
+    switchScope("head");
+    // …its view is gone, and the reader is at head on src/a.ts.
+    dropRangeView();
+    selectFile("src/a.ts");
+    stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
+    jumpToSearchResult(
+      { path: "src/c.ts", line: 1, side: "RIGHT", text: "x", kind: "add" },
+      { scope: RANGE, revs: { left: "fake-left", right: "cccc33" } },
+    );
+    expect(useUi.getState().scope).toBe(RANGE);
+    ensureRangeView(fixtureRef, RANGE);
+    await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
+    expect(useUi.getState().path).toBe("src/c.ts");
+  });
 });
 
 // Every jump switches scope, and a scope switch used to close whatever composer
@@ -7707,7 +7778,14 @@ describe("switchScope and open composers", () => {
         "inbox",
         () => jumpToThread(makeThread({ path: "src/widget.ts", line: 8, originalLine: 8 })),
       ],
-      ["search", () => jumpToSearchResult(makeSearchResult({ path: "src/widget.ts", line: 3 }))],
+      [
+        "search",
+        () =>
+          jumpToSearchResult(makeSearchResult({ path: "src/widget.ts", line: 3 }), {
+            scope: "head",
+            revs: { left: "L", right: "R" },
+          }),
+      ],
       ["pending comment", () => jumpToPendingComment("src/widget.ts", "RIGHT", 3)],
       ["note", () => jumpToNote(makeNote({ line: 3 }))],
     ];

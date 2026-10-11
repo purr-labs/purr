@@ -12,6 +12,7 @@ import {
   rangeFilesOf,
   scopeIndexSpan,
   scopeChipLabel,
+  scopeCrumbLabel,
   rangeViewOf,
   scopeRevs,
   sinceScopeOf,
@@ -339,5 +340,55 @@ describe("query keys (movesKey)", () => {
     const allKeys = [headKey1, commitKey, rangeKey, sinceKey].map((k) => k.join("/"));
     const distinctKeys = new Set(allKeys);
     expect(distinctKeys.size).toBe(4);
+  });
+});
+
+describe("scopeCrumbLabel", () => {
+  const a = oidA;
+  const b = oidB;
+  const commits = [
+    makeCommit({ oid: a, short: "aaaa11", subject: "first commit" }),
+    makeCommit({ oid: b, short: "bbbb22", subject: "second commit" }),
+  ];
+  const reviewedOid = a;
+  const lastReview = makeLastReview({ reviewedOid, reviewedShort: "aaaa11" });
+  const otherCommit = commits[1]!;
+
+  const session = makeSession({ commits });
+  const sessionWithLastReview = makeSession({
+    commits,
+    lastReview,
+  });
+
+  it("labels head, commits, ranges, and since scopes without loaded range views", () => {
+    expect(scopeCrumbLabel(session, "head")).toBe("All changes");
+    expect(scopeCrumbLabel(session, commits[1]!.oid)).toBe(`2 · ${commits[1]!.subject}`);
+    expect(scopeCrumbLabel(session, `${a}..${b}`)).toBe(`${a}..${b}`);
+    // A since scope whose range view is NOT loaded still labels:
+    expect(scopeCrumbLabel(sessionWithLastReview, `since:${reviewedOid}`)).toBe(
+      `Since my review · ${lastReview.reviewedShort}`,
+    );
+    expect(scopeCrumbLabel(session, `since:${otherCommit.oid}`)).toBe(
+      `Since my review · ${otherCommit.short}`,
+    );
+  });
+
+  it("resolves the reviewed short oid from a loaded range view when the scope is abbreviated", () => {
+    const rangeView = makeRangeView({
+      reviewed: reviewedOid,
+    });
+    const sessionWithView: SessionWithRanges = {
+      ...sessionWithLastReview,
+      ranges: { "since:short": rangeView },
+    };
+    expect(scopeCrumbLabel(sessionWithView, "since:short")).toBe(
+      `Since my review · ${lastReview.reviewedShort}`,
+    );
+  });
+
+  it("falls back to slicing raw oid if commit is not found and no lastReview", () => {
+    const unknownOid = "1234567890abcdef";
+    expect(scopeCrumbLabel(session, `since:${unknownOid}`)).toBe("Since my review · 1234567");
+    expect(scopeCrumbLabel(session, unknownOid)).toBe(unknownOid);
   });
 });

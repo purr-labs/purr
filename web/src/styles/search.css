@@ -54,31 +54,6 @@
   border-radius: 999px;
 }
 
-.search-mode {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  margin-bottom: 8px;
-  font-size: 12px;
-  color: var(--text-muted);
-}
-
-.search-mode-option {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  padding: 1px 6px;
-  border-radius: 999px;
-}
-
-/* Native radios keep radiogroup semantics (screen readers, arrow-key nav)
-   but still get the same accent fill as the button-based segmented
-   controls when selected, for a consistent "current choice is blue" look. */
-.search-mode-option:has(input:checked) {
-  background: var(--accent);
-  color: var(--accent-fg);
-}
-
 .search-ctx {
   display: flex;
   align-items: center;
@@ -139,11 +114,6 @@
 .search-result:hover,
 .search-result.active {
   background: var(--bg-sunken);
-}
-
-.search-result.unopenable {
-  color: var(--text-muted);
-  cursor: not-allowed;
 }
 
 .search-result-line {

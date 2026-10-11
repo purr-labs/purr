@@ -108,7 +108,6 @@ import {
 } from "./lib/threadPlacement.ts";
 import { toggleReactionInPayload, viewerHasReaction } from "./lib/reactions.ts";
 import { withPatchedReviewers } from "./lib/reviewBuckets.ts";
-import { isSearchResultOpenable } from "./lib/search.ts";
 import {
   extendScopeTo,
   fetchedScopeQuery,
@@ -4198,36 +4197,35 @@ export const jumpToFailedFileComment = recordedJump((pr: PrRefPayload, path: str
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 
 /**
- * Jumps to a search result from the search panel: search always runs against
- * the head diff (base..head), so the jump always lands in the "All changes"
- * (head) scope — unlike notes, there's no blob to match against a
- * possibly-different current scope. A `repo`-mode result whose file isn't
- * part of the head diff (see `isSearchResultOpenable`) has nowhere to jump —
- * callers must check that before calling this; it's a no-op assertion here.
- * `split` (⌘/ctrl-click) opens the file in a new split panel instead of the
- * active one.
- *
- * An add/del row is always part of the rendered diff no matter the context
- * setting, but a `context`/`repo` result might sit further from any change
- * than the diff view's CURRENT render context (`state.context` — separate
- * from the search's own `ctx` param, which only controls matching) — so it
- * widens to the full file first. Without this, ctx-mode's whole point (nearby
- * unchanged lines are real, reachable results) would routinely dead-end in
- * "Target line not visible".
+ * Jumps to a search result. The search searched `scope`; when that isn't the
+ * view's scope the reader chose it, so the view switches to it, keeping the
+ * hit's file over what the scope remembers (`prefer: "current"`), also when
+ * its range view lands later. Routing is by result kind and the server's
+ * answers only: add/del/context rows are rows of the scope's diff; a `repo`
+ * hit opens in the diff when the server says its file is in it, and
+ * otherwise as the file at the revision searched (`revs.right`), where git
+ * grep found it. `context` and `repo` lines can sit outside the rendered
+ * hunks, so they widen to the full file first. A blob jump returns before
+ * `focusAndFlash` on purpose: `openBlobPanel` sets the panel's line and
+ * `focusLine` itself.
  */
 export const jumpToSearchResult = recordedJump(
-  (result: SearchResult, { split = false } = {}): void => {
-    const session = getSession();
-    if (result.kind === "repo" && session && !isSearchResultOpenable(session.headFiles, result)) {
-      toast("Not part of the PR diff — nowhere to jump to");
+  (
+    result: SearchResult,
+    {
+      scope,
+      revs,
+      split = false,
+    }: { scope: string; revs: { left: string; right: string }; split?: boolean },
+  ): void => {
+    useUi.setState({ searchPanelOpen: false });
+    if (useUi.getState().scope !== scope) switchScope(scope, { prefer: "current" });
+    if (result.kind === "repo" && result.inDiff !== true) {
+      openBlobPanel(result.path, revs.right, result.line);
       return;
     }
-    // A `repo` match's line number is the file's line at head — numerically the
-    // same as the RIGHT (new) side's line number a diff view would show.
     const side: Side = result.side ?? "RIGHT";
-    useUi.setState({ searchPanelOpen: false });
-    switchScope("head");
-    if (result.kind !== "add" && result.kind !== "del") {
+    if (result.kind === "context" || result.kind === "repo") {
       // An OVERRIDE, not the pref: the jump needs the target line rendered; the
       // user did not ask to read every file at full context from now on.
       useUi.setState({ contextOverride: FULL_FILE_CONTEXT });

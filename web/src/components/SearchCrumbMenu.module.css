@@ -1,0 +1,6 @@
+/* The crumb menus open over the sheet: the Positioner is the positioned
+   element, so the layer goes on it (`.jb-menu`'s own z-index is on the
+   Popup and does not lift it out of the sheet). */
+.search-menu-layer {
+  z-index: var(--z-popover-layer);
+}

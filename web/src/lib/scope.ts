@@ -234,3 +234,29 @@ export const scopeChipLabel = (commits: readonly CommitView[], scope: string): s
   if (!from || !to) return null;
   return `${span.to - span.from + 1} commits: ${from.short}..${to.short}`;
 };
+
+/**
+ * The breadcrumb label of `scope`: the JumpBar's commit crumb and the search
+ * sheet's revision crumb. Labels a since or range scope whose range view
+ * isn't loaded too (the reviewed commit's short oid).
+ */
+export const scopeCrumbLabel = (session: SessionWithRanges, scope: string): string => {
+  if (scope === "head") return "All changes";
+  if (scope.startsWith("since:")) {
+    const oid = scope.slice("since:".length);
+    const last = session.lastReview;
+    // Which review an abbreviated link names is the server's answer, on
+    // the loaded view; never a prefix match here.
+    const names = (reviewed: string): boolean =>
+      oid === reviewed || rangeViewOf(session, scope)?.reviewed === reviewed;
+    const short =
+      last && names(last.reviewedOid)
+        ? last.reviewedShort
+        : (session.commits.find((commit) => commit.oid === oid)?.short ?? oid.slice(0, 7));
+    return `Since my review · ${short}`;
+  }
+  if (scope.includes("..")) return scope;
+  const index = session.commits.findIndex((c) => c.oid === scope);
+  if (index !== -1) return `${index + 1} · ${session.commits[index]!.subject}`;
+  return scope;
+};

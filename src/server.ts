@@ -2628,6 +2628,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET annotations": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
+  "GET search": ["query.scope"],
   "POST marks": ["body.scope"],
   "POST marks/batch": ["body.scope"],
   "POST reviewed": ["body.commit"],
@@ -4454,13 +4455,18 @@ export const startServer = async ({
       });
     },
 
-    "GET search": ({ session }, ref, url): Promise<SearchResponse> =>
+    "GET search": ({ session }, ref, url, body, scopes): Promise<SearchResponse> =>
       diffSearch.runSearch(
-        { base: session.base, head: session.head, dir: session.dir },
+        diffSearch.searchSourcesFor(
+          session,
+          scopeFor(session, scopes, "query.scope"),
+          isWhitespaceHidden(url.searchParams.get("ws")),
+        ),
         {
           q: url.searchParams.get("q"),
           mode: url.searchParams.get("mode"),
           ctx: url.searchParams.get("ctx"),
+          path: url.searchParams.get("path"),
         },
       ),
 

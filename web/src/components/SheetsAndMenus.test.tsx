@@ -42,15 +42,15 @@ describe("Phase 6 — Base UI Sheets and Menus", () => {
       expect(screen.queryByPlaceholderText("Search…")).toBeNull();
     });
 
-    it("has THREE scopes segmented: PR diff, PR diff + context, Repo", () => {
+    it("has three line kinds segmented: Changed lines, + Context, Whole tree", () => {
       useUi.setState({ searchPanelOpen: true });
       renderWithData(<SearchPanel />);
 
-      const radioGroup = screen.getByRole("radiogroup", { name: "Search scope" });
-      expect(radioGroup).toBeTruthy();
-      expect(screen.getByLabelText("PR diff")).toBeTruthy();
-      expect(screen.getByLabelText("PR diff + context")).toBeTruthy();
-      expect(screen.getByLabelText("Repo")).toBeTruthy();
+      const group = screen.getByRole("group", { name: "Search lines" });
+      expect(group).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Changed lines" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "+ Context" })).toBeTruthy();
+      expect(screen.getByRole("radio", { name: "Whole tree" })).toBeTruthy();
     });
   });
 

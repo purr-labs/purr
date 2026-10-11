@@ -2319,9 +2319,9 @@ export interface ConnectivityPayload {
 }
 
 /**
- * The three search scopes GET /api/pr/.../search accepts: the head diff's
- * changed lines only, the same plus nearby context lines, or the whole repo
- * at head — independent of whatever commit/range scope the diff view is on.
+ * What GET /api/pr/.../search reads within the searched scope: its changed
+ * lines only, the same plus nearby context lines, or the whole tree at the
+ * scope's right side. The scope itself is the `scope` query parameter.
  */
 export type SearchMode = "diff" | "context" | "repo";
 
@@ -2342,12 +2342,22 @@ export interface SearchResult {
   matchStart?: number;
   matchEnd?: number;
   kind: SearchResultKind;
+  /**
+   * `repo` results only: whether `path` is a file of the searched scope's
+   * diff (the view lists it). False opens the file at `revs.right` instead.
+   */
+  inDiff?: boolean;
 }
 
 /** The GET /api/pr/.../search response, capped server-side at a few hundred results. */
 export interface SearchResponse {
   results: SearchResult[];
   truncated: boolean;
+  /** The resolved sides searched: the diff's left and right, the grep's right. */
+  revs: {
+    left: string;
+    right: string;
+  };
 }
 
 /* ---------------------------------------------------------- storage lifecycle

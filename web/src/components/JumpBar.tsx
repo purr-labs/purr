@@ -17,7 +17,7 @@ import {
 import { copyToClipboard } from "../lib/clipboard.ts";
 import { filesInScope } from "../lib/files.ts";
 import { folderViewLabel } from "../lib/folderView.ts";
-import { rangeViewOf, scopeChipLabel, sinceScopeOf } from "../lib/scope.ts";
+import { rangeViewOf, scopeChipLabel, scopeCrumbLabel, sinceScopeOf } from "../lib/scope.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import { fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
@@ -88,36 +88,6 @@ export const JumpBar = (): ReactNode => {
       : (spanLabel ??
         `commit ${session.commits.find((commit) => commit.oid === scope)?.short ?? scope}`);
 
-  // Derived commit segment label
-  const commitSegmentLabel = (): string => {
-    if (scope === "head") return "All changes";
-    if (scope.startsWith("since:")) {
-      // The selected scope's own commit: the last review's abbreviation only
-      // when that review is what this scope names ("Compare with HEAD" and
-      // another reviewer's link are since scopes too).
-      const oid = scope.slice("since:".length);
-      const last = session.lastReview;
-      // Which review an abbreviated link names is the server's answer, on
-      // the loaded view; never a prefix match here.
-      const names = (reviewed: string): boolean =>
-        oid === reviewed || rangeViewOf(session, scope)?.reviewed === reviewed;
-      const short =
-        last && names(last.reviewedOid)
-          ? last.reviewedShort
-          : (session.commits.find((commit) => commit.oid === oid)?.short ?? oid.slice(0, 7));
-      return `Since my review · ${short}`;
-    }
-    if (scope.includes("..")) {
-      return scope;
-    }
-    const index = session.commits.findIndex((c) => c.oid === scope);
-    if (index !== -1) {
-      const commit = session.commits[index]!;
-      return `${index + 1} · ${commit.subject}`;
-    }
-    return scope;
-  };
-
   // Folder label & sibling folders
   const currentFolder =
     dir !== null
@@ -148,7 +118,7 @@ export const JumpBar = (): ReactNode => {
         ? (path.split("/").pop() ?? path)
         : "Select a file";
 
-  const commitLabelText = commitSegmentLabel();
+  const commitLabelText = scopeCrumbLabel(session, scope);
   const folderLabelText = currentFolder;
   const sinceScopeKey = sinceScopeOf(session);
 

@@ -2215,9 +2215,11 @@ export class GrepSpawnError extends Error {}
 export const grepAtRev = async (
   rev: string,
   pattern: string,
-  { regex = false, dir }: { regex?: boolean; dir?: string } = {},
+  { regex = false, dir, paths }: { regex?: boolean; dir?: string; paths?: readonly string[] } = {},
 ): Promise<GrepResult> => {
   // git grep rejects --end-of-options in 2.43; rev is validated by callers.
+  // Pathspecs follow `--` and are literal, so a path is never read as a rev
+  // or a glob.
   const args = inDir(dir, [
     "grep",
     "-n",
@@ -2228,6 +2230,7 @@ export const grepAtRev = async (
     "-e",
     pattern,
     rev,
+    ...(paths && paths.length > 0 ? ["--", ...paths.map((p) => `:(literal)${p}`)] : []),
   ]);
   let result: Awaited<ReturnType<typeof gitRaw>>;
   try {

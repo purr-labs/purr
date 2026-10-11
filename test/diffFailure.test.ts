@@ -162,6 +162,27 @@ void test("GET /search?q=foo&mode=diff when git diff fails answers 500 error", a
   assert.match(body.error, /git diff failed/i);
 });
 
+void test("GET /search?q=foo&mode=repo when git diff fails answers 500 error", async (t: TestContext) => {
+  const repo = initRepo(t, "purr-diff-fail-search-repo-");
+  const base = commitFile(repo, "f.ts", "const a = 1;\n", "base");
+  const head = commitFile(repo, "f.ts", "const a = 2;\n", "change");
+  const server = await startPrServer(t, {
+    repoDir: repo,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "change" }],
+  });
+
+  const gits = flakyGit(t, "diff", undefined, { glob: "diff\\ *" });
+  gits.fail();
+
+  const res = await fetch(`${server.pr}/search?q=a&mode=repo`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- error payload
+  const body = (await res.json()) as { error: string };
+  assert.match(body.error, /git diff failed/i);
+});
+
 void test("an honest empty diff for a mode flip answers 200", async (t: TestContext) => {
   const repo = initRepo(t, "purr-diff-honest-mode-");
   const base = commitFile(repo, "script.sh", "#!/bin/sh\necho hi\n", "base");

@@ -357,6 +357,10 @@ export const handleScopeBaselineChanged = (
     key,
     setTimeout(() => {
       sinceCoalesceTimers.delete(key);
+      // Search may have read this scope with no range view of its own (a
+      // revision chosen only in the search sheet), so it is refreshed for
+      // every baseline move of the PR.
+      void currentQueryClient.invalidateQueries({ queryKey: ["search", prKey(ref)] });
       const target = parseScope(scope);
       const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(ref));
       if (target?.kind === "commit") {
