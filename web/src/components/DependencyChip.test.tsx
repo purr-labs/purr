@@ -1,0 +1,449 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, fireEvent, render, screen } from "@testing-library/react";
+import type { ReactNode } from "react";
+import type { DependencyChangeItem, DependencyInsightPayload } from "@purr/api-types";
+import { dependencyInsightKey } from "../queries.ts";
+import { fixtureRef, resetUi } from "../test/fixtures.tsx";
+import { DependencyChip } from "./DependencyChip.tsx";
+import styles from "./DependencyChip.module.css";
+
+const lookup = { ecosystem: "npm", name: "left-pad", version: "1.3.0", range: "^1.3.0" };
+const item: DependencyChangeItem = {
+  id: "i1",
+  path: "package.json",
+  line: 4,
+  ecosystem: "npm",
+  name: "left-pad",
+  declaredAs: "left-pad",
+  displayName: "left-pad",
+  section: "dependencies",
+  change: "added",
+  spec: "^1.3.0",
+  previousSpec: null,
+  version: "1.3.0",
+  previousVersion: null,
+  versionSource: "lockfile",
+  lockfile: "package-lock.json",
+  lookup,
+  previousLookup: null,
+  signals: [],
+};
+const insight: DependencyInsightPayload = {
+  ecosystem: "npm",
+  name: "left-pad",
+  version: "1.3.0",
+  versionSource: "given",
+  publishedAt: "2018-04-09T00:00:00Z",
+  latestVersion: "1.3.0",
+  latestPublishedAt: "2018-04-09T00:00:00Z",
+  deprecated: "use String.prototype.padStart()",
+  license: "WTFPL",
+  details: {
+    kind: "npm",
+    weeklyDownloads: null,
+    firstPublishedAt: "2014-03-14T00:00:00Z",
+    installScripts: [],
+  },
+  links: [
+    { label: "npm", url: "https://www.npmjs.com/package/left-pad" },
+    { label: "deps.dev", url: "https://deps.dev/npm/left-pad/1.3.0" },
+    { label: "Repository", url: "https://github.com/left-pad/left-pad" },
+  ],
+  repo: {
+    url: "https://github.com/left-pad/left-pad",
+    trust: "claimed",
+    stars: 1200,
+    forks: 100,
+    openIssues: 3,
+    scorecard: null,
+  },
+  advisories: [],
+  fixedByChange: [],
+  endOfLife: [],
+  signals: [
+    {
+      kind: "deprecated",
+      level: "caution",
+      text: "Deprecated",
+      detail: "use String.prototype.padStart()",
+    },
+  ],
+  unavailable: ["npm downloads"],
+  notFound: false,
+  versionNotFound: false,
+  noMatchingVersion: false,
+};
+const clients: QueryClient[] = [];
+const renderChip = (seed: DependencyInsightPayload | null) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+  clients.push(client);
+  if (seed) client.setQueryData(dependencyInsightKey(lookup, item.previousLookup), seed);
+  else
+    client.setQueryDefaults(dependencyInsightKey(lookup, item.previousLookup), {
+      queryFn: () => new Promise<never>(() => {}),
+    });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return render(<DependencyChip item={item} />, { wrapper });
+};
+
+describe("DependencyChip", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const client of clients.splice(0)) client.clear();
+  });
+  it("shows the chosen signal and opens the card on focus with facts, the trust label and the gap", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    renderChip(insight);
+    const chip = screen.getByRole("button", { name: /Deprecated/ });
+    act(() => chip.focus());
+    expect(screen.getByText(/from package-lock\.json/)).toBeTruthy();
+    expect(screen.getByText("WTFPL")).toBeTruthy();
+    expect(screen.getByText(/unverified claim/)).toBeTruthy();
+    expect(screen.getByText(/npm downloads unavailable/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    fireEvent.keyDown(document, { key: "Escape" });
+    expect(screen.queryByText("WTFPL")).toBeNull();
+  });
+  it("renders nothing while the insight is pending", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    renderChip(null);
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+  it("renders when no matching version without requesting card facts", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const noMatchInsight: DependencyInsightPayload = {
+      ...insight,
+      signals: [
+        {
+          kind: "not-found",
+          level: "caution",
+          text: "No matching version",
+          detail: `No published version matches ${item.lookup?.range ?? item.spec}`,
+        },
+      ],
+      noMatchingVersion: true,
+    };
+    renderChip(noMatchInsight);
+    const chip = screen.getByRole("button", { name: /No matching version/ });
+    expect(chip).toBeTruthy();
+    expect(chip.className).toContain("caution");
+    act(() => chip.focus());
+    const cardLine = document.querySelector(".no-matching-version");
+    expect(cardLine).not.toBeNull();
+    expect(cardLine!.textContent).toContain("No published version matches");
+  });
+  it("renders a good chip with fixes-vulnerabilities signal and Fixed by this change section with both ids", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const fixedInsight: DependencyInsightPayload = {
+      ...insight,
+      signals: [
+        {
+          kind: "fixes-vulnerabilities",
+          level: "good",
+          text: "Fixes 2 vulnerabilities",
+          detail: null,
+        },
+      ],
+      fixedByChange: [
+        {
+          id: "GHSA-35jh-r3h4-6jhm",
+          aliases: ["CVE-2021-23337"],
+          severity: "HIGH",
+          cvssScore: 7.5,
+          summary: "Command Injection in lodash",
+        },
+        {
+          id: "GHSA-29mw-wpgm-hmr9",
+          aliases: ["CVE-2020-28500"],
+          severity: "MODERATE",
+          cvssScore: 5.3,
+          summary: "ReDoS in lodash",
+        },
+      ],
+    };
+    renderChip(fixedInsight);
+    const chip = screen.getByRole("button", { name: /Fixes 2 vulnerabilities/ });
+    expect(chip).toBeTruthy();
+    expect(chip.className).toContain("good");
+    act(() => chip.focus());
+    expect(screen.getByText("Fixed by this change")).toBeTruthy();
+    expect(screen.getByText("GHSA-35jh-r3h4-6jhm")).toBeTruthy();
+    expect(screen.getByText("GHSA-29mw-wpgm-hmr9")).toBeTruthy();
+  });
+
+  it("renders advisories sorted by severity then score, with first CVE alias as title and severity badges", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const advisoryInsight: DependencyInsightPayload = {
+      ...insight,
+      advisories: [
+        {
+          id: "GHSA-a",
+          aliases: ["CVE-1"],
+          severity: "MODERATE",
+          cvssScore: 5.3,
+          summary: "Moderate vuln",
+          fixedIn: null,
+          url: "https://osv.dev/vulnerability/GHSA-a",
+          malicious: false,
+          introduced: false,
+        },
+        {
+          id: "GHSA-b",
+          aliases: ["CVE-2"],
+          severity: "HIGH",
+          cvssScore: 8.1,
+          summary: "High vuln",
+          fixedIn: null,
+          url: "https://osv.dev/vulnerability/GHSA-b",
+          malicious: false,
+          introduced: false,
+        },
+        {
+          id: "GHSA-c",
+          aliases: [],
+          severity: null,
+          cvssScore: null,
+          summary: "Unrated vuln",
+          fixedIn: null,
+          url: "https://osv.dev/vulnerability/GHSA-c",
+          malicious: false,
+          introduced: false,
+        },
+      ],
+    };
+    renderChip(advisoryInsight);
+    const chip = screen.getByRole("button", { name: /Deprecated/ });
+    act(() => chip.focus());
+
+    const titles = Array.from(document.querySelectorAll(".advisory-header a")).map(
+      (el) => el.textContent,
+    );
+    expect(titles).toEqual(["CVE-2", "CVE-1", "GHSA-c"]);
+
+    expect(screen.getByText("HIGH 8.1")).toBeTruthy();
+    expect(screen.getByText("MODERATE 5.3")).toBeTruthy();
+    expect(screen.getByText("Not rated")).toBeTruthy();
+
+    const footerOsvLinks = Array.from(document.querySelectorAll(`.${styles.footer} a`)).filter(
+      (el) => el.textContent === "OSV",
+    );
+    expect(footerOsvLinks).toHaveLength(1);
+    expect(footerOsvLinks[0]?.getAttribute("href")).toBe(
+      "https://osv.dev/list?ecosystem=npm&q=left-pad",
+    );
+    expect(screen.queryByText(/OSV \(/)).toBeNull();
+  });
+
+  it("renders 'Upgrading to X or later fixes all of these' when every advisory has fixedIn, else omits it", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const fixedInInsight: DependencyInsightPayload = {
+      ...insight,
+      advisories: [
+        {
+          id: "GHSA-1",
+          aliases: ["CVE-1"],
+          severity: "HIGH",
+          cvssScore: 8.0,
+          summary: "Vuln 1",
+          fixedIn: "4.17.21",
+          url: "https://osv.dev/vulnerability/GHSA-1",
+          malicious: false,
+          introduced: false,
+        },
+        {
+          id: "GHSA-2",
+          aliases: ["CVE-2"],
+          severity: "HIGH",
+          cvssScore: 8.0,
+          summary: "Vuln 2",
+          fixedIn: "4.17.23",
+          url: "https://osv.dev/vulnerability/GHSA-2",
+          malicious: false,
+          introduced: false,
+        },
+      ],
+    };
+    const { unmount } = renderChip(fixedInInsight);
+    const chip1 = screen.getByRole("button", { name: /Deprecated/ });
+    act(() => chip1.focus());
+    expect(screen.getByText("Upgrading to 4.17.23 or later fixes all of these")).toBeTruthy();
+
+    unmount();
+
+    const partialFixInsight: DependencyInsightPayload = {
+      ...insight,
+      advisories: [
+        {
+          ...fixedInInsight.advisories[0]!,
+        },
+        {
+          ...fixedInInsight.advisories[1]!,
+          fixedIn: null,
+        },
+      ],
+    };
+    renderChip(partialFixInsight);
+    const chip2 = screen.getByRole("button", { name: /Deprecated/ });
+    act(() => chip2.focus());
+    expect(screen.queryByText(/Upgrading to .* fixes all of these/)).toBeNull();
+  });
+
+  it("accessible name includes package name prefix", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const lodashItem: DependencyChangeItem = {
+      ...item,
+      name: "lodash",
+      declaredAs: "lodash",
+      displayName: "lodash",
+      lookup: { ecosystem: "npm", name: "lodash", version: "4.17.20", range: "^4.17.20" },
+    };
+    const lodashInsight: DependencyInsightPayload = {
+      ...insight,
+      name: "lodash",
+      signals: [
+        {
+          kind: "vulnerable",
+          level: "alert",
+          text: "3 vulnerabilities · 1 high",
+          detail: null,
+        },
+      ],
+    };
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    clients.push(client);
+    client.setQueryData(
+      dependencyInsightKey(lodashItem.lookup!, lodashItem.previousLookup),
+      lodashInsight,
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DependencyChip item={lodashItem} />, { wrapper });
+
+    expect(screen.getByRole("button", { name: "lodash: 3 vulnerabilities · 1 high" })).toBeTruthy();
+  });
+
+  it("renders docker card facts: header node, single Last rebuilt row, digest 0a7108bf6c7b, and three EOL status strings", () => {
+    resetUi({ pr: fixtureRef, showDependencyInsights: true });
+    const fullDigest = "sha256:0a7108bf6c7b1234567890abcdef12345678";
+    const dockerItem: DependencyChangeItem = {
+      id: "dock-node",
+      path: "Dockerfile",
+      line: 1,
+      ecosystem: "docker",
+      name: "docker.io/library/node",
+      declaredAs: "node",
+      displayName: "node",
+      section: "stage:0",
+      change: "added",
+      spec: "node:22-alpine",
+      previousSpec: null,
+      version: "22-alpine",
+      previousVersion: null,
+      versionSource: "tag",
+      lockfile: null,
+      lookup: {
+        ecosystem: "docker",
+        name: "docker.io/library/node",
+        version: "22-alpine",
+        range: "22-alpine",
+      },
+      previousLookup: null,
+      signals: [],
+    };
+    const dockerCardInsight: DependencyInsightPayload = {
+      ...insight,
+      signals: [],
+      ecosystem: "docker",
+      name: "docker.io/library/node",
+      version: "22-alpine",
+      publishedAt: new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString(),
+      endOfLife: [
+        {
+          product: "nodejs",
+          label: "Node.js",
+          cycle: "22",
+          eolDate: "2027-04-30",
+          isEol: false,
+          introduced: false,
+        },
+        {
+          product: "nodejs",
+          label: "Node.js",
+          cycle: "18",
+          eolDate: "2025-04-30",
+          isEol: true,
+          introduced: true,
+        },
+        {
+          product: "golang",
+          label: "Go",
+          cycle: "1.20",
+          eolDate: null,
+          isEol: true,
+          introduced: false,
+        },
+      ],
+      details: {
+        kind: "docker",
+        registry: "docker.io",
+        official: true,
+        pulls: 7115069790,
+        stars: 65821972,
+        digest: fullDigest,
+        pinnedDigest: null,
+        pinCurrent: null,
+        visible: true,
+      },
+    };
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    clients.push(client);
+    client.setQueryData(
+      dependencyInsightKey(dockerItem.lookup!, dockerItem.previousLookup),
+      dockerCardInsight,
+    );
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DependencyChip item={dockerItem} />, { wrapper });
+
+    // Accessible name uses item.displayName: "node: rebuilt 3d ago · not scanned"
+    const chip = screen.getByRole("button", { name: "node: rebuilt 3d ago · not scanned" });
+    expect(chip).toBeTruthy();
+    expect(chip.className).toContain("fact");
+
+    act(() => chip.focus());
+
+    // Card header shows item.declaredAs ("node"), normalised name as "Image"
+    expect(screen.getByText("node")).toBeTruthy();
+    expect(screen.getByText("docker.io/library/node")).toBeTruthy();
+
+    // Exactly one publish row ("Last rebuilt") and no "Version published"
+    expect(screen.getAllByText("Last rebuilt")).toHaveLength(1);
+    expect(screen.queryByText("Version published")).toBeNull();
+
+    // Digest shown as first 12 hex after sha256: with full value in title
+    const digestSpan = screen.getByTitle(fullDigest);
+    expect(digestSpan.textContent).toBe("0a7108bf6c7b");
+    expect(screen.getByRole("button", { name: "Copy digest" })).toBeTruthy();
+
+    // Formatted counts (7.1B, 65.8M)
+    expect(screen.getByText("7.1B")).toBeTruthy();
+    expect(screen.getByText("65.8M")).toBeTruthy();
+
+    // EOL rows status strings for all three cases
+    expect(screen.getByText("supported until 2027-04-30")).toBeTruthy();
+    expect(screen.getByText("end-of-life since 2025-04-30")).toBeTruthy();
+    expect(screen.getByText("end-of-life date unknown")).toBeTruthy();
+  });
+});

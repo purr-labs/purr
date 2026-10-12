@@ -19,6 +19,7 @@ import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../a
 import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  dependencyChangesPrefix,
   invalidateMarks,
   commitChecksKey,
   fetchSession,
@@ -401,6 +402,10 @@ export const handleScopeBaselineChanged = (
           refetchSession(currentQueryClient, ref);
         }
       }
+      if (reviewed !== null) {
+        void currentQueryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(ref) });
+        void currentQueryClient.invalidateQueries({ queryKey: dependencyChangesPrefix(ref) });
+      }
     }, COALESCE_WINDOW_MS),
   );
   return true;
@@ -631,7 +636,10 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   // event-driven, so re-ask all of them rather than keep what may be stale.
   // Not on the stream's FIRST open: nothing was missed, and the queries are
   // loading anyway — re-asking would fetch every one of them twice.
-  if (reconnect) void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
+  if (reconnect) {
+    void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
+    void currentQueryClient.invalidateQueries({ queryKey: ["dependency-changes"] });
+  }
   const { pr, scope, tabs } = useUi.getState();
   // Any review-changed event missed while offline is recovered on reconnect for all open tabs.
   if (reconnect) {

@@ -34,6 +34,7 @@ import type {
   SessionPayload,
   TimelineEventPayload,
   DiffResponse,
+  DependencyChangesPayload,
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
@@ -52,6 +53,7 @@ import {
   connectivityKey,
   marksKey,
   notesKey,
+  dependencyChangesKey,
   mentionableKey,
   mergeBoxKey,
   rangeViewKey,
@@ -97,6 +99,14 @@ export const emptyAnnotations: CheckAnnotationsPayload = {
   items: [],
   runs: [],
   truncated: [],
+};
+
+/** An empty dependency changes payload. */
+export const emptyDependencyChanges: DependencyChangesPayload = {
+  scope: "head",
+  view: "head-sha",
+  items: [],
+  notes: [],
 };
 
 /** An empty CI-checks rollup — the PR has no checks at all. */
@@ -675,6 +685,7 @@ const initialUi = (): Partial<UiState> => ({
   lightboxImage: null,
   booted: true,
   showCiAnnotations: true,
+  showDependencyInsights: true,
   hideWhitespace: false,
   wrap: true,
   sidebarOpen: true,
@@ -853,6 +864,10 @@ export const renderWithData = (
       head: annotations.head === "head-sha" && session ? session.head : annotations.head,
     });
   }
+  client.setQueryData(
+    dependencyChangesKey(fixtureRef, "head", session?.base, session?.head),
+    emptyDependencyChanges,
+  );
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>
       <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>

@@ -89,6 +89,7 @@ import * as uiStateStore from "./uiState.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
 import {
+  cacheDir as getCacheDir,
   cloneCachePath,
   createOpenFn,
   createSessionManager,
@@ -223,7 +224,19 @@ import type {
   MovedSinceReviewPayload,
   WhitespaceModePayload,
   WhitespaceMode,
+  DependencyChangesPayload,
+  DependencyChangeItem,
+  DependencyInsightPayload,
 } from "@purr/api-types";
+import { cachedDependencyChanges, dependencyChanges } from "./dependencies/changes.ts";
+import {
+  createInsightService,
+  validateInsightQuery,
+  type InsightQuery,
+  type InsightService,
+} from "./dependencies/insight.ts";
+import { createOutbound } from "./dependencies/fetch.ts";
+import { createTtlCache } from "./dependencies/cache.ts";
 import {
   currentWhitespaceMode,
   isWhitespaceMode,
@@ -2274,6 +2287,8 @@ export interface StartServerOptions {
   now?: () => number;
   /** Custom session opener; defaults to defaultOpen. Used by route tests. */
   openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
+  /** Dependency insight service; defaults to production service with disk caching. */
+  dependencyInsight?: InsightService;
 }
 
 /**
@@ -2626,6 +2641,7 @@ const ROUTE_SCOPES: Readonly<Record<string, readonly ScopeParam[]>> = {
   "GET moves/since-review": [],
   "GET range": ["query.since", "query.from+to"],
   "GET annotations": ["query.scope"],
+  "GET dependencies": ["query.scope"],
   "GET line-history": ["query.scope"],
   "GET marks": ["query.scope"],
   "GET search": ["query.scope"],
@@ -2749,6 +2765,14 @@ const olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
  * pages are refused with no network at all.
  */
 const olderReviewPagesFetched = new WeakMap<Session, number>();
+
+const dependenciesCache = new WeakMap<
+  Session,
+  Map<
+    string,
+    Promise<{ items: DependencyChangeItem[]; notes: { path: string | null; message: string }[] }>
+  >
+>();
 
 /**
  * Fetches ONE page of older submitted reviews (`github.olderReviewCommits`)
@@ -3053,12 +3077,20 @@ export const startServer = async ({
   eventBroker: explicitEventBroker,
   annotationsCache: explicitAnnotationsCache,
   owners: explicitOwners,
+  dependencyInsight: explicitDependencyInsight,
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
 }: StartServerOptions): Promise<Server> => {
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
+  const dependencyInsight =
+    explicitDependencyInsight ??
+    createInsightService({
+      outbound: createOutbound({ fetch: globalThis.fetch, now: () => Date.now() }),
+      cache: createTtlCache({ now: () => Date.now(), dir: join(getCacheDir(), "dependencies") }),
+      now: () => Date.now(),
+    });
   const annotationsCache = explicitAnnotationsCache ?? createAnnotationsCache();
   const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
@@ -5070,6 +5102,80 @@ export const startServer = async ({
         runs: rPayload.runs,
         truncated: rPayload.truncated,
       };
+    },
+
+    /**
+     * Package manifest and lockfile changes for a scope.
+     */
+    "GET dependencies": async (
+      { session },
+      _ref,
+      _url,
+      _body,
+      scopes,
+    ): Promise<DependencyChangesPayload> => {
+      const scope = scopes.raw["query.scope"] ?? "head";
+      const r = scopeFor(session, scopes, "query.scope");
+      const pairKey = `${r.left}..${r.right}`;
+
+      let sessionMap = dependenciesCache.get(session);
+      if (!sessionMap) {
+        sessionMap = new Map();
+        dependenciesCache.set(session, sessionMap);
+      }
+
+      const { items, notes } = await cachedDependencyChanges(sessionMap, pairKey, () =>
+        dependencyChanges({
+          dir: session.dir,
+          left: r.left,
+          right: r.right,
+          conflicted: r.conflicted,
+          scope,
+          view: resolutionOf(r),
+          owner: splitOwnerRepo(session.repo).owner,
+        }).then((payload) => ({ items: payload.items, notes: payload.notes })),
+      );
+      return {
+        scope,
+        view: resolutionOf(r),
+        items,
+        notes,
+      };
+    },
+
+    /**
+     * Package insight data for an added or changed dependency.
+     */
+    "GET dependency-insight": async (_entry, _ref, url): Promise<DependencyInsightPayload> => {
+      const params = url.searchParams;
+      const ecosystem = params.get("ecosystem") ?? "";
+      const name = params.get("name") ?? "";
+      const versionParam = params.get("version");
+      const version = versionParam === "" || versionParam === null ? null : versionParam;
+      const range = params.get("range") ?? "";
+      const freshParam = params.get("fresh");
+      const prevVersionParam = params.get("previousVersion");
+      const previousVersion =
+        prevVersionParam === "" || prevVersionParam === null ? undefined : prevVersionParam;
+      const prevRangeParam = params.get("previousRange");
+      const previousRange =
+        prevRangeParam === "" || prevRangeParam === null ? undefined : prevRangeParam;
+      const pinParam = params.get("pin");
+      const pin = pinParam === "" || pinParam === null ? undefined : pinParam;
+
+      const query: InsightQuery = {
+        ecosystem,
+        name,
+        version,
+        range,
+        ...(freshParam === "1" ? { fresh: true } : {}),
+        ...(previousVersion !== undefined ? { previousVersion } : {}),
+        ...(previousRange !== undefined ? { previousRange } : {}),
+        ...(pin !== undefined ? { pin } : {}),
+      };
+
+      validateInsightQuery(query);
+      return await dependencyInsight.insight(query);
     },
 
     /**

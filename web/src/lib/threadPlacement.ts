@@ -190,6 +190,20 @@ export const pathAtScopeCached = (
 };
 
 /**
+ * Resolves an annotation's path in the current view scope.
+ * If the annotation is from the PR head, maps its path to the scope via `pathAtScopeCached`;
+ * otherwise returns its own path verbatim.
+ */
+export const annotationPathInView = (
+  item: { sourceRev: string; annotation: { path: string } },
+  session: AnchorSession,
+  scope: string,
+): string =>
+  item.sourceRev === session.head
+    ? pathAtScopeCached(session, scope, item.annotation.path)
+    : item.annotation.path;
+
+/**
  * Returns the last commit in the PR up to `headCommitOid` that modified `headPath`.
  * For a review comment written while a merge commit (or unrelated commit) was PR HEAD,
  * this finds the historical commit that actually modified the file, so "View commit"

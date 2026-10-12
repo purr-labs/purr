@@ -46,15 +46,30 @@ import { whenPresent } from "../lib/whenPresent.ts";
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
-import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  cachedDiffFile,
+  dependencyInsightKey,
+  useCheckAnnotations,
+  useDiffShapes,
+  useDependencyChanges,
+  useReview,
+  useSession,
+} from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
+import {
+  computeCollapsedSummaryCounts,
+  gatedSectionEstimate,
+  type CollapsedCounts,
+} from "../lib/collapsedSummary.ts";
 import {
   BlockHeightsContext,
   FileDiffBody,
   PaneWidthContext,
   PlaceBlock,
   useBlockScope,
+  CollapsedSummaryCountsContext,
   wrapCharsFor,
 } from "./DiffPane.tsx";
 import { KrakenLoadingLine } from "./KrakenLoader.tsx";
@@ -315,7 +330,30 @@ export const FolderDiff = ({
   const wrapEnabled = useUi((state) => state.wrap);
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
+
+  const queryClient = useQueryClient();
+  const annotationsData = useCheckAnnotations(scope).data;
+  const dependencyData = useDependencyChanges(scope).data;
+
+  const summaryCountsMap = useMemo(() => {
+    return computeCollapsedSummaryCounts({
+      session,
+      scope,
+      annotations: showCiAnnotations ? annotationsData?.items : undefined,
+      dependencyItems: showDependencyInsights ? dependencyData?.items : undefined,
+      getInsight: (l, p) => queryClient.getQueryData(dependencyInsightKey(l, p)),
+    });
+  }, [
+    session,
+    scope,
+    showCiAnnotations,
+    annotationsData,
+    showDependencyInsights,
+    dependencyData,
+    queryClient,
+  ]);
   const [, setRenderedWidth] = useState(0);
   const layout = prefsKey({
     view,
@@ -324,6 +362,7 @@ export const FolderDiff = ({
     wrap: wrapEnabled,
     commentsMode,
     showCiAnnotations,
+    showDependencyInsights,
     blameGutterOpen,
     splitRatio: 50,
   });
@@ -346,7 +385,7 @@ export const FolderDiff = ({
         })
       : null;
   const estimateBody = (file: FileView, gated: boolean): number => {
-    if (gated) return sectionHeightEstimate(file, true);
+    if (gated) return gatedSectionEstimate(summaryCountsMap.get(file.path));
     const cached = pr ? cachedDiffFile(pr, scope, file.path, context, hideWhitespace) : undefined;
     if (cached) return Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, chars));
     const shape = shapes?.get(file.path);
@@ -561,43 +600,46 @@ export const FolderDiff = ({
   }
 
   return (
-    <div className="folder-diff" ref={wrap}>
-      <PlaceBlock>
-        <MoveStatusBanner />
-      </PlaceBlock>
-      {files.map((file) => {
-        const gated = gatedCollapsed(file, loadedLargeDiffs);
-        // A real measurement for THESE display prefs first; failing that, the
-        // estimate — widened by the file's actual row count when its diff is
-        // already cached, so a context change re-reserves honestly instead of
-        // keeping a narrow-context height (see `sectionHeightEstimate`).
-        const height =
-          (gated
-            ? undefined
-            : blockHeights.get(
-                sectionId(heightScope, file.path),
-                withWidth(layout, paneWidth.current ?? 0),
-              )) ?? estimateBody(file, gated);
-        return (
-          <FileSection
-            key={file.path}
-            file={file}
-            collapsed={collapsed.has(file.path)}
-            mounted={near.has(file.path) || pinned.has(file.path)}
-            isActive={activePath === file.path}
-            active={active && activePath === file.path}
-            placeholderHeight={height}
-            id={sectionId(heightScope, file.path)}
-            layout={layout}
-            gated={gated}
-            register={register}
-            onToggle={toggleCollapsed}
-            onActivate={activate}
-            panelId={panelId}
-          />
-        );
-      })}
-    </div>
+    <CollapsedSummaryCountsContext.Provider value={summaryCountsMap}>
+      <div className="folder-diff" ref={wrap}>
+        <PlaceBlock>
+          <MoveStatusBanner />
+        </PlaceBlock>
+        {files.map((file) => {
+          const gated = gatedCollapsed(file, loadedLargeDiffs);
+          // A real measurement for THESE display prefs first; failing that, the
+          // estimate — widened by the file's actual row count when its diff is
+          // already cached, so a context change re-reserves honestly instead of
+          // keeping a narrow-context height (see `sectionHeightEstimate`).
+          const height =
+            (gated
+              ? undefined
+              : blockHeights.get(
+                  sectionId(heightScope, file.path),
+                  withWidth(layout, paneWidth.current ?? 0),
+                )) ?? estimateBody(file, gated);
+          return (
+            <FileSection
+              key={file.path}
+              file={file}
+              collapsed={collapsed.has(file.path)}
+              mounted={near.has(file.path) || pinned.has(file.path)}
+              isActive={activePath === file.path}
+              active={active && activePath === file.path}
+              placeholderHeight={height}
+              id={sectionId(heightScope, file.path)}
+              layout={layout}
+              gated={gated}
+              summaryCounts={gated ? summaryCountsMap.get(file.path) : undefined}
+              register={register}
+              onToggle={toggleCollapsed}
+              onActivate={activate}
+              panelId={panelId}
+            />
+          );
+        })}
+      </div>
+    </CollapsedSummaryCountsContext.Provider>
   );
 };
 
@@ -624,6 +666,7 @@ const FileSection = memo(function FileSection({
   id,
   layout,
   gated,
+  summaryCounts,
   register,
   onToggle,
   onActivate,
@@ -644,6 +687,7 @@ const FileSection = memo(function FileSection({
   layout: string;
   /** Behind "Load diff": the body is only its gate bar, whose height is not the diff's. */
   gated: boolean;
+  summaryCounts?: CollapsedCounts;
   register: (element: HTMLElement | null) => (() => void) | undefined;
   onToggle: (path: string) => void;
   onActivate: (path: string) => void;
@@ -686,6 +730,7 @@ const FileSection = memo(function FileSection({
     [register],
   );
   const placeholder = { [PLACEHOLDER_ATTRIBUTE]: "" };
+  const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
   return (
     <section
       className={`file-section ${isActive ? "active" : ""}`}
@@ -704,20 +749,10 @@ const FileSection = memo(function FileSection({
               // The active section is a jump's target: its rows must be in the
               // same commit, for the jump to find its line.
               deferRows={!isActive}
-              loading={
-                <div
-                  className="file-section-loading"
-                  {...placeholder}
-                  style={{ height: placeholderHeight }}
-                />
-              }
+              loading={<div className="file-section-loading" {...placeholder} style={{ height }} />}
             />
           ) : (
-            <div
-              className="file-section-placeholder"
-              {...placeholder}
-              style={{ height: placeholderHeight }}
-            />
+            <div className="file-section-placeholder" {...placeholder} style={{ height }} />
           )}
         </div>
       )}

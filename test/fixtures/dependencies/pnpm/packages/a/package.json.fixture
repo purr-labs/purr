@@ -1,0 +1,1 @@
+{"name":"a","version":"1.0.0","dependencies":{"react":"catalog:","lodash-alias":"npm:lodash@^4.17.20","b":"workspace:*","@types/node":"^20.0.0"},"peerDependencies":{"react-dom":"^18"},"optionalDependencies":{"fsevents":"^2.3.2"}}

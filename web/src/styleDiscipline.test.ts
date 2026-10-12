@@ -245,9 +245,9 @@ const LEGACY_PX_ALLOWLIST = new Set([
 const CLASS_QUERY_ALLOWLIST = new Set([
   "web/src/App.tsx:1157",
   "web/src/App.tsx:1159",
-  "web/src/components/DiffPane.tsx:4169",
-  "web/src/components/FolderDiff.tsx:432",
-  "web/src/components/FolderDiff.tsx:663",
+  "web/src/components/DiffPane.tsx:4207",
+  "web/src/components/FolderDiff.tsx:471",
+  "web/src/components/FolderDiff.tsx:707",
 ]);
 
 const STYLES_ORDER = [

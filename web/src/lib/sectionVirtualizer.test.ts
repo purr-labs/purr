@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   COLLAPSED_SECTION_HEIGHT,
+  collapsedSectionHeight,
   estimateSectionHeight,
   MIN_SECTION_HEIGHT,
   nearIndices,
@@ -77,4 +78,9 @@ describe("nearIndices", () => {
     const layout = [800, OVERSCAN_PX + 1, 10_000];
     expect(nearIndices(layout, 0, 800)).toEqual(new Set([0, 1]));
   });
+});
+
+it("a collapsed section with a summary reserves one more line", () => {
+  expect(collapsedSectionHeight(false)).toBe(COLLAPSED_SECTION_HEIGHT);
+  expect(collapsedSectionHeight(true)).toBe(COLLAPSED_SECTION_HEIGHT + ROW_HEIGHT);
 });

@@ -43,6 +43,9 @@ export const MIN_SECTION_HEIGHT = 40;
  */
 export const COLLAPSED_SECTION_HEIGHT = 48;
 
+export const collapsedSectionHeight = (hasSummary: boolean): number =>
+  hasSummary ? COLLAPSED_SECTION_HEIGHT + ROW_HEIGHT : COLLAPSED_SECTION_HEIGHT;
+
 /**
  * One section body's height estimate, collapse-aware: a gated (collapsed)
  * section reserves only its gate bar; anything else reserves its diff estimate

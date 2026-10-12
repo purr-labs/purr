@@ -25,6 +25,8 @@ export interface DisplayPrefs {
   readonly commentsMode: CommentsMode;
   /** CI annotation rows shown. */
   readonly showCiAnnotations: boolean;
+  /** Dependency insight rows shown. */
+  readonly showDependencyInsights: boolean;
 }
 
 /**
@@ -47,6 +49,7 @@ const SETTLING: {
   // Shown annotations wait on line maps wherever the annotated commit isn't
   // this view's; hidden ones just go.
   showCiAnnotations: (_prev, next) => (next.showCiAnnotations ? "arrives" : "relayout"),
+  showDependencyInsights: (_prev, next) => (next.showDependencyInsights ? "arrives" : "relayout"),
 };
 
 const NAMES = [
@@ -56,6 +59,7 @@ const NAMES = [
   "hideWhitespace",
   "commentsMode",
   "showCiAnnotations",
+  "showDependencyInsights",
 ] as const satisfies readonly (keyof DisplayPrefs)[];
 type Unlisted = Exclude<keyof DisplayPrefs, (typeof NAMES)[number]>;
 
@@ -71,6 +75,7 @@ export const selectDisplayPrefs = (state: UiState): DisplayPrefs => ({
   hideWhitespace: state.hideWhitespace,
   commentsMode: state.commentsMode,
   showCiAnnotations: state.showCiAnnotations,
+  showDependencyInsights: state.showDependencyInsights,
 });
 
 /** The current preferences: a new object only when one of them changes. */

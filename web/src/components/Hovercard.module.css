@@ -5,8 +5,10 @@
   gap: var(--space-4);
   margin-top: var(--space-2);
   padding: 10px 12px;
-  min-width: 220px;
-  max-width: 300px;
+  /* A card that needs more room sets these on the surface (HoverSurface's
+     `className`), so its width never depends on stylesheet order. */
+  min-width: var(--hovercard-min-width, 220px);
+  max-width: var(--hovercard-max-width, 300px);
   white-space: normal;
 }
 

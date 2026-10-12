@@ -1,0 +1,1 @@
+{"imports":{"lodash":"npm:lodash@^4.17.20","chalk/":"npm:chalk@5/","@std/path":"jsr:@std/path@^1.0.0","rd":"npm:react-dom@^18.2.0"}}

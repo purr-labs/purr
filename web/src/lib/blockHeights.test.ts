@@ -18,6 +18,7 @@ const base: LayoutPrefs = {
   wrap: true,
   commentsMode: "open",
   showCiAnnotations: true,
+  showDependencyInsights: true,
   blameGutterOpen: false,
   splitRatio: 50,
   width: 800,
@@ -50,6 +51,10 @@ describe("layoutKey", () => {
 
   it("invalidates when showCiAnnotations changes", () => {
     expect(layoutKey(base)).not.toBe(layoutKey({ ...base, showCiAnnotations: false }));
+  });
+
+  it("invalidates when showDependencyInsights changes", () => {
+    expect(layoutKey(base)).not.toBe(layoutKey({ ...base, showDependencyInsights: false }));
   });
 
   it("invalidates when blameGutterOpen changes", () => {

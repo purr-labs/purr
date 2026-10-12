@@ -10,10 +10,19 @@ import type { SessionPayload } from "@purr/api-types";
 
 import { jumpToPendingComment, moveFile } from "../actions.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
-import { highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  checkAnnotationsKey,
+  highlightKey,
+  notesKey,
+  dependencyChangesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
+  emptyAnnotations,
   emptyNotes,
+  emptyDependencyChanges,
   emptyReview,
   fixtureRef,
   makeFile,
@@ -108,9 +117,15 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 );
 
 const renderPane = (): void => {
-  queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
+  const session = bigSession();
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
   queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  queryClient.setQueryData(
+    dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+    emptyDependencyChanges,
+  );
   seed("src/widget.ts", smallDiff("src/widget.ts"));
   seed("big.ts", hugeDiff("big.ts"));
   seed("lockfile.yaml", smallDiff("lockfile.yaml"));

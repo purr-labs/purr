@@ -52,6 +52,7 @@ import type {
   MarksPayload,
   MovedSinceReview,
   WhitespaceMode,
+  DependencyChangeItem,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
@@ -4032,6 +4033,17 @@ export const jumpToAnnotation = recordedJump(
     }
   },
 );
+
+/**
+ * Jumps to a dependency change item: selects the file, expands ancestors,
+ * loads large diff if gated, and focuses+flashes the line (on the RIGHT side).
+ */
+export const jumpToDependencyItem = recordedJump((item: DependencyChangeItem): void => {
+  selectFile(item.path);
+  expandAncestors(item.path);
+  loadLargeDiff(item.path);
+  focusAndFlash("RIGHT", item.line);
+});
 
 /* ---------------------------------------------------------------- blame */
 

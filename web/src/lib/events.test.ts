@@ -11,6 +11,7 @@ import {
   marksKey,
   marksQueryOptions,
   movesKey,
+  dependencyChangesKey,
   prKey,
   rangeViewKey,
   rangeViewQuery,
@@ -867,6 +868,19 @@ describe("handleScopeBaselineChanged", () => {
   it("rejects a malformed payload", () => {
     expect(handleScopeBaselineChanged("{}", newClient())).toBe(false);
     expect(handleScopeBaselineChanged("not json", newClient())).toBe(false);
+  });
+
+  it("after handleScopeBaselineChanged for a since scope, a seeded dependency-changes query for that PR is invalidated", async () => {
+    const client = newClient();
+    seedSession(client, fixtureRef, makeSession());
+    seedRangeView(client, fixtureRef, SINCE, makeRangeView({ reviewed: R, resolution: "old" }));
+    const pkgKey = dependencyChangesKey(fixtureRef, SINCE);
+    client.setQueryData(pkgKey, { scope: SINCE, view: "old", items: [], notes: [] });
+    stubFetch({ "/range?": makeRangeView({ reviewed: R, resolution: "new" }) });
+    await deliver(client, eventFor(SINCE, "new"));
+    await waitFor(() => {
+      expect(client.getQueryState(pkgKey)?.isInvalidated).toBe(true);
+    });
   });
 });
 

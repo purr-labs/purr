@@ -21,6 +21,7 @@ export interface LayoutPrefs {
   wrap: boolean;
   commentsMode: CommentsMode;
   showCiAnnotations: boolean;
+  showDependencyInsights: boolean;
   blameGutterOpen: boolean;
   /** The split divider's ratio (0-100). A folder section that has never rendered assumes 50. */
   splitRatio: number;
@@ -40,6 +41,7 @@ export const prefsKey = (prefs: Omit<LayoutPrefs, "width">): string =>
     prefs.wrap,
     prefs.commentsMode,
     prefs.showCiAnnotations,
+    prefs.showDependencyInsights,
     prefs.blameGutterOpen,
     prefs.splitRatio,
   ].join("|");

@@ -1,0 +1,8 @@
+{
+  "name": "y1",
+  "dependencies": {
+    "@types/node": "^20.0.0",
+    "lodash-alias": "npm:lodash@^4.17.20",
+    "semver": "^7.5.0"
+  }
+}

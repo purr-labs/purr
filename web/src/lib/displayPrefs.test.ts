@@ -15,6 +15,7 @@ const base: DisplayPrefs = {
   hideWhitespace: false,
   commentsMode: "open",
   showCiAnnotations: true,
+  showDependencyInsights: true,
 };
 
 /** `base` with one preference moved to a different value. */
@@ -32,6 +33,8 @@ const flipped = (name: keyof DisplayPrefs): DisplayPrefs => {
       return { ...base, commentsMode: "collapsed" };
     case "showCiAnnotations":
       return { ...base, showCiAnnotations: false };
+    case "showDependencyInsights":
+      return { ...base, showDependencyInsights: false };
     default: {
       const unhandled: never = name;
       throw new Error(`no flip for ${String(unhandled)}`);
@@ -79,6 +82,13 @@ describe("display preferences", () => {
 
   it("showing CI annotations waits on line maps; hiding them re-lays out at once", () => {
     const hidden = { ...base, showCiAnnotations: false };
+    expect(displayPrefsChange(hidden, base)?.windowMs).toBe(CONTEXT_CORRECTION_MS);
+    expect(displayPrefsChange(base, hidden)?.windowMs).toBe(LAYOUT_CORRECTION_MS);
+  });
+
+  it("showing dependency insights arrives; hiding them re-lays out at once", () => {
+    expect(DISPLAY_PREF_NAMES).toContain("showDependencyInsights");
+    const hidden = { ...base, showDependencyInsights: false };
     expect(displayPrefsChange(hidden, base)?.windowMs).toBe(CONTEXT_CORRECTION_MS);
     expect(displayPrefsChange(base, hidden)?.windowMs).toBe(LAYOUT_CORRECTION_MS);
   });

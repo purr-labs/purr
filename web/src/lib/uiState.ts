@@ -143,6 +143,7 @@ export interface GlobalUiState {
   autoGroupByBranch?: boolean;
   autoGroupByTitle?: boolean;
   showCiAnnotations?: boolean;
+  showDependencyInsights?: boolean;
 }
 
 /**
@@ -524,6 +525,7 @@ export const readGlobal = (): Partial<GlobalUiState> => {
   set(out, "autoGroupByBranch", asBoolean(raw.autoGroupByBranch));
   set(out, "autoGroupByTitle", asBoolean(raw.autoGroupByTitle));
   set(out, "showCiAnnotations", asBoolean(raw.showCiAnnotations));
+  set(out, "showDependencyInsights", asBoolean(raw.showDependencyInsights));
   return out;
 };
 

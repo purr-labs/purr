@@ -565,6 +565,8 @@ export interface UiState extends PrSnapshot {
   toast: ToastState | null;
   /** Whether to show CI annotations directly in the diff; persisted, default true. */
   showCiAnnotations: boolean;
+  /** Whether to show dependency insights in the diff; persisted, default true. */
+  showDependencyInsights: boolean;
   /** Hides whitespace-only diff changes (server-side `git diff -w`); persisted, applies globally. */
   hideWhitespace: boolean;
   /**
@@ -850,6 +852,7 @@ export const useUi = create<UiState>(() => ({
   searchCtx: initialSearchCtx(),
   toast: null,
   showCiAnnotations: readGlobal().showCiAnnotations ?? true,
+  showDependencyInsights: readGlobal().showDependencyInsights ?? true,
   hideWhitespace: readBootWhitespaceMode() === "hidden",
   wrap: initialWrap(),
   sidebarOpen: initialSidebarOpen(),
@@ -2594,6 +2597,11 @@ export { setHideWhitespace } from "./lib/whitespaceMode.ts";
 export const setShowCiAnnotations = (showCiAnnotations: boolean): void => {
   useUi.setState({ showCiAnnotations });
   persistGlobal({ showCiAnnotations });
+};
+
+export const setShowDependencyInsights = (showDependencyInsights: boolean): void => {
+  useUi.setState({ showDependencyInsights });
+  persistGlobal({ showDependencyInsights });
 };
 
 export const setWrap = (wrap: boolean): void => {

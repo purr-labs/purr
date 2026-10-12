@@ -3373,3 +3373,140 @@ export interface PresenceBody {
   /** Lowercased `owner/repo#n` keys of every PR the window shows a tab for. */
   prs: string[];
 }
+
+/** A risk, policy or informational signal about a changed package or dependency. */
+export interface DependencySignal {
+  kind:
+    | "malicious"
+    | "vulnerable"
+    | "fixes-vulnerabilities"
+    | "leaves-end-of-life"
+    | "end-of-life"
+    | "no-version-tag"
+    | "not-found"
+    | "deprecated"
+    | "install-scripts"
+    | "non-registry"
+    | "lockfile-stale";
+  level: "alert" | "caution" | "good";
+  text: string; // short, for the chip
+  detail: string | null; // longer, for the card
+}
+
+/** The manifest and lockfile changes for a scope. */
+export interface DependencyChangesPayload {
+  scope: string; // echoed
+  view: string; // resolutionOf(resolved), so a since-scope whose replay moved is a new answer
+  items: DependencyChangeItem[];
+  notes: { path: string | null; message: string }[];
+}
+
+/** A single added or changed dependency item in a manifest. */
+export interface DependencyChangeItem {
+  id: string; // opaque, stable per (path, section, declaredAs, right blob)
+  path: string; // manifest path at the view's right side
+  line: number; // RIGHT-side line of the dependency key
+  ecosystem: "npm" | "docker";
+  name: string;
+  declaredAs: string;
+  displayName: string;
+  section: string;
+  change: "added" | "changed";
+  spec: string;
+  previousSpec: string | null;
+  version: string | null; // from the lockfile, else null
+  previousVersion: string | null;
+  versionSource: "lockfile" | "range" | "tag" | null;
+  lockfile: string | null; // path, when versionSource is "lockfile"
+  lookup: {
+    ecosystem: string;
+    name: string;
+    version: string | null;
+    range: string;
+    pin?: string | null;
+  } | null;
+  previousLookup: {
+    ecosystem: string;
+    name: string;
+    version: string | null;
+    range: string;
+    pin?: string | null;
+  } | null;
+  signals: DependencySignal[]; // item-level, ordered
+}
+
+export type Severity = "CRITICAL" | "HIGH" | "MODERATE" | "LOW";
+
+export interface EolFact {
+  product: string;
+  label: string;
+  cycle: string;
+  eolDate: string | null;
+  isEol: boolean;
+  introduced: boolean;
+}
+
+export interface AdvisorySummary {
+  id: string;
+  aliases: string[];
+  severity: Severity | null;
+  cvssScore: number | null;
+  summary: string;
+}
+
+export interface Advisory extends AdvisorySummary {
+  fixedIn: string | null;
+  url: string;
+  malicious: boolean;
+  introduced: boolean;
+}
+
+export type InsightDetails =
+  | {
+      kind: "npm";
+      weeklyDownloads: number | null;
+      firstPublishedAt: string | null;
+      installScripts: string[] | null;
+    }
+  | {
+      kind: "docker";
+      registry: string;
+      official: boolean;
+      pulls: number | null;
+      stars: number | null;
+      digest: string | null;
+      pinnedDigest: string | null;
+      pinCurrent: boolean | null;
+      visible: boolean;
+    };
+
+/** Detailed external insight data for a package or dependency. */
+export interface DependencyInsightPayload {
+  ecosystem: string;
+  name: string;
+  version: string | null; // the assessed version
+  versionSource: "given" | "range" | "tag"; // "range": no version was given, maxSatisfying chose it; "tag": docker tag
+  publishedAt: string | null;
+  latestVersion: string | null;
+  latestPublishedAt: string | null;
+  deprecated: string | null; // reason; "" when deprecated without one
+  license: string | null;
+  repo: {
+    url: string;
+    trust: "verified" | "claimed";
+    stars: number | null;
+    forks: number | null;
+    openIssues: number | null;
+    scorecard: { score: number; maintained: number | null; date: string } | null;
+  } | null;
+  advisories: Advisory[];
+  fixedByChange: AdvisorySummary[];
+  endOfLife: EolFact[];
+  links: { label: string; url: string }[];
+  details: InsightDetails;
+  signals: DependencySignal[]; // ordered
+  unavailable: string[]; // "deps.dev", "npm registry", "npm downloads", "osv"
+  notFound: boolean;
+  versionNotFound: boolean; // the package exists but the assessed version does not (unpublished); a 404 is an answer, cached like one
+  noMatchingVersion: boolean; // the range matches no published version
+}

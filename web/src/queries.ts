@@ -55,6 +55,9 @@ import type {
   SearchResponse,
   SessionPayload,
   UserProfilePayload,
+  DependencyChangesPayload,
+  DependencyChangeItem,
+  DependencyInsightPayload,
 } from "@purr/api-types";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -128,6 +131,65 @@ export const checkAnnotationsKey = (ref: PrRefPayload, scope: string = "head") =
 export const checkAnnotationsPrefix = (ref: PrRefPayload) =>
   ["check-annotations", prKey(ref)] as const;
 export const commitChecksKey = (ref: PrRefPayload) => ["commit-checks", prKey(ref)] as const;
+
+export const dependencyChangesPrefix = (ref: PrRefPayload) =>
+  ["dependency-changes", prKey(ref)] as const;
+
+export const dependencyChangesKey = (
+  ref: PrRefPayload,
+  scope?: string,
+  base?: string,
+  head?: string,
+) => ["dependency-changes", prKey(ref), canonicalScope(scope), base ?? "", head ?? ""] as const;
+
+export const dependencyInsightKey = (
+  lookup: NonNullable<DependencyChangeItem["lookup"]>,
+  previousLookup?: DependencyChangeItem["previousLookup"],
+) =>
+  [
+    "dependency-insight",
+    lookup.ecosystem,
+    lookup.name,
+    lookup.version ?? "",
+    lookup.range,
+    lookup.pin ?? "",
+    previousLookup?.version ?? "",
+    previousLookup?.range ?? "",
+    previousLookup?.pin ?? "",
+  ] as const;
+
+export const fetchDependencyChanges = (
+  ref: PrRefPayload,
+  scope?: string,
+): Promise<DependencyChangesPayload> =>
+  api<DependencyChangesPayload>(
+    `${prPath(ref)}/dependencies?scope=${encodeURIComponent(scope || "head")}`,
+  );
+
+export const fetchDependencyInsight = (
+  ref: PrRefPayload,
+  lookup: NonNullable<DependencyChangeItem["lookup"]>,
+  previousLookup?: DependencyChangeItem["previousLookup"],
+  fresh?: boolean,
+): Promise<DependencyInsightPayload> => {
+  const params = new URLSearchParams({
+    ecosystem: lookup.ecosystem,
+    name: lookup.name,
+    version: lookup.version ?? "",
+    range: lookup.range,
+  });
+  if (lookup.pin) {
+    params.set("pin", lookup.pin);
+  }
+  if (previousLookup?.version) {
+    params.set("previousVersion", previousLookup.version);
+  }
+  if (previousLookup?.range) {
+    params.set("previousRange", previousLookup.range);
+  }
+  if (fresh) params.set("fresh", "1");
+  return api<DependencyInsightPayload>(`${prPath(ref)}/dependency-insight?${params.toString()}`);
+};
 
 export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
   api<CommitChecksPayload>(`${prPath(ref)}/commit-checks`);
@@ -862,6 +924,58 @@ export const useCheckAnnotations = (
     queryFn: () => fetchCheckAnnotations(pr!, targetScope),
   });
 };
+
+export const useDependencyChanges = (scope?: string): UseQueryResult<DependencyChangesPayload> => {
+  const pr = useRoutedPr();
+  const session = useSession().data;
+  const show = useUi((state) => state.showDependencyInsights);
+  const targetScope = scope || "head";
+  const enabled = pr !== null && session !== undefined && show;
+
+  return useQuery({
+    queryKey:
+      pr && session
+        ? dependencyChangesKey(pr, targetScope, session.base, session.head)
+        : ["dependency-changes", "none", targetScope, "", ""],
+    enabled,
+    queryFn: () => fetchDependencyChanges(pr!, targetScope),
+  });
+};
+
+export const useDependencyInsight = (
+  lookup: DependencyChangeItem["lookup"],
+  previousLookup?: DependencyChangeItem["previousLookup"],
+): UseQueryResult<DependencyInsightPayload> => {
+  const pr = useRoutedPr();
+  const show = useUi((state) => state.showDependencyInsights);
+  const enabled = pr !== null && lookup !== null && show;
+
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- insight is per dependency lookup, independent of the PR
+  return useQuery({
+    queryKey: lookup
+      ? dependencyInsightKey(lookup, previousLookup)
+      : ["dependency-insight", "none", "", "", "", "", "", "", ""],
+    enabled,
+    queryFn: () => fetchDependencyInsight(pr!, lookup!, previousLookup),
+    retry: false,
+    staleTime: 10 * 60 * 1000,
+  });
+};
+
+/**
+ * Retries an insight request, bypassing the server's negative cache.
+ */
+export const retryDependencyInsight = (
+  ref: PrRefPayload,
+  lookup: NonNullable<DependencyChangeItem["lookup"]>,
+  previousLookup?: DependencyChangeItem["previousLookup"],
+): Promise<DependencyInsightPayload> =>
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- insight is per dependency lookup, independent of the PR
+  queryClient.fetchQuery({
+    queryKey: dependencyInsightKey(lookup, previousLookup),
+    queryFn: () => fetchDependencyInsight(ref, lookup, previousLookup, true),
+    staleTime: 0,
+  });
 
 /**
  * CI checks rollups per commit for the PR (GET <pr>/commit-checks).

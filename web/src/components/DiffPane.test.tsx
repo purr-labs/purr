@@ -30,6 +30,7 @@ import {
   reviewKey,
   sessionKey,
   checkAnnotationsKey,
+  dependencyChangesKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
@@ -38,6 +39,7 @@ import type { SessionWithRanges } from "../lib/scope.ts";
 import { COALESCE_WINDOW_MS, handleScopeBaselineChanged } from "../lib/events.ts";
 import {
   emptyAnnotations,
+  emptyDependencyChanges,
   emptyChurn,
   emptyMarks,
   emptyNotes,
@@ -145,6 +147,10 @@ const renderDiffPane = (
   client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
   client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
   client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  client.setQueryData(
+    dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+    emptyDependencyChanges,
+  );
   // Each payload names the blob it answers for, which the fixture's diff names too.
   if (highlightData?.base) {
     client.setQueryData(
@@ -247,12 +253,17 @@ describe("DiffPane error state", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
-    seedSession(client, fixtureRef, makeSession());
+    const session = makeSession();
+    seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     client.setQueryData(notesKey(fixtureRef), emptyNotes);
     client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
     client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
     client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    client.setQueryData(
+      dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+      emptyDependencyChanges,
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -3965,6 +3976,8 @@ describe("DiffPane scroll memory keyed by content", () => {
       if (url.includes("/marks")) return new Response(JSON.stringify(emptyMarks));
       if (url.includes("/moves")) return new Response(JSON.stringify([]));
       if (url.includes("/annotations")) return new Response(JSON.stringify(emptyAnnotations));
+      if (url.includes("/dependencies") || url.includes("/packages"))
+        return new Response(JSON.stringify(emptyDependencyChanges));
       return new Response(JSON.stringify({}), { status: 404 });
     });
     vi.stubGlobal("fetch", fetchMock);

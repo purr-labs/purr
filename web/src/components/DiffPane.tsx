@@ -58,9 +58,10 @@ import type {
   ScopeBaseline,
   ScopeBaselineReason,
   MovedSinceReview,
+  DependencyChangeItem,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import {
   addCommentAt,
@@ -76,6 +77,8 @@ import {
   deleteNote,
   jumpToChangesSince,
   jumpToOriginalCommit,
+  jumpToAnnotation,
+  jumpToDependencyItem,
   openBlame,
   goToFileLine,
   openPr,
@@ -103,6 +106,9 @@ import {
 import { useFileHighlight } from "../lib/useBlobHighlight.ts";
 import { fullPrefetchItem, fullPrefetchQueueFor } from "../lib/fullPrefetch.ts";
 import { AnnotationCard } from "./AnnotationCard.tsx";
+import { DependencyChip } from "./DependencyChip.tsx";
+import { chipSignal } from "../lib/dependencySignal.ts";
+import { computeCollapsedSummaryCounts, type CollapsedCounts } from "../lib/collapsedSummary.ts";
 import { BlamePanelContent } from "./BlamePanel.tsx";
 import { ExcerptTable } from "./ExcerptTable.tsx";
 import { FolderDiff } from "./FolderDiff.tsx";
@@ -214,8 +220,8 @@ import {
   MAX_CONTEXT_LINES,
   NO_ANNOTATION_PLACEMENTS,
   NO_PLACEMENTS,
+  annotationPathInView,
   pathAtScope,
-  pathAtScopeCached,
   placeAnnotations,
   placedRangeStart,
   placeThreads,
@@ -267,6 +273,9 @@ import {
   useMoves,
   useMovedSinceReview,
   useNotes,
+  useDependencyChanges,
+  dependencyInsightKey,
+  fetchDependencyInsight,
   useReview,
   useSession,
   type BlobLinesRequest,
@@ -2144,13 +2153,7 @@ export const useAnnotationPlacements = (
 
   const fileItems = useMemo(() => {
     if (!showCiAnnotations || items.length === 0 || !session) return [];
-    return items.filter((item) => {
-      const filePath =
-        item.sourceRev === session.head
-          ? pathAtScopeCached(session, scope, item.annotation.path)
-          : item.annotation.path;
-      return filePath === path;
-    });
+    return items.filter((item) => annotationPathInView(item, session, scope) === path);
   }, [showCiAnnotations, items, session, scope, path]);
 
   const sides = useMemo(() => diffSides(revs, file), [revs, file]);
@@ -2360,6 +2363,10 @@ const chunkEstimate = <Row,>(
 /** The pane's scroll container, for the few writes a thread card makes to keep its place. */
 const DiffScrollerContext = createContext<RefObject<HTMLDivElement | null> | null>(null);
 
+const NO_DEPENDENCY_ITEMS: ReadonlyMap<string, readonly DependencyChangeItem[]> = new Map();
+const DependencyItemsContext =
+  createContext<ReadonlyMap<string, readonly DependencyChangeItem[]>>(NO_DEPENDENCY_ITEMS);
+
 /**
  * Computes `file`'s thread placements for the tab's scope, provides them to
  * the rows (and thread cards) below, and renders the unplaced block above
@@ -2380,16 +2387,33 @@ const PlacementsProvider = <F extends PlacementFile>({
   const scope = useUi((state) => state.scope);
   const { placements, file: shown } = useThreadPlacements(file, scope, revs);
   const annotationPlacements = useAnnotationPlacements(shown, scope, revs);
+  const dependencyChanges = useDependencyChanges(scope).data?.items;
+  const dependencyItemsMap = useMemo(() => {
+    if (!dependencyChanges || dependencyChanges.length === 0) return NO_DEPENDENCY_ITEMS;
+    const matching = dependencyChanges.filter((item) => item.path === file.displayPath);
+    if (matching.length === 0) return NO_DEPENDENCY_ITEMS;
+    const map = new Map<string, DependencyChangeItem[]>();
+    for (const item of matching) {
+      const key = `RIGHT:${item.line}`;
+      const list = map.get(key);
+      if (list) list.push(item);
+      else map.set(key, [item]);
+    }
+    return map;
+  }, [dependencyChanges, file.displayPath]);
+
   return (
     <PlacementsContext.Provider value={placements}>
       <AnnotationsContext.Provider value={annotationPlacements}>
-        <PlaceBlock>
-          <UnplacedThreadsBlock placements={placements} scope={scope} />
-        </PlaceBlock>
-        <PlaceBlock>
-          <UnplacedAnnotationsBlock placements={annotationPlacements} scope={scope} />
-        </PlaceBlock>
-        {typeof children === "function" ? children(shown) : children}
+        <DependencyItemsContext.Provider value={dependencyItemsMap}>
+          <PlaceBlock>
+            <UnplacedThreadsBlock placements={placements} scope={scope} />
+          </PlaceBlock>
+          <PlaceBlock>
+            <UnplacedAnnotationsBlock placements={annotationPlacements} scope={scope} />
+          </PlaceBlock>
+          {typeof children === "function" ? children(shown) : children}
+        </DependencyItemsContext.Provider>
       </AnnotationsContext.Provider>
     </PlacementsContext.Provider>
   );
@@ -3078,11 +3102,20 @@ const NoteChip = ({ note }: { note: NotePayload }): ReactNode => {
   );
 };
 
-const NoteChips = ({ notes }: { notes: NotePayload[] }): ReactNode =>
-  notes.length === 0 ? null : (
+const NoteChips = ({
+  notes,
+  dependencyItems = [],
+}: {
+  notes: NotePayload[];
+  dependencyItems?: readonly DependencyChangeItem[];
+}): ReactNode =>
+  notes.length === 0 && dependencyItems.length === 0 ? null : (
     <span className="chip-cluster">
       {notes.map((note) => (
         <NoteChip key={note.id} note={note} />
+      ))}
+      {dependencyItems.map((item) => (
+        <DependencyChip key={item.id} item={item} />
       ))}
     </span>
   );
@@ -3943,6 +3976,9 @@ const UnifiedRow = memo(function UnifiedRow({
   };
 
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
+  const dependencyItemsMap = useContext(DependencyItemsContext);
+  const dependencyItems =
+    line.newNumber !== null ? (dependencyItemsMap.get(`RIGHT:${line.newNumber}`) ?? []) : [];
   const isCovered = isLineCovered(line, { coveredNew, coveredOld });
   const provenance = !isCovered
     ? undefined
@@ -4020,7 +4056,7 @@ const UnifiedRow = memo(function UnifiedRow({
           <div className="code-body">
             <span className="marker">{marker}</span>
             <CodeHtml html={html} />
-            <NoteChips notes={lineNotes} />
+            <NoteChips notes={lineNotes} dependencyItems={dependencyItems} />
           </div>
         </td>
       </tr>
@@ -4052,6 +4088,7 @@ const useRowPrefsKey = (view: "unified" | "split", splitRatio: number): string =
   const wrap = useUi((state) => state.wrap);
   const commentsMode = useUi((state) => state.commentsMode);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   return prefsKey({
     view,
@@ -4060,6 +4097,7 @@ const useRowPrefsKey = (view: "unified" | "split", splitRatio: number): string =
     wrap,
     commentsMode,
     showCiAnnotations,
+    showDependencyInsights,
     blameGutterOpen,
     splitRatio,
   });
@@ -4341,6 +4379,9 @@ const SplitCell = ({
     side === "LEFT" ? (line.type === "del" ? "del" : "") : line.type === "add" ? "add" : "";
   const moveClass = MoveUI.useMoveRowClass(line);
   const { coveredNew, coveredOld, titlesNew, titlesOld } = useContext(MarksCoverageContext);
+  const dependencyItemsMap = useContext(DependencyItemsContext);
+  const dependencyItems =
+    side === "RIGHT" && number !== null ? (dependencyItemsMap.get(`RIGHT:${number}`) ?? []) : [];
   // A split cell shows one side: only that side's change can be its ✓.
   const isCovered =
     number !== null &&
@@ -4383,7 +4424,7 @@ const SplitCell = ({
         {/* See UnifiedRows' comment: nowrap scrolls this wrapper, not the cell. */}
         <div className="code-body">
           <CodeHtml html={html ?? escapeHtml(line.text)} />
-          <NoteChips notes={notes} />
+          <NoteChips notes={notes} dependencyItems={dependencyItems} />
         </div>
       </td>
     </>
@@ -5074,6 +5115,129 @@ export const useLargeDiffGate = (
   return { reason, collapsed: reason !== null && !loaded };
 };
 
+export interface CollapsedSummaryCounts {
+  annotations: number;
+  dependencies: number;
+  alerts: number;
+  annotationItems: readonly AnnotationEvidencePayload[];
+  dependencyItems: readonly DependencyChangeItem[];
+}
+
+export const CollapsedSummaryCountsContext = createContext<ReadonlyMap<string, CollapsedCounts>>(
+  new Map(),
+);
+
+export const useCollapsedSummaryCounts = (path: string): CollapsedSummaryCounts => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const annotationsData = useCheckAnnotations(scope).data;
+  const dependencyData = useDependencyChanges(scope).data;
+  const summaryCountsMap = useContext(CollapsedSummaryCountsContext);
+  const counts = summaryCountsMap.get(path) ?? { annotations: 0, dependencies: 0, alerts: 0 };
+
+  const annotationItems = useMemo(() => {
+    if (
+      !showCiAnnotations ||
+      !annotationsData ||
+      !Array.isArray(annotationsData.items) ||
+      !session
+    ) {
+      return [];
+    }
+    return annotationsData.items.filter(
+      (item) => annotationPathInView(item, session, scope) === path,
+    );
+  }, [showCiAnnotations, annotationsData, session, scope, path]);
+
+  const dependencyItems = useMemo(() => {
+    if (!showDependencyInsights || !dependencyData || !Array.isArray(dependencyData.items))
+      return [];
+    return dependencyData.items.filter((item) => item.path === path);
+  }, [showDependencyInsights, dependencyData, path]);
+
+  return {
+    annotations: counts.annotations,
+    dependencies: counts.dependencies,
+    alerts: counts.alerts,
+    annotationItems,
+    dependencyItems,
+  };
+};
+
+const collapsedAnnotationLineLabel = (
+  entry: AnnotationEvidencePayload,
+  scope: string,
+  session: SessionPayload | undefined,
+): string => {
+  const atHead = scope !== "head" && entry.sourceRev === session?.head;
+  const range =
+    entry.annotation.startLine === entry.annotation.endLine
+      ? `Line ${entry.annotation.endLine}`
+      : `Lines ${entry.annotation.startLine}–${entry.annotation.endLine}`;
+  return atHead ? `${range} at the PR head` : range;
+};
+
+const CollapsedFileSummary = ({ path }: { path: string }): ReactNode => {
+  const session = useSession().data;
+  const scope = useUi((state) => state.scope);
+  const { annotations, dependencies, annotationItems, dependencyItems } =
+    useCollapsedSummaryCounts(path);
+
+  if (annotations === 0 && dependencies === 0) return null;
+
+  const summaryParts: string[] = [];
+  if (annotations > 0) {
+    summaryParts.push(`${annotations} CI annotation${annotations === 1 ? "" : "s"}`);
+  }
+  if (dependencies > 0) {
+    summaryParts.push(`${dependencies} dependenc${dependencies === 1 ? "y" : "ies"}`);
+  }
+  const summaryText = `${summaryParts.join(" · ")} on this file`;
+
+  return (
+    <details className="unplaced-threads collapsed-summary">
+      <summary>{summaryText}</summary>
+      {annotationItems.map((entry) => {
+        const label = collapsedAnnotationLineLabel(entry, scope, session);
+        return (
+          <PlaceItem key={entry.annotation.id} className="unplaced-thread unplaced-annotation">
+            <div className="unplaced-reason">
+              <button
+                type="button"
+                className="btn btn-ghost btn-sm"
+                onClick={() => jumpToAnnotation(entry.annotation)}
+              >
+                {label}
+              </button>
+            </div>
+            <AnnotationCard
+              annotation={entry.annotation}
+              provenance={entry.provenance}
+              sourceRev={entry.sourceRev}
+            />
+          </PlaceItem>
+        );
+      })}
+      {dependencyItems.map((item) => (
+        <PlaceItem key={item.id} className="unplaced-thread">
+          <div className="unplaced-reason">
+            <button
+              type="button"
+              className="btn btn-ghost btn-sm"
+              onClick={() => jumpToDependencyItem(item)}
+            >
+              Line {item.line}
+            </button>{" "}
+            <DependencyChip item={item} />
+          </div>
+        </PlaceItem>
+      ))}
+    </details>
+  );
+};
+
 /**
  * The collapsed placeholder a large/generated diff shows instead of its
  * table — GitHub's "Large diffs are not rendered by default" bar. Loading is
@@ -5088,19 +5252,67 @@ const LargeDiffGate = ({
 }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "block" });
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const dependencyData = useDependencyChanges(scope).data;
+  const summaryCountsMap = useContext(CollapsedSummaryCountsContext);
+  const counts = summaryCountsMap.get(path);
+  const annotations = counts?.annotations ?? 0;
+  const dependencies = counts?.dependencies ?? 0;
+
+  const dependencyItems = useMemo(() => {
+    if (!showDependencyInsights || !dependencyData || !Array.isArray(dependencyData.items))
+      return [];
+    return dependencyData.items.filter((item) => item.path === path);
+  }, [showDependencyInsights, dependencyData, path]);
+
+  /* oxlint-disable @tanstack/query/exhaustive-deps */
+  const insightQueries = useQueries({
+    queries: dependencyItems.map((item) => ({
+      queryKey: item.lookup
+        ? dependencyInsightKey(item.lookup, item.previousLookup)
+        : (["dependency-insight", "none", "", "", "", "", "", "", ""] as const),
+      enabled: showDependencyInsights && Boolean(item.lookup) && pr !== null,
+      queryFn: () => fetchDependencyInsight(pr!, item.lookup!, item.previousLookup),
+      retry: false,
+      staleTime: 10 * 60 * 1000,
+    })),
+  });
+  /* oxlint-enable @tanstack/query/exhaustive-deps */
+
+  let alerts = 0;
+  dependencyItems.forEach((item, index) => {
+    const insight = insightQueries[index]?.data;
+    if (chipSignal(item, insight)?.level === "alert") {
+      alerts++;
+    }
+  });
+
+  let countsText = "";
+  if (annotations > 0) {
+    countsText += ` · ${annotations} CI annotation${annotations === 1 ? "" : "s"}`;
+  }
+  if (alerts > 0) {
+    countsText += ` · ${alerts} dependency alert${alerts === 1 ? "" : "s"}`;
+  } else if (dependencies > 0) {
+    countsText += ` · ${dependencies} dependenc${dependencies === 1 ? "y" : "ies"}`;
+  }
+
   return (
     <div className="large-diff-gate" ref={ref}>
       <span className="large-diff-note">
         {reason === "generated"
           ? "Generated file — not rendered by default."
           : "Large diffs are not rendered by default."}
-      </span>
+        {countsText}
+      </span>{" "}
       <button
         type="button"
         className="btn"
         onClick={() => loadLargeDiff(path)}
         onMouseEnter={() => {
-          const { pr, scope, hideWhitespace } = useUi.getState();
+          const { hideWhitespace } = useUi.getState();
           if (pr)
             void prefetchDiff(pr, scope, path, effectiveContext(useUi.getState()), hideWhitespace);
         }}
@@ -5772,6 +5984,12 @@ export const FileDiffBody = memo(function FileDiffBody({
       <>
         {banner}
         <LargeDiffGate path={path} reason={gate.reason} />
+        <PlaceBlock>
+          <FileThreadsBlock path={path} />
+        </PlaceBlock>
+        <PlaceBlock>
+          <CollapsedFileSummary path={path} />
+        </PlaceBlock>
       </>
     );
   if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
@@ -6349,6 +6567,46 @@ const DiffTableWithMarks = ({
   );
 };
 
+const CollapsedSummaryCountsProvider = ({
+  scope,
+  children,
+}: {
+  scope: string;
+  children: ReactNode;
+}): ReactNode => {
+  const client = useQueryClient();
+  const session = useSession().data;
+  const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
+  const annotationsData = useCheckAnnotations(scope).data;
+  const dependencyData = useDependencyChanges(scope).data;
+
+  const summaryCountsMap = useMemo(() => {
+    return computeCollapsedSummaryCounts({
+      session,
+      scope,
+      annotations: showCiAnnotations ? annotationsData?.items : undefined,
+      dependencyItems: showDependencyInsights ? dependencyData?.items : undefined,
+      getInsight: (lookup, previousLookup) =>
+        client.getQueryData(dependencyInsightKey(lookup, previousLookup)),
+    });
+  }, [
+    session,
+    scope,
+    showCiAnnotations,
+    annotationsData,
+    showDependencyInsights,
+    dependencyData,
+    client,
+  ]);
+
+  return (
+    <CollapsedSummaryCountsContext.Provider value={summaryCountsMap}>
+      {children}
+    </CollapsedSummaryCountsContext.Provider>
+  );
+};
+
 export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const session = useSession();
   const pr = useUi((state) => state.pr);
@@ -6752,7 +7010,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     }
     if (!path) return <div className="empty">Select a file</div>;
     return (
-      <>
+      <CollapsedSummaryCountsProvider scope={scope}>
         <PlaceBlock>
           <ScopeContextBanner scope={scope} />
         </PlaceBlock>
@@ -6762,7 +7020,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           targetAnchor={targetAnchor}
           loading={<KrakenLoadingLine text="Loading diff…" className="empty" />}
         />
-      </>
+      </CollapsedSummaryCountsProvider>
     );
   };
 

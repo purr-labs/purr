@@ -76,7 +76,7 @@ export const leftCommitOf = (
 };
 
 /** Whether `path` is a conflicted path of `r`, or lies under one (a directory's side of a collision). */
-const underConflict = (r: ResolvedScope, path: string): boolean => {
+export const underConflict = (r: { conflicted: ReadonlySet<string> }, path: string): boolean => {
   if (r.conflicted.has(path)) return true;
   for (let at = path.lastIndexOf("/"); at > 0; at = path.lastIndexOf("/", at - 1)) {
     if (r.conflicted.has(path.slice(0, at))) return true;

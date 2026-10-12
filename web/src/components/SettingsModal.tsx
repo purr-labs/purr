@@ -7,6 +7,7 @@ import {
   setAutoGroupByBranch,
   setAutoGroupByTitle,
   setShowCiAnnotations,
+  setShowDependencyInsights,
   useUi,
 } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
@@ -40,6 +41,7 @@ export const SettingsModal = (): ReactNode => {
   const autoGroupByBranch = useUi((state) => state.autoGroupByBranch);
   const autoGroupByTitle = useUi((state) => state.autoGroupByTitle);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
+  const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const titleId = useId();
 
   return (
@@ -143,6 +145,22 @@ export const SettingsModal = (): ReactNode => {
         </div>
         <p className={styles["settings-hint"]}>
           Show line annotations from completed CI check runs directly in the diff.
+        </p>
+        <div className={styles["settings-branch-toggle-row"]}>
+          <div className="tree-toggle" role="group" aria-label="Dependency insights">
+            <button
+              type="button"
+              className="tree-toggle-btn btn-toggle"
+              aria-pressed={showDependencyInsights}
+              onClick={() => setShowDependencyInsights(!showDependencyInsights)}
+            >
+              Show dependency insights in the diff
+            </button>
+          </div>
+        </div>
+        <p className={styles["settings-hint"]}>
+          Show health, security and end-of-life facts for the dependencies a PR changes, directly in
+          the diff.
         </p>
       </section>
       <SettingsStorage />

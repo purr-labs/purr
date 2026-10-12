@@ -107,6 +107,8 @@ export const startPrServer = async (
     files?: { path: string; additions: number; deletions: number }[];
     /** The server's owner registry (budgets, clocks); its own by default. */
     owners?: PrOwners;
+    /** Package insight service (fake or injected). */
+    insight?: import("../../src/dependencies/insight.ts").InsightService;
   },
 ): Promise<{
   pr: string;
@@ -162,6 +164,7 @@ export const startPrServer = async (
     port: 0,
     open: false,
     ...(opts.owners ? { owners: opts.owners } : {}),
+    ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");

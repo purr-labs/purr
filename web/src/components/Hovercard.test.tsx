@@ -5,7 +5,13 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 import type { UserProfilePayload } from "@purr/api-types";
 
 import { userProfileKey } from "../queries.ts";
-import { HOVER_OPEN_DELAY_MS, UserHoverTrigger, useMentionHovercards } from "./Hovercard.tsx";
+import {
+  HOVER_OPEN_DELAY_MS,
+  HoverSurface,
+  UserHoverTrigger,
+  useHoverIntent,
+  useMentionHovercards,
+} from "./Hovercard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 
 const OCTOCAT: UserProfilePayload = {
@@ -367,3 +373,71 @@ const MentionHarnessWithPlainText = (): ReactNode => {
     </div>
   );
 };
+
+const Probe = () => {
+  const hover = useHoverIntent<string>();
+  return (
+    <>
+      <button
+        onPointerEnter={(e) => hover.scheduleOpen("hello", e.currentTarget)}
+        onPointerLeave={hover.scheduleClose}
+      >
+        trigger
+      </button>
+      {hover.open && (
+        <HoverSurface
+          position={hover.open.position}
+          onPointerEnter={hover.cancelClose}
+          onPointerLeave={hover.scheduleClose}
+        >
+          <p>{hover.open.subject}</p>
+        </HoverSurface>
+      )}
+    </>
+  );
+};
+
+it("HoverSurface renders arbitrary content through the shared hover intent", async () => {
+  vi.useFakeTimers();
+  render(<Probe />);
+  fireEvent.pointerEnter(screen.getByText("trigger"));
+  act(() => {
+    vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS);
+  });
+  expect(screen.getByText("hello")).toBeTruthy();
+  fireEvent.keyDown(document, { key: "Escape" });
+  expect(screen.queryByText("hello")).toBeNull();
+  vi.useRealTimers();
+});
+
+it("mention hovercards keep their DOM listeners across renders", () => {
+  let addListenerSpy: any;
+  const Host = ({ count }: { count: number }) => {
+    const { containerRef, hovercard } = useMentionHovercards();
+    return (
+      <div
+        ref={(el) => {
+          if (el && !addListenerSpy) {
+            addListenerSpy = vi.spyOn(el, "addEventListener");
+          }
+          containerRef(el);
+        }}
+        data-count={count}
+      >
+        <span>content</span>
+        {hovercard}
+      </div>
+    );
+  };
+
+  const { rerender } = renderWithClient(<Host count={1} />);
+  expect(addListenerSpy).toHaveBeenCalledWith("mouseover", expect.any(Function));
+  const callsBefore = addListenerSpy.mock.calls.filter((c: any) => c[0] === "mouseover").length;
+  expect(callsBefore).toBe(1);
+
+  rerender(<Host count={2} />);
+  rerender(<Host count={3} />);
+
+  const callsAfter = addListenerSpy.mock.calls.filter((c: any) => c[0] === "mouseover").length;
+  expect(callsAfter).toBe(1);
+});

@@ -75,16 +75,10 @@ export interface HoverSubject {
   url?: string;
 }
 
-/** One hovercard's open/close state, shared by both trigger flavors below. */
-interface HoverIntentState {
-  open: boolean;
-  subject: HoverSubject | null;
-  position: Position | null;
-}
-
-export interface HoverIntent extends HoverIntentState {
+export interface HoverIntent<T> {
+  open: { subject: T; position: { top: number; left: number } } | null;
   /** Opens (after the intent delay, or immediately for `immediate` — focus). */
-  scheduleOpen: (subject: HoverSubject, position: Position, immediate?: boolean) => void;
+  scheduleOpen: (subject: T, trigger: HTMLElement, immediate?: boolean) => void;
   /** Closes after the grace gap — cancelled by a `cancelClose()` in between. */
   scheduleClose: () => void;
   /** Cancels a pending `scheduleClose` — call on entering the card itself. */
@@ -101,12 +95,8 @@ export interface HoverIntent extends HoverIntentState {
  * without moving the pointer) — the same requirement `ChurnWidget.tsx`'s
  * `useChurnTooltip` satisfies for its own tooltips.
  */
-export const useHoverIntent = (): HoverIntent => {
-  const [state, setState] = useState<HoverIntentState>({
-    open: false,
-    subject: null,
-    position: null,
-  });
+export function useHoverIntent<T>(): HoverIntent<T> {
+  const [open, setOpen] = useState<{ subject: T; position: Position } | null>(null);
   const openTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -121,25 +111,23 @@ export const useHoverIntent = (): HoverIntent => {
     closeTimer.current = null;
   };
 
-  const scheduleOpen = useCallback(
-    (subject: HoverSubject, position: Position, immediate = false) => {
-      clearCloseTimer();
-      clearOpenTimer();
-      if (immediate) {
-        setState({ open: true, subject, position });
-        return;
-      }
-      openTimer.current = setTimeout(() => {
-        setState({ open: true, subject, position });
-      }, HOVER_OPEN_DELAY_MS);
-    },
-    [],
-  );
+  const scheduleOpen = useCallback((subject: T, trigger: HTMLElement, immediate = false) => {
+    clearCloseTimer();
+    clearOpenTimer();
+    const position = positionBelow(trigger.getBoundingClientRect());
+    if (immediate) {
+      setOpen({ subject, position });
+      return;
+    }
+    openTimer.current = setTimeout(() => {
+      setOpen({ subject, position });
+    }, HOVER_OPEN_DELAY_MS);
+  }, []);
 
   const scheduleClose = useCallback(() => {
     clearOpenTimer();
     closeTimer.current = setTimeout(() => {
-      setState((current) => ({ ...current, open: false }));
+      setOpen(null);
     }, HOVER_CLOSE_GRACE_MS);
   }, []);
 
@@ -150,11 +138,11 @@ export const useHoverIntent = (): HoverIntent => {
   const closeNow = useCallback(() => {
     clearOpenTimer();
     clearCloseTimer();
-    setState({ open: false, subject: null, position: null });
+    setOpen(null);
   }, []);
 
   useEffect(() => {
-    if (!state.open) return undefined;
+    if (!open) return undefined;
     // Registers with the shared dismiss stack (`lib/dismissStack.ts`)
     // rather than its own independent capture listener: N independent
     // `document` capture listeners for Escape all fire on a single
@@ -164,7 +152,7 @@ export const useHoverIntent = (): HoverIntent => {
     // an open hovercard used to close BOTH on one Escape instead of
     // peeling off the topmost only.
     return pushDismissible(closeNow);
-  }, [state.open, closeNow]);
+  }, [open, closeNow]);
 
   // Timers must never fire past unmount (a trigger removed mid-hover, e.g. a
   // comment deleted while its card is pending open).
@@ -176,8 +164,48 @@ export const useHoverIntent = (): HoverIntent => {
     [],
   );
 
-  return { ...state, scheduleOpen, scheduleClose, cancelClose, closeNow };
-};
+  return { open, scheduleOpen, scheduleClose, cancelClose, closeNow };
+}
+
+/**
+ * The portal + fixed position + `Surface kind="hovercard"` frame; `children` is
+ * the card body, which must not draw a frame of its own (the surface is the
+ * card). `className` adjusts the surface itself, e.g. a wider card.
+ */
+export const HoverSurface = ({
+  position,
+  id,
+  className,
+  onPointerEnter,
+  onPointerLeave,
+  children,
+}: {
+  position: { top: number; left: number };
+  id?: string;
+  className?: string;
+  onPointerEnter: () => void;
+  onPointerLeave: () => void;
+  children: ReactNode;
+}): ReactNode =>
+  createPortal(
+    <Surface
+      kind="hovercard"
+      tone="card"
+      id={id}
+      role="tooltip"
+      className={cx(styles["hovercard"], className)}
+      style={{ position: "fixed", top: position.top, left: position.left }}
+      onPointerEnter={onPointerEnter}
+      onPointerLeave={onPointerLeave}
+      onMouseEnter={onPointerEnter}
+      onMouseLeave={onPointerLeave}
+      onFocus={onPointerEnter}
+      onBlur={onPointerLeave}
+    >
+      {children}
+    </Surface>,
+    document.body,
+  );
 
 /** The card's content: loading/error states, then avatar, name, login, bio-ish fields. */
 /**
@@ -207,7 +235,7 @@ const BotHovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => 
   </div>
 );
 
-const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
+export const HovercardBody = ({ subject }: { subject: HoverSubject }): ReactNode => {
   const isBot = subject.kind === "bot";
   // `null` (never the bot's login) keeps `useUserProfile`'s own `enabled`
   // gate off for a confirmed bot — the hook is still CALLED (React's rules
@@ -278,8 +306,8 @@ export interface HovercardProps {
   onMouseEnter: () => void;
   onMouseLeave: () => void;
   /** Kept open while focus is inside the card (its own @login link is tabbable). */
-  onFocus: () => void;
-  onBlur: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
 }
 
 export const Hovercard = ({
@@ -288,26 +316,16 @@ export const Hovercard = ({
   position,
   onMouseEnter,
   onMouseLeave,
-  onFocus,
-  onBlur,
-}: HovercardProps): ReactNode =>
-  createPortal(
-    <Surface
-      kind="hovercard"
-      tone="card"
-      id={id}
-      role="tooltip"
-      className={styles["hovercard"]}
-      style={{ position: "fixed", top: position.top, left: position.left }}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
-      onFocus={onFocus}
-      onBlur={onBlur}
-    >
-      <HovercardBody subject={subject} />
-    </Surface>,
-    document.body,
-  );
+}: HovercardProps): ReactNode => (
+  <HoverSurface
+    id={id}
+    position={position}
+    onPointerEnter={onMouseEnter}
+    onPointerLeave={onMouseLeave}
+  >
+    <HovercardBody subject={subject} />
+  </HoverSurface>
+);
 
 export interface UserHoverTriggerProps {
   login: string;
@@ -333,20 +351,13 @@ export const UserHoverTrigger = ({
   className,
 }: UserHoverTriggerProps): ReactNode => {
   const ref = useRef<HTMLSpanElement | null>(null);
-  const {
-    open,
-    subject: openSubject,
-    position,
-    scheduleOpen,
-    scheduleClose,
-    cancelClose,
-  } = useHoverIntent();
+  const hover = useHoverIntent<HoverSubject>();
   const id = useId();
 
   const openHere = (immediate: boolean): void => {
     const node = ref.current;
     if (!node) return;
-    scheduleOpen({ login, kind, url }, positionBelow(node.getBoundingClientRect()), immediate);
+    hover.scheduleOpen({ login, kind, url }, node, immediate);
   };
 
   return (
@@ -355,24 +366,23 @@ export const UserHoverTrigger = ({
       className={className}
       data-hover-user={login}
       tabIndex={0}
-      aria-describedby={open ? id : undefined}
+      aria-describedby={hover.open ? id : undefined}
       onMouseEnter={() => openHere(false)}
-      onMouseLeave={scheduleClose}
+      onMouseLeave={hover.scheduleClose}
       onFocus={() => openHere(true)}
-      onBlur={scheduleClose}
+      onBlur={hover.scheduleClose}
     >
       <Avatar login={login} size={16} />
       {children}
-      {open && openSubject && position && (
-        <Hovercard
+      {hover.open && (
+        <HoverSurface
           id={id}
-          subject={openSubject}
-          position={position}
-          onMouseEnter={cancelClose}
-          onMouseLeave={scheduleClose}
-          onFocus={cancelClose}
-          onBlur={scheduleClose}
-        />
+          position={hover.open.position}
+          onPointerEnter={hover.cancelClose}
+          onPointerLeave={hover.scheduleClose}
+        >
+          <HovercardBody subject={hover.open.subject} />
+        </HoverSurface>
       )}
     </span>
   );
@@ -425,7 +435,7 @@ export interface MentionHovercards {
  */
 export const useMentionHovercards = (): MentionHovercards => {
   const [node, setNode] = useState<HTMLElement | null>(null);
-  const { open, subject, position, scheduleOpen, scheduleClose, cancelClose } = useHoverIntent();
+  const { open, scheduleOpen, scheduleClose, cancelClose } = useHoverIntent<HoverSubject>();
   const id = useId();
   const containerRef = useCallback<RefCallback<HTMLElement>>((el) => setNode(el), []);
 
@@ -437,12 +447,10 @@ export const useMentionHovercards = (): MentionHovercards => {
       if (!anchor) return;
       const anchorSubject = subjectOf(anchor);
       if (!anchorSubject) return;
-      scheduleOpen(anchorSubject, positionBelow(anchor.getBoundingClientRect()));
+      scheduleOpen(anchorSubject, anchor);
     };
     const onMouseOut = (event: MouseEvent): void => {
       if (!mentionAnchorOf(event.target)) return;
-      // Moving onto the card itself is handled by the card's own
-      // onMouseEnter (cancelClose) below — this fires regardless.
       scheduleClose();
     };
     const onFocusIn = (event: FocusEvent): void => {
@@ -450,7 +458,7 @@ export const useMentionHovercards = (): MentionHovercards => {
       if (!anchor) return;
       const anchorSubject = subjectOf(anchor);
       if (!anchorSubject) return;
-      scheduleOpen(anchorSubject, positionBelow(anchor.getBoundingClientRect()), true);
+      scheduleOpen(anchorSubject, anchor, true);
     };
     const onFocusOut = (event: FocusEvent): void => {
       if (!mentionAnchorOf(event.target)) return;
@@ -469,18 +477,16 @@ export const useMentionHovercards = (): MentionHovercards => {
     };
   }, [node, scheduleOpen, scheduleClose]);
 
-  const hovercard =
-    open && subject && position ? (
-      <Hovercard
-        id={id}
-        subject={subject}
-        position={position}
-        onMouseEnter={cancelClose}
-        onMouseLeave={scheduleClose}
-        onFocus={cancelClose}
-        onBlur={scheduleClose}
-      />
-    ) : null;
+  const hovercard = open ? (
+    <HoverSurface
+      id={id}
+      position={open.position}
+      onPointerEnter={cancelClose}
+      onPointerLeave={scheduleClose}
+    >
+      <HovercardBody subject={open.subject} />
+    </HoverSurface>
+  ) : null;
 
   return { containerRef, hovercard };
 };
