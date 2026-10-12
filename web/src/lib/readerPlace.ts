@@ -77,6 +77,13 @@ export type PlaceEvent =
   /** Wheel, touch, pointer or a scroll key: the reader is driving. */
   | { kind: "gesture" }
   /**
+   * A programmatic landing positions the reader (a find reveal): any
+   * correction session or restore ends, so it cannot pull the reader back
+   * to the place it held. Not the reader's gesture: nothing they asked for
+   * is revoked.
+   */
+  | { kind: "release" }
+  /**
    * The frame after an idle content resize: the geometry has settled, so the
    * place may be re-captured, unless a session opened in the meantime.
    */
@@ -157,6 +164,7 @@ export const step = (current: PlaceState, event: PlaceEvent, now: number): Resul
       };
     }
     case "gesture":
+    case "release":
       return none({ ...state, session: null, awaitingData: false });
     case "aligned":
       return none({ ...state, ownScrollTop: event.scrollTop });
@@ -212,6 +220,7 @@ const stepRestoring = (state: PlaceState, event: PlaceEvent, now: number): Resul
     case "content-resized":
       return now > restore.until ? failed() : { state, command: "align" };
     case "gesture":
+    case "release":
     case "restore-cancel":
     case "navigate":
       return none({ ...state, restore: null, session: null, awaitingData: false });

@@ -152,3 +152,22 @@ describe("buildChunks", () => {
     );
   });
 });
+
+import { isGated } from "./largeDiff.ts";
+
+const f = (over: Partial<{ additions: number; deletions: number; generated: boolean }>) => ({
+  path: "a.ts",
+  additions: 1,
+  deletions: 0,
+  generated: false,
+  ...over,
+});
+
+describe("isGated", () => {
+  it("gates generated and large files until loaded", () => {
+    expect(isGated(f({ generated: true }), new Set())).toBe(true);
+    expect(isGated(f({ additions: 6000 }), new Set())).toBe(true);
+    expect(isGated(f({ generated: true }), new Set(["a.ts"]))).toBe(false);
+    expect(isGated(f({}), new Set())).toBe(false);
+  });
+});

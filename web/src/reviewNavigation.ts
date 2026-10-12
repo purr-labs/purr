@@ -11,7 +11,7 @@ import { filesInScope, visibleFiles } from "./lib/files.ts";
 import { isFetchedScope, parseScope } from "./lib/scope.ts";
 import { commitStep, dropAt, stepTarget, VISIT_CAP, type Place } from "./lib/visitList.ts";
 import { whitespaceMarks } from "./lib/diff.ts";
-import { collapseReason } from "./lib/largeDiff.ts";
+import { isGated } from "./lib/largeDiff.ts";
 import { isInflight, refreshKey } from "./lib/inflight.ts";
 import { effectiveCoverage, hunkTargets } from "./lib/reviewProgress.ts";
 import { nextTarget, type NavFile, type NavResult, type Position } from "./lib/reviewNav.ts";
@@ -74,7 +74,7 @@ const toNavFile = (
   path: file.path,
   reviewed: file.reviewed,
   lineless: file.lineless === true,
-  gated: collapseReason(file) !== null && !loaded.has(file.path),
+  gated: isGated(file, loaded),
   outstanding: (file.coverage?.outstanding ?? 0) > 0,
   queued: queued.has(file.path),
   nothingToReview: file.nothingToReview === true,

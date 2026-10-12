@@ -17,7 +17,7 @@ import {
   makeSession,
   resetUi,
 } from "../test/fixtures.tsx";
-import { useUi } from "../store.ts";
+import { openSearchSheet, useUi } from "../store.ts";
 import { SearchPanel } from "./SearchPanel.tsx";
 
 /**
@@ -1003,5 +1003,73 @@ describe("SearchPanel", () => {
     expect(screen.getByText("Search failed")).toBeTruthy();
     const resultButton = screen.getByRole("button", { name: /widget/ });
     expect(resultButton.hasAttribute("disabled")).toBe(true);
+  });
+
+  it("consumes searchPrefill on open, clears it in effect, and uses view defaults on subsequent reopen", () => {
+    resetUi({
+      pr: fixtureRef,
+      scope: "head",
+      path: "src/view.ts",
+      searchPanelOpen: false,
+    });
+    useUi.setState({ searchPrefill: { query: "needle", path: "src/a.ts" } });
+    const session = makeSession({ headFiles: [makeFile("src/view.ts"), makeFile("src/a.ts")] });
+    renderPanel(session);
+
+    // Now open the panel
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    // Check input shows "needle" and path crumb reads "src/a.ts"
+    expect(input().value).toBe("needle");
+    const pathTrigger = screen.getByRole("button", { name: /^Search path/ });
+    expect(pathTrigger.textContent).toContain("src/a.ts");
+
+    // After the effect, searchPrefill is null
+    expect(useUi.getState().searchPrefill).toBeNull();
+
+    // Reopen later: close then reopen
+    act(() => {
+      useUi.setState({ searchPanelOpen: false, path: "src/view.ts" });
+    });
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
+    expect(reopenedPathTrigger.textContent).toContain("src/view.ts");
+    expect(useUi.getState().searchPrefill).toBeNull();
+  });
+
+  it("consumes searchPrefill when called while the sheet is already open", () => {
+    resetUi({
+      pr: fixtureRef,
+      scope: "head",
+      path: "src/view.ts",
+      searchPanelOpen: true,
+    });
+    const session = makeSession({ headFiles: [makeFile("src/view.ts"), makeFile("a.ts")] });
+    renderPanel(session);
+
+    act(() => {
+      openSearchSheet({ query: "x", path: "a.ts" });
+    });
+
+    expect(input().value).toBe("x");
+    const pathTrigger = screen.getByRole("button", { name: /^Search path/ });
+    expect(pathTrigger.textContent).toContain("a.ts");
+    expect(useUi.getState().searchPrefill).toBeNull();
+
+    act(() => {
+      useUi.setState({ searchPanelOpen: false, path: "src/view.ts" });
+    });
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
+    expect(reopenedPathTrigger.textContent).toContain("src/view.ts");
+    expect(useUi.getState().searchPrefill).toBeNull();
   });
 });

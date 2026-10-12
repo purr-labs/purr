@@ -351,3 +351,29 @@ describe("restore phase", () => {
     }
   });
 });
+
+describe("release (a programmatic landing)", () => {
+  it("ends a correction session without being a gesture", () => {
+    const { state } = run(
+      [
+        [{ kind: "intent", windowMs: 1000 }, 0],
+        [{ kind: "release" }, 10],
+      ],
+      placed,
+    );
+    expect(state.session).toBeNull();
+    expect(state.hasPlace).toBe(true);
+  });
+
+  it("ends a running restore", () => {
+    const { state } = run(
+      [
+        [{ kind: "restore-begin", windowMs: 4000 }, 0],
+        [{ kind: "release" }, 10],
+      ],
+      placed,
+    );
+    expect(state.restore).toBeNull();
+    expect(state.session).toBeNull();
+  });
+});

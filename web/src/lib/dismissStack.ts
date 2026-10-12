@@ -32,6 +32,8 @@ let attached = false;
 
 const onKeyDown = (event: KeyboardEvent): void => {
   if (event.key !== "Escape") return;
+  // An IME composition's Escape cancels the composition, not the popover.
+  if (event.isComposing) return;
   const top = stack.at(-1);
   if (!top) return;
   // Capture phase, and consumed here rather than left to bubble: the

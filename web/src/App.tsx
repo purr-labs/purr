@@ -55,9 +55,11 @@ import { usePurrEvents } from "./lib/events.ts";
 import { markPrefetchedRangeScope } from "./lib/reviewReads.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
-import { reviewNavKey } from "./lib/reviewNavKeys.ts";
+import { findKey, selectionQuery } from "./lib/findKeys.ts";
+import { reviewNavKey, type ReviewNavKeyState } from "./lib/reviewNavKeys.ts";
 import { goBack, goForward, navigateUnreviewed } from "./reviewNavigation.ts";
 import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
+import { findController } from "./lib/findController.ts";
 import {
   cachedSession,
   useBoot as useBootQuery,
@@ -499,6 +501,18 @@ const useHashSync = (settled: boolean): void => {
   }, [settled, pr, booted, path, dir, scope, view]);
 };
 
+/** Builds the shared keyboard gate state so find keys and review nav cannot drift. */
+const keyGateState = (ui: UiState): ReviewNavKeyState => {
+  const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
+  return {
+    activeModal: ui.activeModal,
+    searchPanelOpen: ui.searchPanelOpen,
+    hasPr: ui.pr !== null,
+    inCommitTab: ui.activeCommit !== null,
+    activePanelKind: activePanel ? (activePanel.kind ?? "diff") : undefined,
+  };
+};
+
 /**
  * `ready` gates only bindings that act on PR CONTENT — a still-loading tab
  * has no file list, no focused line, no conversation to toggle, so `s`
@@ -527,6 +541,26 @@ const useKeyboard = (ready: boolean): void => {
         event.preventDefault();
         toggleExclusiveModal("selector");
         return;
+      }
+      {
+        const ui = useUi.getState();
+        const pid = ui.panels.active;
+        const findCommand = findKey(event, {
+          ...keyGateState(ui),
+          barOpen: !!(pid && ui.find[pid]?.open),
+        });
+        if (findCommand !== null) {
+          event.preventDefault();
+          if (!pid) return;
+          const controller = findController(pid);
+          if (findCommand === "open") {
+            const root = document.querySelector(`[data-panel-id="${pid}"] [data-diff-root]`);
+            const query = selectionQuery(window.getSelection(), root) ?? undefined;
+            controller.open(query);
+          } else if (findCommand === "next") controller.next();
+          else controller.prev();
+          return;
+        }
       }
       if (event.key === "Escape") {
         if (event.defaultPrevented) return;
@@ -631,14 +665,7 @@ const useKeyboard = (ready: boolean): void => {
       // is claimed, so a key it leaves alone (the inbox's n / p, a dialog's
       // own keys) is left untouched.
       const ui = useUi.getState();
-      const activePanel = ui.panels.panels.find((panel) => panel.id === ui.panels.active);
-      const navCommand = reviewNavKey(event, target, {
-        activeModal: ui.activeModal,
-        searchPanelOpen: ui.searchPanelOpen,
-        hasPr: ui.pr !== null,
-        inCommitTab: ui.activeCommit !== null,
-        activePanelKind: activePanel ? (activePanel.kind ?? "diff") : undefined,
-      });
+      const navCommand = reviewNavKey(event, target, keyGateState(ui));
       if (navCommand !== null) {
         event.preventDefault();
         if (navCommand === "next") void navigateUnreviewed(1, { repeat: event.repeat });

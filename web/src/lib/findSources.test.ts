@@ -1,0 +1,150 @@
+import type { DiffLine, DiffResponse } from "@purr/api-types";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { queryClient } from "../queryClient.ts";
+import { diffKey } from "../queries.ts";
+import { useUi } from "../store.ts";
+import { fixtureRef, makeFile, makeSession, resetUi, seedSession } from "../test/fixtures.tsx";
+import { publishReviewModel } from "./reviewModels.ts";
+import { publishCollapsedSections } from "./collapsedSections.ts";
+import { findFilesOf, matchExists, readFindSources, sameSources } from "./findSources.ts";
+
+const path = "src/a.ts";
+const line = (n: number, text = "needle") => ({
+  type: "add" as const,
+  text,
+  oldNumber: null,
+  newNumber: n,
+});
+const diff = (p = path, lines: DiffLine[] = [line(1)]): DiffResponse => ({
+  revs: { left: "base", right: "head" },
+  whitespaceOnly: false,
+  files: [
+    {
+      path: p,
+      displayPath: p,
+      oldPath: p,
+      oldBlob: "b",
+      newBlob: "h",
+      status: "modified",
+      binary: false,
+      additions: lines.length,
+      deletions: 0,
+      hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
+    },
+  ],
+});
+const setup = (extra = {}) => {
+  resetUi({
+    pr: fixtureRef,
+    scope: "head",
+    context: 3,
+    hideWhitespace: false,
+    path,
+    dir: null,
+    view: "unified",
+    panels: { active: "main", panels: [{ id: "main", path, dir: null }] },
+    ...extra,
+  });
+  seedSession(
+    queryClient,
+    fixtureRef,
+    makeSession({ headFiles: [makeFile(path, { additions: 1 })] }),
+  );
+  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff());
+};
+const model = (response: ReturnType<typeof diff>, lines: ReturnType<typeof line>[]) => ({
+  path,
+  revs: response.revs,
+  hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
+  coverage: { state: "mismatch" as const },
+  titlesNew: new Map(),
+  titlesOld: new Map(),
+  source: { response, file: response.files[0]! },
+});
+
+beforeEach(() => queryClient.clear());
+afterEach(() => queryClient.clear());
+
+describe("readFindSources", () => {
+  it("counts a cached but gated generated file as not loaded", () => {
+    setup();
+    seedSession(
+      queryClient,
+      fixtureRef,
+      makeSession({ headFiles: [makeFile(path, { generated: true, additions: 1 })] }),
+    );
+    const s = readFindSources("main");
+    expect(s.files[0]!.eligibility).toBe("gated");
+    expect(findFilesOf(s).notLoaded).toBe(1);
+  });
+  it("uses an accepted model's spliced hunks", () => {
+    setup();
+    const cached = queryClient.getQueryData<DiffResponse>(
+      diffKey(fixtureRef, "head", path, 3, false),
+    )!;
+    const off = publishReviewModel("main", model(cached, [line(1), line(2)]));
+    expect(findFilesOf(readFindSources("main")).files[0]!.hunks[0]!.lines).toHaveLength(2);
+    off();
+  });
+  it("rejects a model whose response is no longer the cached one (stale model rejected)", () => {
+    setup();
+    const old = queryClient.getQueryData<DiffResponse>(
+      diffKey(fixtureRef, "head", path, 3, false),
+    )!;
+    const off = publishReviewModel("main", model(old, [line(1), line(2), line(3)]));
+    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), {
+      ...diff(),
+      revs: { left: "base", right: "head2" },
+    });
+    expect(findFilesOf(readFindSources("main")).files[0]!.hunks[0]!.lines).toHaveLength(1);
+    off();
+  });
+  it("excludes manually collapsed folder sections", () => {
+    setup({ dir: "", panels: { active: "main", panels: [{ id: "main", path, dir: "" }] } });
+    const off = publishCollapsedSections("main", new Set([path]));
+    const s = readFindSources("main");
+    expect(s.files[0]!.eligibility).toBe("collapsed");
+    expect(findFilesOf(s).notLoaded).toBe(1);
+    off();
+  });
+  it("sameSources ignores a coverage-only republication", () => {
+    setup();
+    const cached = queryClient.getQueryData<DiffResponse>(
+      diffKey(fixtureRef, "head", path, 3, false),
+    )!;
+    const m = model(cached, [line(1)]);
+    const off1 = publishReviewModel("main", m);
+    const a = readFindSources("main");
+    const off2 = publishReviewModel("main", { ...m, coverage: { state: "mismatch" as const } });
+    expect(sameSources(a, readFindSources("main"))).toBe(true);
+    off2();
+    off1();
+  });
+  it("matchExists follows the row's text, not just its file", () => {
+    setup();
+    const target = { section: path, side: "RIGHT" as const, line: 1, start: 0 };
+    expect(matchExists(readFindSources("main"), target, "needle")).toBe(true);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "head", path, 3, false),
+      diff(path, [line(1, "gone")]),
+    );
+    expect(matchExists(readFindSources("main"), target, "needle")).toBe(false);
+  });
+  it("matchExists follows the view's cells: a LEFT context cell exists only in split", () => {
+    setup({ view: "split" });
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "head", path, 3, false),
+      diff(path, [{ type: "context" as const, text: "needle", oldNumber: 1, newNumber: 1 }]),
+    );
+    const target = { section: path, side: "LEFT" as const, line: 1, start: 0 };
+    expect(matchExists(readFindSources("main"), target, "needle")).toBe(true);
+    useUi.setState({ view: "unified" });
+    expect(matchExists(readFindSources("main"), target, "needle")).toBe(false);
+  });
+  it("a view change is a source change", () => {
+    setup();
+    const a = readFindSources("main");
+    useUi.setState({ view: "split" });
+    expect(sameSources(a, readFindSources("main"))).toBe(false);
+  });
+});

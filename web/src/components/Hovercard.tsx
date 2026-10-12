@@ -389,8 +389,10 @@ export const UserHoverTrigger = ({
 };
 
 /** Finds the mention anchor an event target belongs to, if any. */
-const mentionAnchorOf = (target: EventTarget | null): HTMLAnchorElement | null =>
-  target instanceof Element ? target.closest<HTMLAnchorElement>("a.mention-link") : null;
+const mentionAnchorOf = (target: EventTarget | null): HTMLAnchorElement | null => {
+  const anchor = target instanceof Element ? target.closest("a") : null;
+  return anchor?.classList.contains("mention-link") ? anchor : null;
+};
 
 /** `@login` -> `login` off a mention anchor's own visible text. */
 const loginOf = (anchor: HTMLAnchorElement): string | null => {

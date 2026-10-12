@@ -8,8 +8,16 @@ import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-import { checkAnnotationsKey, marksKey, movesKey, notesKey, reviewKey } from "../queries.ts";
+import {
+  checkAnnotationsKey,
+  diffKey,
+  marksKey,
+  movesKey,
+  notesKey,
+  reviewKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { disposeFindController, findController } from "../lib/findController.ts";
 import {
   emptyAnnotations,
   emptyChurn,
@@ -29,6 +37,27 @@ import {
 } from "../test/fixtures.tsx";
 import { setActivePanel, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
+
+const keeperCalls = vi.hoisted(() => ({
+  revealInPane: vi.fn(),
+}));
+
+vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/placeKeeper.ts")>();
+  return {
+    ...actual,
+    createPlaceKeeper: (options: Parameters<typeof actual.createPlaceKeeper>[0]) => {
+      const keeper = actual.createPlaceKeeper(options);
+      return {
+        ...keeper,
+        revealInPane: (element: Element, revealOptions?: ScrollIntoViewOptions) => {
+          keeperCalls.revealInPane(element, revealOptions);
+          keeper.revealInPane(element, revealOptions);
+        },
+      };
+    },
+  };
+});
 
 /** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
 const prKey = "octo/purr#7";
@@ -77,14 +106,98 @@ const folderSession = (): SessionPayload =>
   });
 
 const seedDiff = (path: string): void => {
-  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], smallDiff(path));
+  const diff = smallDiff(path);
+  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, true), diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff);
 };
 
 const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
   <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
 );
 
-const renderFolder = (review: ReviewPayload = emptyReview, onCommit?: () => void): void => {
+interface CustomFolderOptions {
+  files: string[];
+  deepMatch?: { path: string; row: number };
+}
+
+const renderFolder = (
+  reviewOrCustom: ReviewPayload | CustomFolderOptions = emptyReview,
+  onCommit?: () => void,
+): void => {
+  if ("files" in reviewOrCustom) {
+    const { files, deepMatch } = reviewOrCustom;
+    const session = makeSession({
+      headFiles: files.map((p) =>
+        makeFile(p, {
+          additions: deepMatch?.path === p ? 150 : p === "src/f1.ts" ? 5000 : 2,
+          deletions: 0,
+        }),
+      ),
+    });
+    seedSession(queryClient, fixtureRef, session);
+    queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
+    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+      base: session.base,
+      head: session.head,
+      moves: [],
+      limited: false,
+      skippedFiles: 0,
+      skippedPaths: [],
+    });
+    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+
+    for (const p of files) {
+      if (deepMatch && deepMatch.path === p) {
+        const lines = Array.from({ length: 150 }, (_, i) => ({
+          type: "add" as const,
+          oldNumber: null,
+          newNumber: i + 1,
+          text: i + 1 === deepMatch.row ? "needle-deep" : `line ${i + 1}`,
+        }));
+        const diff = {
+          revs: { left: "base-sha", right: "head-sha" },
+          whitespaceOnly: false,
+          files: [
+            {
+              oldPath: p,
+              path: p,
+              displayPath: p,
+              status: "modified",
+              binary: false,
+              additions: lines.length,
+              deletions: 0,
+              hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
+            },
+          ],
+        };
+        queryClient.setQueryData(["diff", prKey, "head", p, 3, true], diff);
+        queryClient.setQueryData(["diff", prKey, "head", p, 3, false], diff);
+        queryClient.setQueryData(diffKey(fixtureRef, "head", p, 3, true), diff);
+        queryClient.setQueryData(diffKey(fixtureRef, "head", p, 3, false), diff);
+      } else {
+        seedDiff(p);
+      }
+    }
+    resetUi({
+      pr: fixtureRef,
+      dir: "",
+      path: files[0]!,
+      booted: true,
+      scope: "head",
+      loadedLargeDiffs: new Set(["src/f1.ts"]),
+      panels: {
+        active: "main",
+        panels: [{ id: "main", path: files[0]!, dir: "" }],
+      },
+    });
+    render(<DiffPane panelId="main" />, { wrapper });
+    return;
+  }
+  const review = reviewOrCustom;
   const session = folderSession();
   seedSession(queryClient, fixtureRef, session);
   queryClient.setQueryData(reviewKey(fixtureRef), review);
@@ -142,6 +255,7 @@ const sectionFor = (path: string): HTMLElement => {
 describe("FolderDiff", () => {
   beforeEach(() => {
     resetUi({
+      pr: fixtureRef,
       scope: "head",
       dir: "src",
       path: "src/widget.ts",
@@ -158,6 +272,7 @@ describe("FolderDiff", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     queryClient.clear();
+    disposeFindController("main");
   });
 
   /**
@@ -652,6 +767,7 @@ describe("FolderDiff pinned sections", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     queryClient.clear();
+    keeperCalls.revealInPane.mockClear();
   });
 
   it("keeps the ACTIVE section (the composer's home) mounted even far outside the near set", () => {
@@ -754,6 +870,43 @@ describe("FolderDiff pinned sections", () => {
     fireEvent.click(screen.getByText("Cancel"));
     expect(useUi.getState().editingPaths.has("src/widget.ts")).toBe(false);
     expect(sectionFor("src/widget.ts").querySelector(".file-section-placeholder")).toBeTruthy();
+  });
+
+  it("keeps a section with find current match mounted even far outside the near set and reveals without activating", async () => {
+    resetUi({
+      pr: fixtureRef,
+      scope: "head",
+      dir: "src",
+      path: "src/huge.ts",
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+      loadedLargeDiffs: new Set(["src/huge.ts"]),
+      panels: {
+        active: "main",
+        panels: [{ id: "main", path: "src/huge.ts", dir: "src" }],
+      },
+    });
+    renderHugeFirst();
+    // By estimate src/tail.ts is ~95k px down — a placeholder when unpinned.
+    expect(sectionFor("src/tail.ts").querySelector(".file-section-placeholder")).toBeTruthy();
+
+    act(() => {
+      findController("main").open("fresh in src/tail.ts");
+    });
+
+    const tail = sectionFor("src/tail.ts");
+    expect(tail.querySelector(".file-section-placeholder")).toBeNull();
+    // After deferred render, rows are present
+    await waitFor(() => {
+      const row = tail.querySelector('tr[data-right-key="RIGHT:8"]');
+      expect(row).toBeTruthy();
+      expect(row?.querySelector("mark.find-current")).toBeTruthy();
+      expect(keeperCalls.revealInPane).toHaveBeenCalledWith(row, { block: "center" });
+    });
+
+    // The active file and path remain unchanged (src/huge.ts was not switched away)
+    expect(useUi.getState().path).toBe("src/huge.ts");
   });
 });
 
@@ -1474,5 +1627,32 @@ describe("FolderDiff position preservation on display preference changes", () =>
       "Only whitespace changed. Show whitespace to review it.",
     );
     expect(neutral!.textContent).toBe("≈");
+  });
+
+  it("a deep match in a far section mounts, lands and stays mounted with its IO notification withheld", async () => {
+    class ControlledObserver {
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    }
+    vi.stubGlobal("IntersectionObserver", ControlledObserver);
+
+    // 3 sections; the last one's match is on row 120 (chunk 3 of 50-row chunks).
+    renderFolder({
+      files: ["src/f0.ts", "src/f1.ts", "src/f2.ts"],
+      deepMatch: { path: "src/f2.ts", row: 120 },
+    });
+    expect(
+      document.querySelector('[data-section-path="src/f2.ts"] [data-find="current"]'),
+    ).toBeNull();
+    act(() => findController("main").open("needle-deep"));
+    await waitFor(() => expect(findController("main").getSnapshot().reveal?.state).toBe("applied"));
+    const section = document.querySelector('[data-section-path="src/f2.ts"]')!;
+    expect(section.querySelector('[data-find="current"]')).not.toBeNull();
+    expect(useUi.getState().path).toBe("src/f0.ts"); // activePath unchanged
+    await act(async () => {
+      await new Promise(requestAnimationFrame);
+    });
+    expect(section.querySelector('[data-find="current"]')).not.toBeNull(); // still mounted after ack
   });
 });

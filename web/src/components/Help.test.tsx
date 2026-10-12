@@ -747,6 +747,36 @@ describe("Files & diff bindings", () => {
     fireEvent.mouseDown(gutter(4), { button: 0, buttons: 1, shiftKey: true });
     expect(selectedLines()).toEqual(["RIGHT:2", "RIGHT:3", "RIGHT:4"]);
   });
+
+  it("⌘F opens the find bar", async () => {
+    covers("⌘F");
+    await bootApp();
+    const pid = useUi.getState().panels.active;
+    expect(useUi.getState().find[pid]?.open).toBeFalsy();
+    fireEvent.keyDown(document.body, { key: "f", metaKey: true });
+    expect(useUi.getState().find[pid]?.open).toBe(true);
+  });
+
+  it("⌘G / ⇧⌘G step the find bar", async () => {
+    covers("⌘G / ⇧⌘G");
+    await bootApp();
+    const pid = useUi.getState().panels.active;
+    useUi.setState({
+      find: { [pid]: { open: true, query: "test", current: null } },
+    });
+    const evNext = new KeyboardEvent("keydown", { key: "g", metaKey: true, cancelable: true });
+    document.dispatchEvent(evNext);
+    expect(evNext.defaultPrevented).toBe(true);
+
+    const evPrev = new KeyboardEvent("keydown", {
+      key: "g",
+      metaKey: true,
+      shiftKey: true,
+      cancelable: true,
+    });
+    document.dispatchEvent(evPrev);
+    expect(evPrev.defaultPrevented).toBe(true);
+  });
 });
 
 describe("Comments bindings", () => {

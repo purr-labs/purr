@@ -28,9 +28,10 @@ import type { FileView } from "@purr/api-types";
 
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
-import { statusLetter, filesInScope, flatFileOrder, visibleFiles } from "../lib/files.ts";
-import { filesUnderDir, folderViewLabel } from "../lib/folderView.ts";
-import { collapseReason } from "../lib/largeDiff.ts";
+import { statusLetter } from "../lib/files.ts";
+import { folderViewLabel } from "../lib/folderView.ts";
+import { sectionOrder } from "../lib/sectionOrder.ts";
+import { isGated } from "../lib/largeDiff.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { isFetchedScope, rangeViewOf } from "../lib/scope.ts";
 import {
@@ -45,6 +46,7 @@ import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { whenPresent } from "../lib/whenPresent.ts";
 import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
+import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
 import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
@@ -65,15 +67,10 @@ import { MoveStatusBanner } from "./MoveMarkers.tsx";
 import { NothingToReview } from "./NothingToReview.tsx";
 import { SinceMarker } from "./SinceMarker.tsx";
 
-/** Whether `file`'s diff is gated behind "Load diff" (large/generated, not
- * yet loaded this session) — such a section is only its gate bar tall. */
-const gatedCollapsed = (file: FileView, loaded: ReadonlySet<string>): boolean =>
-  collapseReason(file) !== null && !loaded.has(file.path);
-
 /** Which sections to mount before any IntersectionObserver has fired: the
  * estimated first viewport-plus-overscan of the document. */
 const seedNear = (files: FileView[], loaded: ReadonlySet<string>): ReadonlySet<string> => {
-  const heights = files.map((file) => sectionHeightEstimate(file, gatedCollapsed(file, loaded)));
+  const heights = files.map((file) => sectionHeightEstimate(file, isGated(file, loaded)));
   const viewport = typeof window === "undefined" ? 800 : window.innerHeight;
   const indices = nearIndices(heights, 0, viewport, OVERSCAN_PX);
   return new Set(
@@ -229,27 +226,19 @@ const FolderDiffInner = ({
   const replyTo = useUi((state) => (active ? state.replyTo : null));
   const review = useReview().data;
 
-  // `flatFileOrder` groups by directory the same way the sidebar's flat view and j/k
-  // (`orderedVisible` in actions.ts) do, so a folder-view document's section order agrees
-  // with both — otherwise size-sort's interleaving (reachable trivially via "View all")
-  // would show sections in an order j/k doesn't scroll monotonically through. (Tree mode
-  // already diverges from this pre-existing — out of scope here.)
+  // Section order is owned by `sectionOrder` (lib/sectionOrder.ts) so folder view and find agree.
   const files = useMemo(
     () =>
       session
-        ? filesUnderDir(
-            flatFileOrder(
-              visibleFiles(
-                filesInScope(session, scope),
-                filter,
-                hideReviewed,
-                fileSort,
-                fileSortDirection,
-              ),
-              groupByDirectory,
-            ),
+        ? sectionOrder(session, {
+            scope,
+            filter,
+            hideReviewed,
+            fileSort,
+            fileSortDirection,
+            groupByDirectory,
             dir,
-          )
+          })
         : [],
     [session, scope, filter, hideReviewed, fileSort, fileSortDirection, groupByDirectory, dir],
   );
@@ -286,6 +275,7 @@ const FolderDiffInner = ({
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
   const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => publishCollapsedSections(panelId ?? "main", collapsed), [panelId, collapsed]);
 
   const prefetchFiles = useContext(PrefetchContext);
   useEffect(() => {
@@ -389,6 +379,10 @@ const FolderDiffInner = ({
   // component-local as the composer's, and the editor's section keeps no
   // active pin once a click moves the active file elsewhere).
   const editingPaths = useUi((state) => state.editingPaths);
+  const findSection = useUi((s) => {
+    const f = s.find[panelId ?? "main"];
+    return f?.open && f.current ? f.current.section : null;
+  });
   const pinned = useMemo(() => {
     const set = new Set<string>(editingPaths.keys());
     if (activePath !== null) set.add(activePath);
@@ -396,8 +390,9 @@ const FolderDiffInner = ({
       const threadPath = review?.threads.find((thread) => thread.id === replyTo)?.path;
       if (threadPath !== undefined) set.add(threadPath);
     }
+    if (findSection !== null) set.add(findSection);
     return set;
-  }, [activePath, replyTo, review, editingPaths]);
+  }, [activePath, replyTo, review, editingPaths, findSection]);
 
   // The observer must be (re)created once real sections exist: a first render
   // with ZERO files (a stash-restored scope whose session hasn't loaded)
@@ -570,7 +565,7 @@ const FolderDiffInner = ({
         <MoveStatusBanner />
       </PlaceBlock>
       {files.map((file) => {
-        const gated = gatedCollapsed(file, loadedLargeDiffs);
+        const gated = isGated(file, loadedLargeDiffs);
         // A real measurement for THESE display prefs first; failing that, the
         // estimate — widened by the file's actual row count when its diff is
         // already cached, so a context change re-reserves honestly instead of

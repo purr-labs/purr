@@ -6,6 +6,13 @@
     "maxMountedRows": 250,
     "allocMBPer1000px": 1
   },
+  "find-scroll": {
+    "maxFrameMs": 50,
+    "p95FrameMs": 33,
+    "longFrames": 0,
+    "maxMountedRows": 250,
+    "allocMBPer1000px": 1
+  },
   "folder-full-scroll": {
     "maxFrameMs": 50,
     "p95FrameMs": 33,

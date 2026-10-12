@@ -85,6 +85,10 @@ export interface ReaderPlaceOptions {
   scrollSlot: string;
   hasContent: boolean;
   documentKey: string;
+  /** Fired on every user scroll gesture: wheel, touch, pointer, and the pane scroll keys. */
+  onGesture?: () => void;
+  /** Fired when a Back/Forward restore finishes. */
+  onRestored?: () => void;
 }
 
 export interface ReaderPlace {
@@ -102,6 +106,8 @@ export interface ReaderPlace {
   /** The awaited data has rendered. */
   dataArrived: () => void;
   gesture: () => void;
+  /** A programmatic landing takes the position: end any correction session or restore. */
+  release: () => void;
   onScroll: (scrollTop: number) => void;
   placeRef: { readonly current: CapturedContext | null };
   /** A correction session is open and has not lapsed (recycling waits it out). */
@@ -117,6 +123,10 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   const placeRef = useRef<CapturedContext | null>(null);
   /** The Back/Forward restore this pane is carrying out, if any. */
   const restoreRef = useRef<{ intent: RestoreIntent } | null>(null);
+  const onGestureRef = useRef(options.onGesture);
+  onGestureRef.current = options.onGesture;
+  const onRestoredRef = useRef(options.onRestored);
+  onRestoredRef.current = options.onRestored;
 
   const capture = useCallback((): void => {
     const node = container.current;
@@ -136,6 +146,10 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
   // depend on `dispatch`) where it used to set `lastCapturedScrollTopRef`.
   const lastAlignDeltaRef = useRef(0);
   const dispatchRef = useRef<(event: PlaceEvent) => void>(() => {});
+  const signalGesture = (): void => {
+    onGestureRef.current?.();
+    dispatchRef.current({ kind: "gesture" });
+  };
   const alignTargetInView = useCallback(
     (saved: CapturedContext): boolean => {
       if (!container.current) return false;
@@ -299,6 +313,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     if (!restoring) return;
     restoreRef.current = null;
     ackRequest(restoring.intent.id, ok);
+    onRestoredRef.current?.();
   };
 
   const reconcile = useCallback((): void => {
@@ -413,6 +428,15 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         }
       } else if (command === "centre-focus") {
         centreFocus();
+      }
+      if (event.kind === "release") {
+        stopLoop();
+        // A restore it ends is called off with its navigation, which would
+        // otherwise time out and land on the file's start, over the landing.
+        if (restoreRef.current !== null) {
+          restoreRef.current = null;
+          cancelNav();
+        }
       }
       if (event.kind === "gesture") {
         stopLoop();
@@ -533,7 +557,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
         target === document.body ||
         target === document.documentElement ||
         (node !== null && node.contains(target));
-      if (aimedHere) dispatchRef.current({ kind: "gesture" });
+      if (aimedHere) signalGesture();
     };
     document.addEventListener("keydown", onKey, true);
     return () => document.removeEventListener("keydown", onKey, true);
@@ -557,7 +581,8 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
     (windowMs: number) => dispatchRef.current({ kind: "extend", windowMs }),
     [],
   );
-  const gesture = useCallback(() => dispatchRef.current({ kind: "gesture" }), []);
+  const gesture = useCallback(() => signalGesture(), []);
+  const release = useCallback(() => dispatchRef.current({ kind: "release" }), []);
   // The rows land in one commit; chunks that re-key remount over the next
   // frame or two (placeholders, then rows as they near the viewport). The
   // pane-layout window covers that. The folder's 4s context window is for
@@ -591,6 +616,7 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       extend,
       rowsChanged,
       gesture,
+      release,
       onScroll,
       awaitData,
       dataArrived,
@@ -598,6 +624,6 @@ export const useReaderPlace = (options: ReaderPlaceOptions): ReaderPlace => {
       inSession,
       paneWidthRef: widthRef,
     }),
-    [hold, extend, rowsChanged, gesture, onScroll, awaitData, dataArrived, inSession],
+    [hold, extend, rowsChanged, gesture, release, onScroll, awaitData, dataArrived, inSession],
   );
 };

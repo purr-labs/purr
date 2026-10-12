@@ -19,15 +19,18 @@ import {
   closePanelById,
   closeTab,
   dragLineSelection,
+  findCurrentStart,
   loadLargeDiff,
   markSeen,
   moveTab,
   moveTabs,
   openExclusiveModal,
+  openSearchSheet,
   openSplitPanel,
   openTab,
   openTabBackground,
   prTabKey,
+  projectFind,
   expandThread,
   setActivePanel,
   setActivePanelPath,
@@ -421,6 +424,15 @@ describe("split panels", () => {
     closePanelById(second);
     expect(useUi.getState().path).toBe("a.ts");
     expect(useUi.getState().panels.panels).toHaveLength(1);
+  });
+
+  it("closing a panel deletes its find state", () => {
+    const second = openSplitPanel("b.ts");
+    projectFind(second, { open: true, query: "test", current: null });
+    expect(useUi.getState().find[second]).toBeDefined();
+
+    closePanelById(second);
+    expect(useUi.getState().find[second]).toBeUndefined();
   });
 
   it("resets line focus and composer when the panel selection changes", () => {
@@ -1029,5 +1041,88 @@ describe("durable comment collapse", () => {
     expect(useUi.getState().commentsMode).toBe("open");
     openTab(prA);
     expect(useUi.getState().commentsMode).toBe("collapsed");
+  });
+});
+
+describe("find state and actions", () => {
+  beforeEach(() => {
+    resetUi({ pr: prA, tabs: [prA] });
+  });
+
+  it("projectFind writes exactly the given projection for that panel and leaves others", () => {
+    expect(useUi.getState().find["main"]).toBeUndefined();
+
+    projectFind("main", { open: true, query: "needle", current: null });
+    expect(useUi.getState().find["main"]).toEqual({
+      open: true,
+      query: "needle",
+      current: null,
+    });
+
+    projectFind("second", { open: false, query: "other", current: null });
+    expect(useUi.getState().find["main"]).toEqual({
+      open: true,
+      query: "needle",
+      current: null,
+    });
+    expect(useUi.getState().find["second"]).toEqual({
+      open: false,
+      query: "other",
+      current: null,
+    });
+  });
+
+  it("findCurrentStart returns start only for matching cell of open bar", () => {
+    projectFind("main", {
+      open: true,
+      query: "needle",
+      current: {
+        section: "src/a.ts",
+        side: "RIGHT",
+        line: 10,
+        start: 7,
+      },
+    });
+
+    const state = useUi.getState();
+    // Matching
+    expect(findCurrentStart(state, "main", "src/a.ts", "RIGHT", 10)).toBe(7);
+    // Line mismatch
+    expect(findCurrentStart(state, "main", "src/a.ts", "RIGHT", 11)).toBe(-1);
+    // Side mismatch
+    expect(findCurrentStart(state, "main", "src/a.ts", "LEFT", 10)).toBe(-1);
+    // Section mismatch
+    expect(findCurrentStart(state, "main", "src/b.ts", "RIGHT", 10)).toBe(-1);
+    // Panel mismatch
+    expect(findCurrentStart(state, "other", "src/a.ts", "RIGHT", 10)).toBe(-1);
+
+    // Closed bar
+    projectFind("main", { open: false, query: "needle", current: null });
+    expect(findCurrentStart(useUi.getState(), "main", "src/a.ts", "RIGHT", 10)).toBe(-1);
+  });
+
+  it("openSearchSheet sets mode to context in persisted state, sets prefill and opens the sheet", () => {
+    openSearchSheet({ query: "findQuery", path: "src/target.ts" });
+    expect(readGlobal().searchMode).toBe("context");
+    expect(useUi.getState().searchMode).toBe("context");
+    expect(useUi.getState().searchPrefill).toEqual({ query: "findQuery", path: "src/target.ts" });
+    expect(useUi.getState().searchPanelOpen).toBe(true);
+  });
+
+  it("find starts as {} for each PR tab and is not persisted", () => {
+    openTab(prA);
+    projectFind("main", { open: true, query: "queryA", current: null });
+    expect(useUi.getState().find["main"]).toBeDefined();
+
+    openTab(prB);
+    expect(useUi.getState().find).toEqual({});
+
+    openTab(prA);
+    expect(useUi.getState().find).toEqual({});
+
+    expect("find" in readPr(prTabKey(prA))).toBe(false);
+    expect("searchPrefill" in readPr(prTabKey(prA))).toBe(false);
+    expect("find" in readGlobal()).toBe(false);
+    expect("searchPrefill" in readGlobal()).toBe(false);
   });
 });

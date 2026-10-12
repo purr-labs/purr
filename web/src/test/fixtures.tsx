@@ -677,6 +677,8 @@ const initialUi = (): Partial<UiState> => ({
   modalOpenerFallback: null,
   notesPanelOpen: false,
   searchPanelOpen: false,
+  find: {},
+  searchPrefill: null,
   sessionsMenuOpen: false,
   sinceNotice: null,
   searchMode: "diff",

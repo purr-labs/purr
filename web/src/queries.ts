@@ -2041,12 +2041,12 @@ export const cachedDiff = (
   path: string,
   context: number,
   hideWhitespace: boolean,
-): { file: DiffFile; revs: DiffResponse["revs"] } | undefined => {
+): { file: DiffFile; revs: DiffResponse["revs"]; response: DiffResponse } | undefined => {
   const diff = queryClient.getQueryData<DiffResponse>(
     diffKey(pr, scope, path, context, hideWhitespace),
   );
   const file = diff?.files.find((entry) => (entry.displayPath ?? entry.path) === path);
-  return diff && file ? { file, revs: diff.revs } : undefined;
+  return diff && file ? { file, revs: diff.revs, response: diff } : undefined;
 };
 
 /** The whole-PR diff at one set of display prefs — the folder view's warm-up

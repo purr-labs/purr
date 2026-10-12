@@ -54,6 +54,10 @@ describe("markRanges", () => {
     expect(out).toBe('a <mark class="intraline">&amp;</mark> b');
   });
 
+  it("treats a raw ampersand that is not an entity as one plain-text character", () => {
+    expect(markRanges("a & b", [seg(2, 3)])).toBe('a <mark class="intraline">&</mark> b');
+  });
+
   it("never decodes an entity even when wrapping around it", () => {
     const html = "&lt;script&gt;";
     // plain text: "<script>" (8 chars) — mark the whole thing.
@@ -100,6 +104,10 @@ describe("markRanges", () => {
     const html = "a<br/>b";
     const out = markRanges(html, [seg(0, 2)]); // "ab" — the two text chars around <br/>
     expect(out).toBe('<mark class="intraline">a</mark><br/><mark class="intraline">b</mark>');
+  });
+
+  it("handles an unterminated tag without breaking prior marks", () => {
+    expect(markRanges("ab<span", [seg(0, 2)])).toBe('<mark class="intraline">ab</mark><span');
   });
 
   describe("a segment starting exactly at a tag boundary", () => {

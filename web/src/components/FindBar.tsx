@@ -1,0 +1,148 @@
+import { useEffect, useLayoutEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { ChevronDown, ChevronUp, X } from "lucide-react";
+import { Button, IconButton } from "../ui/Button/Button.tsx";
+import { pushDismissible } from "../lib/dismissStack.ts";
+import { FIND_CAP, indexOfCurrent } from "../lib/find.ts";
+import { findController } from "../lib/findController.ts";
+import { onSplitStrip } from "../lib/findGeometry.ts";
+import { panelPlace } from "../lib/findSources.ts";
+import { useUi } from "../store.ts";
+import styles from "./FindBar.module.css";
+
+export interface FindBarProps {
+  panelId: string;
+}
+
+/** The bar renders its panel's find snapshot and sends commands; it owns no find state. */
+export function FindBar({ panelId }: FindBarProps): ReactNode {
+  const controller = findController(panelId);
+  const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot);
+  const wrap = useUi((s) => s.wrap);
+  const view = useUi((s) => s.view);
+  const path = useUi((s) => panelPlace(s, panelId).path);
+  const barRef = useRef<HTMLDivElement>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  // Focus, then select once the value is in the input (layout effect: after commit).
+  useLayoutEffect(() => {
+    const input = inputRef.current;
+    if (!input) return;
+    input.focus();
+    input.select();
+  }, [snapshot.focusSeq, snapshot.selectSeq]);
+
+  useEffect(() => pushDismissible(() => controller.close()), [controller]);
+
+  // Insets, measured imperatively and coalesced to a frame: on open, on a wrap
+  // or view change, and when the pane, the bar or the split strip resizes. A
+  // layout effect, so the open padding exists before the pane's reveal (a
+  // passive effect) centres the first match.
+  useLayoutEffect(() => {
+    const wrapper = barRef.current?.parentElement;
+    const diffEl = wrapper?.querySelector<HTMLElement>("[data-diff-root]");
+    if (!wrapper || !diffEl) return undefined;
+    let frame: number | null = null;
+    let strip: HTMLElement | null = null;
+    const observer = new ResizeObserver(() => queue());
+    const measure = (): void => {
+      frame = null;
+      const found =
+        view === "split" ? diffEl.querySelector<HTMLElement>("[data-split-strip]") : null;
+      if (found !== strip) {
+        if (strip) observer.unobserve(strip);
+        strip = found;
+        if (strip) observer.observe(strip);
+      }
+      const right = diffEl.offsetWidth - diffEl.clientWidth;
+      const bottom = strip ? strip.offsetHeight : diffEl.offsetHeight - diffEl.clientHeight;
+      wrapper.style.setProperty("--find-inset-right", `${right}px`);
+      wrapper.style.setProperty("--find-inset-bottom", `${bottom}px`);
+      const barHeight = barRef.current?.offsetHeight;
+      if (barHeight) wrapper.style.setProperty("--find-bar-h", `${barHeight}px`);
+      wrapper.style.setProperty("--find-pane-h", `${diffEl.clientHeight}px`);
+    };
+    function queue(): void {
+      if (frame === null) frame = requestAnimationFrame(measure);
+    }
+    observer.observe(diffEl);
+    if (barRef.current) observer.observe(barRef.current);
+    const offStrip = onSplitStrip(queue);
+    measure();
+    return () => {
+      observer.disconnect();
+      offStrip();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
+  }, [panelId, wrap, view]);
+
+  const { draft, query, index, notLoaded, current, composing } = snapshot;
+
+  const countText = (): string => {
+    if (!query) return "";
+    let base: string;
+    if (index.capped) base = `${FIND_CAP}+`;
+    else if (index.matches.length === 0) base = "No matches";
+    else {
+      const i = indexOfCurrent(index, current);
+      base = i !== -1 ? `${i + 1} of ${index.matches.length}` : `${index.matches.length}`;
+    }
+    if (notLoaded > 0) base = `${base} · ${notLoaded} file${notLoaded === 1 ? "" : "s"} not loaded`;
+    return base;
+  };
+
+  return (
+    <div
+      role="search"
+      aria-label={path ? `Find in ${path}` : "Find in pane"}
+      className={styles.bar}
+      ref={barRef}
+    >
+      <div className={styles.row}>
+        <input
+          ref={inputRef}
+          aria-label="Find in pane"
+          placeholder="Find"
+          className={styles.input}
+          value={draft}
+          onChange={(e) => controller.typed(e.target.value)}
+          onCompositionStart={() => controller.compositionStart()}
+          onCompositionEnd={(e) => controller.compositionEnd(e.currentTarget.value)}
+          onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || composing) return;
+            if (e.key === "Enter" || e.key === "F3") {
+              e.preventDefault();
+              if (e.shiftKey) controller.prev();
+              else controller.next();
+            }
+          }}
+        />
+        <span role="status" aria-live="polite" className={styles.count}>
+          {countText()}
+        </span>
+        <IconButton
+          variant="ghost"
+          aria-label="Previous match"
+          icon={<ChevronUp size={16} />}
+          onClick={() => controller.prev()}
+        />
+        <IconButton
+          variant="ghost"
+          aria-label="Next match"
+          icon={<ChevronDown size={16} />}
+          onClick={() => controller.next()}
+        />
+        <IconButton
+          variant="ghost"
+          aria-label="Close find"
+          icon={<X size={16} />}
+          onClick={() => controller.close()}
+        />
+      </div>
+      {query ? (
+        <Button variant="quiet" size="sm" onClick={() => controller.searchWholeFile()}>
+          Search whole file…
+        </Button>
+      ) : null}
+    </div>
+  );
+}

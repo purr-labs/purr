@@ -94,6 +94,8 @@ export interface PlaceKeeper {
   scrollPaneBy: (delta: number) => void;
   /** Scrolls the pane to `top` px (a remembered place). */
   scrollPaneTo: (top: number) => void;
+  /** Scrolls the pane horizontally to `left` px. */
+  scrollPaneLeft: (left: number) => void;
   /** Scrolls `element`, in the pane, into view. */
   revealInPane: (element: Element, options?: ScrollIntoViewOptions) => void;
 }
@@ -105,6 +107,7 @@ export const NO_PLACE_KEEPING: PlaceKeeper = {
   owns: () => false,
   scrollPaneBy: () => {},
   scrollPaneTo: () => {},
+  scrollPaneLeft: () => {},
   revealInPane: (element, options) => element.scrollIntoView(options),
 };
 
@@ -669,6 +672,12 @@ export const createPlaceKeeper = ({
       if (pane === null) return;
       rebase();
       pane.scrollTop = top;
+    },
+    scrollPaneLeft: (left) => {
+      const pane = scroller();
+      if (pane === null) return;
+      rebase();
+      pane.scrollLeft = left;
     },
     revealInPane: (element, options) => {
       rebase();

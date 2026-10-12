@@ -69,7 +69,7 @@ const PARTIAL_LINE_MARK_REASON = "Only part of this line moved — review it in 
 
 const stopNonGutterMouseEnter = (e: React.MouseEvent): void => {
   const target = e.target instanceof HTMLElement ? e.target : null;
-  if (!target?.closest("td.num")) {
+  if (!target?.closest("td")?.classList.contains("num")) {
     e.stopPropagation();
   }
 };

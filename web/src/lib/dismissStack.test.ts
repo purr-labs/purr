@@ -73,4 +73,15 @@ describe("dismissStack", () => {
     document.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter" }));
     expect(close).not.toHaveBeenCalled();
   });
+
+  it("leaves an IME composition's Escape to the composition", () => {
+    const close = vi.fn();
+    pushDismissible(close);
+    document.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Escape", cancelable: true, isComposing: true }),
+    );
+    expect(close).not.toHaveBeenCalled();
+    escape();
+    expect(close).toHaveBeenCalledOnce();
+  });
 });

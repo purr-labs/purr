@@ -4,7 +4,7 @@
 // drag). Published, not recomputed: the table stays the only owner of what
 // its rows are and what counts as covered (lib/reviewProgress.ts).
 
-import type { DiffHunk } from "@purr/api-types";
+import type { DiffFile, DiffHunk, DiffResponse } from "@purr/api-types";
 
 import type { effectiveCoverage } from "./reviewProgress.ts";
 
@@ -22,6 +22,11 @@ export interface ReviewModel {
   titlesNew: ReadonlyMap<number, string>;
   /** As `titlesNew`, for old-side lines. */
   titlesOld: ReadonlyMap<number, string>;
+  /**
+   * The cached response and file the table started from. Find uses `hunks`
+   * only while both are still what the query cache holds for this path.
+   */
+  source?: { response: DiffResponse; file: DiffFile };
 }
 
 const models = new Map<string, ReviewModel>();

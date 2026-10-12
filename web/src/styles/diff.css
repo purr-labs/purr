@@ -1672,3 +1672,25 @@ td.code.annotation-range-notice {
   overflow-x: auto;
   margin-top: var(--space-3);
 }
+
+.diff mark.find-match {
+  background: color-mix(in srgb, var(--accent) 22%, transparent);
+  color: inherit;
+  border-radius: 2px;
+}
+.diff mark.find-current {
+  background: color-mix(in srgb, var(--accent) 55%, transparent);
+  outline: 1px solid var(--accent);
+}
+/* Find's padding (spec §10.6): open, room to centre the last match, never
+   less than a tail held from an earlier close; closed, only the tail. */
+.diff .diff-document {
+  padding-bottom: var(--find-tail, 0px);
+}
+.diff.find-open .diff-document {
+  padding-bottom: max(
+    var(--find-bar-h, 64px),
+    calc(var(--find-pane-h, 0px) / 2),
+    var(--find-tail, 0px)
+  );
+}

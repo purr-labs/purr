@@ -178,6 +178,7 @@ import {
   anchorInRanges,
   buildChunks,
   collapseReason,
+  isGated,
   keyInRanges,
   type ChunkRanges,
   type CollapseReason,
@@ -193,6 +194,10 @@ import {
 } from "../lib/wrapEstimate.ts";
 import { markedLineHtml } from "../lib/pairHighlight.ts";
 import type { Segment } from "../lib/intraline.ts";
+import { findSegments } from "../lib/find.ts";
+import { findMarkedHtml } from "../lib/findMarks.ts";
+import { cssEscape } from "../lib/cssEscape.ts";
+import { publishReaderAnchor } from "../lib/readerAnchors.ts";
 import {
   commentKey,
   createNoteKey,
@@ -214,6 +219,11 @@ import { resolveCommentLink, type CommentLinkContext } from "../lib/commentLinkT
 import { displayPrefsChange, displayPrefsKey, useDisplayPrefs } from "../lib/displayPrefs.ts";
 import { hasSuggestion, rangeText } from "../lib/suggestions.ts";
 import { LAYOUT_CORRECTION_MS, useReaderPlace, type ReaderPlace } from "../lib/useReaderPlace.ts";
+import { noteSplitStrip, registerFindPane } from "../lib/findGeometry.ts";
+import { findController, peekFindController, useFindSelector } from "../lib/findController.ts";
+import { docIdOf } from "../lib/findEnv.ts";
+
+const noteSplitStripRef = (): void => noteSplitStrip();
 import { isThreadCollapsed } from "../lib/threadCollapse.ts";
 import {
   commentSnippet,
@@ -252,7 +262,14 @@ import { isGestureActive, onGestureIdle } from "../lib/gesture.ts";
 import { useProgressiveMoves } from "../lib/moveContext.ts";
 import { rowModelSignature } from "../lib/rowModel.ts";
 import { deriveMoveCoverage, type MoveCoverageInfo } from "../lib/moveReview.ts";
-import { formatScope, parseScope, rangeViewOf, scopeChipLabel, scopeRevs } from "../lib/scope.ts";
+import {
+  formatScope,
+  isFetchedScope,
+  parseScope,
+  rangeViewOf,
+  scopeChipLabel,
+  scopeRevs,
+} from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
 import {
@@ -300,6 +317,7 @@ import {
   editDraftKey,
   effectiveContext,
   fileDraftKey,
+  findCurrentStart,
   focusOn,
   lineDraftKey,
   loadLargeDiff,
@@ -2227,7 +2245,7 @@ const DocumentRoot = ({ children }: { children: ReactNode }): ReactNode => {
   const ref = useRef<HTMLDivElement>(null);
   usePlaceBlock(ref, { kind: "block" });
   return (
-    <div className="diff-document" ref={ref}>
+    <div data-diff-document className="diff-document" ref={ref}>
       {children}
     </div>
   );
@@ -3868,8 +3886,13 @@ const UnifiedRow = memo(function UnifiedRow({
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
   const number = line.type === "del" ? line.oldNumber : line.newNumber;
+  const findQuery = useUi((s) => (s.find[pane]?.open ? s.find[pane].query : ""));
+  const findStart = useUi((s) =>
+    number !== null ? findCurrentStart(s, pane, path, side, number) : -1,
+  );
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const totalCols = 3 + (blameGutterOpen ? 1 : 0);
   const marker = line.type === "add" ? "+" : line.type === "del" ? "−" : " ";
@@ -3928,12 +3951,13 @@ const UnifiedRow = memo(function UnifiedRow({
     ...(rightAnchor === null ? [] : notesAt(noteGroups, "RIGHT", rightAnchor)),
   ];
   const highlighted = useContext(BlobHighlightContext);
-  const html = markedLineHtml(
+  const baseHtml = markedLineHtml(
     line.type === "del"
       ? lineHtml(highlighted.left, line.oldNumber, line.text)
       : lineHtml(highlighted.right, line.newNumber, line.text),
     marks,
   );
+  const html = findMarkedHtml(baseHtml, findSegments(line.text, findQuery), findStart);
   const rowSelected = useUi((state) => {
     const sel = state.lineSelection;
     if (!sel || sel.path !== path) return false;
@@ -4045,7 +4069,7 @@ const UnifiedRow = memo(function UnifiedRow({
         data-left-key={leftKey ?? undefined}
         data-right-key={rightKey ?? undefined}
         data-reviewed={isCovered ? "true" : undefined}
-        data-pin={focused || flashed || undefined}
+        data-pin={focused || flashed || findStart !== -1 || undefined}
         onClick={() => {
           if (number !== null) focusOn(side, number, path, panelId);
         }}
@@ -4094,6 +4118,7 @@ const UnifiedRow = memo(function UnifiedRow({
             the row, so it never competes with the gutter mark button's own
             tooltip. */}
         <td
+          data-code-cell
           className={`code${
             rowAnnotations.strongest
               ? ` annotation-range-${rowAnnotations.strongest.toLowerCase()}`
@@ -4213,9 +4238,23 @@ const RowChunk = ({
   requestRef.current = { path, ranges, id, layout: heightLayout };
   const ref = useRef<HTMLTableSectionElement>(null);
   const observerRef = useRef<IntersectionObserver | null>(null);
-  const chunkPanelId = useContext(PanelIdContext) ?? "main";
+  const chunkPanel = useContext(PanelIdContext);
+  const chunkPanelId = chunkPanel ?? "main";
   const mustMount = useUi((state) => {
-    if (!active || mounted) return false;
+    if (mounted) return false;
+    // Find's current match (and so its pending reveal) mounts in any section
+    // of the active panel, not only the active file's.
+    const panelActive = chunkPanel === undefined || state.panels.active === chunkPanel;
+    const f = state.find[chunkPanelId];
+    if (
+      panelActive &&
+      f?.open &&
+      f.current !== null &&
+      f.current.section === path &&
+      keyInRanges(`${f.current.side}:${f.current.line}`, ranges)
+    )
+      return true;
+    if (!active) return false;
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
     // A Back/Forward restore pins its anchor's chunk (spec 2026-10-05 §3.7).
@@ -4421,7 +4460,11 @@ const SplitCell = ({
       <>
         {side === "RIGHT" && blameGutterOpen && <td className="blame-col empty" data-side={side} />}
         <td className={`num empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
-        <td className={`code empty ${side === "LEFT" ? "left" : "right"}`} data-side={side} />
+        <td
+          data-code-cell
+          className={`code empty ${side === "LEFT" ? "left" : "right"}`}
+          data-side={side}
+        />
       </>
     );
   }
@@ -4459,6 +4502,7 @@ const SplitCell = ({
         action={number !== null ? { side, line: number, changed: isReviewLine(line) } : undefined}
       />
       <td
+        data-code-cell
         className={`code ${tone} ${side === "LEFT" ? "left" : "right"}${moveClass}${
           annotationLevel ? ` annotation-range-${annotationLevel.toLowerCase()}` : ""
         }`}
@@ -4540,6 +4584,14 @@ const SplitRow = memo(function SplitRow({
   noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const panelId = useContext(PanelIdContext);
+  const pane = panelId ?? "main";
+  const findQuery = useUi((s) => (s.find[pane]?.open ? s.find[pane].query : ""));
+  const leftStart = useUi((s) =>
+    left?.oldNumber != null ? findCurrentStart(s, pane, path, "LEFT", left.oldNumber) : -1,
+  );
+  const rightStart = useUi((s) =>
+    right?.newNumber != null ? findCurrentStart(s, pane, path, "RIGHT", right.newNumber) : -1,
+  );
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
   // No add/del class on the ROW: `tr.add td.code` (unified's coloring)
@@ -4574,10 +4626,18 @@ const SplitRow = memo(function SplitRow({
     (anchor !== null && placements.ranges.has(`RIGHT:${anchor}`));
   const highlighted = useContext(BlobHighlightContext);
   const leftHtml = left
-    ? markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text), leftMarks)
+    ? findMarkedHtml(
+        markedLineHtml(lineHtml(highlighted.left, left.oldNumber, left.text), leftMarks),
+        findSegments(left.text, findQuery),
+        leftStart,
+      )
     : null;
   const rightHtml = right
-    ? markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text), rightMarks)
+    ? findMarkedHtml(
+        markedLineHtml(lineHtml(highlighted.right, right.newNumber, right.text), rightMarks),
+        findSegments(right.text, findQuery),
+        rightStart,
+      )
     : null;
 
   return (
@@ -4592,7 +4652,7 @@ const SplitRow = memo(function SplitRow({
         className={`${focused ? "focus" : ""} ${flashed ? "note-flash" : ""} ${inRange ? "thread-range" : ""}`}
         data-left-key={leftAnchor === null ? undefined : `LEFT:${leftAnchor}`}
         data-right-key={anchor === null ? undefined : `RIGHT:${anchor}`}
-        data-pin={focused || flashed || undefined}
+        data-pin={focused || flashed || leftStart !== -1 || rightStart !== -1 || undefined}
         onClick={() => {
           if (anchor !== null) focusOn("RIGHT", anchor, path, panelId);
           else if (leftAnchor !== null) focusOn("LEFT", leftAnchor, path, panelId);
@@ -5157,13 +5217,13 @@ export const useLargeDiffGate = (
 ): { reason: CollapseReason; collapsed: boolean } => {
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
-  const loaded = useUi((state) => path !== null && state.loadedLargeDiffs.has(path));
-  const reason = useMemo(() => {
-    if (!session || path === null) return null;
-    const file = fileInScope(session, scope, path);
-    return file ? collapseReason(file) : null;
-  }, [session, scope, path]);
-  return { reason, collapsed: reason !== null && !loaded };
+  const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
+  const file = useMemo(
+    () => (session && path !== null ? fileInScope(session, scope, path) : null),
+    [session, scope, path],
+  );
+  const reason = file ? collapseReason(file) : null;
+  return { reason, collapsed: file !== null && isGated(file, loadedLargeDiffs) };
 };
 
 export interface CollapsedSummaryCounts {
@@ -5728,6 +5788,10 @@ export const FileDiffBody = memo(function FileDiffBody({
   const file =
     diff.data?.files.find((entry) => entry.displayPath === path) ??
     (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+  const diffSource = useMemo(
+    () => (diff.data && file ? { response: diff.data, file } : null),
+    [diff.data, file],
+  );
   // The rows' identity for what renders in them and what the strip portals
   // into them (see `RowRevsContext`): one object per diff and file.
   const leftCommit = file?.leftCommit ?? null;
@@ -6182,6 +6246,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                       scope={scope}
                       tablePath={path}
                       revs={rowIdentity ?? undefined}
+                      source={diffSource}
                     >
                       <table
                         ref={splitTableRef}
@@ -6232,10 +6297,16 @@ export const FileDiffBody = memo(function FileDiffBody({
                       />
                     )}
                     {view === "split" && !wrap && (
-                      <div className="split-scrollbars" data-testid="split-scrollbars">
+                      <div
+                        data-split-strip
+                        ref={noteSplitStripRef}
+                        className="split-scrollbars"
+                        data-testid="split-scrollbars"
+                      >
                         <div
                           className="split-scrollbar left"
                           data-testid="split-scrollbar-left"
+                          data-split-scrollbar="left"
                           ref={leftScrollbarRef}
                           style={{ width: leftColWidth }}
                           onScroll={(e) => {
@@ -6255,6 +6326,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                         <div
                           className="split-scrollbar right"
                           data-testid="split-scrollbar-right"
+                          data-split-scrollbar="right"
                           ref={rightScrollbarRef}
                           style={{ width: rightColWidth }}
                           onScroll={(e) => {
@@ -6463,6 +6535,7 @@ const DiffTableWithMarks = ({
   scope,
   tablePath,
   revs: propRevs,
+  source,
   children,
 }: {
   shown: DiffFile;
@@ -6470,6 +6543,8 @@ const DiffTableWithMarks = ({
   /** The wrapped table's `data-path`, under which its coverage is published. */
   tablePath: string;
   revs?: { left: string; right: string };
+  /** The cached response and file the table started from (find's model provenance). */
+  source: { response: DiffResponse; file: DiffFile } | null;
   children: ReactNode;
 }): ReactNode => {
   const rowRevs = useContext(RowRevsContext);
@@ -6552,8 +6627,9 @@ const DiffTableWithMarks = ({
         coverage: effective,
         titlesNew,
         titlesOld,
+        ...(source ? { source } : {}),
       }),
-    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld],
+    [panelId, tablePath, revs, shown.hunks, effective, titlesNew, titlesOld, source],
   );
 
   return (
@@ -6574,6 +6650,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     panelId ? (state.panels.panels.find((panel) => panel.id === panelId)?.dir ?? null) : state.dir,
   );
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
+  const pane = panelId ?? "main";
   // The tab's collapse overrides stay bounded by the threads its review has.
   const reviewThreads = useReview().data?.threads;
   useEffect(() => {
@@ -6642,6 +6719,35 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const viewedKey = dir === null ? path : `dir:${dir}`;
   const hasContent = dir !== null || file !== null || gate.collapsed;
 
+  const findDoc = docIdOf(pr, scope, path, dir);
+  // The rendered rows belong to this document: not the previous scope's or
+  // file's rows kept as placeholder data while the new diff loads.
+  // A folder is ready with its session — and, for a fetched (range/since)
+  // scope, that scope's range view (FolderDiff shows "Loading…" until then).
+  const findReady =
+    dir !== null
+      ? session.data !== undefined &&
+        (!isFetchedScope(scope) || rangeViewOf(session.data, scope) !== undefined)
+      : (file !== null && !diff.isPlaceholderData) || gate.collapsed;
+  const restoredDocRef = useRef<string | null>(null);
+  const findReadyRef = useRef(findReady);
+  findReadyRef.current = findReady;
+  const findDocRef = useRef(findDoc);
+  findDocRef.current = findDoc;
+  /** A restoration finished for the rendered document: tell find once it is real. */
+  const noteRestored = useCallback((): void => {
+    restoredDocRef.current = findDocRef.current;
+    if (findReadyRef.current && findDocRef.current !== null) {
+      peekFindController(pane)?.placeRestored(findDocRef.current);
+    }
+  }, [pane]);
+  // Readiness that arrives after the restoration (the diff loaded later).
+  useEffect(() => {
+    if (findReady && findDoc !== null && restoredDocRef.current === findDoc) {
+      peekFindController(pane)?.placeRestored(findDoc);
+    }
+  }, [findReady, findDoc, pane]);
+
   // What this pane is rendering right now — the scroll memory's key within the
   // panel. `hasContent` is part of it on purpose: the restore below can only
   // land once the rows exist, and the "n" → "y" flip when the diff arrives is
@@ -6684,7 +6790,24 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     scrollSlot,
     hasContent,
     documentKey: navKey,
+    onGesture: () => peekFindController(pane)?.gesture(),
+    onRestored: noteRestored,
   });
+
+  useEffect(
+    () => publishReaderAnchor(pane, () => reader.placeRef.current?.anchors[0] ?? null),
+    [pane, reader],
+  );
+
+  useEffect(
+    () =>
+      registerFindPane(pane, () => {
+        const el = container.current;
+        const doc = el?.querySelector<HTMLElement>("[data-diff-document]");
+        return el && doc ? { pane: el, doc } : null;
+      }),
+    [pane],
+  );
 
   // The divider only needs `hold`, whose identity never changes: a stable
   // context value, so no section re-renders when this pane does.
@@ -6780,8 +6903,9 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       // rather than left to the scroll event, which arrives a frame later, or
       // not at all when the position did not change.
       reader.onScroll(container.current.scrollTop);
+      noteRestored();
     }
-  }, [scrollKey, contentKey, scrollSlot, navKey, prefs]);
+  }, [scrollKey, contentKey, scrollSlot, navKey, prefs, noteRestored]);
 
   // On (re)mount the state above starts equal to `contentKey`, so the effect
   // never fires — restore this slot once the content is up.
@@ -6834,7 +6958,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       }
     }
     reader.onScroll(container.current.scrollTop);
-  }, [hasContent, scrollSlot, active]);
+    noteRestored();
+  }, [hasContent, scrollSlot, active, noteRestored]);
 
   const panelCount = useUi((state) => state.panels.panels.length);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
@@ -6886,7 +7011,6 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     // mounting, so wait for it (to the landing's deadline), then acknowledge
     // the landing to the command that asked for it.
     const request = useUi.getState().revealRequest;
-    const pane = panelId ?? "main";
     const owned =
       request !== null &&
       request.scroll === "line" &&
@@ -6911,6 +7035,82 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
       }
     });
   }, [flashLine, active, file]);
+
+  const revealFindMarkX = useCallback(
+    (row: Element): void => {
+      const { wrap, view } = useUi.getState();
+      if (wrap) return;
+      const mark = row.querySelector('[data-find="current"]');
+      if (!mark) return;
+      if (view === "split") {
+        const cell = mark.closest("td[data-side]");
+        const side = cell?.getAttribute("data-side");
+        if (!cell || !side) return;
+        const scrollbar = (
+          row.closest("[data-section-path]") ?? container.current
+        )?.querySelector<HTMLElement>(`[data-split-scrollbar="${side.toLowerCase()}"]`);
+        if (!scrollbar) return;
+        const cellRect = cell.getBoundingClientRect();
+        const markRect = mark.getBoundingClientRect();
+        if (markRect.left < cellRect.left) {
+          scrollbar.scrollLeft = Math.max(
+            0,
+            scrollbar.scrollLeft + (markRect.left - cellRect.left) - 40,
+          );
+        } else if (markRect.right > cellRect.right) {
+          scrollbar.scrollLeft = Math.max(
+            0,
+            scrollbar.scrollLeft + (markRect.right - cellRect.right) + 40,
+          );
+        }
+      } else {
+        if (!container.current) return;
+        const diffRect = container.current.getBoundingClientRect();
+        const markRect = mark.getBoundingClientRect();
+        if (markRect.left < diffRect.left) {
+          placeKeeper.scrollPaneLeft(
+            Math.max(0, container.current.scrollLeft + (markRect.left - diffRect.left) - 40),
+          );
+        } else if (markRect.right > diffRect.right) {
+          placeKeeper.scrollPaneLeft(
+            Math.max(0, container.current.scrollLeft + (markRect.right - diffRect.right) + 40),
+          );
+        }
+      }
+    },
+    [placeKeeper],
+  );
+
+  // Find's reveal requests (spec §10.5): run the pending one while this panel
+  // is active, re-check it right before landing, acknowledge it. Cleanup only
+  // detaches the wait, so a Strict Mode re-run or a re-activation resumes it.
+  const findRequest = useFindSelector(pane, (s) => s.reveal);
+  useEffect(() => {
+    if (!findRequest || findRequest.state !== "pending" || !active) return undefined;
+    const { id, docId, target } = findRequest;
+    if (docId !== findDoc) return undefined;
+    const controller = findController(pane);
+    const key = `${target.side}:${target.line}`;
+    const sectionScope = dir !== null ? `[data-section-path="${cssEscape(target.section)}"] ` : "";
+    const find = (): Element | null =>
+      container.current?.querySelector(
+        `${sectionScope}[data-line-key="${key}"], ${sectionScope}[data-left-key="${key}"], ${sectionScope}[data-right-key="${key}"]`,
+      ) ?? null;
+    return whenPresent(find, LANDING_DEADLINE_MS, (row) => {
+      // Validated against the current sources and document right before landing.
+      if (!controller.isPending(id, docId)) return;
+      if (!row) {
+        controller.revokeReveal(id);
+        return;
+      }
+      // The landing takes the position: a correction still holding the old
+      // place (a view or context change) would pull the reader back to it.
+      reader.release();
+      placeKeeper.revealInPane(row, { block: "center" });
+      revealFindMarkX(row);
+      controller.ackReveal(id);
+    });
+  }, [findRequest, active, findDoc, dir, pane, placeKeeper, revealFindMarkX, reader]);
 
   // A review-navigation landing on a file's start (a file target): the pane
   // top, once this pane shows that file.
@@ -6978,10 +7178,13 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     );
   };
 
+  const findOpen = useUi((s) => !!s.find[pane]?.open);
+
   return (
     <PanelIdContext.Provider value={panelId}>
       <div
-        className="diff"
+        data-diff-root
+        className={`diff${findOpen ? " find-open" : ""}`}
         ref={container}
         /**
          * A scroll GESTURE always wins over a correction in flight.

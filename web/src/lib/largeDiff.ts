@@ -32,6 +32,16 @@ export const collapseReason = (file: {
 }): CollapseReason =>
   file.generated ? "generated" : file.additions + file.deletions > COLLAPSE_LINES ? "large" : null;
 
+/**
+ * Whether `file`'s diff is behind its "Load diff" gate right now: it collapses
+ * by default and has not been loaded this session. The one predicate the
+ * single-file gate, the folder sections and find all use.
+ */
+export const isGated = (
+  file: { path: string; additions: number; deletions: number; generated: boolean },
+  loaded: ReadonlySet<string>,
+): boolean => collapseReason(file) !== null && !loaded.has(file.path);
+
 /** Total rendered diff lines (changed + context) across a file's hunks. */
 export const diffLineCount = (file: Pick<DiffFile, "hunks">): number =>
   file.hunks.reduce((total, hunk) => total + hunk.lines.length, 0);

@@ -112,6 +112,33 @@ export const SCENARIOS = [
       return scrollProbe(100, 600);`,
   },
   {
+    name: "find-scroll",
+    hash: hashFor({ file: BIG_FILE }),
+    heap: true,
+    body: String.raw`
+      await until(() => pane());
+      await loadAllInView();
+      await setContext("Full");
+      await until(() => rows() > 0);
+      document.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "f",
+          metaKey: true,
+          ctrlKey: !navigator.platform.includes("Mac"),
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      await until(() => document.querySelector('input[aria-label="Find in pane"]'));
+      const input = document.querySelector('input[aria-label="Find in pane"]');
+      // Semicolon ends 4 of the 6 fixture line shapes, so it matches most rows.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, ";");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await until(() => document.querySelector("mark.find-match"));
+      await wait(300);
+      return scrollProbe(100, 600);`,
+  },
+  {
     name: "folder-full-scroll",
     hash: hashFor({ file: `${APP_DIR}/mod-00.ts`, dir: APP_DIR }),
     heap: true,

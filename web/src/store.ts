@@ -440,7 +440,25 @@ export interface ToastState {
  */
 export type CommitTab = CommitRefPayload & { tab: string };
 
+export interface FindCurrent {
+  section: string;
+  side: Side;
+  line: number;
+  start: number;
+}
+
+/** Find's row projection, written only by the panel's find controller. */
+export interface FindPanelState {
+  open: boolean;
+  query: string;
+  current: FindCurrent | null;
+}
+
 export interface UiState extends PrSnapshot {
+  /** Per-panel find state, keyed by panel id ("main" when none). */
+  find: Record<string, FindPanelState>;
+  /** One-shot search-sheet prefill consumed on the open edge. */
+  searchPrefill: { query: string; path: string | null } | null;
   /** The open PR — the app's top-level route key. Null shows the landing. */
   pr: PrRefPayload | null;
   /** Image currently displayed in the in-app lightbox modal, or null when closed. */
@@ -846,6 +864,8 @@ export const useUi = create<UiState>(() => ({
   conversationReplyFocusRequest: false,
   notesPanelOpen: false,
   searchPanelOpen: false,
+  find: {},
+  searchPrefill: null,
   sessionsMenuOpen: false,
   sinceNotice: null,
   searchMode: initialSearchMode(),
@@ -1025,6 +1045,7 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
       activeModal: null,
       modalOpener: null,
       modalOpenerFallback: null,
+      find: {},
       ...(restored ?? snapshotForNewTab(key)),
     };
   });
@@ -1129,6 +1150,7 @@ const closeTabsInternal = (
       tabGroups: nextTabGroups,
       pr: null,
       lastReviewRef: null,
+      find: {},
       ...freshSnapshot(),
     };
   }
@@ -1144,6 +1166,7 @@ const closeTabsInternal = (
     tabGroups: nextTabGroups,
     pr: next,
     lastReviewRef: next,
+    find: {},
     ...(restored ?? snapshotForNewTab(nextKey)),
   };
 };
@@ -1764,7 +1787,9 @@ export const nextInGroup = (): void => {
 /** Navigates to the landing (browser back / hash cleared), keeping tabs open. */
 export const showLanding = (): void => {
   useUi.setState((state) =>
-    state.pr === null ? state : { stash: stashActive(state), pr: null, ...freshSnapshot() },
+    state.pr === null
+      ? state
+      : { stash: stashActive(state), pr: null, find: {}, ...freshSnapshot() },
   );
 };
 
@@ -1952,8 +1977,15 @@ export const closePanelById = (id: string): void => {
     const nextFocusLine =
       (isSameActive || isSamePath ? state.focusLine : null) ?? survivingAnchors?.focusLine ?? null;
 
+    let nextFind = state.find;
+    if (id in state.find) {
+      nextFind = { ...state.find };
+      delete nextFind[id];
+    }
+
     return {
       panels,
+      find: nextFind,
       // A closed panel's id can never come back (ids are minted, never reused),
       // so every scope's memory of it is dead weight — and would otherwise be
       // restored onto a panel that no longer exists.
@@ -2678,6 +2710,36 @@ export const setSearchMode = (searchMode: SearchMode): void => {
 export const setSearchCtx = (searchCtx: number): void => {
   useUi.setState({ searchCtx });
   persistGlobal({ searchCtx });
+};
+
+/** Writes `panelId`'s find projection (the panel's find controller is its only caller). */
+export const projectFind = (panelId: string, projection: FindPanelState): void => {
+  useUi.setState((state) => ({ find: { ...state.find, [panelId]: projection } }));
+};
+
+export const openSearchSheet = (prefill: { query: string; path: string | null }): void => {
+  persistGlobal({ searchMode: "context" });
+  useUi.setState({
+    searchMode: "context",
+    searchPrefill: prefill,
+    searchPanelOpen: true,
+  });
+};
+
+export const findCurrentStart = (
+  state: UiState,
+  panelId: string,
+  section: string,
+  side: Side,
+  line: number,
+): number => {
+  const panel = state.find[panelId];
+  if (!panel || !panel.open || !panel.current) return -1;
+  const { current } = panel;
+  if (current.section === section && current.side === side && current.line === line) {
+    return current.start;
+  }
+  return -1;
 };
 
 /** Toggles one directory's collapsed state in tree mode. */

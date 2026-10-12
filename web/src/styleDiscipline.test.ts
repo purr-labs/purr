@@ -243,11 +243,11 @@ const LEGACY_PX_ALLOWLIST = new Set([
 
 // Current allowlisted runtime class queries in non-test TS/TSX
 const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1157",
-  "web/src/App.tsx:1159",
-  "web/src/components/DiffPane.tsx:4258",
-  "web/src/components/FolderDiff.tsx:436",
-  "web/src/components/FolderDiff.tsx:683",
+  "web/src/App.tsx:1184",
+  "web/src/App.tsx:1186",
+  "web/src/components/DiffPane.tsx:4297",
+  "web/src/components/FolderDiff.tsx:431",
+  "web/src/components/FolderDiff.tsx:678",
 ]);
 
 const STYLES_ORDER = [
@@ -270,7 +270,14 @@ const STYLES_ORDER = [
   "shell.css",
 ] as const;
 
+export const CLASS_QUERY_PATTERN =
+  /(querySelector(All)?|closest|matches)(?:<[^>]+>)?\(\s*(NESTED_POPUP_SELECTOR|["'`]\.|["'`][^\n"'`]*?(\[class~=|\b[a-zA-Z][a-zA-Z0-9_-]*\.[a-zA-Z0-9_-]+))/;
+
 describe("style discipline and token enforcement (RFC §7)", () => {
+  it("flags [class~=...] and tag.class selectors in querySelector/closest/matches", () => {
+    expect(CLASS_QUERY_PATTERN.test("el.querySelector('[class~=\"diff\"]')")).toBe(true);
+    expect(CLASS_QUERY_PATTERN.test('row.querySelector("mark.find-current")')).toBe(true);
+  });
   it("main.tsx CSS import order strictly matches STYLES_ORDER", () => {
     const mainContent = readFileSync(join(webSrcDir, "main.tsx"), "utf-8");
     const importLines = mainContent
@@ -478,8 +485,6 @@ describe("style discipline and token enforcement (RFC §7)", () => {
       .filter((f) => f.endsWith(".ts") || f.endsWith(".tsx"))
       .filter((f) => !f.includes(".test.") && !f.includes("/test/"));
 
-    const pattern =
-      /(querySelector(All)?|closest|matches)(?:<[^>]+>)?\(\s*(NESTED_POPUP_SELECTOR|["'`]\.)/g;
     const detectedQueries = new Set<string>();
 
     for (const file of nonTestTsFiles) {
@@ -488,7 +493,7 @@ describe("style discipline and token enforcement (RFC §7)", () => {
       const lines = content.split("\n");
 
       lines.forEach((line, index) => {
-        if (pattern.test(line)) {
+        if (CLASS_QUERY_PATTERN.test(line)) {
           const key = `${rel}:${index + 1}`;
           detectedQueries.add(key);
           expect(

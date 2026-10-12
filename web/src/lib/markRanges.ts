@@ -14,6 +14,8 @@ const normalizeSegments = (segments: readonly Segment[]): Segment[] => {
   return merged;
 };
 
+const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
+
 /**
  * Wraps `segments` (char offsets into the PLAIN TEXT the HTML renders) in
  * `<mark class="{className}">` without disturbing any existing markup — used
@@ -37,19 +39,19 @@ const normalizeSegments = (segments: readonly Segment[]): Segment[] => {
  * Deferring the open until the next real text unit (whatever comes first,
  * inside this tag's content or the next) avoids that entirely and also
  * means a `<mark>` never straddles a tag — it always nests fully inside
- * whichever element(s) its text lives in.
+ * whichever element(s) its text lives in. Text runs are copied by slice.
  */
 export const markRanges = (
   html: string,
   segments: readonly Segment[],
   className = "intraline",
+  attrs = "",
 ): string => {
   const sorted = normalizeSegments(segments);
   if (sorted.length === 0) return html;
 
-  const ENTITY_RE = /&(?:#\d+|#x[0-9a-fA-F]+|[a-zA-Z][a-zA-Z0-9]*);/y;
-
   let out = "";
+  let runStart = 0;
   let idx = 0;
   let textPos = 0;
   let segIdx = 0;
@@ -72,40 +74,47 @@ export const markRanges = (
       // before whichever text unit comes next — inside this tag's own
       // content, or later, whichever is first — never speculatively here.
       if (inMark) {
+        out += html.slice(runStart, idx);
         out += "</mark>";
         inMark = false;
+        runStart = idx;
       }
       const close = html.indexOf(">", idx);
-      const end = close === -1 ? n : close + 1;
-      out += html.slice(idx, end);
-      idx = end;
+      idx = close === -1 ? n : close + 1;
       continue;
     }
 
     const marked = isMarked();
     if (marked && !inMark) {
-      out += `<mark class="${className}">`;
+      out += html.slice(runStart, idx);
+      out += `<mark class="${className}"${attrs}>`;
       inMark = true;
+      runStart = idx;
     } else if (!marked && inMark) {
+      out += html.slice(runStart, idx);
       out += "</mark>";
       inMark = false;
+      runStart = idx;
     }
 
     if (ch === "&") {
       ENTITY_RE.lastIndex = idx;
       const match = ENTITY_RE.exec(html);
       if (match) {
-        out += match[0];
         idx += match[0].length;
         textPos += 1;
         continue;
       }
     }
-    out += ch;
     idx += 1;
     textPos += 1;
   }
-  if (inMark) out += "</mark>"; // safety net: a segment end past the text length
+  if (inMark) {
+    out += html.slice(runStart, idx);
+    out += "</mark>";
+    runStart = idx;
+  }
+  out += html.slice(runStart, idx);
 
   return out;
 };

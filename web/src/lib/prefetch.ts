@@ -9,7 +9,7 @@
 // spec's §4.
 import type { FileView } from "@purr/api-types";
 
-import { collapseReason } from "./largeDiff.ts";
+import { isGated } from "./largeDiff.ts";
 
 export interface PrefetchItem {
   id: string;
@@ -27,7 +27,7 @@ export const prefetchable = (
   loaded: ReadonlySet<string>,
 ): boolean => {
   if (file.generated) return false;
-  return collapseReason(file) === null || loaded.has(file.path);
+  return !isGated(file, loaded);
 };
 
 export interface PrefetchQueue<T extends PrefetchItem> {

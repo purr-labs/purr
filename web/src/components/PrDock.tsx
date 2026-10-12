@@ -40,22 +40,30 @@ import { persistPr, readPr } from "../lib/uiState.ts";
 import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
+import { FindBar } from "./FindBar.tsx";
+import styles from "./PrDock.module.css";
 
 /** Skinned via the `.dockview-theme-purr` variable block in dock.css. */
 const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr", gap: 0 };
 
-const DiffPanel = (props: IDockviewPanelProps): ReactNode => (
-  <div
-    style={{ height: "100%", width: "100%" }}
-    onPointerDownCapture={() => {
-      if (props.api.id && useUi.getState().panels.active !== props.api.id) {
-        setActivePanel(props.api.id);
-      }
-    }}
-  >
-    <DiffPane panelId={props.api.id} />
-  </div>
-);
+const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
+  const panelId = props.api.id;
+  const findOpen = useUi((state) => !!state.find[panelId]?.open);
+  return (
+    <div
+      className={styles.panel}
+      data-panel-id={panelId}
+      onPointerDownCapture={() => {
+        if (panelId && useUi.getState().panels.active !== panelId) {
+          setActivePanel(panelId);
+        }
+      }}
+    >
+      <DiffPane panelId={panelId} />
+      {findOpen && <FindBar panelId={panelId} />}
+    </div>
+  );
+};
 const BlobPanel = (props: IDockviewPanelProps): ReactNode => (
   <div
     style={{ height: "100%", width: "100%" }}

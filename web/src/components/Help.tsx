@@ -89,6 +89,8 @@ export const SECTIONS: KeySection[] = [
       ["x", "cycle diff context (3 / 12 / all lines)"],
       ["/", "filter files"],
       ["drag / ⇧click line numbers", "select a range of lines for a comment or review mark"],
+      ["⌘F", "find in the pane"],
+      ["⌘G / ⇧⌘G", "next / previous match"],
     ],
   },
   {

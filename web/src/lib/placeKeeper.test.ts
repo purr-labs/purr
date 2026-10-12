@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createBlockHeights, withWidth } from "./blockHeights.ts";
 import {
   createPlaceKeeper,
+  NO_PLACE_KEEPING,
   PLACEHOLDER_ATTRIBUTE,
   PlaceKeeperContext,
   usePlaceBlock,
@@ -167,6 +168,7 @@ const recording = () => {
     owns: () => false,
     scrollPaneBy: () => {},
     scrollPaneTo: () => {},
+    scrollPaneLeft: () => {},
     revealInPane: () => {},
   };
   return { calls, keeper };
@@ -662,6 +664,21 @@ describe("createPlaceKeeper: scrolling the pane", () => {
     context.setBox(section, { top: -900, height: 700 });
     context.resize(section);
     expect(context.scroller.scrollTop).toBe(1234);
+  });
+
+  it("scrolls horizontally, and takes the frame's changes as placed", () => {
+    const context = setup();
+    const section = context.block({ top: -900, height: 500 });
+    context.resize(section);
+    context.keeper.scrollPaneLeft(456);
+    expect(context.scroller.scrollLeft).toBe(456);
+    context.setBox(section, { top: -900, height: 700 });
+    context.resize(section);
+    expect(context.scroller.scrollLeft).toBe(456);
+  });
+
+  it("NO_PLACE_KEEPING scrollPaneLeft is a no-op", () => {
+    expect(() => NO_PLACE_KEEPING.scrollPaneLeft(100)).not.toThrow();
   });
 
   it("knows its own pane", () => {

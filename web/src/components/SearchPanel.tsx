@@ -140,6 +140,7 @@ export const SearchPanel = (): ReactNode => {
   const open = useUi((state) => state.searchPanelOpen);
   const mode = useUi((state) => state.searchMode);
   const ctx = useUi((state) => state.searchCtx);
+  const prefill = useUi((state) => state.searchPrefill);
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
   const debouncedQuery = useDebouncedValue(query.trim(), SEARCH_DEBOUNCE_MS);
@@ -149,6 +150,7 @@ export const SearchPanel = (): ReactNode => {
   const viewDir = useUi((state) => state.dir);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
   const [prevOpen, setPrevOpen] = useState(open);
+  const [prevPrefill, setPrevPrefill] = useState(prefill);
   const [searchScope, setSearchScope] = useState(viewScope);
   const [searchPath, setSearchPath] = useState(() => viewSearchPath(viewPath, viewDir));
 
@@ -157,15 +159,29 @@ export const SearchPanel = (): ReactNode => {
   // before the closed gate).
   let currentScope = searchScope;
   let currentPath = searchPath;
-  if (open !== prevOpen) {
-    setPrevOpen(open);
+  if (prefill === null && prevPrefill !== null) {
+    setPrevPrefill(null);
+  }
+  if (open !== prevOpen || (open && prefill !== null && prefill !== prevPrefill)) {
+    if (open !== prevOpen) setPrevOpen(open);
+    if (prefill !== null && prefill !== prevPrefill) setPrevPrefill(prefill);
     if (open) {
       currentScope = viewScope;
       currentPath = viewSearchPath(viewPath, viewDir);
       setSearchScope(viewScope);
-      setSearchPath(currentPath);
+      if (prefill) {
+        setQuery(prefill.query);
+        currentPath = prefill.path;
+        setSearchPath(prefill.path);
+      } else {
+        setSearchPath(currentPath);
+      }
     }
   }
+
+  useEffect(() => {
+    if (open && prefill) useUi.setState({ searchPrefill: null });
+  }, [open, prefill]);
 
   const search = useSearch(
     { q: debouncedQuery, mode, ctx, scope: currentScope, path: currentPath, hideWhitespace },
