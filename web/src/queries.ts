@@ -8,6 +8,7 @@ import {
   type QueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
+import type { ScreenState } from "./lib/fileAnnotations.ts";
 import type {
   BlamePayload,
   BlobLinesPayload,
@@ -58,6 +59,8 @@ import type {
   DependencyChangesPayload,
   DependencyChangeItem,
   DependencyInsightPayload,
+  DependencyScreenPayload,
+  DependencyScreenRequestItem,
 } from "@purr/api-types";
 
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -190,6 +193,16 @@ export const fetchDependencyInsight = (
   if (fresh) params.set("fresh", "1");
   return api<DependencyInsightPayload>(`${prPath(ref)}/dependency-insight?${params.toString()}`);
 };
+
+export const fetchDependencyScreenBatch = (
+  ref: PrRefPayload,
+  items: readonly DependencyScreenRequestItem[],
+): Promise<DependencyScreenPayload> =>
+  api<DependencyScreenPayload>(`${prPath(ref)}/dependency-screen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items }),
+  });
 
 export const fetchCommitChecks = (ref: PrRefPayload): Promise<CommitChecksPayload> =>
   api<CommitChecksPayload>(`${prPath(ref)}/commit-checks`);
@@ -945,10 +958,11 @@ export const useDependencyChanges = (scope?: string): UseQueryResult<DependencyC
 export const useDependencyInsight = (
   lookup: DependencyChangeItem["lookup"],
   previousLookup?: DependencyChangeItem["previousLookup"],
+  options?: { enabled?: boolean },
 ): UseQueryResult<DependencyInsightPayload> => {
   const pr = useRoutedPr();
   const show = useUi((state) => state.showDependencyInsights);
-  const enabled = pr !== null && lookup !== null && show;
+  const enabled = pr !== null && lookup !== null && show && (options?.enabled ?? true);
 
   // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- insight is per dependency lookup, independent of the PR
   return useQuery({
@@ -960,6 +974,124 @@ export const useDependencyInsight = (
     retry: false,
     staleTime: 10 * 60 * 1000,
   });
+};
+
+export const DEPENDENCY_SCREEN_BATCH_SIZE = 100;
+
+export const chunkDependencyScreenItems = (
+  items: readonly DependencyChangeItem[],
+): DependencyChangeItem[][] => {
+  const lockfileItems = items.filter((i) => i.origin === "lockfile" && i.lookup !== null);
+  const chunks: DependencyChangeItem[][] = [];
+  for (let i = 0; i < lockfileItems.length; i += DEPENDENCY_SCREEN_BATCH_SIZE) {
+    chunks.push(lockfileItems.slice(i, i + DEPENDENCY_SCREEN_BATCH_SIZE));
+  }
+  return chunks;
+};
+
+const serializeDependencyScreenLookup = (
+  lookup?: DependencyChangeItem["lookup"],
+  previousLookup?: DependencyChangeItem["previousLookup"],
+): string => {
+  if (!lookup) return "";
+  return [
+    "dependency-screen",
+    lookup.ecosystem,
+    lookup.name,
+    lookup.version ?? "",
+    lookup.range,
+    lookup.pin ?? "",
+    lookup.installScripts === null || lookup.installScripts === undefined
+      ? ""
+      : String(lookup.installScripts),
+    previousLookup?.ecosystem ?? "",
+    previousLookup?.name ?? "",
+    previousLookup?.version ?? "",
+    previousLookup?.range ?? "",
+    previousLookup?.pin ?? "",
+    previousLookup?.installScripts === null || previousLookup?.installScripts === undefined
+      ? ""
+      : String(previousLookup.installScripts),
+  ].join("|");
+};
+
+export const dependencyScreenBatchKey = (
+  pr: PrRefPayload | null | undefined,
+  items: readonly DependencyChangeItem[],
+) =>
+  [
+    "dependency-screens-batch",
+    pr ? prKey(pr) : "none",
+    items.map((item) => serializeDependencyScreenLookup(item.lookup, item.previousLookup)),
+  ] as const;
+
+export interface DependencyScreensResult {
+  screenState: (item: DependencyChangeItem) => ScreenState;
+}
+
+const DEPENDENCY_SCREEN_STALE_TIME_MS = 10 * 60 * 1000;
+
+const UNSCREENED_ITEM: ScreenState = { screen: null, pending: false, failed: false };
+
+export const useDependencyScreens = (
+  items: readonly DependencyChangeItem[] | undefined,
+): DependencyScreensResult => {
+  const pr = useRoutedPr();
+  const show = useUi((state) => state.showDependencyInsights);
+  const enabled = pr !== null && show;
+
+  // Batches cover every lockfile item of the view in item order, so every
+  // consumer of the same items builds the same query keys and React Query
+  // runs each batch once; the screens come from the batch results, so a
+  // consumer re-renders when they arrive.
+  const batches = useMemo(() => (items ? chunkDependencyScreenItems(items) : []), [items]);
+
+  /* oxlint-disable @tanstack/query/exhaustive-deps */
+  const results = useQueries({
+    queries: batches.map((batch) => ({
+      queryKey: dependencyScreenBatchKey(pr, batch),
+      enabled,
+      queryFn: async () => {
+        const request: DependencyScreenRequestItem[] = batch.map((item) => ({
+          lookup: item.lookup!,
+          previousLookup: item.previousLookup,
+        }));
+        return fetchDependencyScreenBatch(pr!, request);
+      },
+      retry: false,
+      staleTime: DEPENDENCY_SCREEN_STALE_TIME_MS,
+    })),
+  });
+  /* oxlint-enable @tanstack/query/exhaustive-deps */
+
+  const resultsSig = results
+    .map((r) => `${r.status}:${r.fetchStatus}:${r.dataUpdatedAt}`)
+    .join(",");
+
+  const itemStates = useMemo(() => {
+    const map = new Map<string, ScreenState>();
+    batches.forEach((batch, b) => {
+      const res = results[b];
+      const hasData = res?.data !== undefined;
+      const pending = !hasData && res?.fetchStatus === "fetching";
+      // The latest request failed: a screen it could not refresh is kept for its
+      // signals but no longer vouches for "no findings".
+      const failed = Boolean(res?.isError);
+      batch.forEach((item, i) => {
+        const screen = res?.data?.screens[i] ?? null;
+        map.set(item.id, { screen, pending, failed });
+      });
+    });
+    return map;
+    // oxlint-disable-next-line @tanstack/query/no-unstable-deps, react-hooks/exhaustive-deps
+  }, [batches, resultsSig]);
+
+  const screenState = useCallback(
+    (item: DependencyChangeItem): ScreenState => itemStates.get(item.id) ?? UNSCREENED_ITEM,
+    [itemStates],
+  );
+
+  return { screenState };
 };
 
 /**

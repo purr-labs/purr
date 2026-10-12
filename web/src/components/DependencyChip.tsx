@@ -20,6 +20,7 @@ import {
 } from "../lib/dependencySignal.ts";
 import { relativeTime } from "../lib/time.ts";
 import { retryDependencyInsight, useDependencyInsight } from "../queries.ts";
+import { useDependencyScreenFor } from "./FileAnnotations.tsx";
 import { useUi } from "../store.ts";
 import { HoverSurface, useHoverIntent } from "./Hovercard.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -397,17 +398,38 @@ const DependencyCard = ({ item, insight, onRetry }: DependencyCardProps): ReactN
 export const DependencyChip = ({ item }: { item: DependencyChangeItem }): ReactNode => {
   const pr = useUi((state) => state.pr);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
-  const { data: insight } = useDependencyInsight(item.lookup, item.previousLookup);
   const hover = useHoverIntent<DependencyChangeItem>();
   const id = useId();
 
+  const isLockfile = item.origin === "lockfile";
+  const screen = useDependencyScreenFor(item);
+
+  const { data: insight } = useDependencyInsight(
+    item.lookup,
+    item.previousLookup,
+    isLockfile ? { enabled: Boolean(hover.open) } : undefined,
+  );
+
   if (!showDependencyInsights) return null;
 
+  const screenSignal =
+    screen?.signals.find((s) => s.level === "alert") ??
+    item.signals[0] ??
+    screen?.signals[0] ??
+    null;
+
+  if (isLockfile && !screenSignal) {
+    return null;
+  }
+
+  // A lockfile chip shows its screen, the view's current answer; a card the
+  // reader opened earlier may be older and only fills the hovercard.
+  const fromInsight = insight && !isLockfile;
   const now = Date.now();
-  const text = chipText(item, insight, now);
+  const text = fromInsight ? chipText(item, insight, now) : (screenSignal?.text ?? null);
   if (!text) return null;
 
-  const chosenSignal = chipSignal(item, insight);
+  const chosenSignal = fromInsight ? chipSignal(item, insight) : screenSignal;
   const level: "alert" | "caution" | "good" | "fact" = chosenSignal?.level ?? "fact";
 
   const handleRetry = (): void => {

@@ -3412,6 +3412,7 @@ export interface DependencyChangeItem {
   displayName: string;
   section: string;
   change: "added" | "changed";
+  origin: "manifest" | "lockfile";
   spec: string;
   previousSpec: string | null;
   version: string | null; // from the lockfile, else null
@@ -3424,6 +3425,7 @@ export interface DependencyChangeItem {
     version: string | null;
     range: string;
     pin?: string | null;
+    installScripts?: boolean | null;
   } | null;
   previousLookup: {
     ecosystem: string;
@@ -3431,6 +3433,7 @@ export interface DependencyChangeItem {
     version: string | null;
     range: string;
     pin?: string | null;
+    installScripts?: boolean | null;
   } | null;
   signals: DependencySignal[]; // item-level, ordered
 }
@@ -3509,4 +3512,18 @@ export interface DependencyInsightPayload {
   notFound: boolean;
   versionNotFound: boolean; // the package exists but the assessed version does not (unpublished); a 404 is an answer, cached like one
   noMatchingVersion: boolean; // the range matches no published version
+}
+
+export interface DependencyScreen {
+  signals: DependencySignal[];
+  unavailable: string[];
+}
+
+export interface DependencyScreenRequestItem {
+  lookup: NonNullable<DependencyChangeItem["lookup"]>;
+  previousLookup?: DependencyChangeItem["previousLookup"];
+}
+
+export interface DependencyScreenPayload {
+  screens: DependencyScreen[];
 }

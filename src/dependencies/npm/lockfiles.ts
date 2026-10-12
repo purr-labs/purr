@@ -1,10 +1,77 @@
 import * as jsonc from "jsonc-parser";
 import semver from "semver";
 import * as yaml from "yaml";
-import type { DeclaredDependency, LockAnswer, LockfileReader } from "../types.ts";
+import type { DeclaredDependency, LockAnswer, LockEntry, LockfileReader } from "../types.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
+
+const computeLineStarts = (text: string): number[] => {
+  const starts = [0];
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === "\n") {
+      starts.push(i + 1);
+    }
+  }
+  return starts;
+};
+
+const offsetToLine = (starts: number[], offset: number): number => {
+  let low = 0;
+  let high = starts.length - 1;
+  while (low <= high) {
+    const mid = (low + high) >> 1;
+    if ((starts[mid] ?? 0) <= offset) {
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
+  }
+  return high + 1;
+};
+
+const extractRegistryHost = (urlStr: string | null | undefined): string | null => {
+  if (!urlStr || typeof urlStr !== "string") return null;
+  const trimmed = urlStr.trim();
+  if (!trimmed) return null;
+  if (
+    trimmed.startsWith(".") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("file:") ||
+    trimmed.startsWith("git+") ||
+    trimmed.startsWith("git:") ||
+    trimmed.startsWith("ssh:")
+  ) {
+    return null;
+  }
+  try {
+    const url =
+      trimmed.startsWith("http://") || trimmed.startsWith("https://")
+        ? new URL(trimmed)
+        : new URL(`https://${trimmed}`);
+    return url.hostname;
+  } catch {
+    return "unparseable";
+  }
+};
+
+const splitPackageNameAndVersion = (raw: string): { name: string; rawVersion: string } => {
+  if (raw.startsWith("@")) {
+    const slashIdx = raw.indexOf("/");
+    if (slashIdx !== -1) {
+      const atIdx = raw.indexOf("@", slashIdx + 1);
+      if (atIdx !== -1) {
+        return { name: raw.slice(0, atIdx), rawVersion: raw.slice(atIdx + 1) };
+      }
+    }
+    return { name: raw, rawVersion: "" };
+  }
+  const atIdx = raw.indexOf("@");
+  if (atIdx !== -1) {
+    return { name: raw.slice(0, atIdx), rawVersion: raw.slice(atIdx + 1) };
+  }
+  return { name: raw, rawVersion: "" };
+};
 
 /** Strip a leading "/", peer suffixes "(…)…" and "_…", and an alias "name@" or "/name/" prefix. */
 export const normalizeLockedVersion = (raw: string): string => {
@@ -110,6 +177,112 @@ export const npmLockReader: LockfileReader = {
     }
     return { kind: "absent" };
   },
+  entries(text: string): LockEntry[] | null {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (!isRecord(parsed)) return null;
+    if (parsed.lockfileVersion === 1 || !isRecord(parsed.packages)) {
+      return null;
+    }
+
+    const tree = jsonc.parseTree(text);
+    if (!tree || tree.type !== "object" || !tree.children) return null;
+
+    const packagesProp = tree.children.find(
+      (child) => child.type === "property" && child.children?.[0]?.value === "packages",
+    );
+    if (
+      !packagesProp ||
+      !packagesProp.children?.[1] ||
+      packagesProp.children[1].type !== "object"
+    ) {
+      return null;
+    }
+
+    const starts = computeLineStarts(text);
+    const entries: LockEntry[] = [];
+    const packagesNode = packagesProp.children[1];
+    if (!packagesNode.children) return [];
+
+    for (const pkgProp of packagesNode.children) {
+      if (pkgProp.type !== "property" || !pkgProp.children || pkgProp.children.length < 2) continue;
+      const keyNode = pkgProp.children[0];
+      const valNode = pkgProp.children[1];
+      if (!keyNode || !valNode) continue;
+      const key = String(keyNode.value);
+
+      if (key === "" || (!key.startsWith("node_modules/") && !key.includes("/node_modules/"))) {
+        continue;
+      }
+
+      const keyLine = offsetToLine(starts, keyNode.offset);
+
+      let nameFromProp: string | undefined;
+      let versionVal: string | undefined;
+      let versionLine = keyLine;
+      let resolvedVal: string | undefined;
+      let hasInstallScript = false;
+      let isLink = false;
+
+      if (valNode.type === "object" && valNode.children) {
+        for (const field of valNode.children) {
+          if (field.type !== "property" || !field.children || field.children.length < 2) continue;
+          const fieldKeyNode = field.children[0];
+          const fieldValNode = field.children[1];
+          if (!fieldKeyNode || !fieldValNode) continue;
+          const fieldKey = fieldKeyNode.value;
+          if (fieldKey === "name" && typeof fieldValNode.value === "string") {
+            nameFromProp = fieldValNode.value;
+          } else if (fieldKey === "version" && typeof fieldValNode.value === "string") {
+            versionVal = fieldValNode.value;
+            versionLine = offsetToLine(starts, fieldKeyNode.offset);
+          } else if (fieldKey === "resolved" && typeof fieldValNode.value === "string") {
+            resolvedVal = fieldValNode.value;
+          } else if (fieldKey === "hasInstallScript" && fieldValNode.value === true) {
+            hasInstallScript = true;
+          } else if (fieldKey === "link" && fieldValNode.value === true) {
+            isLink = true;
+          }
+        }
+      }
+
+      const nmIdx = key.lastIndexOf("node_modules/");
+      const declaredName = key.slice(nmIdx + "node_modules/".length);
+      const name = nameFromProp ?? declaredName;
+
+      let source: LockEntry["source"];
+      if (isLink) {
+        source = "link";
+      } else if (
+        resolvedVal?.startsWith("git+") ||
+        resolvedVal?.startsWith("git://") ||
+        resolvedVal?.startsWith("git@") ||
+        resolvedVal?.startsWith("ssh://")
+      ) {
+        source = "git";
+      } else if (resolvedVal?.startsWith("file:")) {
+        source = "file";
+      } else {
+        source = "registry";
+      }
+
+      entries.push({
+        name,
+        version: versionVal ? normalizeLockedVersion(versionVal) : "",
+        line: keyLine,
+        versionLine,
+        source,
+        registryHost: isLink ? null : extractRegistryHost(resolvedVal),
+        installScripts: hasInstallScript,
+      });
+    }
+
+    return entries;
+  },
 };
 
 // --- PNPM ---
@@ -214,6 +387,132 @@ export const pnpmLockReader: LockfileReader = {
     if (!lockedVersion) return { kind: "stale" };
     return { kind: "version", version: normalizeLockedVersion(lockedVersion) };
   },
+  entries(text: string): LockEntry[] | null {
+    const vMatch = text.match(/^lockfileVersion:\s*['"]?([0-9.]+)/m);
+    if (!vMatch || !vMatch[1]) return null;
+    const major = Number.parseFloat(vMatch[1]);
+    if (Number.isNaN(major) || major < 6) {
+      return null;
+    }
+    const isV6 = major >= 6 && major < 7;
+
+    const lines = text.split("\n");
+    const entries: LockEntry[] = [];
+    let inPackages = false;
+
+    let currentEntry: {
+      name: string;
+      version: string;
+      line: number;
+      requiresBuild: boolean;
+      tarballUrl: string | null;
+      source: LockEntry["source"];
+    } | null = null;
+
+    const flushCurrent = () => {
+      if (!currentEntry) return;
+      entries.push({
+        name: currentEntry.name,
+        version: currentEntry.version,
+        line: currentEntry.line,
+        versionLine: currentEntry.line,
+        source: currentEntry.source,
+        registryHost: extractRegistryHost(currentEntry.tarballUrl),
+        installScripts: isV6 ? currentEntry.requiresBuild : null,
+      });
+      currentEntry = null;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line === undefined) continue;
+
+      if (!inPackages) {
+        if (/^['"]?packages['"]?:\s*$/.test(line)) {
+          inPackages = true;
+        }
+        continue;
+      }
+
+      if (line.length > 0 && line[0] !== " " && line[0] !== "\t" && line[0] !== "#") {
+        flushCurrent();
+        break;
+      }
+
+      if (
+        line.startsWith("  ") &&
+        line[2] !== " " &&
+        line[2] !== "\t" &&
+        line.trimEnd().endsWith(":")
+      ) {
+        flushCurrent();
+
+        let rawKey = line.slice(2).trimEnd();
+        if (rawKey.endsWith(":")) {
+          rawKey = rawKey.slice(0, -1).trim();
+        }
+        if (
+          (rawKey.startsWith("'") && rawKey.endsWith("'")) ||
+          (rawKey.startsWith('"') && rawKey.endsWith('"'))
+        ) {
+          rawKey = rawKey.slice(1, -1);
+        }
+        if (rawKey.startsWith("/")) {
+          rawKey = rawKey.slice(1);
+        }
+
+        const { name, rawVersion } = splitPackageNameAndVersion(rawKey);
+        const version = normalizeLockedVersion(rawVersion);
+
+        let source: LockEntry["source"] = "registry";
+        if (
+          rawKey.startsWith("file:") ||
+          rawKey.includes("@file:") ||
+          rawKey.includes("tarball:")
+        ) {
+          source = "file";
+        } else if (rawKey.startsWith("link:") || rawKey.includes("@link:")) {
+          source = "link";
+        } else if (
+          rawKey.includes("git+") ||
+          rawKey.includes("git://") ||
+          rawKey.includes("github.com")
+        ) {
+          source = "git";
+        } else if (rawKey.startsWith("http://") || rawKey.startsWith("https://")) {
+          source = "url";
+        }
+
+        if (source === "registry" && (!version || !semver.valid(version))) {
+          source = "file";
+        }
+
+        currentEntry = {
+          name,
+          version,
+          line: i + 1,
+          requiresBuild: false,
+          tarballUrl: null,
+          source,
+        };
+        continue;
+      }
+
+      if (currentEntry) {
+        const trimmed = line.trim();
+        if (trimmed.startsWith("requiresBuild: true")) {
+          currentEntry.requiresBuild = true;
+        }
+        const tbMatch = trimmed.match(/tarball:\s*['"]?([^\s'"{}]+)/);
+        if (tbMatch && tbMatch[1]) {
+          currentEntry.tarballUrl = tbMatch[1];
+        }
+      }
+    }
+
+    flushCurrent();
+    return entries;
+  },
 };
 
 // --- YARN ---
@@ -222,6 +521,57 @@ interface YarnEntry {
   header: string[];
   version: string | null;
 }
+
+export const berryPatchTarget = (spec: string): string | null => {
+  const patchIdx = spec.indexOf("patch:");
+  if (patchIdx === -1) return null;
+  const afterPatch = spec.slice(patchIdx + "patch:".length);
+  const hashIdx = afterPatch.indexOf("#");
+  const rawTarget = hashIdx !== -1 ? afterPatch.slice(0, hashIdx) : afterPatch;
+  try {
+    return decodeURIComponent(rawTarget);
+  } catch {
+    return null;
+  }
+};
+
+export const classifyBerrySpec = (spec: string): LockEntry["source"] => {
+  const atIdx = spec.startsWith("@") ? spec.indexOf("@", spec.indexOf("/") + 1) : spec.indexOf("@");
+  const specPart = atIdx !== -1 ? spec.slice(atIdx + 1) : spec;
+
+  if (
+    specPart.startsWith("workspace:") ||
+    spec.includes("@workspace:") ||
+    spec.startsWith("workspace:")
+  ) {
+    return "workspace";
+  }
+  if (specPart.startsWith("file:") || specPart.startsWith("portal:")) {
+    return "file";
+  }
+  if (specPart.startsWith("link:")) {
+    return "link";
+  }
+  if (
+    specPart.startsWith("git+") ||
+    specPart.startsWith("git://") ||
+    specPart.startsWith("git@") ||
+    specPart.startsWith("github:")
+  ) {
+    return "git";
+  }
+  if (specPart.startsWith("http://") || specPart.startsWith("https://")) {
+    return "url";
+  }
+  if (specPart.startsWith("patch:")) {
+    const target = berryPatchTarget(specPart);
+    if (target) {
+      return classifyBerrySpec(target);
+    }
+    return "file";
+  }
+  return "registry";
+};
 
 export const yarnLockReader: LockfileReader = {
   names: ["yarn.lock"],
@@ -281,6 +631,137 @@ export const yarnLockReader: LockfileReader = {
 
     return { kind: "stale" };
   },
+  entries(text: string): LockEntry[] | null {
+    const isBerry = text.includes("__metadata:");
+    const lines = text.split("\n");
+    const entries: LockEntry[] = [];
+
+    let currentDescriptors: string[] | null = null;
+    let currentLine = 0;
+    let currentVersion: string | null = null;
+    let currentVersionLine: number | null = null;
+    let currentResolution: string | null = null;
+    let currentResolved: string | null = null;
+
+    const flushCurrent = () => {
+      if (!currentDescriptors || currentDescriptors.length === 0) return;
+
+      let name: string | undefined;
+      if (currentResolution) {
+        if (currentResolution.includes("@patch:")) {
+          name = splitPackageNameAndVersion(currentResolution).name;
+        } else if (currentResolution.includes("@npm:")) {
+          const atNpmIdx = currentResolution.indexOf("@npm:");
+          name = currentResolution.slice(0, atNpmIdx);
+        } else {
+          name = splitPackageNameAndVersion(currentResolution).name;
+        }
+      }
+      if (!name) {
+        for (const desc of currentDescriptors) {
+          const atNpmIdx = desc.indexOf("@npm:");
+          if (atNpmIdx !== -1) {
+            const target = desc.slice(atNpmIdx + "@npm:".length);
+            name = splitPackageNameAndVersion(target).name;
+            break;
+          }
+        }
+      }
+      if (!name) {
+        name = splitPackageNameAndVersion(currentDescriptors[0] ?? "").name;
+      }
+
+      let source: LockEntry["source"] = "registry";
+      for (const desc of currentDescriptors) {
+        const classified = classifyBerrySpec(desc);
+        if (classified !== "registry") {
+          source = classified;
+          break;
+        }
+      }
+      if (source === "registry" && currentResolution) {
+        const classified = classifyBerrySpec(currentResolution);
+        if (classified !== "registry") {
+          source = classified;
+        }
+      }
+      if (source === "registry" && currentResolved) {
+        if (
+          currentResolved.startsWith("git+") ||
+          currentResolved.startsWith("git://") ||
+          currentResolved.startsWith("git@")
+        ) {
+          source = "git";
+        } else if (currentResolved.startsWith("file:")) {
+          source = "file";
+        }
+      }
+
+      const version = currentVersion ? normalizeLockedVersion(currentVersion) : "";
+      if (source === "registry" && (!version || !semver.valid(version))) {
+        source = "file";
+      }
+      const versionLine = currentVersionLine ?? currentLine;
+      const registryHost = isBerry ? null : extractRegistryHost(currentResolved);
+
+      entries.push({
+        name,
+        version,
+        line: currentLine,
+        versionLine,
+        source,
+        registryHost,
+        installScripts: null,
+      });
+
+      currentDescriptors = null;
+      currentLine = 0;
+      currentVersion = null;
+      currentVersionLine = null;
+      currentResolution = null;
+      currentResolved = null;
+    };
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (line === undefined || line.startsWith("#") || line.trim().length === 0) continue;
+
+      if (!line.startsWith(" ") && !line.startsWith("\t") && line.trimEnd().endsWith(":")) {
+        flushCurrent();
+
+        const rawHeader = line.trimEnd().slice(0, -1).trim();
+        if (rawHeader === "__metadata") {
+          continue;
+        }
+
+        currentDescriptors = rawHeader.split(",").map((s) => s.trim().replace(/^['"]|['"]$/g, ""));
+        currentLine = i + 1;
+      } else if (currentDescriptors) {
+        if (!currentVersion) {
+          const m = line.match(/^\s+version:?\s*['"]?([^'"\s]+)['"]?/);
+          if (m && m[1]) {
+            currentVersion = m[1];
+            currentVersionLine = i + 1;
+          }
+        }
+        if (!currentResolution) {
+          const m = line.match(/^\s+resolution:\s*['"]?([^'"\s]+)['"]?/);
+          if (m && m[1]) {
+            currentResolution = m[1];
+          }
+        }
+        if (!currentResolved) {
+          const m = line.match(/^\s+resolved:?\s*['"]?([^'"\s]+)['"]?/);
+          if (m && m[1]) {
+            currentResolved = m[1];
+          }
+        }
+      }
+    }
+
+    flushCurrent();
+    return entries;
+  },
 };
 
 // --- BUN ---
@@ -338,6 +819,108 @@ export const bunLockReader: LockfileReader = {
     }
     return { kind: "stale" };
   },
+  entries(text: string): LockEntry[] | null {
+    let parsed: unknown;
+    try {
+      const errors: jsonc.ParseError[] = [];
+      parsed = jsonc.parse(text, errors, { allowTrailingComma: true });
+      if (errors.length > 0 || !isRecord(parsed)) return null;
+    } catch {
+      return null;
+    }
+
+    const tree = jsonc.parseTree(text);
+    if (!tree || tree.type !== "object" || !tree.children) return null;
+
+    const packagesProp = tree.children.find(
+      (child) => child.type === "property" && child.children?.[0]?.value === "packages",
+    );
+    if (
+      !packagesProp ||
+      !packagesProp.children?.[1] ||
+      packagesProp.children[1].type !== "object"
+    ) {
+      return [];
+    }
+
+    const starts = computeLineStarts(text);
+    const entries: LockEntry[] = [];
+    const packagesNode = packagesProp.children[1];
+    if (!packagesNode.children) return [];
+
+    for (const pkgProp of packagesNode.children) {
+      if (pkgProp.type !== "property" || !pkgProp.children || pkgProp.children.length < 2) continue;
+      const keyNode = pkgProp.children[0];
+      const valNode = pkgProp.children[1];
+      if (!keyNode || !valNode) continue;
+      if (valNode.type !== "array" || !valNode.children || valNode.children.length === 0) continue;
+
+      const line = offsetToLine(starts, keyNode.offset);
+      const firstElem =
+        typeof valNode.children[0]?.value === "string" ? valNode.children[0].value : "";
+      const secondElem =
+        typeof valNode.children[1]?.value === "string" ? valNode.children[1].value : "";
+
+      let source: LockEntry["source"] = "registry";
+      const atIdx = firstElem.startsWith("@")
+        ? firstElem.indexOf("@", firstElem.indexOf("/") + 1)
+        : firstElem.indexOf("@");
+      const target = atIdx !== -1 ? firstElem.slice(atIdx + 1) : firstElem;
+
+      if (firstElem.includes("@workspace:") || target.startsWith("workspace:")) {
+        source = "workspace";
+      } else if (
+        target.startsWith("file:") ||
+        target.startsWith("portal:") ||
+        target.startsWith(".") ||
+        target.startsWith("/") ||
+        target.endsWith(".tgz") ||
+        target.endsWith(".tar.gz")
+      ) {
+        source = "file";
+      } else if (target.startsWith("link:")) {
+        source = "link";
+      } else if (
+        target.startsWith("git+") ||
+        target.startsWith("git://") ||
+        target.startsWith("github:") ||
+        firstElem.includes("github.com")
+      ) {
+        source = "git";
+      } else if (target.startsWith("http://") || target.startsWith("https://")) {
+        source = "url";
+      }
+
+      let name: string;
+      let version: string;
+      if (source === "workspace") {
+        name = firstElem.split("@workspace:")[0] ?? firstElem;
+        version = "";
+      } else {
+        const extracted = splitPackageNameAndVersion(firstElem);
+        name = extracted.name;
+        version = normalizeLockedVersion(extracted.rawVersion);
+      }
+
+      if (source === "registry" && (!version || !semver.valid(version))) {
+        source = "file";
+      }
+
+      const registryHost = secondElem ? extractRegistryHost(secondElem) : null;
+
+      entries.push({
+        name,
+        version,
+        line,
+        versionLine: line,
+        source,
+        registryHost,
+        installScripts: null,
+      });
+    }
+
+    return entries;
+  },
 };
 
 // --- DENO ---
@@ -385,6 +968,56 @@ export const denoLockReader: LockfileReader = {
     matchingVersions.sort(semver.rcompare);
     const highest = matchingVersions[0];
     return highest ? { kind: "version", version: highest } : { kind: "stale" };
+  },
+  entries(text: string): LockEntry[] | null {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(text);
+    } catch {
+      return null;
+    }
+    if (!isRecord(parsed)) return null;
+    if (parsed.version === "3" || Number(parsed.version) < 4) {
+      return null;
+    }
+
+    const tree = jsonc.parseTree(text);
+    if (!tree || tree.type !== "object" || !tree.children) return null;
+
+    const npmProp = tree.children.find(
+      (child) => child.type === "property" && child.children?.[0]?.value === "npm",
+    );
+    if (!npmProp || !npmProp.children?.[1] || npmProp.children[1].type !== "object") {
+      return [];
+    }
+
+    const starts = computeLineStarts(text);
+    const entries: LockEntry[] = [];
+    const npmNode = npmProp.children[1];
+    if (!npmNode.children) return [];
+
+    for (const prop of npmNode.children) {
+      if (prop.type !== "property" || !prop.children || prop.children.length < 2) continue;
+      const keyNode = prop.children[0];
+      if (!keyNode) continue;
+      const key = String(keyNode.value);
+      const line = offsetToLine(starts, keyNode.offset);
+
+      const { name, rawVersion } = splitPackageNameAndVersion(key);
+      const version = normalizeLockedVersion(rawVersion);
+
+      entries.push({
+        name,
+        version,
+        line,
+        versionLine: line,
+        source: "registry",
+        registryHost: null,
+        installScripts: null,
+      });
+    }
+
+    return entries;
   },
 };
 

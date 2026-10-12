@@ -12,17 +12,105 @@ import { createTtlCache } from "../src/dependencies/cache.ts";
 
 const NOW = Date.parse("2026-10-10T00:00:00Z");
 type Routes = Record<string, unknown>;
-const fakeFetch =
-  (routes: Routes, seen: string[] = []): FetchLike =>
-  async (url, init) => {
+const fakeFetch = (routes: Routes, seen: string[] = []): FetchLike => {
+  /* oxlint-disable no-unsafe-type-assertion */
+  const knownVulns = new Map<string, unknown>();
+  return async (url, init) => {
     const key = init?.method === "POST" ? `POST ${url}` : url;
     seen.push(key);
-    const route = routes[key];
+    let route = routes[key];
+
+    if (route === undefined && key === "POST https://api.osv.dev/v1/querybatch") {
+      const qRoute = routes["POST https://api.osv.dev/v1/query"];
+      if (qRoute !== undefined) {
+        const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+        const queries = Array.isArray(parsed?.queries) ? parsed.queries : [];
+        const results = queries.map((q: unknown) => {
+          const res =
+            typeof qRoute === "function" ? (qRoute as (b: unknown) => unknown)(q) : qRoute;
+          if (
+            typeof res === "object" &&
+            res !== null &&
+            "vulns" in res &&
+            Array.isArray((res as { vulns: unknown[] }).vulns)
+          ) {
+            for (const v of (res as { vulns: { id?: string }[] }).vulns) {
+              if (v && v.id) knownVulns.set(v.id, v);
+            }
+          }
+          return res;
+        });
+        return new Response(JSON.stringify({ results }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+    }
+
+    if (route === undefined && url.startsWith("https://api.osv.dev/v1/vulns/")) {
+      const id = decodeURIComponent(url.slice("https://api.osv.dev/v1/vulns/".length));
+      if (knownVulns.has(id)) {
+        return new Response(JSON.stringify(knownVulns.get(id)), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      const qRoute = routes["POST https://api.osv.dev/v1/query"];
+      if (qRoute !== undefined) {
+        const qRes =
+          typeof qRoute === "function" ? (qRoute as (b: unknown) => unknown)({}) : qRoute;
+        if (
+          typeof qRes === "object" &&
+          qRes !== null &&
+          "vulns" in qRes &&
+          Array.isArray((qRes as { vulns: unknown[] }).vulns)
+        ) {
+          const match = (qRes as { vulns: { id?: string }[] }).vulns.find((v) => v?.id === id);
+          if (match) {
+            return new Response(JSON.stringify(match), {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            });
+          }
+        }
+      }
+    }
+
+    if (route === undefined && key === "POST https://api.deps.dev/v3alpha/versionbatch") {
+      const parsed = JSON.parse(typeof init?.body === "string" ? init.body : "{}");
+      const requests = Array.isArray(parsed?.requests) ? parsed.requests : [];
+      const responses = requests.map(
+        (req: { versionKey?: { name?: string; version?: string } }) => {
+          const name = req?.versionKey?.name ?? "";
+          const version = req?.versionKey?.version ?? "";
+          const vKey = `${DD}/systems/npm/packages/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
+          const vRoute = routes[vKey];
+          if (vRoute !== undefined && typeof vRoute === "object" && vRoute !== null) {
+            const isDeprecated =
+              "isDeprecated" in vRoute
+                ? (vRoute as { isDeprecated?: boolean }).isDeprecated
+                : false;
+            const deprecatedReason =
+              "deprecatedReason" in vRoute
+                ? (vRoute as { deprecatedReason?: string }).deprecatedReason
+                : "";
+            const publishedAt =
+              "publishedAt" in vRoute ? (vRoute as { publishedAt?: string }).publishedAt : "";
+            return { version: { isDeprecated, deprecatedReason, publishedAt } };
+          }
+          return {};
+        },
+      );
+      return new Response(JSON.stringify({ responses }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
     if (route === undefined) return new Response("{}", { status: 404 });
     const body =
       typeof route === "function"
-        ? // oxlint-disable-next-line no-unsafe-type-assertion -- test fake router
-          (route as (b: unknown) => unknown)(
+        ? (route as (b: unknown) => unknown)(
             JSON.parse(typeof init?.body === "string" ? init.body : "{}"),
           )
         : route;
@@ -31,6 +119,8 @@ const fakeFetch =
       headers: { "content-type": "application/json" },
     });
   };
+  /* oxlint-enable no-unsafe-type-assertion */
+};
 const service = (routes: Routes, seen?: string[]) =>
   createInsightService({
     outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW }),
@@ -409,6 +499,12 @@ void test("an unpublished version is an answer, not an outage", async () => {
     if (key === `${DD}/systems/npm/packages/x/versions/9.9.9`) {
       return new Response("{}", { status: 404 });
     }
+    if (key === "POST https://api.deps.dev/v3alpha/versionbatch") {
+      return new Response(JSON.stringify({ responses: [{}] }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
     if (key === "https://registry.npmjs.org/x/9.9.9") {
       return new Response("{}", { status: 404 });
     }
@@ -630,7 +726,9 @@ void test("query with a version requests deps.dev package URL and OSV URL in par
   });
 
   const ddTime = requestTimes.get(`${DD}/systems/npm/packages/x`);
-  const osvTime = requestTimes.get("POST https://api.osv.dev/v1/query");
+  const osvTime =
+    requestTimes.get("POST https://api.osv.dev/v1/querybatch") ??
+    requestTimes.get("POST https://api.osv.dev/v1/query");
   assert.ok(ddTime !== undefined, "deps.dev package requested");
   assert.ok(osvTime !== undefined, "OSV requested");
   const diff = Math.abs(ddTime - osvTime);

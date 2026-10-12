@@ -2,9 +2,10 @@ import { basename, dirname } from "node:path";
 import type { DependencyChangeItem, DependencySignal } from "@purr/api-types";
 import { blobContent, blobsAt, gitArgv, gitText, inDir } from "../../git.ts";
 import { ABSENT_BLOB } from "../../state.ts";
-import type { DeclaredDependency } from "../types.ts";
+import type { DeclaredDependency, LockEntry } from "../types.ts";
 import {
   isPublicName,
+  PUBLIC_REGISTRY_HOSTS,
   REGISTRY_CONFIG_NAMES,
   registryPolicy,
   type RegistryPolicy,
@@ -17,8 +18,16 @@ import type {
   Resolution,
 } from "../ecosystems.ts";
 import { NPM_MANIFEST_READERS, readPnpmCatalogs, readPnpmWorkspaceGlobs } from "./manifests.ts";
-import { lockReaderFor, NPM_LOCKFILE_NAMES } from "./lockfiles.ts";
-import { npmInsight, validateNpmQuery } from "./insight.ts";
+import {
+  bunLockReader,
+  denoLockReader,
+  lockReaderFor,
+  NPM_LOCKFILE_NAMES,
+  npmLockReader,
+  pnpmLockReader,
+  yarnLockReader,
+} from "./lockfiles.ts";
+import { npmInsight, npmScreen, validateNpmQuery } from "./insight.ts";
 
 export interface NpmManifestScope extends ManifestScope {
   workspaceNames: Set<string>;
@@ -625,11 +634,84 @@ export const resolveNpmDependency = (
   };
 };
 
+export const NPM_LOCKFILE_READERS = [
+  pnpmLockReader,
+  bunLockReader,
+  yarnLockReader,
+  npmLockReader,
+  denoLockReader,
+] as const;
+
+export const resolveNpmLockEntry = (
+  rawScope: ManifestScope,
+  entry: LockEntry,
+  previous: LockEntry | null,
+): Resolution | null => {
+  if (!isNpmManifestScope(rawScope)) return null;
+  const scope = rawScope;
+
+  if (entry.source !== "registry") {
+    return null;
+  }
+
+  // Privacy per spec §6.1:
+  // registryHost when present must be public, else the manifest-side policy for the lockfile's directory, plus own scopes
+  if (entry.registryHost !== null) {
+    if (!PUBLIC_REGISTRY_HOSTS.has(entry.registryHost.toLowerCase())) {
+      return null;
+    }
+    if (entry.name.startsWith("@")) {
+      const slash = entry.name.indexOf("/");
+      const scopeName = slash !== -1 ? entry.name.slice(0, slash) : entry.name;
+      if (scope.ownScopes.has(scopeName)) {
+        return null;
+      }
+    }
+  } else {
+    if (!isPublicName(scope.policy, scope.ownScopes, entry.name)) {
+      return null;
+    }
+  }
+
+  let previousLookup: DependencyChangeItem["previousLookup"] = null;
+  if (previous) {
+    previousLookup = {
+      ecosystem: "npm",
+      name: previous.name,
+      version: previous.version,
+      range: previous.version,
+      installScripts: previous.installScripts,
+    };
+  }
+
+  const lookup: DependencyChangeItem["lookup"] = {
+    ecosystem: "npm",
+    name: entry.name,
+    version: entry.version,
+    range: entry.version,
+    installScripts: entry.installScripts,
+  };
+
+  return {
+    displayName: entry.name,
+    lookup,
+    previousLookup,
+    version: entry.version,
+    previousVersion: previous ? previous.version : null,
+    versionSource: "lockfile",
+    lockfile: null,
+    signals: [],
+  };
+};
+
 export const npmEcosystem: Ecosystem = {
   id: "npm",
   manifestReaders: NPM_MANIFEST_READERS,
+  lockfileReaders: NPM_LOCKFILE_READERS,
   prepare: prepareNpmManifest,
   resolve: resolveNpmDependency,
+  resolveLockEntry: resolveNpmLockEntry,
   validateQuery: validateNpmQuery,
   insight: npmInsight,
+  screen: npmScreen,
 };

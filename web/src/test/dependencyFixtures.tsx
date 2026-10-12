@@ -8,6 +8,7 @@ import type {
   FileView,
   DependencyChangeItem,
   DependencyInsightPayload,
+  DependencyScreen,
   SessionPayload,
 } from "@purr/api-types";
 import {
@@ -17,6 +18,8 @@ import {
   notesKey,
   dependencyChangesKey,
   dependencyInsightKey,
+  dependencyScreenBatchKey,
+  chunkDependencyScreenItems,
   reviewKey,
   sessionKey,
 } from "../queries.ts";
@@ -45,6 +48,7 @@ export const dependencyItem = (over: Partial<DependencyChangeItem> = {}): Depend
   displayName: "left-pad",
   section: "dependencies",
   change: "added",
+  origin: "manifest",
   spec: "^1.3.0",
   previousSpec: null,
   version: "1.3.0",
@@ -107,6 +111,7 @@ export const renderDependencyDiff = ({
   lines = 12,
   items,
   insights = [],
+  screens,
   pendingInsight = false,
   annotations = emptyAnnotations,
   client: providedClient,
@@ -117,6 +122,7 @@ export const renderDependencyDiff = ({
   lines?: number;
   items: DependencyChangeItem[];
   insights?: DependencyInsightPayload[];
+  screens?: Map<string, DependencyScreen> | Record<string, DependencyScreen>;
   pendingInsight?: boolean;
   annotations?: CheckAnnotationsPayload;
   client?: QueryClient;
@@ -202,6 +208,19 @@ export const renderDependencyDiff = ({
     const item = items.find((i) => i.lookup?.name === insight.name);
     if (item?.lookup)
       client.setQueryData(dependencyInsightKey(item.lookup, item.previousLookup), insight);
+  }
+  if (screens) {
+    const chunks = chunkDependencyScreenItems(items);
+    for (const chunk of chunks) {
+      const chunkScreens = chunk.map((item) => {
+        const scr =
+          screens instanceof Map
+            ? (screens.get(item.id) ?? screens.get(item.name))
+            : (screens[item.id] ?? screens[item.name]);
+        return scr ?? { signals: [], unavailable: [] };
+      });
+      client.setQueryData(dependencyScreenBatchKey(fixtureRef, chunk), { screens: chunkScreens });
+    }
   }
   if (pendingInsight) {
     for (const item of items) {

@@ -25,6 +25,7 @@ const item = (signals: DependencySignal[]): DependencyChangeItem => ({
   displayName: "x",
   section: "dependencies",
   change: "added",
+  origin: "manifest",
   spec: "^1",
   previousSpec: null,
   version: null,

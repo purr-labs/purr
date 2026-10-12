@@ -1,0 +1,305 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  berryPatchTarget,
+  bunLockReader,
+  denoLockReader,
+  npmLockReader,
+  pnpmLockReader,
+  yarnLockReader,
+} from "../src/dependencies/npm/lockfiles.ts";
+import { fixture } from "./helpers/dependenciesFixtures.ts";
+import type { LockEntry } from "../src/dependencies/types.ts";
+
+interface ExpectedTableEntry {
+  fixture: string;
+  reader: { entries: (text: string) => LockEntry[] | null };
+  name: string;
+  version: string;
+  line: number;
+  versionLine: number;
+  source: LockEntry["source"];
+  registryHost: string | null;
+  installScripts: boolean | null;
+}
+
+const TABLE_CASES: readonly ExpectedTableEntry[] = [
+  {
+    fixture: "npm/package-lock.json",
+    reader: npmLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 28,
+    versionLine: 30,
+    source: "registry",
+    registryHost: "registry.npmjs.org",
+    installScripts: false,
+  },
+  {
+    fixture: "npm/package-lock.json",
+    reader: npmLockReader,
+    name: "semver",
+    version: "6.3.1",
+    line: 61,
+    versionLine: 62,
+    source: "registry",
+    registryHost: "registry.npmjs.org",
+    installScripts: false,
+  },
+  {
+    fixture: "npm/package-lock.json",
+    reader: npmLockReader,
+    name: "@types/node",
+    version: "20.19.43",
+    line: 15,
+    versionLine: 16,
+    source: "registry",
+    registryHost: "registry.npmjs.org",
+    installScripts: false,
+  },
+  {
+    fixture: "scripts-npm/package-lock.json",
+    reader: npmLockReader,
+    name: "esbuild",
+    version: "0.24.0",
+    line: 396,
+    versionLine: 397,
+    source: "registry",
+    registryHost: "registry.npmjs.org",
+    installScripts: true,
+  },
+  {
+    fixture: "pnpm/pnpm-lock.yaml",
+    reader: pnpmLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 72,
+    versionLine: 72,
+    source: "registry",
+    registryHost: null,
+    installScripts: null,
+  },
+  {
+    fixture: "pnpm/pnpm-lock.yaml",
+    reader: pnpmLockReader,
+    name: "react-dom",
+    version: "18.3.1",
+    line: 83,
+    versionLine: 83,
+    source: "registry",
+    registryHost: null,
+    installScripts: null,
+  },
+  {
+    fixture: "pnpm8/pnpm-lock.yaml",
+    reader: pnpmLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 30,
+    versionLine: 30,
+    source: "registry",
+    registryHost: null,
+    installScripts: false,
+  },
+  {
+    fixture: "scripts-pnpm6/pnpm-lock.yaml",
+    reader: pnpmLockReader,
+    name: "esbuild",
+    version: "0.24.0",
+    line: 233,
+    versionLine: 233,
+    source: "registry",
+    registryHost: null,
+    installScripts: true,
+  },
+  {
+    fixture: "yarn1/yarn.lock",
+    reader: yarnLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 12,
+    versionLine: 13,
+    source: "registry",
+    registryHost: "registry.yarnpkg.com",
+    installScripts: null,
+  },
+  {
+    fixture: "yarnb/yarn.lock",
+    reader: yarnLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 17,
+    versionLine: 18,
+    source: "registry",
+    registryHost: null,
+    installScripts: null,
+  },
+  {
+    fixture: "bun/bun.lock",
+    reader: bunLockReader,
+    name: "semver",
+    version: "6.3.1",
+    line: 32,
+    versionLine: 32,
+    source: "registry",
+    registryHost: null,
+    installScripts: null,
+  },
+  {
+    fixture: "deno/deno.lock",
+    reader: denoLockReader,
+    name: "lodash",
+    version: "4.18.1",
+    line: 28,
+    versionLine: 28,
+    source: "registry",
+    registryHost: null,
+    installScripts: null,
+  },
+];
+
+void test("lockfile entries: test cases table verbatim", () => {
+  for (const expected of TABLE_CASES) {
+    const text = fixture(expected.fixture);
+    const entries = expected.reader.entries(text);
+    assert.ok(entries, `entries should not be null for fixture ${expected.fixture}`);
+
+    const match = entries.find((e) => e.name === expected.name && e.version === expected.version);
+    assert.ok(
+      match,
+      `expected entry ${expected.name}@${expected.version} in fixture ${expected.fixture}`,
+    );
+
+    assert.equal(
+      match.line,
+      expected.line,
+      `line mismatch for ${expected.name}@${expected.version} in ${expected.fixture}`,
+    );
+    assert.equal(
+      match.versionLine,
+      expected.versionLine,
+      `versionLine mismatch for ${expected.name}@${expected.version} in ${expected.fixture}`,
+    );
+    assert.equal(
+      match.source,
+      expected.source,
+      `source mismatch for ${expected.name}@${expected.version} in ${expected.fixture}`,
+    );
+    assert.equal(
+      match.registryHost,
+      expected.registryHost,
+      `registryHost mismatch for ${expected.name}@${expected.version} in ${expected.fixture}`,
+    );
+    assert.equal(
+      match.installScripts,
+      expected.installScripts,
+      `installScripts mismatch for ${expected.name}@${expected.version} in ${expected.fixture}`,
+    );
+  }
+});
+
+void test("npm fixture: node_modules/a is link or workspace (not registry)", () => {
+  const text = fixture("npm/package-lock.json");
+  const entries = npmLockReader.entries(text);
+  assert.ok(entries);
+  const aEntry = entries.find((e) => e.name === "a" && e.line === 24);
+  assert.ok(aEntry, "node_modules/a should be present at line 24");
+  assert.ok(
+    aEntry.source === "link" || aEntry.source === "workspace",
+    `source should be link or workspace, got ${aEntry.source}`,
+  );
+  assert.notEqual(aEntry.source, "registry");
+});
+
+void test("pnpm v9 fixture: yields exactly one lodash@4.18.1 entry on line 72 (not snapshots line 123)", () => {
+  const text = fixture("pnpm/pnpm-lock.yaml");
+  const entries = pnpmLockReader.entries(text);
+  assert.ok(entries);
+  const lodashEntries = entries.filter((e) => e.name === "lodash" && e.version === "4.18.1");
+  assert.equal(lodashEntries.length, 1);
+  assert.equal(lodashEntries[0]?.line, 72);
+});
+
+void test("old formats return null: pnpm v5, npm v1, deno v3", () => {
+  // pnpm v5 (pnpm6/ fixture, lockfileVersion 5.3)
+  const pnpm5Text = fixture("pnpm6/pnpm-lock.yaml");
+  assert.equal(pnpmLockReader.entries(pnpm5Text), null);
+
+  // npm v1 JSON
+  const npmV1Text = JSON.stringify({
+    lockfileVersion: 1,
+    dependencies: { lodash: { version: "4.17.21" } },
+  });
+  assert.equal(npmLockReader.entries(npmV1Text), null);
+
+  // deno v3 JSON
+  const denoV3Text = JSON.stringify({
+    version: "3",
+    packages: { specifiers: { "npm:lodash@^4": "npm:lodash@4.17.21" } },
+  });
+  assert.equal(denoLockReader.entries(denoV3Text), null);
+});
+
+void test("bun local tarball fixture yields zero registry entries", () => {
+  const text = fixture("bun-local/bun.lock");
+  const entries = bunLockReader.entries(text);
+  assert.ok(entries);
+  const registryEntries = entries.filter((e) => e.source === "registry");
+  assert.equal(registryEntries.length, 0);
+});
+
+void test("berryPatchTarget extracts and decodes inner locators", () => {
+  assert.equal(
+    berryPatchTarget("patch:typescript@npm%3A5.8.3#optional!builtin<compat/typescript>"),
+    "typescript@npm:5.8.3",
+  );
+  assert.equal(berryPatchTarget("patch:bar@%40npm%3A1.2.3#./bar.diff"), "bar@@npm:1.2.3");
+  assert.equal(berryPatchTarget("patch:pkg@file%3A..%2Flocal#./patch.diff"), "pkg@file:../local");
+  assert.equal(berryPatchTarget("non-patch-spec"), null);
+});
+
+void test("yarn berry patch locators: classification of inner locators", () => {
+  const lockText = `
+__metadata:
+  version: 8
+
+"typescript@patch:typescript@npm%3A5.8.3#optional!builtin<compat/typescript>":
+  version: 5.8.3
+  resolution: "typescript@patch:typescript@npm%3A5.8.3#optional!builtin<compat/typescript>"
+
+"local-pkg@patch:local-pkg@file%3A..%2Flocal#./local.diff":
+  version: 1.0.0
+  resolution: "local-pkg@patch:local-pkg@file%3A..%2Flocal#./local.diff"
+
+"bar@patch:bar@%40npm%3A1.2.3#./bar.diff":
+  version: 1.2.3
+  resolution: "bar@patch:bar@%40npm%3A1.2.3#./bar.diff"
+
+"baz@patch:baz@npm:2.3.4#./baz.diff":
+  version: 2.3.4
+  resolution: "baz@patch:baz@npm:2.3.4#./baz.diff"
+`;
+
+  const entries = yarnLockReader.entries(lockText);
+  assert.ok(entries);
+
+  const tsEntry = entries.find((e) => e.name === "typescript");
+  assert.ok(tsEntry);
+  assert.equal(tsEntry.source, "registry");
+  assert.equal(tsEntry.name, "typescript");
+  assert.equal(tsEntry.version, "5.8.3");
+
+  const fileEntry = entries.find((e) => e.name === "local-pkg");
+  assert.ok(fileEntry);
+  assert.equal(fileEntry.source, "file");
+
+  const barEntry = entries.find((e) => e.name === "bar");
+  assert.ok(barEntry);
+  assert.equal(barEntry.source, "registry");
+  assert.equal(barEntry.version, "1.2.3");
+
+  const bazEntry = entries.find((e) => e.name === "baz");
+  assert.ok(bazEntry);
+  assert.equal(bazEntry.source, "registry");
+  assert.equal(bazEntry.version, "2.3.4");
+});

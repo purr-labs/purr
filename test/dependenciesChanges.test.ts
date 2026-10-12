@@ -9,16 +9,18 @@ import { fixture } from "./helpers/dependenciesFixtures.ts";
 const run = (root: string, left: string, right: string) =>
   dependencyChanges({ dir: root, left, right, conflicted: new Set(), scope: "head", view: right });
 const brief = (p: Awaited<ReturnType<typeof run>>) =>
-  p.items.map((i) => [
-    i.path,
-    i.line,
-    i.declaredAs,
-    i.change,
-    i.version,
-    i.versionSource,
-    i.lookup?.name ?? null,
-    i.signals.map((s) => s.kind),
-  ]);
+  p.items
+    .filter((i) => i.origin === "manifest")
+    .map((i) => [
+      i.path,
+      i.line,
+      i.declaredAs,
+      i.change,
+      i.version,
+      i.versionSource,
+      i.lookup?.name ?? null,
+      i.signals.map((s) => s.kind),
+    ]);
 
 void test("added and changed deps in a pnpm workspace, lockfile versions, workspace sibling dropped", async (t) => {
   const root = initRepo(t, "purr-pkg-changes-");
@@ -683,4 +685,169 @@ void test("prepare a manifest's left side only when a change needs it", async (t
     // oxlint-disable-next-line no-unsafe-type-assertion
     (npm as { prepare: typeof origPrepare }).prepare = origPrepare;
   }
+});
+
+void test("lockfile findings 1: pnpm v9 added package", async (t) => {
+  const root = initRepo(t, "purr-lock-pnpm9-");
+  const right = fixture("pnpm/pnpm-lock.yaml");
+  // Remove lodash@4.18.1 entry from packages:, snapshots:, and importer packages/a
+  const left = right
+    .replace(/  lodash@4\.18\.1:\n    resolution: \{integrity: [^\n]+\}\n/g, "")
+    .replace(/  lodash@4\.18\.1: \{\}\n/g, "")
+    .replace(
+      /      lodash-alias:\n        specifier: npm:lodash@[^\n]+\n        version: 4\.18\.1\n/g,
+      "",
+    );
+
+  const base = commitFile(root, "pnpm-lock.yaml", left, "left");
+  const head = commitFile(root, "pnpm-lock.yaml", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 1);
+  const item = lockItems[0]!;
+  assert.equal(item.path, "pnpm-lock.yaml");
+  assert.equal(item.line, 72);
+  assert.equal(item.name, "lodash");
+  assert.equal(item.change, "added");
+  assert.equal(item.origin, "lockfile");
+  assert.deepEqual(item.lookup, {
+    ecosystem: "npm",
+    name: "lodash",
+    version: "4.18.1",
+    range: "4.18.1",
+    installScripts: null,
+  });
+});
+
+void test("lockfile findings 2: npm changed package on versionLine", async (t) => {
+  const root = initRepo(t, "purr-lock-npm-bump-");
+  const left = fixture("npm/package-lock.json");
+  // Change node_modules/semver from 7.8.5 to 7.8.6 (edit version and resolved)
+  const right = left.replace(
+    /"node_modules\/semver": \{\s*"version": "7\.8\.5",\s*"resolved": "https:\/\/registry\.npmjs\.org\/semver\/-\/semver-7\.8\.5\.tgz"/,
+    '"node_modules/semver": {\n      "version": "7.8.6",\n      "resolved": "https://registry.npmjs.org/semver/-/semver-7.8.6.tgz"',
+  );
+
+  const base = commitFile(root, "package-lock.json", left, "left");
+  const head = commitFile(root, "package-lock.json", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 1);
+  const item = lockItems[0]!;
+  assert.equal(item.path, "package-lock.json");
+  assert.equal(item.name, "semver");
+  assert.equal(item.change, "changed");
+  assert.equal(item.line, 36);
+  assert.equal(item.previousVersion, "7.8.5");
+  assert.equal(item.version, "7.8.6");
+  assert.equal(item.origin, "lockfile");
+});
+
+void test("lockfile findings 3: moved lines only produce zero lockfile items", async (t) => {
+  const root = initRepo(t, "purr-lock-yarn-moved-");
+  const left = fixture("yarn1/yarn.lock");
+  const right = "# extra comment 1\n# extra comment 2\n" + left;
+
+  const base = commitFile(root, "yarn.lock", left, "left");
+  const head = commitFile(root, "yarn.lock", right, "right");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
+});
+
+void test("lockfile findings 4: private host and own scope produce no items", async (t) => {
+  const root = initRepo(t, "purr-lock-privacy-");
+
+  commitFile(root, "package.json", '{"name":"@acme/root","version":"1.0.0"}\n', "pkg");
+  const base = commitFile(root, "package-lock.json", fixture("npm/package-lock.json"), "base");
+
+  // Add a private host entry and an own-scope entry
+  const headText = fixture("npm/package-lock.json").replace(
+    '"node_modules/a": {',
+    `"node_modules/corp-pkg": {\n      "version": "1.0.0",\n      "resolved": "https://npm.corp.example/corp-pkg/-/corp-pkg-1.0.0.tgz"\n    },\n    "node_modules/@acme/utils": {\n      "version": "1.0.0",\n      "resolved": "https://registry.npmjs.org/@acme/utils/-/utils-1.0.0.tgz"\n    },\n    "node_modules/a": {`,
+  );
+  const head = commitFile(root, "package-lock.json", headText, "head");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
+});
+
+void test("lockfile findings 4b: single-label and IPv6 hosts are private and produce no items", async (t) => {
+  const root = initRepo(t, "purr-lock-single-label-");
+  const base = commitFile(root, "package-lock.json", fixture("npm/package-lock.json"), "base");
+
+  const headText = fixture("npm/package-lock.json").replace(
+    '"node_modules/a": {',
+    `"node_modules/corp-secret": {\n      "version": "1.0.0",\n      "resolved": "http://registry:4873/corp-secret/-/corp-secret-1.0.0.tgz"\n    },\n    "node_modules/ipv6-secret": {\n      "version": "1.0.0",\n      "resolved": "http://[::1]:4873/ipv6-secret/-/ipv6-secret-1.0.0.tgz"\n    },\n    "node_modules/a": {`,
+  );
+  const head = commitFile(root, "package-lock.json", headText, "head");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
+});
+
+void test("lockfile findings 5: cap of 2,000 added entries with note", async (t) => {
+  const root = initRepo(t, "purr-lock-cap-");
+  const baseJson = { lockfileVersion: 3, packages: { "": { name: "test-app" } } };
+  const headPackages: Record<string, unknown> = { "": { name: "test-app" } };
+  for (let i = 0; i < 2001; i++) {
+    headPackages[`node_modules/pkg-${i}`] = {
+      version: "1.0.0",
+      resolved: `https://registry.npmjs.org/pkg-${i}/-/pkg-${i}-1.0.0.tgz`,
+    };
+  }
+  const headJson = { lockfileVersion: 3, packages: headPackages };
+
+  const base = commitFile(root, "package-lock.json", JSON.stringify(baseJson, null, 2), "base");
+  const head = commitFile(root, "package-lock.json", JSON.stringify(headJson, null, 2), "head");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
+  assert.ok(payload.notes.some((n) => /too many package changes/.test(n.message)));
+});
+
+void test("lockfile findings 6: old format lockfile yields note with path once per path", async (t) => {
+  const root = initRepo(t, "purr-lock-old-format-");
+  const left = fixture("pnpm6/pnpm-lock.yaml");
+  const right = left + "\n# changed\n";
+
+  const base = commitFile(root, "pnpm-lock.yaml", left, "base");
+  const head = commitFile(root, "pnpm-lock.yaml", right, "head");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
+  const oldNotes = payload.notes.filter((n) => /too old/.test(n.message));
+  assert.equal(oldNotes.length, 1);
+  assert.equal(oldNotes[0]!.path, "pnpm-lock.yaml");
+
+  // Two old-format lockfiles yield two notes (one per path)
+  commitFile(root, "sub/pnpm-lock.yaml", left, "sub base");
+  const head2 = commitFile(root, "sub/pnpm-lock.yaml", right, "sub head");
+  const payload2 = await run(root, base.oid, head2.oid);
+  const oldNotes2 = payload2.notes.filter((n) => /too old/.test(n.message));
+  assert.equal(oldNotes2.length, 2);
+  const paths = oldNotes2.map((n) => n.path).toSorted((a, b) => (a ?? "").localeCompare(b ?? ""));
+  assert.deepEqual(paths, ["pnpm-lock.yaml", "sub/pnpm-lock.yaml"]);
+});
+
+void test("lockfile findings 7: berry file: entry produces zero items", async (t) => {
+  const root = initRepo(t, "purr-lock-berry-file-");
+  const left = fixture("yarnb/yarn.lock");
+  const fileEntry =
+    '\n"corp-secret@file:../corp-secret::locator=app%40workspace%3A.":\n  version: 1.0.0\n  resolution: "corp-secret@file:../corp-secret#hash=abc&locator=app%40workspace%3A."\n  languageName: node\n  linkType: hard\n';
+  const right = left + fileEntry;
+
+  const base = commitFile(root, "yarn.lock", left, "base");
+  const head = commitFile(root, "yarn.lock", right, "head");
+  const payload = await run(root, base.oid, head.oid);
+
+  const lockItems = payload.items.filter((i) => i.origin === "lockfile");
+  assert.equal(lockItems.length, 0);
 });

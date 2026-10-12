@@ -44,9 +44,21 @@ export type LockAnswer =
   | { kind: "workspace" }
   | { kind: "absent" };
 
+/** A single package entry declared in a lockfile. */
+export interface LockEntry {
+  name: string; // registry name (alias resolved)
+  version: string; // exact, peer suffix removed
+  line: number; // 1-based line of the entry's key
+  versionLine: number; // 1-based line of the entry's version field; = line when the version is in the key
+  source: "registry" | "git" | "url" | "file" | "link" | "workspace";
+  registryHost: string | null;
+  installScripts: boolean | null; // null = the format does not record it
+}
+
 /** Lockfile reader parsing lockfiles and resolving locked dependency versions. */
 export interface LockfileReader<P = unknown> {
   names: readonly string[];
   parse(text: string): P;
   resolve(lock: P, importer: string, dep: DeclaredDependency): LockAnswer;
+  entries(text: string): LockEntry[] | null;
 }

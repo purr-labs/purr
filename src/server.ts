@@ -227,6 +227,9 @@ import type {
   DependencyChangesPayload,
   DependencyChangeItem,
   DependencyInsightPayload,
+  DependencyScreen,
+  DependencyScreenPayload,
+  DependencyScreenRequestItem,
 } from "@purr/api-types";
 import { cachedDependencyChanges, dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -5176,6 +5179,119 @@ export const startServer = async ({
 
       validateInsightQuery(query);
       return await dependencyInsight.insight(query);
+    },
+
+    /**
+     * Batch screen lockfile findings.
+     */
+    "POST dependency-screen": async (
+      _entry,
+      _ref,
+      _url,
+      body,
+    ): Promise<DependencyScreenPayload> => {
+      if (!isRecord(body)) {
+        throw new BadRequest("expected JSON body");
+      }
+      const rawList = Array.isArray(body.items)
+        ? body.items
+        : Array.isArray(body.lookups)
+          ? body.lookups
+          : null;
+      if (!rawList) {
+        throw new BadRequest("expected { items: [{ lookup, previousLookup }] }");
+      }
+      if (rawList.length > 100) {
+        throw new BadRequest("at most 100 items per request");
+      }
+
+      const screens: DependencyScreen[] = Array.from({ length: rawList.length });
+      const validItems: DependencyScreenRequestItem[] = [];
+      const validIndices: number[] = [];
+
+      for (let i = 0; i < rawList.length; i++) {
+        const rawItem = rawList[i];
+        if (!isRecord(rawItem)) {
+          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+          continue;
+        }
+        let lookupObj: unknown;
+        let prevLookupObj: unknown;
+
+        if (isRecord(rawItem.lookup)) {
+          lookupObj = rawItem.lookup;
+          prevLookupObj = rawItem.previousLookup;
+        } else if (typeof rawItem.name === "string" && typeof rawItem.ecosystem === "string") {
+          lookupObj = rawItem;
+          prevLookupObj = undefined;
+        } else {
+          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+          continue;
+        }
+
+        if (!isRecord(lookupObj)) {
+          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+          continue;
+        }
+
+        const query: InsightQuery = {
+          ecosystem: typeof lookupObj.ecosystem === "string" ? lookupObj.ecosystem : "",
+          name: typeof lookupObj.name === "string" ? lookupObj.name : "",
+          version: typeof lookupObj.version === "string" ? lookupObj.version : null,
+          range: typeof lookupObj.range === "string" ? lookupObj.range : "",
+          ...(typeof lookupObj.pin === "string" ? { pin: lookupObj.pin } : {}),
+        };
+
+        let isValid = true;
+        try {
+          validateInsightQuery(query);
+        } catch {
+          isValid = false;
+        }
+
+        let previousLookup: DependencyChangeItem["previousLookup"] = null;
+        if (isValid && prevLookupObj !== undefined && prevLookupObj !== null) {
+          if (!isRecord(prevLookupObj)) {
+            isValid = false;
+          } else {
+            const prevQuery: InsightQuery = {
+              ecosystem: typeof prevLookupObj.ecosystem === "string" ? prevLookupObj.ecosystem : "",
+              name: typeof prevLookupObj.name === "string" ? prevLookupObj.name : "",
+              version: typeof prevLookupObj.version === "string" ? prevLookupObj.version : null,
+              range: typeof prevLookupObj.range === "string" ? prevLookupObj.range : "",
+              ...(typeof prevLookupObj.pin === "string" ? { pin: prevLookupObj.pin } : {}),
+            };
+            try {
+              validateInsightQuery(prevQuery);
+              // oxlint-disable-next-line no-unsafe-type-assertion
+              previousLookup = prevLookupObj as DependencyChangeItem["previousLookup"];
+            } catch {
+              isValid = false;
+            }
+          }
+        }
+
+        if (!isValid) {
+          screens[i] = { signals: [], unavailable: ["invalid lookup"] };
+          continue;
+        }
+
+        validItems.push({
+          // oxlint-disable-next-line no-unsafe-type-assertion
+          lookup: lookupObj as NonNullable<DependencyChangeItem["lookup"]>,
+          previousLookup,
+        });
+        validIndices.push(i);
+      }
+
+      if (validItems.length > 0) {
+        const validScreens = await dependencyInsight.screen(validItems);
+        for (let j = 0; j < validIndices.length; j++) {
+          screens[validIndices[j]!] = validScreens[j] ?? { signals: [], unavailable: [] };
+        }
+      }
+
+      return { screens };
     },
 
     /**

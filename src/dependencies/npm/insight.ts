@@ -1,5 +1,11 @@
 import semver from "semver";
-import type { DependencyInsightPayload, DependencySignal } from "@purr/api-types";
+import type {
+  DependencyInsightPayload,
+  DependencyScreen,
+  DependencyScreenRequestItem,
+  DependencySignal,
+  Severity,
+} from "@purr/api-types";
 import { BadRequest } from "../../scope.ts";
 import type { Fetched } from "../fetch.ts";
 import { isValidPackageName } from "./specs.ts";
@@ -9,16 +15,9 @@ import {
   depsDevVersionUrl,
   maxSatisfying,
   npmDownloadsUrl,
-  npmRegistryVersionUrl,
-  osvQueryUrl,
-  parseInstallScripts,
 } from "./registry.ts";
-import {
-  computeFixedByChange,
-  markIntroducedAdvisories,
-  mergeAdvisories,
-  type OsvRecord,
-} from "../advisories.ts";
+import { advisoriesFor, installScriptsFor, versionFactsFor, type AdvisoriesFact } from "./facts.ts";
+import { computeFixedByChange, markIntroducedAdvisories, mergeAdvisories } from "../advisories.ts";
 import type { EcosystemInsight, InsightDeps } from "../ecosystems.ts";
 import type { InsightQuery } from "../insight.ts";
 
@@ -27,7 +26,6 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 
 const DAY = 24 * 60 * 60 * 1000;
 const ONE_HOUR = 60 * 60 * 1000;
-const SIX_HOURS = 6 * 60 * 60 * 1000;
 
 interface ReducedPackage {
   latest: string | null;
@@ -54,6 +52,39 @@ interface ReducedProject {
   openIssuesCount: number | null;
   scorecard: { score: number; maintained: number | null; date: string } | null;
 }
+
+/** One version's advisory scan; `fact` is missing when the scan never answered. */
+interface AdvisoryScan {
+  name: string;
+  version: string;
+  fact: AdvisoriesFact | undefined;
+}
+
+const mergedScan = (scan: AdvisoryScan | null): DependencyInsightPayload["advisories"] =>
+  scan?.fact ? mergeAdvisories(scan.fact.records, scan.name, scan.version) : [];
+const wholeScan = (scan: AdvisoryScan | null): boolean => !scan || scan.fact?.complete === true;
+
+/**
+ * A version's advisories and, against the previous version's, which are new
+ * and which the change fixed. The one owner of the comparison rule: it needs
+ * both scans whole, since a failed scan reads as "no advisories".
+ */
+const advisoryComparison = (
+  current: AdvisoryScan | null,
+  previous: AdvisoryScan | null,
+): {
+  advisories: DependencyInsightPayload["advisories"];
+  fixedByChange: DependencyInsightPayload["fixedByChange"];
+  complete: boolean;
+} => {
+  const advisories = mergedScan(current);
+  const prevAdvisories = mergedScan(previous);
+  const complete = wholeScan(current) && wholeScan(previous);
+  const comparable = previous !== null && complete;
+  markIntroducedAdvisories(advisories, prevAdvisories, comparable);
+  const fixedByChange = computeFixedByChange(advisories, prevAdvisories, comparable);
+  return { advisories, fixedByChange, complete };
+};
 
 export const validateNpmQuery = (query: InsightQuery): void => {
   if (!isValidPackageName(query.name)) {
@@ -85,6 +116,125 @@ export const validateNpmQuery = (query: InsightQuery): void => {
       throw new BadRequest("invalid previousRange");
     }
   }
+};
+
+export interface NpmSignalFacts {
+  name: string;
+  version?: string | null;
+  range?: string | null;
+  advisories?: readonly {
+    malicious?: boolean;
+    severity?: Severity | null;
+    introduced?: boolean;
+  }[];
+  fixedByChange?: readonly unknown[];
+  versionNotFound?: boolean;
+  noMatchingVersion?: boolean;
+  deprecated?: string | null;
+  installScripts?: boolean | readonly string[] | null;
+}
+
+export const npmSignals = (facts: NpmSignalFacts): DependencySignal[] => {
+  const signals: DependencySignal[] = [];
+
+  // a) malicious
+  if (facts.advisories && facts.advisories.some((a) => a.malicious)) {
+    signals.push({
+      kind: "malicious",
+      level: "alert",
+      text: "Malicious",
+      detail: null,
+    });
+  }
+
+  // b) vulnerable
+  const nonMalicious = (facts.advisories ?? []).filter((a) => !a.malicious);
+  if (nonMalicious.length > 0) {
+    const hasAlert = nonMalicious.some((a) => a.severity === "CRITICAL" || a.severity === "HIGH");
+    const level: "alert" | "caution" = hasAlert ? "alert" : "caution";
+    const n = nonMalicious.length;
+    const c = nonMalicious.filter((a) => a.severity === "CRITICAL").length;
+    const h = nonMalicious.filter((a) => a.severity === "HIGH").length;
+    const countText = n === 1 ? "1 vulnerability" : `${n} vulnerabilities`;
+    let text = countText;
+    if (c > 0) {
+      text = `${countText} · ${c} critical`;
+    } else if (h > 0) {
+      text = `${countText} · ${h} high`;
+    }
+    if (nonMalicious.some((a) => a.introduced)) {
+      text = `${text} · new`;
+    }
+    signals.push({
+      kind: "vulnerable",
+      level,
+      text,
+      detail: null,
+    });
+  }
+
+  // c) not-found
+  if (facts.versionNotFound) {
+    signals.push({
+      kind: "not-found",
+      level: "caution",
+      text: "Version not on npm",
+      detail: `${facts.name}@${facts.version ?? ""} is not on the npm registry (unpublished)`,
+    });
+  } else if (facts.noMatchingVersion) {
+    signals.push({
+      kind: "not-found",
+      level: "caution",
+      text: "No matching version",
+      detail: `No published version matches ${facts.range ?? ""}`,
+    });
+  }
+
+  // d) deprecated
+  if (facts.deprecated !== null && facts.deprecated !== undefined) {
+    signals.push({
+      kind: "deprecated",
+      level: "caution",
+      text: "Deprecated",
+      detail: facts.deprecated || null,
+    });
+  }
+
+  // e) install-scripts
+  if (facts.installScripts) {
+    let detail: string | null = null;
+    let hasScripts = false;
+    if (Array.isArray(facts.installScripts)) {
+      if (facts.installScripts.length > 0) {
+        hasScripts = true;
+        detail = facts.installScripts.join(", ");
+      }
+    } else if (facts.installScripts === true) {
+      hasScripts = true;
+      detail = null;
+    }
+    if (hasScripts) {
+      signals.push({
+        kind: "install-scripts",
+        level: "caution",
+        text: "Install script",
+        detail,
+      });
+    }
+  }
+
+  // f) fixes-vulnerabilities
+  if (facts.fixedByChange && facts.fixedByChange.length > 0) {
+    const count = facts.fixedByChange.length;
+    signals.push({
+      kind: "fixes-vulnerabilities",
+      level: "good",
+      text: `Fixes ${count} ${count === 1 ? "vulnerability" : "vulnerabilities"}`,
+      detail: null,
+    });
+  }
+
+  return signals;
 };
 
 export const npmInsight = async (
@@ -161,9 +311,6 @@ export const npmInsight = async (
   let assessedVersion: string | null = null;
   let versionSource: "given" | "range" = "range";
   let noMatchingVersion = false;
-  let versionFetchesPromise: Promise<
-    [Fetched<ReducedVersion>, Fetched<string[]>, Fetched<number | null>, Fetched<OsvRecord[]>]
-  > | null = null;
 
   let assessedPrevVersion: string | null = null;
   if (
@@ -174,52 +321,8 @@ export const npmInsight = async (
     assessedPrevVersion = semver.valid(query.previousVersion);
   }
 
-  const fetchOsvFor = (targetVersion: string) => {
-    const osvKey = `osv:${query.ecosystem}:${query.name}@${targetVersion}`;
-    return cache.get<OsvRecord[]>(osvKey, SIX_HOURS, async () => {
-      const allVulns: OsvRecord[] = [];
-      let pageToken: string | undefined;
-      let pages = 0;
-
-      while (pages < 5) {
-        const body: Record<string, unknown> = {
-          package: { name: query.name, ecosystem: "npm" },
-          version: targetVersion,
-        };
-        if (pageToken) body.page_token = pageToken;
-
-        const res = await outbound.json<unknown>(osvQueryUrl(), { body, fresh });
-        if (res.kind !== "ok" || !isRecord(res.value)) {
-          return { kind: "unavailable" };
-        }
-        pages++;
-        if (Array.isArray(res.value.vulns)) {
-          for (const v of res.value.vulns) {
-            if (isRecord(v) && typeof v.id === "string") {
-              // oxlint-disable-next-line no-unsafe-type-assertion -- OSV payload
-              allVulns.push(v as unknown as OsvRecord);
-            }
-          }
-        }
-        if (typeof res.value.next_page_token === "string" && res.value.next_page_token) {
-          pageToken = res.value.next_page_token;
-        } else {
-          break;
-        }
-      }
-
-      return { kind: "ok", value: allVulns };
-    });
-  };
-
-  let prevOsvPromise: Promise<Fetched<OsvRecord[]>> | null = null;
-  if (assessedPrevVersion) {
-    prevOsvPromise = fetchOsvFor(assessedPrevVersion);
-  }
-
-  const startVersionFetches = (targetVersion: string) => {
+  const runVersionFetches = (targetVersion: string, prevVer: string | null) => {
     const verKey = `ver:npm:${query.name}@${targetVersion}`;
-    const scriptsKey = `scripts:npm:${query.name}@${targetVersion}`;
     const dlKey = `dl:npm:${query.name}`;
 
     const fetchVer = cache.get<ReducedVersion>(
@@ -258,14 +361,6 @@ export const npmInsight = async (
       },
     );
 
-    const fetchScripts = cache.get<string[]>(scriptsKey, DAY, async () => {
-      const url = npmRegistryVersionUrl(query.name, targetVersion);
-      const res = await outbound.json<unknown>(url, { fresh });
-      if (res.kind === "not-found") return { kind: "not-found" };
-      if (res.kind !== "ok") return { kind: "unavailable" };
-      return { kind: "ok", value: parseInstallScripts(res.value) };
-    });
-
     const fetchDownloads = cache.get<number | null>(dlKey, DAY, async () => {
       const url = npmDownloadsUrl(query.name);
       const res = await outbound.json<unknown>(url, { fresh });
@@ -277,15 +372,26 @@ export const npmInsight = async (
       return { kind: "ok", value: null };
     });
 
-    const fetchOsv = fetchOsvFor(targetVersion);
+    const advisoryLookups = [{ name: query.name, version: targetVersion }];
+    if (prevVer) {
+      advisoryLookups.push({ name: query.name, version: prevVer });
+    }
 
-    return Promise.all([fetchVer, fetchScripts, fetchDownloads, fetchOsv]);
+    return Promise.all([
+      advisoriesFor(advisoryLookups, deps, { fresh }),
+      versionFactsFor([{ name: query.name, version: targetVersion }], deps, { fresh }),
+      installScriptsFor(query.name, targetVersion, deps, { fresh }),
+      fetchVer,
+      fetchDownloads,
+    ]);
   };
+
+  let versionFetchesPromise: ReturnType<typeof runVersionFetches> | null = null;
 
   if (query.version !== null && query.version !== "") {
     assessedVersion = query.version;
     versionSource = "given";
-    versionFetchesPromise = startVersionFetches(assessedVersion);
+    versionFetchesPromise = runVersionFetches(assessedVersion, assessedPrevVersion);
   }
 
   const pkgRes = await fetchPkg;
@@ -340,13 +446,11 @@ export const npmInsight = async (
       const matched = maxSatisfying(candidateVersions, query.range);
       if (matched !== null) {
         assessedVersion = matched;
-        versionFetchesPromise = startVersionFetches(assessedVersion);
       } else {
         const exact = semver.valid(query.range);
         if (exact !== null) {
           assessedVersion = exact;
           noMatchingVersion = false;
-          versionFetchesPromise = startVersionFetches(exact);
         } else {
           noMatchingVersion = true;
         }
@@ -371,24 +475,28 @@ export const npmInsight = async (
         assessedPrevVersion = semver.valid(query.previousRange);
       }
     }
-    if (assessedPrevVersion) {
-      prevOsvPromise = fetchOsvFor(assessedPrevVersion);
-    }
+  }
+
+  if (!versionFetchesPromise && assessedVersion) {
+    versionFetchesPromise = runVersionFetches(assessedVersion, assessedPrevVersion);
   }
 
   // 3. Parallel calls for assessed version
   let versionDoc: Fetched<ReducedVersion> = { kind: "unavailable" };
   let scriptsDoc: Fetched<string[]> = { kind: "unavailable" };
   let downloadsDoc: Fetched<number | null> = { kind: "unavailable" };
-  let osvDoc: Fetched<OsvRecord[]> = { kind: "unavailable" };
+  let advisories: DependencyInsightPayload["advisories"] = [];
+  let fixedByChange: DependencyInsightPayload["fixedByChange"] = [];
+  let deprecated: string | null = null;
+  let versionPublishedAt: string | null = null;
   let versionNotFound = false;
 
   if (versionFetchesPromise) {
-    const [vDoc, sDoc, dDoc, oDoc] = await versionFetchesPromise;
+    const [advisoriesMap, versionFactsMap, sDoc, vDoc, dDoc] = await versionFetchesPromise;
+
     versionDoc = vDoc;
     scriptsDoc = sDoc;
     downloadsDoc = dDoc;
-    osvDoc = oDoc;
 
     versionNotFound = scriptsDoc.kind === "not-found";
 
@@ -400,7 +508,42 @@ export const npmInsight = async (
     }
     if (scriptsDoc.kind === "unavailable") unavailableSet.add("npm registry");
     if (downloadsDoc.kind === "unavailable") unavailableSet.add("npm downloads");
-    if (osvDoc.kind === "unavailable") unavailableSet.add("osv");
+
+    let prevScan: AdvisoryScan | null = null;
+    if (assessedPrevVersion) {
+      let prevFact = advisoriesMap.get(`${query.name}@${assessedPrevVersion}`);
+      if (!prevFact) {
+        const extraAdv = await advisoriesFor(
+          [{ name: query.name, version: assessedPrevVersion }],
+          deps,
+          { fresh },
+        );
+        prevFact = extraAdv.get(`${query.name}@${assessedPrevVersion}`);
+      }
+      prevScan = { name: query.name, version: assessedPrevVersion, fact: prevFact };
+    }
+    const comparison = advisoryComparison(
+      {
+        name: query.name,
+        version: assessedVersion ?? "",
+        fact: advisoriesMap.get(`${query.name}@${assessedVersion}`),
+      },
+      prevScan,
+    );
+    if (!comparison.complete) unavailableSet.add("osv");
+    advisories = comparison.advisories;
+    fixedByChange = comparison.fixedByChange;
+
+    const vf = versionFactsMap.get(`${query.name}@${assessedVersion}`);
+    if (vf === "unavailable") {
+      unavailableSet.add("deps.dev");
+    } else if (vf && typeof vf === "object") {
+      deprecated = vf.deprecated;
+      versionPublishedAt = vf.publishedAt;
+    }
+    if (!versionPublishedAt && versionDoc.kind === "ok") {
+      versionPublishedAt = versionDoc.value.publishedAt;
+    }
   }
 
   // 4. Project lookup if repo is found
@@ -477,37 +620,11 @@ export const npmInsight = async (
     }
   }
 
-  // 5. Advisories
-  const advisories =
-    osvDoc.kind === "ok" && assessedVersion
-      ? mergeAdvisories(osvDoc.value, query.name, assessedVersion)
-      : [];
-
-  let prevAdvisories: DependencyInsightPayload["advisories"] = [];
-  if (prevOsvPromise && assessedPrevVersion) {
-    const prevOsvDoc = await prevOsvPromise;
-    if (prevOsvDoc.kind === "ok") {
-      prevAdvisories = mergeAdvisories(prevOsvDoc.value, query.name, assessedPrevVersion);
-    }
-  }
-
-  markIntroducedAdvisories(advisories, prevAdvisories, assessedPrevVersion !== null);
-  const fixedByChange = computeFixedByChange(
-    advisories,
-    prevAdvisories,
-    assessedPrevVersion !== null,
-  );
-
   // 6. Facts
   const latestVersion = pkgRes.kind === "ok" ? pkgRes.value.latest : null;
   const latestPublishedAt = pkgRes.kind === "ok" ? pkgRes.value.latestPublishedAt : null;
   const firstPublishedAt = pkgRes.kind === "ok" ? pkgRes.value.firstPublishedAt : null;
 
-  const versionPublishedAt = versionDoc.kind === "ok" ? versionDoc.value.publishedAt : null;
-  const deprecated =
-    versionDoc.kind === "ok" && versionDoc.value.isDeprecated
-      ? versionDoc.value.deprecatedReason || ""
-      : null;
   const license =
     versionDoc.kind === "ok" && versionDoc.value.licenses.length > 0
       ? versionDoc.value.licenses.join(" OR ")
@@ -516,91 +633,17 @@ export const npmInsight = async (
   const weeklyDownloads = downloadsDoc.kind === "ok" ? downloadsDoc.value : null;
 
   // 7. Signals
-  const signals: DependencySignal[] = [];
-
-  // a) malicious
-  if (advisories.some((a) => a.malicious)) {
-    signals.push({
-      kind: "malicious",
-      level: "alert",
-      text: "Malicious",
-      detail: null,
-    });
-  }
-
-  // b) vulnerable
-  const nonMalicious = advisories.filter((a) => !a.malicious);
-  if (nonMalicious.length > 0) {
-    const hasAlert = nonMalicious.some((a) => a.severity === "CRITICAL" || a.severity === "HIGH");
-    const level: "alert" | "caution" = hasAlert ? "alert" : "caution";
-    const n = nonMalicious.length;
-    const c = nonMalicious.filter((a) => a.severity === "CRITICAL").length;
-    const h = nonMalicious.filter((a) => a.severity === "HIGH").length;
-    const countText = n === 1 ? "1 vulnerability" : `${n} vulnerabilities`;
-    let text = countText;
-    if (c > 0) {
-      text = `${countText} · ${c} critical`;
-    } else if (h > 0) {
-      text = `${countText} · ${h} high`;
-    }
-    if (nonMalicious.some((a) => a.introduced)) {
-      text = `${text} · new`;
-    }
-    signals.push({
-      kind: "vulnerable",
-      level,
-      text,
-      detail: null,
-    });
-  }
-
-  // c) not-found
-  if (versionNotFound) {
-    signals.push({
-      kind: "not-found",
-      level: "caution",
-      text: "Version not on npm",
-      detail: `${query.name}@${assessedVersion ?? query.version} is not on the npm registry (unpublished)`,
-    });
-  } else if (noMatchingVersion) {
-    signals.push({
-      kind: "not-found",
-      level: "caution",
-      text: "No matching version",
-      detail: `No published version matches ${query.range}`,
-    });
-  }
-
-  // d) deprecated
-  if (deprecated !== null) {
-    signals.push({
-      kind: "deprecated",
-      level: "caution",
-      text: "Deprecated",
-      detail: deprecated || null,
-    });
-  }
-
-  // e) install-scripts
-  if (installScripts && installScripts.length > 0) {
-    signals.push({
-      kind: "install-scripts",
-      level: "caution",
-      text: "Install script",
-      detail: installScripts.join(", "),
-    });
-  }
-
-  // f) fixes-vulnerabilities
-  if (fixedByChange.length > 0) {
-    const count = fixedByChange.length;
-    signals.push({
-      kind: "fixes-vulnerabilities",
-      level: "good",
-      text: `Fixes ${count} ${count === 1 ? "vulnerability" : "vulnerabilities"}`,
-      detail: null,
-    });
-  }
+  const signals = npmSignals({
+    name: query.name,
+    version: assessedVersion ?? query.version,
+    range: query.range,
+    advisories,
+    fixedByChange,
+    versionNotFound,
+    noMatchingVersion,
+    deprecated,
+    installScripts,
+  });
 
   const registryUrl = `https://www.npmjs.com/package/${query.name}`;
   const depsDevUrl = `https://deps.dev/npm/${encodeURIComponent(query.name)}${assessedVersion ? `/${encodeURIComponent(assessedVersion)}` : ""}`;
@@ -644,8 +687,129 @@ export const npmInsight = async (
   };
 };
 
+export const npmScreen = async (
+  items: readonly DependencyScreenRequestItem[],
+  deps: InsightDeps,
+): Promise<DependencyScreen[]> => {
+  if (items.length === 0) return [];
+
+  const advisoryLookups: { name: string; version: string }[] = [];
+  const versionLookups: { name: string; version: string }[] = [];
+
+  for (const item of items) {
+    if (item.lookup.version) {
+      advisoryLookups.push({ name: item.lookup.name, version: item.lookup.version });
+      versionLookups.push({ name: item.lookup.name, version: item.lookup.version });
+    }
+    if (item.previousLookup?.version) {
+      advisoryLookups.push({
+        name: item.previousLookup.name,
+        version: item.previousLookup.version,
+      });
+    }
+  }
+
+  const [advisoriesMap, versionFactsMap] = await Promise.all([
+    advisoriesFor(advisoryLookups, deps),
+    versionFactsFor(versionLookups, deps),
+  ]);
+
+  const scriptsDocPromises = new Map<string, Promise<Fetched<string[]>>>();
+  for (const item of items) {
+    const name = item.lookup.name;
+    const version = item.lookup.version;
+    if (!version) continue;
+    const vf = versionFactsMap.get(`${name}@${version}`);
+    const depsDevOmitted = vf === "missing";
+    const needsRegistry = typeof item.lookup.installScripts !== "boolean" || depsDevOmitted;
+    if (needsRegistry) {
+      const key = `${name}@${version}`;
+      if (!scriptsDocPromises.has(key)) {
+        scriptsDocPromises.set(key, installScriptsFor(name, version, deps));
+      }
+    }
+  }
+
+  const scriptsDocs = new Map<string, Fetched<string[]>>();
+  await Promise.all(
+    Array.from(scriptsDocPromises.entries()).map(async ([key, p]) => {
+      const doc = await p;
+      scriptsDocs.set(key, doc);
+    }),
+  );
+
+  return items.map((item) => {
+    const name = item.lookup.name;
+    const version = item.lookup.version;
+    const itemUnavailable = new Set<string>();
+
+    const previous = item.previousLookup?.version ? item.previousLookup : null;
+    const { advisories, fixedByChange, complete } = advisoryComparison(
+      version ? { name, version, fact: advisoriesMap.get(`${name}@${version}`) } : null,
+      previous?.version
+        ? {
+            name: previous.name,
+            version: previous.version,
+            fact: advisoriesMap.get(`${previous.name}@${previous.version}`),
+          }
+        : null,
+    );
+    if (!complete) itemUnavailable.add("osv");
+
+    let deprecated: string | null = null;
+    if (version) {
+      const vf = versionFactsMap.get(`${name}@${version}`);
+      if (vf === "unavailable") {
+        itemUnavailable.add("deps.dev");
+      } else if (vf && typeof vf === "object") {
+        deprecated = vf.deprecated;
+      }
+    }
+
+    let versionNotFound = false;
+    let installScripts: boolean | readonly string[] | null = null;
+
+    if (version) {
+      const scriptsDoc = scriptsDocs.get(`${name}@${version}`);
+      if (scriptsDoc) {
+        if (scriptsDoc.kind === "not-found") {
+          versionNotFound = true;
+        } else if (scriptsDoc.kind === "unavailable") {
+          itemUnavailable.add("npm");
+        }
+        if (typeof item.lookup.installScripts === "boolean") {
+          installScripts = item.lookup.installScripts;
+        } else {
+          installScripts = scriptsDoc.kind === "ok" ? scriptsDoc.value : null;
+        }
+      } else {
+        installScripts = item.lookup.installScripts ?? null;
+      }
+    } else {
+      installScripts = item.lookup.installScripts ?? null;
+    }
+
+    const signals = npmSignals({
+      name,
+      version,
+      range: item.lookup.range,
+      advisories,
+      fixedByChange,
+      versionNotFound,
+      deprecated,
+      installScripts,
+    });
+
+    return {
+      signals,
+      unavailable: Array.from(itemUnavailable),
+    };
+  });
+};
+
 export const npmEcosystemInsight: EcosystemInsight = {
   id: "npm",
   validateQuery: validateNpmQuery,
   insight: npmInsight,
+  screen: npmScreen,
 };

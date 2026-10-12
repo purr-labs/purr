@@ -1,0 +1,15 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "local-probe",
+      "dependencies": {
+        "corp-secret": "file:../corp-secret-1.0.0.tgz",
+      },
+    },
+  },
+  "packages": {
+    "corp-secret": ["corp-secret@../corp-secret-1.0.0.tgz", {}, "sha512-J+mzV2WknBJNQ2vEnm/XV0Uxf2kMlwWfJN8GHmjhySHsp2Q5fKjTptIFntTMsL6fh50j86G+suOnNXpyyiD6zA=="],
+  }
+}

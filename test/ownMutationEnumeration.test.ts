@@ -74,6 +74,7 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST /api/storage/gc", "local clone cache only"],
   ["POST highlight/bulk", "a read: many GET highlight requests in one body; mutates nothing"],
   ["POST diff/bulk", "a read: many GET diff requests in one body; mutates nothing"],
+  ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
 ];
 
 /** Every route key in `server.ts`, with the source between it and the next key. */

@@ -7,10 +7,10 @@ import type {
 import { makeSession } from "../test/fixtures.tsx";
 import { dependencyInsight } from "../test/dependencyFixtures.tsx";
 import { collapsedSectionHeight } from "./sectionVirtualizer.ts";
-import { computeCollapsedSummaryCounts, gatedSectionEstimate } from "./collapsedSummary.ts";
+import { countFileAnnotations, fileAnnotations, gatedSectionEstimate } from "./fileAnnotations.ts";
 
-describe("computeCollapsedSummaryCounts", () => {
-  it("computes annotation, dependency, and alert counts for multiple files in one pass", () => {
+describe("countFileAnnotations and gatedSectionEstimate", () => {
+  it("computes annotation, dependency, and alert counts for multiple files", () => {
     const session = makeSession({
       head: "head-sha",
       base: "base-sha",
@@ -67,8 +67,8 @@ describe("computeCollapsedSummaryCounts", () => {
           workflowName: null,
           checkUrl: null,
           path: "file2.json",
-          startLine: 10,
-          endLine: 10,
+          startLine: 5,
+          endLine: 5,
           startColumn: null,
           endColumn: null,
           level: "WARNING",
@@ -83,13 +83,14 @@ describe("computeCollapsedSummaryCounts", () => {
       {
         id: "p1",
         path: "file1.json",
-        line: 5,
+        line: 3,
         ecosystem: "npm",
         name: "foo",
         declaredAs: "foo",
         displayName: "foo",
         section: "dependencies",
         change: "added",
+        origin: "manifest",
         spec: "1.0.0",
         previousSpec: null,
         version: "1.0.0",
@@ -110,6 +111,7 @@ describe("computeCollapsedSummaryCounts", () => {
         displayName: "bar",
         section: "dependencies",
         change: "added",
+        origin: "manifest",
         spec: "2.0.0",
         previousSpec: null,
         version: "2.0.0",
@@ -132,29 +134,78 @@ describe("computeCollapsedSummaryCounts", () => {
       ],
     ]);
 
-    const result = computeCollapsedSummaryCounts({
+    const list1 = fileAnnotations("file1.json", {
       session,
       scope: "head",
-      annotations,
-      dependencyItems,
-      getInsight: (lookup) => insights.get(lookup.name),
+      ci: annotations,
+      dependencies: dependencyItems,
+    });
+    const counts1 = countFileAnnotations(list1, (item) => insights.get(item.name));
+
+    expect(counts1).toEqual({
+      annotations: 2,
+      findings: 1,
+      alerts: 1,
+      quiet: 0,
+      unchecked: 0,
+      pending: false,
+      hasSummary: true,
     });
 
-    expect(result.get("file1.json")).toEqual({
-      annotations: 2,
-      dependencies: 1,
-      alerts: 1,
+    const list2 = fileAnnotations("file2.json", {
+      session,
+      scope: "head",
+      ci: annotations,
+      dependencies: dependencyItems,
     });
-    expect(result.get("file2.json")).toEqual({
+    const counts2 = countFileAnnotations(list2, (item) => insights.get(item.name));
+
+    expect(counts2).toEqual({
       annotations: 1,
-      dependencies: 1,
+      findings: 1,
       alerts: 0,
+      quiet: 0,
+      unchecked: 0,
+      pending: false,
+      hasSummary: true,
     });
   });
 
   it("gatedSectionEstimate matches collapsedSectionHeight(true) when summary is present", () => {
-    expect(gatedSectionEstimate({ annotations: 1, dependencies: 0, alerts: 0 })).toBe(
-      collapsedSectionHeight(true),
-    );
+    expect(gatedSectionEstimate({ hasSummary: true })).toBe(collapsedSectionHeight(true));
+  });
+
+  it("quiet-only summary reserves its summary row", () => {
+    const item: DependencyChangeItem = {
+      id: "p1",
+      path: "pnpm-lock.yaml",
+      line: 4,
+      ecosystem: "npm",
+      name: "foo",
+      declaredAs: "foo",
+      displayName: "foo",
+      section: "lockfile",
+      change: "added",
+      origin: "lockfile",
+      spec: "1.0.0",
+      previousSpec: null,
+      version: "1.0.0",
+      previousVersion: null,
+      versionSource: "lockfile",
+      lockfile: "pnpm-lock.yaml",
+      lookup: { ecosystem: "npm", name: "foo", version: "1.0.0", range: "1.0.0" },
+      previousLookup: null,
+      signals: [],
+    };
+    const quiet = { signals: [], unavailable: [] };
+    const entries = fileAnnotations("pnpm-lock.yaml", {
+      scope: "head",
+      dependencies: [item],
+      screenState: () => ({ screen: quiet, pending: false, failed: false }),
+    });
+    const counts = countFileAnnotations(entries);
+    expect(entries.quietCount).toBe(1);
+    expect(counts.hasSummary).toBe(true);
+    expect(gatedSectionEstimate(counts)).toBe(collapsedSectionHeight(true));
   });
 });

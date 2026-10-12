@@ -9,6 +9,8 @@ export const depsDevPackageUrl = (name: string): string =>
 export const depsDevVersionUrl = (name: string, version: string): string =>
   `https://api.deps.dev/v3/systems/npm/packages/${encodeURIComponent(name)}/versions/${encodeURIComponent(version)}`;
 
+export const depsDevVersionBatchUrl = (): string => "https://api.deps.dev/v3alpha/versionbatch";
+
 export const depsDevProjectUrl = (projectId: string): string =>
   `https://api.deps.dev/v3/projects/${encodeURIComponent(projectId)}`;
 
@@ -19,6 +21,11 @@ export const npmDownloadsUrl = (name: string): string =>
   `https://api.npmjs.org/downloads/point/last-week/${name}`;
 
 export const osvQueryUrl = (): string => "https://api.osv.dev/v1/query";
+
+export const osvQueryBatchUrl = (): string => "https://api.osv.dev/v1/querybatch";
+
+export const osvVulnUrl = (id: string): string =>
+  `https://api.osv.dev/v1/vulns/${encodeURIComponent(id)}`;
 
 /** Highest non-prerelease version satisfying `range`, or null. */
 export const maxSatisfying = (versions: readonly string[], range: string): string | null => {
