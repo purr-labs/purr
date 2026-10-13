@@ -8,7 +8,7 @@
   },
   "type": "module",
   "scripts": {
-    "test": "node --test test/*.test.ts && pnpm run test:web",
+    "test": "node --test --import ./test/helpers/noRealGh.ts test/*.test.ts && pnpm run test:web",
     "test:web": "vitest run --config web/vite.config.ts",
     "perf": "pnpm run build:web && node perf/perf.mjs run",
     "perf:check": "node perf/perf.mjs check",

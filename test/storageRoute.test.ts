@@ -300,6 +300,7 @@ void test("POST /api/storage/gc removes the idle clone and never the one held by
 });
 
 void test("startServer without storage performs no fs access under the cache — the routes 503, the cache dir is never even created", async (t) => {
+  installFakeGh(t);
   const { cacheDir } = useTempEnv(t);
   const { base } = await startTestServer(t, { withStorage: false });
 
@@ -367,6 +368,7 @@ const rawRequest = (
   });
 
 void test("a DNS-rebinding-shaped request — real loopback TCP, a non-loopback Host the attacker's DNS pointed here — is rejected before it can evict anything", async (t) => {
+  installFakeGh(t);
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { base } = await startTestServer(t, { withStorage: true });

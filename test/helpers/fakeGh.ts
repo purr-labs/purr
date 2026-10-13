@@ -108,7 +108,7 @@ export interface FakeGhOptions {
    *
    * This is the backbone of the merge layer's "no test may ever merge a real PR"
    * rule (§4.5 of the merge design): a merge test that forgets its rule cannot
-   * quietly reach the real `gh` — there is none on the PATH — and cannot quietly
+   * quietly reach the real `gh` — noRealGh.ts blocks real gh on PATH — and cannot quietly
    * pass against the fake either.
    *
    * NOT anchored: `respondWhen` matches a SUBSTRING of the query text, so a rule

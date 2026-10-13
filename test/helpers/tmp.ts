@@ -80,14 +80,18 @@ export const tmpDir = (t: TestContext, prefix: string): string => {
  * A scratch directory for a whole test file (no one test owns it): removed
  * when the test process exits.
  */
-export const processTmpDir = (prefix: string): string => {
+export const processTmpDir = (prefix: string, onExit?: (dir: string) => void): string => {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   process.on("exit", () => {
     try {
-      rmSync(dir, REMOVE_OPTIONS);
-    } catch {
-      makeTreeRemovable(dir);
-      rmSync(dir, REMOVE_OPTIONS);
+      onExit?.(dir);
+    } finally {
+      try {
+        rmSync(dir, REMOVE_OPTIONS);
+      } catch {
+        makeTreeRemovable(dir);
+        rmSync(dir, REMOVE_OPTIONS);
+      }
     }
   });
   return dir;

@@ -281,6 +281,9 @@ void test("git process failure with string error code (spawn EACCES) reads git e
 });
 
 void test("non-PR-scoped repos route with a session whose repo is missing returns repo-missing response without leaking paths", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondAlways("viewerViewedState", "!error");
+  gh.respondAlways("pr view", "!error");
   const { root, repoDir, headOid } = setupTestRepo(t, "purr-repos-repo-missing-");
 
   let openCalls = 0;

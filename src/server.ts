@@ -5317,7 +5317,8 @@ export const startServer = async ({
 
     /**
      * Merges the PR — the gate chain of §4.2, in exactly this order, each step
-     * with its own test in `test/mergeRoute.test.ts`:
+     * with its own test in `test/mergeRoute.gates.test.ts` (steps 1–5) and
+     * `test/mergeRoute.mutation.test.ts` (the mutation):
      *
      *   1. 400  malformed body (`asMergeBody`), before connectivity
      *   2. 403  the `PURR_NO_MERGE` kill switch

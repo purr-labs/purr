@@ -1,6 +1,6 @@
 // oxlint-disable typescript/no-unsafe-type-assertion
 // oxlint-disable typescript/no-unnecessary-type-assertion
-import { test } from "node:test";
+import { test, beforeEach } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -31,6 +31,12 @@ import type { Mark } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
+
+beforeEach((t) => {
+  const gh = installFakeGh(t as TestContext);
+  gh.respondAlways("viewerViewedState", "!error");
+});
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
 const createSessionManager: typeof createManager = (openFn, cache, owners) =>

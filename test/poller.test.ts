@@ -1119,7 +1119,7 @@ void test("activity() reflects the poller's current snapshot and an accumulated 
 void test("PR_STATUS_FIELDS asks the poll for title, so a rename can reach an open tab", () => {
   // A string assertion on the exported constant, not a grep of source text — so
   // the guard survives a reformat and fails on a real removal (the same shape
-  // `mergeRoute.test.ts` uses for the merge box's own two fields).
+  // `mergeRoute.gates.test.ts` uses for the merge box's own two fields).
   assert.ok(PR_STATUS_FIELDS.split(",").includes("title"), PR_STATUS_FIELDS);
 });
 

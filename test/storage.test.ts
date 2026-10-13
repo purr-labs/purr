@@ -23,6 +23,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
+import { installFakeGh } from "./helpers/fakeGh.ts";
 
 import {
   scanCache,
@@ -984,6 +985,8 @@ const fakeSession = (dir: string): Session => ({
 });
 
 void test("createStorageJanitor.gc re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
+  const gh = installFakeGh(t);
+  gh.respondAlways("viewerViewedState", "!error");
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "o", "r", daysAgo(40));
   const sessions = createSessionManager(() => fakeSession(dir));

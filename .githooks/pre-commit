@@ -9,8 +9,11 @@ if ! command -v pnpm >/dev/null 2>&1; then
   exit 1
 fi
 
-# Note: checks the working tree, not the index. Tests are deliberately not run
-# here (git-fixture tests are slow); run `pnpm test` before pushing.
+# Note: everything checks the working tree. Formatting reads only the staged
+# paths (formatting all of docs/ alone took ~5 s); `pnpm run fmt:check` checks
+# every file. `--` keeps a path that starts with a dash from reading as a flag.
+# Tests are deliberately not run here (git-fixture tests are slow); run `pnpm test`
+# before pushing.
 
 echo "pre-commit: tsc (node)"
 pnpm exec tsc --noEmit
@@ -21,5 +24,8 @@ pnpm exec tsc -p web --noEmit
 echo "pre-commit: oxlint (type-aware)"
 pnpm exec oxlint --type-aware
 
-echo "pre-commit: oxfmt (format check)"
-pnpm exec oxfmt --check
+echo "pre-commit: oxfmt (format check staged files)"
+staged=$(git diff --cached --name-only --diff-filter=ACMR)
+if [ -n "$staged" ]; then
+  git diff --cached --name-only --diff-filter=ACMR -z | xargs -0 pnpm exec oxfmt --check --no-error-on-unmatched-pattern --
+fi

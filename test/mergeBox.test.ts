@@ -6,7 +6,7 @@
 //
 // The gate assertions here are the SAME predicate `POST .../merge` re-evaluates
 // server-side before mutating (§3.7), so every `canMerge: false` row below is
-// also a row the route refuses with 409 — see mergeRoute.test.ts, which proves
+// also a row the route refuses with 409 — see mergeRoute.gates.test.ts, which proves
 // the refusal end-to-end with a default-deny `gh`.
 
 import { test } from "node:test";
