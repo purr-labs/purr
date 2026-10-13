@@ -49,3 +49,7 @@ fi
 
 echo "pre-push: performance gate (pnpm run perf:check)"
 pnpm run perf:check
+
+# Server CPU budgets (test/*.perf.ts): too slow for every `pnpm test`.
+echo "pre-push: server performance budgets (pnpm run test:perf)"
+pnpm run test:perf

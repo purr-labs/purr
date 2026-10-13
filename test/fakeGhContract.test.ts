@@ -20,6 +20,9 @@ import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { skipOnBun } from "./helpers/runtime.ts";
+
+const RUNS_EXEC_PATH = "it runs a child through process.execPath, which is Bun here";
 
 /** Whether `pid` still exists (a zombie included). */
 const isAlive = (pid: number): boolean => {
@@ -701,7 +704,8 @@ void test("new transport: successful probe selects the sh client", async () => {
   assert.equal(fakeGhTransport, "sh");
 });
 
-void test("new transport: forced probe failure selects the Node fallback, which passes the contract table", async () => {
+void test("new transport: forced probe failure selects the Node fallback, which passes the contract table", async (t) => {
+  if (skipOnBun(t, RUNS_EXEC_PATH)) return;
   if (process.env.PURR_FAKE_GH_FORCE_FALLBACK === "1") {
     const { fakeGhTransport } = await import("./helpers/fakeGh.ts");
     assert.equal(fakeGhTransport, "node");

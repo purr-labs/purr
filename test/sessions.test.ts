@@ -962,9 +962,7 @@ const restoreHarness = (
 };
 
 const p2CachedSession = async (t: import("node:test").TestContext) => {
-  const root = "./test-tmp-cache-load-merge";
-  mkdirSync(root, { recursive: true });
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const root = tmpDir(t, "purr-cache-load-merge-");
   const { buildShapes } = await import("./helpers/prRelativeScenarios.ts");
   const { sessionFor } = await import("./helpers/sinceScenarios.ts");
 

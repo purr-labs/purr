@@ -18,10 +18,14 @@ import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { skipOnBun } from "./helpers/runtime.ts";
+
+const RUNS_EXEC_PATH = "its fixture runs through the runtime binary as Node would";
 
 const fixture = fileURLToPath(new URL("./helpers/tmpFixture.test.ts", import.meta.url));
 
 void test("a helper's tmpDir() scratch directory no longer exists after its test finishes", (t) => {
+  if (skipOnBun(t, RUNS_EXEC_PATH)) return;
   const scratch = tmpDir(t, "purr-tmp-cleanup-check-");
   const outFile = join(scratch, "path.txt");
 

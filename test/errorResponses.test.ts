@@ -10,6 +10,9 @@ import { installFakeGh } from "./helpers/fakeGh.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { skipOnBun } from "./helpers/runtime.ts";
+
+const BUN_SPAWN_ERRORS = "Bun reports a non-executable binary as not found, not EACCES";
 
 const setupTestRepo = (
   t: TestContext,
@@ -254,6 +257,7 @@ void test("missing git binary (spawn ENOENT) reads git not found", async (t) => 
 });
 
 void test("git process failure with string error code (spawn EACCES) reads git exited EACCES", async (t) => {
+  if (skipOnBun(t, BUN_SPAWN_ERRORS)) return;
   const { headOid } = setupTestRepo(t, "purr-git-eacces-test-");
   const binDir = tmpDir(t, "purr-git-eacces-bin-");
   const gitPath = join(binDir, "git");
@@ -419,6 +423,7 @@ void test("route throwing real readFileSync ENOENT does not format as command no
 });
 
 void test("gh process failure with string error code (EACCES) reads gh exited EACCES", async (t) => {
+  if (skipOnBun(t, BUN_SPAWN_ERRORS)) return;
   const root = tmpDir(t, "purr-gh-eacces-test-");
   const cacheDir = join(root, "cache");
   mkdirSync(cacheDir);

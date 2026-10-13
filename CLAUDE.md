@@ -18,4 +18,5 @@ pnpm run typecheck # TypeScript checks (node, web, desktop)
 pnpm run lint      # oxlint (type-aware)
 pnpm run fmt:check # oxfmt check
 pnpm run perf:check # Diff-rendering performance budgets (headless Chrome)
+pnpm run test:perf  # Server CPU budgets (test/*.perf.ts)
 ```

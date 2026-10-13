@@ -106,6 +106,9 @@ pnpm run fmt:check
 
 # 5. Performance gate (headless Chrome; also runs on pre-push)
 pnpm run perf:check
+
+# 6. Server CPU budgets (test/*.perf.ts; also runs on pre-push)
+pnpm run test:perf
 ```
 
 - To automatically format: `pnpm run fmt`
