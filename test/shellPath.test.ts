@@ -88,6 +88,19 @@ const script = (dir: string, name: string, body: string): string => {
 };
 
 /**
+ * Whether `pid` still exists, a zombie included. Node reaps the shell it
+ * spawned; a killed orphan grandchild lingers until init collects it.
+ */
+const isAlive = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
  * A stand-in shell: `rc` runs first (the startup files), then the command
  * purr passes after `-i -l -c`, just as zsh, bash and fish would.
  */
@@ -108,12 +121,18 @@ void test("probeShell: returns the PATH the shell's startup files set up", async
 
 void test("probeShell: answers once the PATH is printed, even if the shell then lingers", async (t) => {
   const dir = tmpDir(t, "purr-shellpath-");
-  // A logout hook that hangs: the answer is already in hand, so no timeout.
-  const shell = script(dir, "fakesh", `shift 3\n/bin/sh -c "$1"\nsleep 30`);
+  const pidFile = join(dir, "shell.pid");
+  // A logout hook that hangs: the answer is already in hand, so no timeout,
+  // and the lingering shell is killed rather than left running.
+  const shell = script(dir, "fakesh", `echo $$ > "${pidFile}"\nshift 3\n/bin/sh -c "$1"\nsleep 30`);
 
   const started = Date.now();
   assert.ok(await probeShell(shell, { timeoutMs: 10_000 }));
   assert.ok(Date.now() - started < 3_000, `took ${Date.now() - started}ms`);
+
+  const lingering = Number(readFileSync(pidFile, "utf8"));
+  for (let i = 0; i < 40 && isAlive(lingering); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(isAlive(lingering), false, "the lingering shell outlived the answer");
 });
 
 void test("probeShell: a startup file that prompts reads end-of-input and the probe still answers", async (t) => {
@@ -138,18 +157,9 @@ void test("probeShell: a shell that never finishes is killed with its children a
   assert.equal(await probeShell(shell, { timeoutMs: 300 }), null);
   assert.ok(Date.now() - started < 3_000, `took ${Date.now() - started}ms`);
 
-  // Killed is not yet reaped: the orphan lingers until init collects it.
   const grandchild = Number(readFileSync(pidFile, "utf8"));
-  const alive = (): boolean => {
-    try {
-      process.kill(grandchild, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  for (let i = 0; i < 40 && alive(); i++) await new Promise((r) => setTimeout(r, 50));
-  assert.equal(alive(), false, "the backgrounded sleep outlived the probe");
+  for (let i = 0; i < 40 && isAlive(grandchild); i++) await new Promise((r) => setTimeout(r, 50));
+  assert.equal(isAlive(grandchild), false, "the backgrounded sleep outlived the probe");
 });
 
 void test("probeShell: a shell that cannot start is no answer, not a throw", async () => {

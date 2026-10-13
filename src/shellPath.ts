@@ -11,8 +11,8 @@
 // Interactive startup files may print, prompt, or never finish, so: stdin is
 // /dev/null (a prompt reads end-of-input and moves on), the PATH is read
 // between random markers (banners before or after are ignored), and the
-// shell runs in its own process group so a timeout kills everything it
-// started, not just the shell.
+// shell runs in its own process group so a timeout, or an answer, kills
+// everything it started, not just the shell.
 //
 // Node APIs only, so `node --test` covers it; `desktop/main.ts` is the caller.
 
@@ -93,7 +93,7 @@ const killGroup = (child: ChildProcess): void => {
  * Runs `shell -i -l -c <probe>` and returns the PATH it printed, or null if it
  * would not start, exited without printing it, or outlived `timeoutMs`.
  * Resolves as soon as the PATH is in hand — a logout hook that lingers does
- * not hold up the answer.
+ * not hold up the answer, and is killed with the rest of the shell's group.
  */
 export const probeShell = (
   shell: string,
@@ -118,12 +118,11 @@ export const probeShell = (
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      // Whatever the shell does next, nothing waits for it.
+      killGroup(child);
       resolve(probe);
     };
-    const timer = setTimeout(() => {
-      killGroup(child);
-      finish(null);
-    }, timeoutMs);
+    const timer = setTimeout(() => finish(null), timeoutMs);
 
     child.on("error", () => finish(null));
     child.stdout?.setEncoding("utf8");
