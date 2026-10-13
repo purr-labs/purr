@@ -8,6 +8,7 @@ import type { Server } from "node:http";
 import type { GitHub, GitHubContext } from "./github.ts";
 import type { Connectivity } from "./connectivity.ts";
 import { createDeepener } from "./deepen.ts";
+import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
@@ -71,6 +72,8 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   });
   storage.attachDeepen(() => deepen.activeDirs());
   storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
+  const highlightService = new HighlightService();
+  highlightService.warm();
   const server = await startServer({
     initial: options.initial,
     port: options.port,
@@ -78,6 +81,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     shell: options.shell,
     storage,
     deepen,
+    highlightService,
     github,
     connectivity,
   });

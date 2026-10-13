@@ -2,6 +2,7 @@ import { strict as assert } from "node:assert";
 import { existsSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
+import { Worker } from "node:worker_threads";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { CRASH_MARKER } from "./helpers/crashingHighlightWorker.ts";
@@ -209,4 +210,37 @@ void test("rejection in load does not trigger unhandled rejection from the detac
   const resGood = await service.highlight("good-job", "typescript", async () => "const a = 1;\n");
   assert.ok(Array.isArray(resGood));
   assert.match(resGood?.[0] ?? "", /hljs-keyword/);
+});
+
+// Every test server builds a HighlightService, and most never highlight: its
+// workers start on the first job, or when the app warms them at launch.
+void test("starts its workers on warm() or the first job, once", async (t) => {
+  const cacheDir = tmpDir(t, "purr-highlight-lazy-");
+  const built: URL[] = [];
+  const createWorker = (url: URL) => {
+    built.push(url);
+    return new Worker(url);
+  };
+
+  const idle = new HighlightService({ cacheDir, poolSize: 2, createWorker });
+  assert.equal(built.length, 0);
+  await idle.stop();
+  idle.warm();
+  assert.equal(built.length, 0, "a stopped service starts nothing");
+
+  const warmed = new HighlightService({ cacheDir, poolSize: 2, createWorker });
+  t.after(() => warmed.stop());
+  warmed.warm();
+  assert.equal(built.length, 2);
+  warmed.warm();
+  assert.equal(built.length, 2, "warming twice starts no more");
+
+  const lazy = new HighlightService({ cacheDir, poolSize: 2, createWorker });
+  t.after(() => lazy.stop());
+  assert.equal(built.length, 2);
+  const lines = await lazy.highlight("lazy1", "typescript", async () => "const a = 1;\n");
+  assert.match(lines?.[0] ?? "", /hljs-keyword/);
+  assert.equal(built.length, 4, "the first job starts the pool");
+  await lazy.highlight("lazy2", "typescript", async () => "let b = 2;\n");
+  assert.equal(built.length, 4);
 });

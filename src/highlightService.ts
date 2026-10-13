@@ -39,6 +39,7 @@ interface Slot {
 export class HighlightService {
   private readonly dir: string;
   private readonly workerUrl: URL;
+  private readonly createWorker: (url: URL) => Worker;
   private readonly memory = new Map<string, { lines: string[] | null; bytes: number }>();
   private memoryBytes = 0;
   private readonly maxMemoryBytes: number;
@@ -52,12 +53,15 @@ export class HighlightService {
   private readonly waiting = new Map<number, (lines: string[] | null) => void>();
   private nextId = 1;
   private stopping = false;
+  private readonly poolSize: number;
 
   constructor(
     options: {
       cacheDir?: string;
       poolSize?: number;
       workerUrl?: URL;
+      /** Builds each pool worker; tests count them. */
+      createWorker?: (url: URL) => Worker;
       maxMemoryBytes?: number;
       maxDiskBytes?: number;
       sweepIntervalMs?: number;
@@ -69,10 +73,20 @@ export class HighlightService {
     this.maxDiskBytes = options.maxDiskBytes ?? DEFAULT_DISK_BYTES;
     this.sweepIntervalMs = options.sweepIntervalMs ?? DEFAULT_SWEEP_INTERVAL_MS;
     this.diskDeps = options.diskDeps ?? defaultDiskCacheDeps;
-    const size = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
+    this.poolSize = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
     this.workerUrl = options.workerUrl ?? new URL("./highlightWorker.ts", import.meta.url);
-    for (let index = 0; index < size; index++) {
-      const worker = new Worker(this.workerUrl);
+    this.createWorker = options.createWorker ?? ((url) => new Worker(url));
+  }
+
+  /**
+   * Boots the workers now rather than on the first highlight. The app calls
+   * this at launch so the first diff does not wait for a worker to start; a
+   * service nobody warms (most test servers) never pays for one.
+   */
+  warm(): void {
+    if (this.stopping || this.slots.length > 0) return;
+    for (let index = 0; index < this.poolSize; index++) {
+      const worker = this.createWorker(this.workerUrl);
       const slot: Slot = { worker, busy: false };
       this.wireWorker(slot, worker);
       this.slots.push(slot);
@@ -98,7 +112,7 @@ export class HighlightService {
       slot.busy = false;
 
       if (!this.stopping) {
-        const nextWorker = new Worker(this.workerUrl);
+        const nextWorker = this.createWorker(this.workerUrl);
         slot.worker = nextWorker;
         this.wireWorker(slot, nextWorker);
         this.pump();
@@ -234,6 +248,7 @@ export class HighlightService {
 
   private pump(): void {
     if (this.stopping) return;
+    this.warm();
     for (const slot of this.slots) {
       if (slot.busy) continue;
       const next = this.queue.shift();
