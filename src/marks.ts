@@ -228,7 +228,7 @@ export const unmappedIntervals = (
 
 const blobLineMapCache = new WeakMap<
   Session,
-  Map<string, { result: LineMapPayload; generation: number }>
+  Map<string, Map<string, Map<string, { result: LineMapPayload; generation: number }>>>
 >();
 /** Line maps git is still computing, per key: concurrent readers share one call. */
 const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload>>>();
@@ -280,7 +280,11 @@ export const peekBlobLineMap = (
 ): LineMapPayload | undefined => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const existing = blobLineMapCache.get(session)?.get(`${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`);
+  const existing = blobLineMapCache
+    .get(session)
+    ?.get(fromBlob)
+    ?.get(toBlob)
+    ?.get(path ?? "");
   if (!existing) return undefined;
   return existing.result.status !== "absent" || existing.generation === historyGeneration(session)
     ? existing.result
@@ -302,14 +306,24 @@ export const getBlobLineMap = async (
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
 
+  const p = path ?? "";
   const gen = historyGeneration(session);
   let cache = blobLineMapCache.get(session);
   if (!cache) {
-    cache = new Map<string, { result: LineMapPayload; generation: number }>();
+    cache = new Map();
     blobLineMapCache.set(session, cache);
   }
-  const key = `${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`;
-  const existing = cache.get(key);
+  let fromMap = cache.get(fromBlob);
+  if (!fromMap) {
+    fromMap = new Map();
+    cache.set(fromBlob, fromMap);
+  }
+  let toMap = fromMap.get(toBlob);
+  if (!toMap) {
+    toMap = new Map();
+    fromMap.set(toBlob, toMap);
+  }
+  const existing = toMap.get(p);
   if (existing) {
     if (existing.result.status !== "absent" || existing.generation === gen) {
       return existing.result;
@@ -321,7 +335,7 @@ export const getBlobLineMap = async (
     inFlight = new Map<string, Promise<LineMapPayload>>();
     inFlightLineMaps.set(session, inFlight);
   }
-  const inFlightKey = `${gen}\x1f${key}`;
+  const inFlightKey = `${gen}\x1f${fromBlob}\x1f${toBlob}\x1f${p}`;
   const pending = inFlight.get(inFlightKey);
   if (pending) return pending;
 
@@ -331,7 +345,7 @@ export const getBlobLineMap = async (
     const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
     const currentGen = historyGeneration(session);
     if (currentGen === gen || result.status !== "absent") {
-      cache.set(key, { result, generation: currentGen });
+      toMap.set(p, { result, generation: currentGen });
     }
     return result;
   })().finally(() => {

@@ -6,9 +6,11 @@ import { scopeCoverage } from "../src/coverage.ts";
 import { advanceHistoryGeneration, historyGeneration } from "../src/historyGeneration.ts";
 import { projectMarks } from "../src/marks.ts";
 import * as review from "../src/review.ts";
+import { applyReviewWrite } from "../src/reviewWrites.ts";
 import { reconcileScopes } from "../src/server.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
 import { commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 
 void test("F4, spec §6 test 15: a real repo PR with no records builds no chain and computes no line maps", async (t) => {
   const root = initRepo(t, "purr-f4-cost-");
@@ -133,4 +135,51 @@ void test("F6 triggers: invalidateCommitShapes and reconcileOnce advance history
     () => {},
   );
   assert.equal(historyGeneration(s2), 1);
+});
+
+void test("changed-since reads line maps lazily: a removal the first record clears asks git for no other record's map", async (t) => {
+  // One line added and removed, reviewed each time, in 12 cycles; unrelated
+  // footer edits give every revision its own blob. The first removal record
+  // already clears each gone line, so the search must stop there: reading
+  // every record's map up front costs O(cycles²) cold `git diff` calls.
+  const root = initRepo(t, "purr-lazy-line-maps-");
+  const cycles = 12;
+  let prev = commitFile(root, "f.txt", "anchor\nfooter 0\n", "base");
+  const oids = [prev.oid];
+  const writes: { at: string; side: "LEFT" | "RIGHT" }[] = [];
+  for (let i = 1; i <= cycles; i++) {
+    const add = commitFile(root, "f.txt", `anchor\nX\nfooter ${i}\n`, `add ${i}`);
+    const del = commitFile(root, "f.txt", `anchor\nfooter ${i}\n`, `del ${i}`);
+    oids.push(add.oid, del.oid);
+    writes.push({ at: add.oid, side: "RIGHT" }, { at: del.oid, side: "LEFT" });
+    prev = del;
+  }
+  const prevState = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-lazy-line-maps-state-");
+  t.after(() => {
+    if (prevState === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prevState;
+  });
+  const warm = sessionFor(root, oids, { collapsed: [], notes: [], marks: [], acks: [] });
+  for (const { at, side } of writes) {
+    await applyReviewWrite(warm, {
+      scope: at,
+      expectedHead: at,
+      changes: [{ path: "f.txt", side, start: 2, end: 2, on: true }],
+      files: [],
+      mode: "shown",
+    });
+  }
+  assert.equal(warm.state.marks.length, 2 * cycles);
+
+  // A fresh session: every line map is cold, as after a force-push rebuild.
+  const s = sessionFor(root, oids, warm.state);
+  const lineMapSpy = installGitCallSpy(t, '*"-U0"*');
+  const result = await changedSinceReview(s);
+
+  assert.deepEqual(result.entries, []);
+  assert.ok(
+    lineMapSpy.count() <= 3 * cycles,
+    `${lineMapSpy.count()} line maps for ${cycles} cycles: the search did not stop at its first hit`,
+  );
 });
