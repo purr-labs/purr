@@ -2,7 +2,7 @@
 import { parseArgs } from "node:util";
 
 import * as review from "../src/review.ts";
-import * as github from "../src/github.ts";
+import { createGitHubContext, type GitHubContext } from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
 import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { launchWeb } from "../src/launch.ts";
@@ -126,8 +126,8 @@ const printStatus = async (session: Session): Promise<void> => {
 };
 
 /** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
-const refInCwdRepo = async (number: number): Promise<PrRef> => {
-  const repo = await github.currentRepo();
+const refInCwdRepo = async (number: number, context: GitHubContext): Promise<PrRef> => {
+  const repo = await context.github.currentRepo();
   const [owner, name] = repo.split("/");
   if (!owner || !name) throw new Error(`unexpected repo name from gh: ${repo}`);
   // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
@@ -140,7 +140,7 @@ const refInCwdRepo = async (number: number): Promise<PrRef> => {
  * branch names — goes through gh exactly as it always did, so a fork clone
  * resolves against the upstream/base repo, not `origin`.
  */
-const resolveTargetRef = async (spec: string): Promise<PrRef> => {
+const resolveTargetRef = async (spec: string, context: GitHubContext): Promise<PrRef> => {
   const parsed = parsePrRef(spec);
   if (parsed) return parsed;
   if (!(await insideRepo())) {
@@ -148,20 +148,22 @@ const resolveTargetRef = async (spec: string): Promise<PrRef> => {
       `cannot resolve "${spec}" — pass a PR URL or owner/repo#N, or run inside a clone`,
     );
   }
-  return refInCwdRepo((await github.pullRequest(spec)).number);
+  return refInCwdRepo((await context.github.pullRequest(spec)).number, context);
 };
 
 /** The fast path: on a PR branch inside a clone, pre-open that PR. */
-const inferRef = async (): Promise<PrRef | null> => {
+const inferRef = async (context: GitHubContext): Promise<PrRef | null> => {
   if (!(await insideRepo())) return null;
   try {
-    return await refInCwdRepo((await github.pullRequest()).number);
+    return await refInCwdRepo((await context.github.pullRequest()).number, context);
   } catch {
     return null; // no PR for this branch — launch sessionless
   }
 };
 
 const main = async () => {
+  const context = createGitHubContext();
+
   if (command === "status" || command === "sync") {
     loadWhitespaceMode();
   }
@@ -169,7 +171,7 @@ const main = async () => {
   if (options.help) return console.log(USAGE);
 
   if (command === "list") {
-    for (const pr of await github.listPullRequests()) {
+    for (const pr of await context.github.listPullRequests()) {
       console.log(formatListLine(pr));
     }
     const sessions = listSessions();
@@ -214,12 +216,12 @@ const main = async () => {
 
   switch (command) {
     case "tui":
-      return runTui({ target, viewer: options.viewer });
+      return runTui({ target, viewer: options.viewer, context });
     case "status":
-      return withOwners((owners) => review.openSession(target, owners).then(printStatus));
+      return withOwners((owners) => review.openSession(target, owners, context).then(printStatus));
     case "sync": {
       const result = await withOwners(async (owners) =>
-        review.syncViewed(await review.openSession(target, owners)),
+        review.syncViewed(await review.openSession(target, owners, context), context),
       );
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
     }
@@ -243,9 +245,13 @@ const main = async () => {
         process.env.PURR_HISTORY = options.history;
       }
       const { server, stopBackground } = await launchWeb({
-        initial: target !== undefined ? await resolveTargetRef(target) : await inferRef(),
+        initial:
+          target !== undefined ? await resolveTargetRef(target, context) : await inferRef(context),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
+        context,
+        github: context.github,
+        connectivity: context.connectivity,
       });
       installShutdownHandlers(server, stopBackground);
       return server;

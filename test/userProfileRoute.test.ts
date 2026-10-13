@@ -10,11 +10,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { startServer } from "../src/server.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 
 /** Starts a sessionless server (no PR pre-opened, browser-open disabled) on a random port. */
-const startTestServer = async () => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+const startTestServer = async (fake: FakeGitHub) => {
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: fake.github,
+    connectivity: fake.connectivity,
+  });
   const address = server.address();
   // `server.address()` is `string | AddressInfo | null` — a string only for
   // a Unix socket path, null only before `listen()` resolves; startServer
@@ -26,7 +32,7 @@ const startTestServer = async () => {
 };
 
 void test("GET /api/user/:login returns 200 with the profile for a real gh user", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -41,7 +47,7 @@ void test("GET /api/user/:login returns 200 with the profile for a real gh user"
       },
     }),
   );
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/user/octocat`);
@@ -55,9 +61,9 @@ void test("GET /api/user/:login returns 200 with the profile for a real gh user"
 });
 
 void test("GET /api/user/:login returns 404 for a well-formed login gh has no user for", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/user/no-such-user`);
@@ -66,8 +72,8 @@ void test("GET /api/user/:login returns 404 for a well-formed login gh has no us
 });
 
 void test("GET /api/user/:login rejects a login outside GitHub's charset with 400, never touching gh", async (t) => {
-  const gh = installFakeGh(t);
-  const { server, base } = await startTestServer();
+  const gh = fakeGitHub(t);
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   // Underscores are outside GitHub's login charset — a same-segment
@@ -82,8 +88,8 @@ void test("GET /api/user/:login rejects a login outside GitHub's charset with 40
 });
 
 void test("GET /api/user/:login rejects malformed percent-encoding with 400, not a 500", async (t) => {
-  const gh = installFakeGh(t);
-  const { server, base } = await startTestServer();
+  const gh = fakeGitHub(t);
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   // %zz is not valid percent-encoding — decodeURIComponent throws a

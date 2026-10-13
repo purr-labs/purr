@@ -15,7 +15,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import type { TestContext } from "node:test";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import {
   addSecondPr,
@@ -63,7 +63,7 @@ const waitUntil = async (
 interface Harness {
   base: string;
   fixture: ScratchRemote;
-  gh: ReturnType<typeof installFakeGh>;
+  gh: FakeGitHub;
   dir: string;
   clonePath: string;
   prPath: string;
@@ -131,7 +131,7 @@ const harness = async (
   });
   savePolicy({ idleDays: 30, maxBytes: 0, history: options.policy ?? "after-open" });
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const deepenSteps: string[][] = [];
   const spy: DeepenSpawn = (args, onStderr) => {
     deepenSteps.push(args);
@@ -153,6 +153,8 @@ const harness = async (
     storage,
     ...(deepen ? { deepen } : {}),
     cloneRemoteUrl: () => fixture.originDir,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   t.after(() => server.close());
   const address = server.address();

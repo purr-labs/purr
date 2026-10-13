@@ -16,13 +16,19 @@ import type { BrowsePayload } from "@purr/api-types";
 
 import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
-import { installFakeGh, type RecordedCall } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { RecordedCall } from "./helpers/fakeGhEngine.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
-const startTestServer = async () => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+const startTestServer = async (fake?: FakeGitHub) => {
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    ...(fake ? { github: fake.github, connectivity: fake.connectivity } : {}),
+  });
   const address = server.address();
   if (address === null || typeof address === "string") {
     throw new Error("server.address() did not return an AddressInfo");
@@ -34,9 +40,13 @@ const HEALTHY = { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" };
 
 /** Keeps the singleton budget healthy for the DURATION of one test, no
  * matter what that test does to it. */
-const withHealthyBudget = (t: TestContext): void => {
+const withHealthyBudget = (t: TestContext, gh?: FakeGitHub): void => {
   ghBudget.record("graphql", HEALTHY);
-  t.after(() => ghBudget.record("graphql", HEALTHY));
+  if (gh) gh.client.budget.record("graphql", HEALTHY);
+  t.after(() => {
+    ghBudget.record("graphql", HEALTHY);
+    if (gh) gh.client.budget.record("graphql", HEALTHY);
+  });
 };
 
 const searchResponse = (
@@ -78,12 +88,12 @@ const isViewerCall = (call: RecordedCall): boolean => {
 /* ---------------------------------------------------------- happy path */
 
 void test("GET /api/prs/browse returns rows, total, viewer and an ok remote status", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen("search(query:$q", searchResponse([prNode(7)], { issueCount: 1 }));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/prs/browse`);
@@ -98,8 +108,8 @@ void test("GET /api/prs/browse returns rows, total, viewer and an ok remote stat
 });
 
 void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen(
     "search(query:$q",
@@ -115,7 +125,7 @@ void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", 
     ),
   );
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/prs/browse`);
@@ -131,12 +141,12 @@ void test("GET /api/prs/browse round-trips a row's stack membership over HTTP", 
 /* --------------------------------------------------- qualifier per filter */
 
 void test("each involvement filter reaches gh as its own qualifier", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   for (let i = 0; i < 6; i++) gh.respondWhen("search(query:$q", searchResponse([]));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const cases: [string, string][] = [
@@ -158,12 +168,12 @@ void test("each involvement filter reaches gh as its own qualifier", async (t) =
 });
 
 void test("an unrecognized filter degrades to the default (involves), not a 400", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen("search(query:$q", searchResponse([]));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/prs/browse?filter=bogus`);
@@ -175,12 +185,12 @@ void test("an unrecognized filter degrades to the default (involves), not a 400"
 /* ------------------------------------------------------------------ cache */
 
 void test("a repeat of the same (scope, filter, state, sort) is a cache hit — 0 spawns", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen("search(query:$q", searchResponse([prNode(1)]));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   await fetch(`${base}/api/prs/browse?filter=author`);
@@ -197,13 +207,13 @@ void test("a repeat of the same (scope, filter, state, sort) is a cache hit — 
 /* --------------------------------------------------------------- load more */
 
 void test("load-more (after=) passes the cursor through and always spawns", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen("search(query:$q", searchResponse([prNode(1)], { endCursor: "CURSOR2" }));
   gh.respondWhen("search(query:$q", searchResponse([prNode(2)]));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const first = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
@@ -223,13 +233,17 @@ void test("load-more (after=) passes the cursor through and always spawns", asyn
 /* -------------------------------------------------------------- budget gate */
 
 void test("a refused reservation answers 'budget' and spawns nothing", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // No canned responses at all — a spawn here would be a bug, not just an
   // unlucky race, because the gate must refuse BEFORE any call is made.
+  gh.client.budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
   ghBudget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
-  t.after(() => ghBudget.record("graphql", HEALTHY));
+  t.after(() => {
+    gh.client.budget.record("graphql", HEALTHY);
+    ghBudget.record("graphql", HEALTHY);
+  });
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/prs/browse`);
@@ -251,14 +265,14 @@ void test("a refused reservation answers 'budget' and spawns nothing", async (t)
 /* ------------------------------------------------------- unresolved threads */
 
 void test("only the Created filter's own opt-in requests reviewThreads", async (t) => {
-  withHealthyBudget(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
   gh.respondWhen("viewer{login}", JSON.stringify({ data: { viewer: { login: "octocat" } } }));
   gh.respondWhen("search(query:$q", searchResponse([]));
   gh.respondWhen("search(query:$q", searchResponse([]));
   gh.respondWhen("search(query:$q", searchResponse([]));
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   await fetch(`${base}/api/prs/browse?filter=author&unresolved=1`);
@@ -278,8 +292,8 @@ void test("only the Created filter's own opt-in requests reviewThreads", async (
 /* ------------------------------------------------------------- same-origin */
 
 void test("GET /api/prs/browse rejects a cross-origin request", async (t) => {
-  installFakeGh(t, { defaultDeny: true });
-  const { server, base } = await startTestServer();
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   const response = await fetch(`${base}/api/prs/browse`, {

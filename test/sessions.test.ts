@@ -21,7 +21,10 @@ import {
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
-import { parsePrPath } from "../src/server.ts";
+import { parsePrPath, startServer } from "../src/server.ts";
+import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
+import { createScopeDeps, defaultScopeDeps, ensureScope } from "../src/scopeResolver.ts";
+import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import type { Ledger } from "../src/ledger.ts";
 import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
@@ -31,12 +34,13 @@ import type { Mark } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
 import { withEnv } from "./helpers/env.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 
+let currentGh: FakeGitHub;
 beforeEach((t) => {
-  const gh = installFakeGh(t as TestContext);
-  gh.respondAlways("viewerViewedState", "!error");
+  currentGh = fakeGitHub(t as TestContext);
+  currentGh.respondAlways("viewerViewedState", "!error");
 });
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
@@ -55,6 +59,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
         }
       : cache,
     owners ?? testOwners(),
+    { github: currentGh.github, connectivity: currentGh.connectivity },
   );
 
 /**
@@ -1008,11 +1013,253 @@ void test("a disk-restored session serves a merge commit's replayed view", async
   assert.equal(merge.baseline, "replayed");
 });
 
+void test("a restored session with the default transport forbidden still rereads through the injected client", async (t) => {
+  const fake = fakeGitHub(t);
+  const { root, p2 } = await p2CachedSession(t);
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const ledger = testLedger(emptyReviewState());
+  const rawSession = fakeSession(ref, ledger);
+  rawSession.dir = root;
+  rawSession.base = p2.base;
+  rawSession.head = p2.change3;
+  rawSession.lastReview = {
+    anchor: "anchor0",
+    reviewedOid: p2.change1,
+    reviewedShort: p2.change1.slice(0, 7),
+    submittedAt: "2026-09-01T00:00:00Z",
+    state: "COMMENTED",
+    status: "changes",
+    baseline: "exact",
+    baseChanged: false,
+  };
+  delete rawSession.deps;
+
+  fake.respondAlways(
+    "viewer",
+    JSON.stringify({
+      data: {
+        viewer: { login: "injected-viewer" },
+        repository: {
+          pullRequest: {
+            reviews: {
+              nodes: [
+                {
+                  id: "PRR_1",
+                  author: { login: "injected-viewer" },
+                  viewerDidAuthor: true,
+                  state: "APPROVED",
+                  submittedAt: "2026-09-02T00:00:00Z",
+                  commit: { oid: p2.change2 },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const manager = createManager(
+    () => assert.fail("cache hit must not call openFn"),
+    { load: (_r, l) => ({ session: adopt(rawSession, l) }) },
+    testOwners(),
+    { github: fake.github, connectivity: fake.connectivity },
+  );
+
+  const entry = await manager.open(ref);
+  assert.equal(entry.session.deps?.github, fake.github);
+
+  const moved = await review.rereadLastReview(entry.session);
+  assert.equal(moved, true);
+  assert.equal(entry.session.viewerLogin, "injected-viewer");
+  assert.equal(entry.session.lastReview?.state, "APPROVED");
+});
+
+void test("rebuild carries app scopeDeps with injected connectivity across adoptLastReview", async (t) => {
+  const { root, p2 } = await p2CachedSession(t);
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const ledger = testLedger(emptyReviewState());
+
+  let onlineChecks = 0;
+  const customConnectivity: Connectivity = {
+    ...defaultConnectivity,
+    isOnline: () => {
+      onlineChecks++;
+      return false;
+    },
+  };
+
+  const missingOid = "1111111111111111111111111111111111111111";
+  const oldSession = fakeSession(ref, ledger);
+  oldSession.dir = root;
+  oldSession.base = p2.base;
+  oldSession.head = p2.change3;
+  oldSession.viewerLogin = "reviewer";
+  oldSession.reviewCommits = [missingOid];
+  oldSession.lastReview = {
+    anchor: "anchor0",
+    reviewedOid: missingOid,
+    reviewedShort: missingOid.slice(0, 7),
+    submittedAt: "2026-09-01T00:00:00Z",
+    state: "COMMENTED",
+    status: "changes",
+    baseline: "unavailable",
+    baselineReason: "offline",
+    baseChanged: false,
+  };
+
+  const freshBuild = fakeSession(ref, ledger);
+  freshBuild.dir = root;
+  freshBuild.base = p2.base;
+  freshBuild.head = p2.change3;
+  freshBuild.viewerLogin = "reviewer";
+
+  const manager = createManager(
+    (_r, l) => adopt(freshBuild, l),
+    { load: (_r, _l) => ({ session: adopt(oldSession, _l) }) },
+    testOwners(),
+    { github: currentGh.github, connectivity: customConnectivity },
+  );
+
+  await manager.open(ref);
+
+  const rebuilt = await manager.rebuild(ref);
+  assert.ok(onlineChecks > 0, "must query injected connectivity");
+  assert.equal(rebuilt.session.lastReview?.baseline, "unavailable");
+  assert.equal(rebuilt.session.lastReview?.baselineReason, "offline");
+});
+
+void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === false reports reason offline", async (t) => {
+  const { root, p2 } = await p2CachedSession(t);
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const ledger = testLedger(emptyReviewState());
+
+  let customOnlineChecks = 0;
+  const customOfflineConn: Connectivity = {
+    ...defaultConnectivity,
+    isOnline: () => {
+      customOnlineChecks++;
+      return false;
+    },
+  };
+
+  const missingOid = "2222222222222222222222222222222222222222";
+  const oldSession = fakeSession(ref, ledger);
+  oldSession.dir = root;
+  oldSession.base = p2.base;
+  oldSession.head = p2.change3;
+  oldSession.viewerLogin = "reviewer";
+  oldSession.reviewCommits = [missingOid];
+  oldSession.lastReview = {
+    anchor: "anchor0",
+    reviewedOid: missingOid,
+    reviewedShort: missingOid.slice(0, 7),
+    submittedAt: "2026-09-01T00:00:00Z",
+    state: "COMMENTED",
+    status: "changes",
+    baseline: "unavailable",
+    baselineReason: "offline",
+    baseChanged: false,
+  };
+
+  const freshBuild = fakeSession(ref, ledger);
+  freshBuild.dir = root;
+  freshBuild.base = p2.base;
+  freshBuild.head = p2.change3;
+  freshBuild.viewerLogin = "reviewer";
+  freshBuild.deps = {
+    github: currentGh.github,
+    connectivity: customOfflineConn,
+  };
+
+  // createManager has NO reviewDeps.connectivity (manager level has none)
+  const manager = createManager(
+    (_r, l) => adopt(freshBuild, l),
+    { load: (_r, _l) => ({ session: adopt(oldSession, _l) }) },
+    testOwners(),
+  );
+
+  await manager.open(ref);
+
+  const rebuilt = await manager.rebuild(ref);
+  assert.ok(customOnlineChecks > 0, "must query custom openFn connectivity");
+  assert.equal(rebuilt.session.lastReview?.baseline, "unavailable");
+  assert.equal(rebuilt.session.lastReview?.baselineReason, "offline");
+});
+
+void test("injected-offline session's revision-only read never calls the default fetch", async (t) => {
+  const { root, p2 } = await p2CachedSession(t);
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const ledger = testLedger(emptyReviewState());
+
+  const missingOid = "3333333333333333333333333333333333333333";
+  const session = fakeSession(ref, ledger);
+  session.dir = root;
+  session.base = p2.base;
+  session.head = p2.change3;
+  session.pr = {
+    id: "PR_1",
+    number: ref.number,
+    commits: [{ oid: p2.change1 }, { oid: p2.change2 }, { oid: p2.change3 }],
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    state: "OPEN",
+    isDraft: false,
+    title: "smoke PR",
+    baseRefName: "main",
+    headRefOid: p2.change3,
+  } as unknown as Session["pr"];
+  session.reviewCommits = [missingOid];
+
+  const offlineConnectivity: Connectivity = {
+    ...defaultConnectivity,
+    isOnline: () => false,
+  };
+
+  const offlineScopeDeps = createScopeDeps({ connectivity: offlineConnectivity });
+
+  // Pre-seed the resolved since scope with reason "offline"
+  await ensureScope(session, { kind: "since", oid: missingOid }, offlineScopeDeps);
+
+  let defaultFetchCalls = 0;
+  const originalFetch = defaultScopeDeps.fetchOid;
+  defaultScopeDeps.fetchOid = async (oid: string, dir: string) => {
+    defaultFetchCalls++;
+    return originalFetch(oid, dir);
+  };
+  t.after(() => {
+    defaultScopeDeps.fetchOid = originalFetch;
+  });
+
+  const server = await startServer({
+    openFn: (_r, l) => adopt(session, l),
+    connectivity: offlineConnectivity,
+    github: currentGh.github,
+    port: 0,
+    open: false,
+  });
+  t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
+
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("bad address");
+
+  // Make a revision-only read specifying ?rev=${missingOid}
+  const res = await fetch(
+    `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/commit-checks?rev=${missingOid}`,
+  );
+  assert.equal(res.status, 200);
+
+  // Injected-offline session's revision-only read must not call default fetch
+  assert.equal(defaultFetchCalls, 0);
+});
+
 void test("open acquires the PR before building, and the session serves the state read under the lock", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   store.save("octo/smoke", 1, { ...store.load("octo/smoke", 1), epoch: 2, title: "disk" });
   let built: Ledger | undefined;
-  const manager = createManager(
+  const manager = createSessionManager(
     (ref, ledger) => {
       built = ledger;
       return fakeSession(ref, ledger);
@@ -1030,7 +1277,7 @@ void test("open acquires the PR before building, and the session serves the stat
 void test("a session restored from the disk cache serves the freshly acquired state", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   const owners = createPrOwners({ tryLock });
-  const manager = createManager(
+  const manager = createSessionManager(
     () => assert.fail("a cache hit builds nothing"),
     { load: (ref, ledger) => fakeSession(ref, ledger) },
     owners,
@@ -1041,7 +1288,10 @@ void test("a session restored from the disk cache serves the freshly acquired st
 
 void test("a session built on another ledger is refused, not served", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
-  const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }));
+  const manager = createManager((ref) => fakeSession(ref), undefined, createPrOwners({ tryLock }), {
+    github: currentGh.github,
+    connectivity: currentGh.connectivity,
+  });
   await assert.rejects(
     manager.open({ owner: "octo", repo: "smoke", number: 1 }),
     /built on another ledger/,
@@ -1051,7 +1301,7 @@ void test("a session built on another ledger is refused, not served", async (t) 
 void test("a rebuild reuses the PR's ledger", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-own-") });
   const ledgers: Ledger[] = [];
-  const manager = createManager(
+  const manager = createSessionManager(
     (ref, ledger) => (ledgers.push(ledger), fakeSession(ref, ledger)),
     undefined,
     createPrOwners({ tryLock }),
@@ -1068,7 +1318,7 @@ void test("a PR another process owns fails to open, naming that owner", async (t
   const elsewhere = createPrOwners({ tryLock, info: () => ({ port: 4999, cwd: "/elsewhere" }) });
   await elsewhere.acquire("octo/smoke", 1);
   t.after(() => elsewhere.closeAll());
-  const manager = createManager(
+  const manager = createSessionManager(
     (ref, ledger) => fakeSession(ref, ledger),
     undefined,
     createPrOwners({ tryLock }),
@@ -1082,7 +1332,7 @@ void test("a PR another process owns fails to open, naming that owner", async (t
 void test("an open attaches its session to the ledger, and a rebuild publishes its swap", async (t) => {
   withEnv(t, { PURR_STATE_DIR: tmpDir(t, "purr-sessions-swap-") });
   let fail = false;
-  const manager = createManager(
+  const manager = createSessionManager(
     (ref, ledger) => {
       if (fail) throw new Error("offline");
       return fakeSession(ref, ledger);

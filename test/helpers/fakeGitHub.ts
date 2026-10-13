@@ -11,6 +11,7 @@ import type { GhTransport } from "../../src/ghTransport.ts";
 
 export interface FakeGitHubOptions extends FakeGhOptions {
   missingBinary?: boolean;
+  connectivity?: Connectivity;
 }
 
 export interface FakeGitHub extends FakeGh {
@@ -83,6 +84,8 @@ export const createInProcessGhTransport = (
   options: FakeGitHubOptions = {},
 ): GhTransport => {
   return async (args, transportOptions) => {
+    // Yield to the event loop so concurrent I/O (e.g. concurrent HTTP requests) can interleave
+    await new Promise((resolve) => setImmediate(resolve));
     if (options.missingBinary) {
       throw createEnoentError("gh", args);
     }
@@ -115,7 +118,7 @@ export const createInProcessGhTransport = (
 export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): FakeGitHub => {
   const engine = createFakeGhEngine(options);
   const transport = createInProcessGhTransport(engine, options);
-  const connectivity = createConnectivity();
+  const connectivity = options.connectivity ?? createConnectivity();
   const github = createGitHub({ transport, connectivity });
 
   t?.after(() => {
@@ -133,6 +136,7 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     respondAlways: engine.respondAlways,
     respondWhenGated: engine.respondWhenGated,
     idle: engine.idle,
+    reset: engine.reset,
     calls: engine.calls,
     recorded: engine.recorded,
   };

@@ -14,6 +14,7 @@ import { userInfo } from "node:os";
 import { delimiter } from "node:path";
 
 import { ghMissingMessage, knownBinDirs, parseServeAddress } from "../src/desktopEnv.ts";
+import { createGitHubContext } from "../src/github.ts";
 import { type LaunchedWeb, launchWeb } from "../src/launch.ts";
 import { probeShell, resolveGhPath, shellCandidates } from "../src/shellPath.ts";
 
@@ -99,9 +100,18 @@ if (resolution.path !== process.env.PATH) process.env.PATH = resolution.path;
 let launched: LaunchedWeb;
 try {
   const port = parseServeAddress(process.env.DENO_SERVE_ADDRESS);
+  const context = createGitHubContext();
   // The .app's cwd is `/`: no branch to infer a PR from, so land sessionless.
   // `open: false` — the window IS the browser; do not also spawn the default one.
-  launched = await launchWeb({ initial: null, port, open: false, shell: "desktop" });
+  launched = await launchWeb({
+    initial: null,
+    port,
+    open: false,
+    shell: "desktop",
+    context,
+    github: context.github,
+    connectivity: context.connectivity,
+  });
 } catch (err) {
   alert(`purr could not start its server:\n\n${err instanceof Error ? err.message : String(err)}`);
   Deno.exit(1);

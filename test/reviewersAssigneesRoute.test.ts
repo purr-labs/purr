@@ -13,11 +13,15 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
-import { resetForTests as resetConnectivity, reportGhFailure } from "../src/connectivity.ts";
+import {
+  resetForTests as resetConnectivity,
+  reportGhFailure,
+  defaultConnectivity,
+} from "../src/connectivity.ts";
 import type { PrChecksPayload } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -87,6 +91,7 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 interface Fixture {
   pr: string;
   server: Server;
+  gh: FakeGitHub;
 }
 
 /** Opens the scratch PR's session against a fresh server, one gh call answered generically. */
@@ -105,8 +110,14 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -115,7 +126,8 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
 
   gh.respond(prJson(headOid), "{}", "{}");
   assert.equal((await fetch(`${pr}/session`)).status, 200);
-  return { pr, server };
+  gh.reset();
+  return { pr, server, gh };
 };
 
 const postJson = (
@@ -154,8 +166,7 @@ for (const [method, path] of [
   });
 
   void test(`${method} .../${path} 503s offline for a validly-formed login, without mutating`, async (t) => {
-    const { pr } = await openFixture(t);
-    const gh = installFakeGh(t);
+    const { pr, gh } = await openFixture(t);
     const callsBefore = gh.calls().length;
     reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
     const res = await postJson(`${pr}/${path}`, { login: "alice" }, method);
@@ -165,8 +176,7 @@ for (const [method, path] of [
 }
 
 void test("POST .../review/reviewers adds via requestReviews(union:true) and refreshes checks/reviewers/assignees", async (t) => {
-  const { pr } = await openFixture(t);
-  const gh = installFakeGh(t);
+  const { pr, gh } = await openFixture(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_alice" } } }),
     JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }),
@@ -203,8 +213,7 @@ void test("POST .../review/reviewers adds via requestReviews(union:true) and ref
 });
 
 void test("DELETE .../review/reviewers removes via REST, never requestReviews(union:false)", async (t) => {
-  const { pr } = await openFixture(t);
-  const gh = installFakeGh(t);
+  const { pr, gh } = await openFixture(t);
   gh.respond(
     "{}",
     JSON.stringify({
@@ -234,8 +243,7 @@ void test("DELETE .../review/reviewers removes via REST, never requestReviews(un
 });
 
 void test("POST .../review/assignees assigns via GraphQL and refreshes the assignees pill", async (t) => {
-  const { pr } = await openFixture(t);
-  const gh = installFakeGh(t);
+  const { pr, gh } = await openFixture(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_bob" } } }),
     JSON.stringify({ data: { addAssigneesToAssignable: { clientMutationId: null } } }),
@@ -259,8 +267,7 @@ void test("POST .../review/assignees assigns via GraphQL and refreshes the assig
 });
 
 void test("DELETE .../review/assignees unassigns via GraphQL and refreshes the assignees pill", async (t) => {
-  const { pr } = await openFixture(t);
-  const gh = installFakeGh(t);
+  const { pr, gh } = await openFixture(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_bob" } } }),
     JSON.stringify({ data: { removeAssigneesFromAssignable: { clientMutationId: null } } }),

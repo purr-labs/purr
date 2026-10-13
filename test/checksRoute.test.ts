@@ -15,12 +15,12 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
-import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { resetForTests as resetConnectivity, defaultConnectivity } from "../src/connectivity.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { PrChecksPayload, PrStatusPayload, SessionPayload } from "@purr/api-types";
 
@@ -143,7 +143,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // The fake answers its FIFO queue by GLOBAL call index, and every session
   // build now also asks GraphQL for the viewer's last review (two calls: the
   // viewer's login, then the review itself) — best-effort, so answering
@@ -156,7 +156,13 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -300,8 +306,14 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: defaultConnectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -352,7 +364,7 @@ void test("GET status after an open answers from the poller's first check, not t
     notes: [],
     repoPath: cloneDir,
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // GitHub has moved on since the session's view of the PR.
   const moved = JSON.stringify({
     ...JSON.parse(prJson(headOid)),
@@ -361,7 +373,13 @@ void test("GET status after an open answers from the poller's first check, not t
   });
   const firstCheck = gh.respondWhenGated(`--json ${PR_STATUS_FIELDS}`, moved);
   gh.respond(prJson(headOid), "{}", "{}");
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

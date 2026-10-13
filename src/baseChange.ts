@@ -14,14 +14,8 @@ export interface BaseChangeDeps {
   mergeTree: typeof git.mergeTreeWriteTree;
   fetchOid: (oid: string, dir: string) => Promise<boolean>;
   isOnline: () => boolean;
+  mergedHeadCache?: Map<string, string>;
 }
-
-export const defaultBaseChangeDeps: BaseChangeDeps = {
-  mergedHeadOf: github.mergedHeadOf,
-  mergeTree: git.mergeTreeWriteTree,
-  fetchOid: git.fetchOid,
-  isOnline: connectivity.isOnline,
-};
 
 // Both hold facts about immutable commits, so they live for the process: a
 // session refresh re-asks nothing it already knows. An old tip that could not
@@ -29,6 +23,28 @@ export const defaultBaseChangeDeps: BaseChangeDeps = {
 // again, since it may be a failed lookup.
 const replaySoundCache = new Map<string, boolean>();
 const mergedHeadOfCache = new Map<string, string>();
+
+export const createBaseChangeDeps = (
+  options: {
+    github?: github.GitHub;
+    connectivity?: connectivity.Connectivity;
+    mergedHeadCache?: Map<string, string>;
+  } = {},
+): BaseChangeDeps => ({
+  mergedHeadOf: options.github ? options.github.mergedHeadOf : github.mergedHeadOf,
+  mergeTree: git.mergeTreeWriteTree,
+  fetchOid: git.fetchOid,
+  isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
+  mergedHeadCache: options.mergedHeadCache ?? new Map(),
+});
+
+export const defaultBaseChangeDeps: BaseChangeDeps = {
+  mergedHeadOf: github.mergedHeadOf,
+  mergeTree: git.mergeTreeWriteTree,
+  fetchOid: git.fetchOid,
+  isOnline: connectivity.isOnline,
+  mergedHeadCache: mergedHeadOfCache,
+};
 
 export const resetBaseChangeCacheForTests = (): void => {
   replaySoundCache.clear();
@@ -75,10 +91,11 @@ const oldTipOf = async (
   // Keyed by the event: the answer is the PR merged from that name at or
   // before it, and a branch name can be reused.
   const key = `${repo}\u0000${change.previousRefName}\u0000${change.at}`;
-  const known = mergedHeadOfCache.get(key);
+  const cache = deps.mergedHeadCache ?? mergedHeadOfCache;
+  const known = cache.get(key);
   if (known !== undefined) return known;
   const result = await deps.mergedHeadOf(repo, change.previousRefName, change.at);
-  if (result !== null) mergedHeadOfCache.set(key, result);
+  if (result !== null) cache.set(key, result);
   return result;
 };
 

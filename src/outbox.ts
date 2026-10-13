@@ -10,9 +10,17 @@
 // failure aborts the replay untouched (still offline — the next reconnect
 // owes it again).
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 
 import { stateDir } from "./state.ts";
 import { isNetworkError } from "./connectivity.ts";
@@ -107,11 +115,15 @@ const OUTBOX_SUFFIX = ".outbox.json";
 
 // Same lowercasing as `state.fileFor`: GitHub names are case-insensitive and
 // one PR's outbox must never split across case-variant files.
-const fileFor = (repo: string, number: number): string =>
-  join(stateDir(), `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
+const fileFor = (repo: string, number: number, store: string = stateDir()): string =>
+  join(store, `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
 
-export const loadOutbox = (repo: string, number: number): Outbox | null => {
-  const path = fileFor(repo, number);
+export const loadOutbox = (
+  repo: string,
+  number: number,
+  store: string = stateDir(),
+): Outbox | null => {
+  const path = fileFor(repo, number, store);
   if (!existsSync(path)) return null;
   try {
     // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
@@ -123,13 +135,13 @@ export const loadOutbox = (repo: string, number: number): Outbox | null => {
   }
 };
 
-const saveOutbox = (outbox: Outbox): void => {
-  const path = fileFor(outbox.repo, outbox.number);
+export const saveOutbox = (outbox: Outbox, store: string = stateDir()): void => {
+  const path = fileFor(outbox.repo, outbox.number, store);
   if (outbox.entries.length === 0) {
     rmSync(path, { force: true });
     return;
   }
-  mkdirSync(stateDir(), { recursive: true });
+  mkdirSync(store, { recursive: true });
   writeFileSync(path, JSON.stringify(outbox, null, 2));
 };
 
@@ -140,14 +152,14 @@ const saveOutbox = (outbox: Outbox): void => {
  * orphaning that PR's outbox — so `repo`/`number` come from the stored file
  * contents, where they are written verbatim.
  */
-export const listOutboxes = (): Outbox[] => {
-  if (!existsSync(stateDir())) return [];
-  return readdirSync(stateDir())
+export const listOutboxes = (store: string = stateDir()): Outbox[] => {
+  if (!existsSync(store)) return [];
+  return readdirSync(store)
     .filter((name) => name.endsWith(OUTBOX_SUFFIX))
     .map((name): Outbox | null => {
       try {
         // oxlint-disable-next-line no-unsafe-type-assertion -- purr itself wrote this file via saveOutbox
-        return JSON.parse(readFileSync(join(stateDir(), name), "utf8")) as Outbox;
+        return JSON.parse(readFileSync(join(store, name), "utf8")) as Outbox;
       } catch {
         // Same policy as loadOutbox: an unreadable file must not sink the
         // sweep; it stays on disk for inspection.
@@ -161,8 +173,8 @@ export const listOutboxes = (): Outbox[] => {
 };
 
 /** Total queued entries across every PR, for the connectivity payload. */
-export const outboxCount = (): number =>
-  listOutboxes().reduce((count, outbox) => count + outbox.entries.length, 0);
+export const outboxCount = (store: string = stateDir()): number =>
+  listOutboxes(store).reduce((count, outbox) => count + outbox.entries.length, 0);
 
 /**
  * Appends an entry to the PR's outbox (creating it if needed) and persists.
@@ -173,24 +185,30 @@ export const addEntry = (
   number: number,
   pullRequestId: string,
   entry: OutboxEntryInput,
+  store: string = stateDir(),
 ): OutboxEntry => {
-  const outbox = loadOutbox(repo, number) ?? { repo, number, pullRequestId, entries: [] };
+  const outbox = loadOutbox(repo, number, store) ?? { repo, number, pullRequestId, entries: [] };
   // The node id can't change for a PR, but an old empty file could predate it.
   outbox.pullRequestId = pullRequestId;
   const stored: OutboxEntry = { ...entry, id: randomUUID(), createdAt: new Date().toISOString() };
   outbox.entries.push(stored);
-  saveOutbox(outbox);
+  saveOutbox(outbox, store);
   return stored;
 };
 
 /** Removes one entry by its outbox id. Returns whether it existed. */
-export const removeEntry = (repo: string, number: number, entryId: string): boolean => {
-  const outbox = loadOutbox(repo, number);
+export const removeEntry = (
+  repo: string,
+  number: number,
+  entryId: string,
+  store: string = stateDir(),
+): boolean => {
+  const outbox = loadOutbox(repo, number, store);
   if (!outbox) return false;
   const index = outbox.entries.findIndex((entry) => entry.id === entryId);
   if (index === -1) return false;
   outbox.entries.splice(index, 1);
-  saveOutbox(outbox);
+  saveOutbox(outbox, store);
   return true;
 };
 
@@ -205,14 +223,15 @@ export const updateEntryBody = (
   number: number,
   entryId: string,
   body: string,
+  store: string = stateDir(),
 ): boolean => {
-  const outbox = loadOutbox(repo, number);
+  const outbox = loadOutbox(repo, number, store);
   const entry = outbox?.entries.find((candidate) => candidate.id === entryId);
   if (!outbox || !entry) return false;
   if (entry.kind === "comment") entry.comment.body = body;
   else entry.body = body;
   delete entry.syncError;
-  saveOutbox(outbox);
+  saveOutbox(outbox, store);
   return true;
 };
 
@@ -481,25 +500,29 @@ export interface ReplayOutcome {
  * already flipped offline via the gh reporting seam, so the next reconnect
  * replays the remainder.
  */
-export const replayOutbox = async (outbox: Outbox, deps: ReplayDeps): Promise<ReplayOutcome> => {
+export const replayOutbox = async (
+  outbox: Outbox,
+  deps: ReplayDeps,
+  store: string = stateDir(),
+): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
   // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
   // array — iterating it directly is safe.
   for (const entry of outbox.entries) {
     try {
       await dispatchEntry(outbox, entry, deps);
-      removeEntry(outbox.repo, outbox.number, entry.id);
+      removeEntry(outbox.repo, outbox.number, entry.id, store);
       outcome.synced += 1;
     } catch (error) {
       if (isNetworkError(error)) {
         outcome.aborted = true;
         return outcome;
       }
-      const stored = loadOutbox(outbox.repo, outbox.number);
+      const stored = loadOutbox(outbox.repo, outbox.number, store);
       const kept = stored?.entries.find((candidate) => candidate.id === entry.id);
       if (stored && kept) {
         kept.syncError = failureText(error);
-        saveOutbox(stored);
+        saveOutbox(stored, store);
       }
       outcome.failed += 1;
     }
@@ -512,28 +535,47 @@ let lastSync: OutboxSyncResult | null = null;
 
 export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
 
-/** True while `replayAllOutboxes` is running — the single-flight guard. */
-let replaying = false;
+/** Set of stores (canonical realpath paths) with an in-flight `replayAllOutboxes` run — the store-keyed single-flight guard. */
+const replayingStores = new Set<string>();
 
-export const isReplaying = (): boolean => replaying;
+const canonicalStore = (dir: string): string => {
+  try {
+    return realpathSync(dir);
+  } catch {
+    return resolve(dir);
+  }
+};
+
+export const isReplaying = (store: string = stateDir()): boolean =>
+  replayingStores.has(canonicalStore(store));
+
+export interface ReplayAllOptions {
+  stateDir?: string;
+  onSyncResult?: (result: OutboxSyncResult) => void;
+}
 
 /**
- * Replays every PR's outbox, single-flight: the reconnect transition, the
+ * Replays every PR's outbox, single-flight per store: the reconnect transition, the
  * startup sweep, and any overlapping trigger share one run — a comment must
  * never be dispatched twice because two triggers raced. Records the combined
  * outcome (unless nothing was queued) for `GET /api/connectivity`.
  */
-export const replayAllOutboxes = async (deps: ReplayDeps): Promise<void> => {
-  if (replaying) return;
-  replaying = true;
+export const replayAllOutboxes = async (
+  deps: ReplayDeps,
+  options?: ReplayAllOptions,
+): Promise<void> => {
+  const store = options?.stateDir ?? stateDir();
+  const canonical = canonicalStore(store);
+  if (replayingStores.has(canonical)) return;
+  replayingStores.add(canonical);
   try {
-    const outboxes = listOutboxes();
+    const outboxes = listOutboxes(canonical);
     if (outboxes.length === 0) return;
     let synced = 0;
     let failed = 0;
     let aborted = false;
     for (const outbox of outboxes) {
-      const outcome = await replayOutbox(outbox, deps);
+      const outcome = await replayOutbox(outbox, deps, canonical);
       synced += outcome.synced;
       failed += outcome.failed;
       if (outcome.aborted) {
@@ -543,14 +585,18 @@ export const replayAllOutboxes = async (deps: ReplayDeps): Promise<void> => {
     }
     // An aborted run isn't a completed sync: the client would toast "Synced
     // N" while the rest still waits. The next reconnect reports the whole story.
-    if (!aborted) lastSync = { synced, failed, at: new Date().toISOString() };
+    if (!aborted) {
+      const result: OutboxSyncResult = { synced, failed, at: new Date().toISOString() };
+      lastSync = result;
+      options?.onSyncResult?.(result);
+    }
   } finally {
-    replaying = false;
+    replayingStores.delete(canonical);
   }
 };
 
 /** Test-only: clears the replay bookkeeping between tests. */
 export const resetReplayForTests = (): void => {
-  replaying = false;
+  replayingStores.clear();
   lastSync = null;
 };

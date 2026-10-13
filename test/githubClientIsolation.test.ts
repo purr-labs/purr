@@ -1,7 +1,21 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import type { Server } from "node:http";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { stateDir } from "../src/state.ts";
+import { getOrCreateAppDispatch } from "../src/appDispatch.ts";
+import {
+  startServer,
+  recordPendingDiscard,
+  isRecentPendingDiscard,
+  reconcilePendingComments,
+} from "../src/server.ts";
+import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
+import type { ConnectivityPayload, ReviewPayload } from "@purr/api-types";
 
 void test("isolation: cached gh auth token is scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -215,4 +229,355 @@ void test("isolation: tearing down one context leaves the other context function
   fakeB.respond(JSON.stringify({ nameWithOwner: "org/working" }));
   const repoB = await fakeB.client.currentRepo();
   assert.equal(repoB, "org/working");
+});
+
+void test("isolation: viewed dispatch queues and stop() are isolated between two contexts", async (t) => {
+  const fakeA = fakeGitHub(t);
+  const fakeB = fakeGitHub(t);
+
+  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity);
+  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity);
+
+  assert.notEqual(dispatchA.viewedSync, dispatchB.viewedSync);
+
+  // Queue changes on same PR key in both contexts
+  void dispatchA.viewedSync.queueViewedChanges(
+    "octo/repo#1",
+    "PR_1",
+    [{ path: "a.ts", reviewed: true }],
+    {
+      sessionHeadOid: "head1",
+      fetchHeadOid: async () => "head1",
+      debounceMs: 10_000,
+    },
+  );
+
+  void dispatchB.viewedSync.queueViewedChanges(
+    "octo/repo#1",
+    "PR_1",
+    [{ path: "b.ts", reviewed: true }],
+    {
+      sessionHeadOid: "head1",
+      fetchHeadOid: async () => "head1",
+      debounceMs: 10_000,
+    },
+  );
+
+  const statusA1 = dispatchA.viewedSync.syncStatus("octo/repo#1");
+  const statusB1 = dispatchB.viewedSync.syncStatus("octo/repo#1");
+
+  assert.deepEqual(statusA1.pending, ["a.ts"]);
+  assert.deepEqual(statusB1.pending, ["b.ts"]);
+
+  // Stopping context A clears only context A
+  dispatchA.viewedSync.stop();
+
+  const statusA2 = dispatchA.viewedSync.syncStatus("octo/repo#1");
+  const statusB2 = dispatchB.viewedSync.syncStatus("octo/repo#1");
+
+  assert.deepEqual(statusA2.pending, []);
+  assert.deepEqual(statusB2.pending, ["b.ts"]);
+
+  // Clean up B
+  dispatchB.viewedSync.stop();
+});
+
+void test("isolation: same-PR discards and merges are isolated between two contexts", async (t) => {
+  const fakeA = fakeGitHub(t);
+  const fakeB = fakeGitHub(t);
+
+  const dispatchA = getOrCreateAppDispatch(fakeA.github, fakeA.connectivity);
+  const dispatchB = getOrCreateAppDispatch(fakeB.github, fakeB.connectivity);
+
+  // 1. Discards isolation
+  recordPendingDiscard("octo/repo#1", Date.now(), dispatchA.pendingDiscards);
+
+  assert.equal(isRecentPendingDiscard("octo/repo#1", Date.now(), dispatchA.pendingDiscards), true);
+  assert.equal(isRecentPendingDiscard("octo/repo#1", Date.now(), dispatchB.pendingDiscards), false);
+
+  const sampleThread = {
+    id: "T1",
+    path: "a.ts",
+    subjectType: "LINE" as const,
+    line: 3,
+    startLine: null,
+    originalLine: 3,
+    originalStartLine: null,
+    originalCommit: null,
+    commit: null,
+    diffHunk: "",
+    side: "RIGHT" as const,
+    startSide: null,
+    isResolved: false,
+    isOutdated: false,
+    viewerCanResolve: true,
+    viewerCanUnresolve: true,
+    commentsTruncated: false,
+    comments: [
+      {
+        id: "c1",
+        databaseId: 1,
+        body: "stale pending",
+        createdAt: "t",
+        pending: true,
+        viewerCanUpdate: true,
+        viewerCanDelete: true,
+        url: null,
+        reactions: [],
+      },
+    ],
+  };
+
+  const samplePayload: ReviewPayload = {
+    pending: null,
+    threads: [sampleThread],
+    conversation: [],
+    timeline: [],
+  };
+
+  // Context A strips pending comments because Context A discarded them
+  const reconciledA = reconcilePendingComments(
+    samplePayload,
+    "octo/repo#1",
+    Date.now(),
+    dispatchA.pendingDiscards,
+  );
+  assert.equal(reconciledA.threads.length, 0);
+
+  // Context B preserves pending comments because Context B did NOT discard them
+  const reconciledB = reconcilePendingComments(
+    samplePayload,
+    "octo/repo#1",
+    Date.now(),
+    dispatchB.pendingDiscards,
+  );
+  assert.equal(reconciledB.threads.length, 1);
+
+  // 2. Merges in flight isolation
+  dispatchA.mergesInFlight.add("octo/repo#1");
+  assert.equal(dispatchA.mergesInFlight.has("octo/repo#1"), true);
+  assert.equal(dispatchB.mergesInFlight.has("octo/repo#1"), false);
+});
+
+void test("isolation: one server shutdown leaves the other server running", async (t) => {
+  // 1. Caller's ambient state: verify a pre-existing file in the caller's store
+  // is never overwritten or deleted by this test.
+  const ambientState = stateDir();
+  mkdirSync(ambientState, { recursive: true });
+  const ambientCanary = join(ambientState, "octo__isolation_sentinel__1.outbox.json");
+  writeFileSync(ambientCanary, "ambient caller state");
+  t.after(() => {
+    rmSync(ambientCanary, { force: true });
+  });
+
+  // 2. Create a separate temporary OUTER store for the sentinel
+  // (set via env before anything touches stateDir)
+  const prevEnvState = process.env.PURR_STATE_DIR;
+  const prevEnvCache = process.env.PURR_CACHE_DIR;
+  const outerTempState = tmpDir(t, "purr-isolation-outer-state-");
+  mkdirSync(outerTempState, { recursive: true });
+  process.env.PURR_STATE_DIR = outerTempState;
+
+  const preExistingOutbox = join(outerTempState, "octo__isolation_sentinel__1.outbox.json");
+  writeFileSync(
+    preExistingOutbox,
+    JSON.stringify({
+      repo: "octo/isolation_sentinel",
+      number: 1,
+      pullRequestId: "PR_sentinel1",
+      entries: [
+        {
+          id: "sentinel_entry_1",
+          createdAt: "2026-10-13T00:00:00Z",
+          path: "sentinel.txt",
+          subjectType: "LINE",
+          line: 1,
+          side: "RIGHT",
+          body: "pre-existing queued comment",
+        },
+      ],
+    }),
+  );
+
+  // 3. Select temporary roots for the isolated servers
+  const tempRoot = tmpDir(t, "purr-isolation-server-");
+  const tempState = join(tempRoot, "state");
+  const tempCache = join(tempRoot, "cache");
+  mkdirSync(tempState, { recursive: true });
+  mkdirSync(tempCache, { recursive: true });
+
+  process.env.PURR_STATE_DIR = tempState;
+  process.env.PURR_CACHE_DIR = tempCache;
+
+  t.after(() => {
+    if (prevEnvState === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prevEnvState;
+    if (prevEnvCache === undefined) delete process.env.PURR_CACHE_DIR;
+    else process.env.PURR_CACHE_DIR = prevEnvCache;
+  });
+
+  let serverA: Server | undefined;
+  let serverB: Server | undefined;
+  let closedA = false;
+  let closedB = false;
+
+  t.after(async () => {
+    if (serverA && !closedA) {
+      await new Promise<void>((resolve) => serverA!.close(() => resolve()));
+    }
+  });
+  t.after(async () => {
+    if (serverB && !closedB) {
+      await new Promise<void>((resolve) => serverB!.close(() => resolve()));
+    }
+  });
+
+  const fakeA = fakeGitHub(t);
+  const fakeB = fakeGitHub(t);
+
+  serverA = await startServer({
+    github: fakeA.github,
+    connectivity: fakeA.connectivity,
+    port: 0,
+    open: false,
+  });
+
+  serverB = await startServer({
+    github: fakeB.github,
+    connectivity: fakeB.connectivity,
+    port: 0,
+    open: false,
+  });
+
+  const addressA = serverA.address();
+  if (!addressA || typeof addressA === "string") {
+    throw new Error("serverA.address() did not return an AddressInfo");
+  }
+  const addressB = serverB.address();
+  if (!addressB || typeof addressB === "string") {
+    throw new Error("serverB.address() did not return an AddressInfo");
+  }
+  const portA = addressA.port;
+  const portB = addressB.port;
+
+  // Each server queries its own injected GitHub client
+  fakeA.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-a" }));
+  fakeA.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
+  fakeB.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-b" }));
+  fakeB.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
+
+  const bootResA = await fetch(`http://127.0.0.1:${portA}/api/boot`);
+  const bootResB = await fetch(`http://127.0.0.1:${portB}/api/boot`);
+  assert.equal(bootResA.status, 200);
+  assert.equal(bootResB.status, 200);
+
+  const textA = await bootResA.text();
+  const textB = await bootResB.text();
+  assert.ok(textA.includes('"currentRepo":"org/repo-a"'));
+  assert.ok(textB.includes('"currentRepo":"org/repo-b"'));
+
+  // Close Server A
+  await new Promise<void>((resolve) =>
+    serverA.close(() => {
+      closedA = true;
+      resolve();
+    }),
+  );
+
+  // Server A is closed
+  await assert.rejects(async () => {
+    await fetch(`http://127.0.0.1:${portA}/api/boot`);
+  });
+
+  // Server B continues serving through its own client
+  const bootResB2 = await fetch(`http://127.0.0.1:${portB}/api/boot`);
+  assert.equal(bootResB2.status, 200);
+  const textB2 = await bootResB2.text();
+  assert.ok(textB2.includes('"currentRepo":"org/repo-b"'));
+
+  // Close Server B and await shutdown
+  await new Promise<void>((resolve) =>
+    serverB.close(() => {
+      closedB = true;
+      resolve();
+    }),
+  );
+
+  // Assert pre-existing state outside those roots is untouched
+  assert.ok(existsSync(preExistingOutbox), "pre-existing outbox must still exist");
+  const raw = readFileSync(preExistingOutbox, "utf8");
+  assert.ok(
+    raw.includes("pre-existing queued comment"),
+    "pre-existing outbox entries must not be replayed or deleted",
+  );
+
+  // Assert caller's ambient state was untouched and never overwritten or deleted
+  assert.ok(existsSync(ambientCanary), "caller ambient state must still exist");
+  assert.equal(
+    readFileSync(ambientCanary, "utf8"),
+    "ambient caller state",
+    "caller ambient state must not be overwritten",
+  );
+});
+
+void test("isolation: server /api/connectivity uses app dispatch lastSync without global fallback bleed", async (t) => {
+  const prevEnvState = process.env.PURR_STATE_DIR;
+  const prevEnvCache = process.env.PURR_CACHE_DIR;
+  const tempState = tmpDir(t, "purr-state-lastsync-");
+  const tempCache = tmpDir(t, "purr-cache-lastsync-");
+  process.env.PURR_STATE_DIR = tempState;
+  process.env.PURR_CACHE_DIR = tempCache;
+
+  t.after(() => {
+    if (prevEnvState === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prevEnvState;
+    if (prevEnvCache === undefined) delete process.env.PURR_CACHE_DIR;
+    else process.env.PURR_CACHE_DIR = prevEnvCache;
+    resetReplayForTests();
+  });
+
+  // Run a global replay to set global outbox.lastSync
+  const globalStore = tmpDir(t, "purr-global-outbox-");
+  addEntry(
+    "octo/global",
+    1,
+    "PR_global",
+    { kind: "conversation", body: "global outbox entry" },
+    globalStore,
+  );
+  await replayAllOutboxes(
+    {
+      addReviewComment: () => Promise.resolve(),
+      addSingleComment: () => Promise.resolve(),
+      replyToThread: () => Promise.resolve(),
+      addConversationComment: () => Promise.resolve(),
+    },
+    { stateDir: globalStore },
+  );
+
+  assert.ok(lastSyncResult() !== null, "global outbox lastSync must be non-null");
+
+  const fakeA = fakeGitHub(t);
+  fakeA.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-a" }));
+  fakeA.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
+
+  const serverA = await startServer({
+    github: fakeA.github,
+    connectivity: fakeA.connectivity,
+    port: 0,
+    open: false,
+  });
+  t.after(() => new Promise<void>((resolve) => serverA.close(() => resolve())));
+
+  const addressA = serverA.address();
+  if (!addressA || typeof addressA === "string") throw new Error("bad address");
+
+  const resA = await fetch(`http://127.0.0.1:${addressA.port}/api/connectivity`);
+  assert.equal(resA.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const connA = (await resA.json()) as ConnectivityPayload;
+
+  // Server A has not replayed any outbox for its app, so lastSync must be null,
+  // NOT falling back to outbox.lastSyncResult()
+  assert.equal(connA.lastSync, null);
 });

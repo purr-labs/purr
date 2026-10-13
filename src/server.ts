@@ -74,8 +74,20 @@ import { classifyMergeError } from "./mergeErrors.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
 import { resolveSince, parseSinceScope } from "./range.ts";
-import * as github from "./github.ts";
-import * as connectivity from "./connectivity.ts";
+import {
+  defaultContext,
+  cleanGhMessage,
+  isOnePendingReviewError,
+  isEmptyReviewError,
+  LineOutsideDiffError,
+  type GitHub,
+  type GitHubContext,
+  type MergeBoxWire,
+  type PullRequestListItem,
+  type PullRequestStatus,
+  type AddReviewThreadInput,
+} from "./github.ts";
+import { defaultConnectivity, isNetworkError, type Connectivity } from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
 import { createReviewPublisher } from "./reviewPublisher.ts";
@@ -86,8 +98,9 @@ import { createUserProfileProvider, isValidLogin } from "./userProfile.ts";
 
 import * as store from "./state.ts";
 import * as uiStateStore from "./uiState.ts";
-import * as viewedSync from "./viewedSync.ts";
 import type { ViewedChange } from "./viewedSync.ts";
+import { getOrCreateAppDispatch, defaultAppDispatch } from "./appDispatch.ts";
+import { createScopeDeps } from "./scopeResolver.ts";
 import {
   cacheDir as getCacheDir,
   cloneCachePath,
@@ -103,7 +116,6 @@ import {
   type PrRef,
   type SessionEntry,
 } from "./sessions.ts";
-import { ghBudget } from "./ghBudget.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
 import {
   HEAD_SCOPE,
@@ -512,11 +524,6 @@ const fetchAsset = async (
   return { ok: true, bytes, contentType, filename };
 };
 
-/** Guards mutations that have no offline story (submit, resolve, reactions…). */
-const requireOnline = (): void => {
-  if (!connectivity.isOnline()) throw new OfflineError();
-};
-
 /**
  * Values of `PURR_NO_MERGE` that mean "no, merging is still allowed". Everything
  * else — including `true`, `yes`, `on` and any typo — disables it.
@@ -613,8 +620,6 @@ const rethrowAsMergeRefusal = (error: unknown): never => {
  * A `Set`, not a counter like `Poller.mutating`: that one nests deliberately, and
  * there is no legitimate reason for two merges of one PR to overlap at all.
  */
-const mergesInFlight = new Set<string>();
-
 /** Poll cadence and total budget for the stacked-PR async merge path (§5.4):
  * every 1s for up to 90s, matching `github/gh-stack`'s own client. */
 const ASYNC_MERGE_POLL_INTERVAL_MS = 1000;
@@ -634,9 +639,12 @@ interface BranchDeletion {
  * user their merge failed when it did not (§1.7). The post-merge box's own
  * **Delete branch** button is the retry.
  */
-const deleteHeadRef = async (refId: string): Promise<BranchDeletion> => {
+const deleteHeadRef = async (
+  refId: string,
+  gh: GitHub = defaultContext.github,
+): Promise<BranchDeletion> => {
   try {
-    await github.deleteRef(refId);
+    await gh.deleteRef(refId);
     return { deleted: true };
   } catch (error) {
     return { deleted: false, error: classifyMergeError(error).message };
@@ -651,12 +659,13 @@ const deleteHeadRef = async (refId: string): Promise<BranchDeletion> => {
  * to remove itself.
  */
 const deleteHeadRefAfterMerge = async (
-  gate: { box: MergeBoxPayload; wire: github.MergeBoxWire },
+  gate: { box: MergeBoxPayload; wire: MergeBoxWire },
   requested: boolean,
+  gh: GitHub = defaultContext.github,
 ): Promise<BranchDeletion> => {
   const refId = headRefIdOf(gate.wire);
   if (!requested || !gate.box.branchDeletion.offered || refId === null) return { deleted: false };
-  return deleteHeadRef(refId);
+  return deleteHeadRef(refId, gh);
 };
 
 /**
@@ -1895,11 +1904,13 @@ export const PENDING_DISCARD_WINDOW_MS = 30_000;
  * practice: an entry is pruned by `isRecentPendingDiscard` as soon as it's
  * read past the window, and any actively-reviewed PR is read constantly.
  */
-const pendingDiscards = new Map<string, number>();
-
 /** Records that WE just discarded the pending review for `key` (a PR). */
-export const recordPendingDiscard = (key: string, now: number = Date.now()): void => {
-  pendingDiscards.set(key, now);
+export const recordPendingDiscard = (
+  key: string,
+  now: number = Date.now(),
+  discards: Map<string, number> = defaultAppDispatch.pendingDiscards,
+): void => {
+  discards.set(key, now);
 };
 
 /**
@@ -1909,11 +1920,15 @@ export const recordPendingDiscard = (key: string, now: number = Date.now()): voi
  * another read of the same PR — see the TTL-vs-consume note above. Prunes
  * the entry once expired. Exported for tests.
  */
-export const isRecentPendingDiscard = (key: string, now: number = Date.now()): boolean => {
-  const at = pendingDiscards.get(key);
+export const isRecentPendingDiscard = (
+  key: string,
+  now: number = Date.now(),
+  discards: Map<string, number> = defaultAppDispatch.pendingDiscards,
+): boolean => {
+  const at = discards.get(key);
   if (at === undefined) return false;
   if (now - at > PENDING_DISCARD_WINDOW_MS) {
-    pendingDiscards.delete(key);
+    discards.delete(key);
     return false;
   }
   return true;
@@ -1929,8 +1944,9 @@ export const reconcilePendingComments = (
   payload: ReviewPayload,
   key: string,
   now: number = Date.now(),
+  discards: Map<string, number> = defaultAppDispatch.pendingDiscards,
 ): ReviewPayload =>
-  isRecentPendingDiscard(key, now) ? dropStalePendingComments(payload) : payload;
+  isRecentPendingDiscard(key, now, discards) ? dropStalePendingComments(payload) : payload;
 
 /** Per-PR key for pending-review discard bookkeeping. */
 const prKey = (session: Session): string => `${session.repo}#${session.pr.number}`.toLowerCase();
@@ -1953,12 +1969,6 @@ const prKey = (session: Session): string => `${session.repo}#${session.pr.number
  */
 const EMPTY_REVIEW: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
-/**
- * The last successfully fetched review payload per PR — used as the offline
- * fallback.
- */
-const lastReviewPayloads = new Map<string, ReviewPayload>();
-
 const outboxFor = (session: Session): outbox.Outbox | null =>
   outbox.loadOutbox(session.repo, session.pr.number);
 
@@ -1967,23 +1977,39 @@ const outboxFor = (session: Session): outbox.Outbox | null =>
  * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
  * say so instead of presenting stale data as fresh.
  */
-const offlineReviewPayload = (session: Session): ReviewPayload => {
-  const cached = lastReviewPayloads.get(prKey(session)) ?? EMPTY_REVIEW;
+const offlineReviewPayload = (
+  session: Session,
+  lastReviews: Map<string, ReviewPayload> = defaultAppDispatch.lastReviewPayloads,
+): ReviewPayload => {
+  const cached = lastReviews.get(prKey(session)) ?? EMPTY_REVIEW;
   return { ...outbox.mergeOutbox(cached, outboxFor(session)), offline: true };
 };
 
-const reviewPayload = async (session: Session, reconcile = false): Promise<ReviewPayload> => {
+const reviewPayload = async (
+  session: Session,
+  reconcile = false,
+  deps?: {
+    github?: GitHub;
+    connectivity?: Connectivity;
+    lastReviewPayloads?: Map<string, ReviewPayload>;
+    pendingDiscards?: Map<string, number>;
+  },
+): Promise<ReviewPayload> => {
+  const gh = deps?.github ?? session.deps?.github ?? defaultContext.github;
+  const conn = deps?.connectivity ?? session.deps?.connectivity ?? defaultConnectivity;
+  const lastReviews = deps?.lastReviewPayloads ?? defaultAppDispatch.lastReviewPayloads;
+  const discards = deps?.pendingDiscards ?? defaultAppDispatch.pendingDiscards;
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
-  if (!connectivity.isOnline()) return offlineReviewPayload(session);
+  if (!conn.isOnline()) return offlineReviewPayload(session, lastReviews);
   let payload: ReviewPayload;
   let timelineError: string | undefined;
   try {
     const [pending, threads, conversation, timeline] = await Promise.all([
-      github.getPendingReview(session.repo, session.pr.number),
-      github.listReviewThreads(session.repo, session.pr.number),
-      github.listConversationComments(session.repo, session.pr.number),
+      gh.getPendingReview(session.repo, session.pr.number),
+      gh.listReviewThreads(session.repo, session.pr.number),
+      gh.listConversationComments(session.repo, session.pr.number),
       // Known cost, deliberately left alone: this is a `--paginate` fetch on
       // EVERY review read, including the re-read after each comment post and
       // resolve. A TTL cache would cut the bursts, but the timeline's whole
@@ -1998,10 +2024,10 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
       // empty timeline instead. Network failures still fall through to the
       // catch below (and so to the cached offline payload), since those mean
       // the whole read is untrustworthy, not just this part of it.
-      github.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
-        if (connectivity.isNetworkError(error)) throw error;
+      gh.listTimeline(session.repo, session.pr.number).catch((error: unknown) => {
+        if (isNetworkError(error)) throw error;
         const raw = error instanceof Error ? error.message : String(error);
-        timelineError = github.cleanGhMessage(raw, "could not load timeline");
+        timelineError = cleanGhMessage(raw, "could not load timeline");
         return [];
       }),
     ]);
@@ -2015,11 +2041,13 @@ const reviewPayload = async (session: Session, reconcile = false): Promise<Revie
   } catch (error) {
     // The failed gh call has already reported itself (github.ts's seam), so
     // a network failure has flipped the tracker offline by now.
-    if (connectivity.isNetworkError(error)) return offlineReviewPayload(session);
+    if (isNetworkError(error)) return offlineReviewPayload(session, lastReviews);
     throw error;
   }
-  lastReviewPayloads.set(prKey(session), payload);
-  const reconciled = reconcile ? reconcilePendingComments(payload, prKey(session)) : payload;
+  lastReviews.set(prKey(session), payload);
+  const reconciled = reconcile
+    ? reconcilePendingComments(payload, prKey(session), undefined, discards)
+    : payload;
   // Outbox entries still waiting (a replay in flight, or kept with a
   // syncError) stay visible as local comments even in a fresh online read.
   return outbox.mergeOutbox(reconciled, outboxFor(session));
@@ -2069,7 +2097,10 @@ const mentionableFrom = (
   return user;
 };
 
-export const mentionParticipants = async (session: Session): Promise<MentionableUser[]> => {
+export const mentionParticipants = async (
+  session: Session,
+  fetchReviewPayload: (session: Session) => Promise<ReviewPayload> = reviewPayload,
+): Promise<MentionableUser[]> => {
   // `is_bot`/`url` come from `gh pr view --json author` (normalized in
   // `github.ts#normalizeGhAuthor`) — the same real-actor-type source every
   // OTHER participant below reads, so a bot-authored PR (e.g. opened by
@@ -2084,7 +2115,7 @@ export const mentionParticipants = async (session: Session): Promise<Mentionable
     ? [mentionableFrom(prAuthor.login, prAuthor.is_bot, prAuthor.url)]
     : [];
   try {
-    const payload = await reviewPayload(session);
+    const payload = await fetchReviewPayload(session);
     // Keyed by the EXACT (not lowercased) login GitHub returned, since a
     // login can legitimately recur across sources (a thread commenter who
     // also submitted a top-level review) — last write is fine, since the
@@ -2292,6 +2323,12 @@ export interface StartServerOptions {
   openFn?: (ref: PrRef, ledger: Ledger, previous?: Session) => Session | Promise<Session>;
   /** Dependency insight service; defaults to production service with disk caching. */
   dependencyInsight?: InsightService;
+  /** Injected GitHub client; defaults to the module-level default client. */
+  github?: GitHub;
+  /** Injected connectivity tracker; defaults to the module-level default tracker. */
+  connectivity?: Connectivity;
+  /** Injected GitHub context ({ github, connectivity }). */
+  context?: GitHubContext;
 }
 
 /**
@@ -2477,12 +2514,12 @@ export const asAttachmentBody = (body: unknown): AttachmentRequest => {
  * gh calls are async — this runs on request paths, where a synchronous gh
  * exec would stall every other request for its duration.
  */
-const recentPrs = async (): Promise<RecentPr[]> => {
-  const cwdRepo = await github.currentRepoOrNull();
-  let openPrs: github.PullRequestListItem[] = [];
+const recentPrs = async (gh: GitHub = defaultContext.github): Promise<RecentPr[]> => {
+  const cwdRepo = await gh.currentRepoOrNull();
+  let openPrs: PullRequestListItem[] = [];
   if (cwdRepo) {
     try {
-      openPrs = await github.listPullRequests();
+      openPrs = await gh.listPullRequests();
     } catch {
       // degrade to saved sessions
     }
@@ -2551,7 +2588,7 @@ export const statusBaseline = (session: Session): PrStatus => ({
  * mergeability for yet means exactly that.
  */
 export const pollObservationFrom = (
-  status: github.PullRequestStatus,
+  status: PullRequestStatus,
 ): Omit<PrStatus, "headOid" | "updatedAt"> => ({
   checks: computeChecksRollup(status.statusCheckRollup),
   review: deriveReviewState({
@@ -2796,7 +2833,11 @@ const dependenciesCache = new WeakMap<
  * fetch, and a caller whose own oid needs a LATER page simply calls again
  * once the shared one lands — see `ensureSinceForRequest`'s loop.
  */
-const pageOlderReviews = (session: Session, before: string): Promise<boolean> => {
+const pageOlderReviews = (
+  session: Session,
+  before: string,
+  gh: GitHub = session.deps?.github ?? defaultContext.github,
+): Promise<boolean> => {
   const existing = olderReviewsInFlight.get(session);
   if (existing) return existing;
   const fetched = olderReviewPagesFetched.get(session) ?? 0;
@@ -2804,7 +2845,7 @@ const pageOlderReviews = (session: Session, before: string): Promise<boolean> =>
   const run = (async (): Promise<boolean> => {
     let older: { commits: string[]; before: string | null };
     try {
-      older = await github.olderReviewCommits(session.repo, session.pr.number, before);
+      older = await gh.olderReviewCommits(session.repo, session.pr.number, before);
     } catch {
       return false;
     }
@@ -2868,6 +2909,7 @@ export const ensureScopesForRequest = async (
   body: unknown,
   params: readonly ScopeParam[],
   deps: ScopeDeps = defaultScopeDeps,
+  gh: GitHub = session.deps?.github ?? defaultContext.github,
 ): Promise<void> => {
   const scopes: Scope[] = [];
   for (const scope of scopesOfRequest(url, body, params)) {
@@ -2883,7 +2925,7 @@ export const ensureScopesForRequest = async (
       while (!known()) {
         const before = session.reviewCommitsBefore;
         if (typeof before !== "string" || !deps.isOnline()) break;
-        if (!(await pageOlderReviews(session, before))) break;
+        if (!(await pageOlderReviews(session, before, gh))) break;
       }
       if (!known()) continue;
     } else {
@@ -3021,10 +3063,11 @@ export const resolveShallowScopes = async (
   dir: string,
   publish: (event: ScopeBaselineChangedEvent) => void,
   onMoved: (session: Session) => void = () => {},
+  deps: ScopeDeps = defaultScopeDeps,
 ): Promise<void> => {
   for (const session of sessions) {
     if (session.dir !== dir) continue;
-    if (await reconcileScopes(session, () => true, publish)) onMoved(session);
+    if (await reconcileScopes(session, () => true, publish, deps)) onMoved(session);
   }
 };
 
@@ -3084,9 +3127,31 @@ export const startServer = async ({
   sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
   now = () => Date.now(),
   openFn: explicitOpenFn,
+  github: explicitGithub,
+  connectivity: explicitConnectivity,
+  context: explicitContext,
 }: StartServerOptions): Promise<Server> => {
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
+  const isDefaultContext = !explicitGithub && !explicitConnectivity && !explicitContext;
+  const connectivity = explicitConnectivity ?? explicitContext?.connectivity ?? defaultConnectivity;
+  const github = explicitGithub ?? explicitContext?.github ?? defaultContext.github;
+  const dispatch = isDefaultContext
+    ? defaultAppDispatch
+    : getOrCreateAppDispatch(github, connectivity);
+  const pendingDiscards = dispatch.pendingDiscards;
+  const mergesInFlight = dispatch.mergesInFlight;
+  const lastReviewPayloads = dispatch.lastReviewPayloads;
+  const viewedSyncInstance = dispatch.viewedSync;
+  const baseChangeDeps = dispatch.baseChangeDeps;
+  const scopeDeps = createScopeDeps({ connectivity });
+  const requireOnline = (): void => {
+    if (!connectivity.isOnline()) throw new OfflineError();
+  };
+  const getReviewPayload = (s: Session, reconcile = false) =>
+    reviewPayload(s, reconcile, { github, connectivity, lastReviewPayloads, pendingDiscards });
+  const getOfflineReviewPayload = (s: Session) => offlineReviewPayload(s, lastReviewPayloads);
+
   const dependencyInsight =
     explicitDependencyInsight ??
     createInsightService({
@@ -3111,11 +3176,15 @@ export const startServer = async ({
   const owners = explicitOwners ?? createPrOwners();
   const sessions = createSessionManager(
     explicitOpenFn ??
-      (storage || deepen
+      (storage || deepen || !isDefaultContext
         ? createOpenFn({
             ...(storage ? { onCloneComplete: (dir: string) => storage.onCloneComplete(dir) } : {}),
             ...(deepen ? { deepen, historyPolicy: effectiveHistoryPolicy } : {}),
             ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
+            github,
+            connectivity,
+            viewedSync: viewedSyncInstance,
+            baseChangeDeps,
           })
         : undefined),
     useSessionCache
@@ -3126,6 +3195,12 @@ export const startServer = async ({
         }
       : undefined,
     owners,
+    {
+      github,
+      connectivity,
+      viewedSync: viewedSyncInstance,
+      baseChangeDeps,
+    },
   );
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
@@ -3178,7 +3253,7 @@ export const startServer = async ({
     route: string,
   ): Promise<RequestScopes> => {
     try {
-      if (await reconcileScopes(session, historyComplete, publishScopeChanged))
+      if (await reconcileScopes(session, historyComplete, publishScopeChanged, scopeDeps))
         sessions.invalidateViews(ref);
     } catch (error) {
       if (error instanceof git.RepoMissingError) throw error;
@@ -3187,11 +3262,11 @@ export const startServer = async ({
       );
     }
     const params = routeScopeParams(route);
-    await ensureScopesForRequest(session, url, body, params);
-    await ensureScopeRevs(session, revParamsOf(url));
+    await ensureScopesForRequest(session, url, body, params, scopeDeps, github);
+    await ensureScopeRevs(session, revParamsOf(url), scopeDeps);
     // The changed-since signal maps each group into its since view, which
     // must be resolved before a handler reads the signal.
-    await ensureSignalScopes(session);
+    await ensureSignalScopes(session, scopeDeps);
     return requestScopes(session, url, body, params);
   };
   const unsubscribeShallowRefresh = deepen?.onComplete((dir) => {
@@ -3205,13 +3280,17 @@ export const startServer = async ({
       const ref = refOf.get(session);
       if (ref) sessions.invalidateViews(ref);
     };
-    void resolveShallowScopes([...refOf.keys()], dir, publishScopeChanged, onMoved).catch(
-      (error: unknown) => {
-        console.error(
-          `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      },
-    );
+    void resolveShallowScopes(
+      [...refOf.keys()],
+      dir,
+      publishScopeChanged,
+      onMoved,
+      scopeDeps,
+    ).catch((error: unknown) => {
+      console.error(
+        `purr: since baseline refresh failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   });
 
   /** Per (PR, commit): the completed-run fingerprint last announced. Owned by this server; cleared on close. */
@@ -3459,7 +3538,7 @@ export const startServer = async ({
     session: Session,
     ref: PrRef,
     input: MergeRequestBody,
-  ): Promise<{ box: MergeBoxPayload; wire: github.MergeBoxWire }> => {
+  ): Promise<{ box: MergeBoxPayload; wire: MergeBoxWire }> => {
     const wire = await github.mergeBoxFor(session.repo, session.pr.number, session.pr.baseRefName);
     const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
     const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
@@ -3508,7 +3587,7 @@ export const startServer = async ({
     session: Session,
     ref: PrRef,
     input: EnableAutoMergeRequestBody,
-  ): Promise<{ box: MergeBoxPayload; wire: github.MergeBoxWire }> => {
+  ): Promise<{ box: MergeBoxPayload; wire: MergeBoxWire }> => {
     const wire = await github.mergeBoxFor(session.repo, session.pr.number, session.pr.baseRefName);
     const box = deriveMergeBox(wire, poller.checks(ref), { mergeDisabled: false });
     const gate = { status: box.mergeStateStatus, isDraft: box.isDraft, state: box.prState };
@@ -3598,7 +3677,7 @@ export const startServer = async ({
   const mergeStackedAsync = async (
     session: Session,
     ref: PrRef,
-    gate: { box: MergeBoxPayload; wire: github.MergeBoxWire },
+    gate: { box: MergeBoxPayload; wire: MergeBoxWire },
     input: MergeRequestBody,
   ): Promise<MergeResultPayload> => {
     const mergeAction = gate.box.queue !== null ? "merge_queue" : "direct_merge";
@@ -3660,7 +3739,7 @@ export const startServer = async ({
     skipIfAlreadyPushed?: boolean,
   ): void => {
     if (changes.length === 0) return;
-    viewedSync
+    viewedSyncInstance
       .queueViewedChanges(refKey(ref), session.pr.id, changes, {
         sessionHeadOid: session.pr.headRefOid,
         fetchHeadOid: () => poller.currentHeadOid(ref),
@@ -3710,7 +3789,7 @@ export const startServer = async ({
       viewerLoginSync = login;
       if (login === null) {
         viewerLoginPromise = null;
-        const budgetResetAt = ghBudget.snapshot("graphql").resetAt;
+        const budgetResetAt = github.budget.snapshot("graphql").resetAt;
         const resetAtMs = budgetResetAt === null ? NaN : Date.parse(budgetResetAt);
         viewerLoginRetryAt = Number.isNaN(resetAtMs)
           ? Date.now() + VIEWER_LOGIN_BACKOFF_MS
@@ -3742,7 +3821,7 @@ export const startServer = async ({
    * `recentPrs` again — the finder opens by firing both endpoints at once, so an
    * uncached route doubled every open's `gh repo view` + `gh pr list`.
    */
-  const cachedRecents = createRecentsProvider(recentPrs);
+  const cachedRecents = createRecentsProvider(() => recentPrs(github));
 
   const searchPrs = createPrSearcher({
     recents: cachedRecents,
@@ -3757,6 +3836,9 @@ export const startServer = async ({
       const { rows, total } = await github.searchPrs(request);
       return { prs: rows, total };
     },
+    budget: github.budget,
+    connectivity,
+    isOnline: connectivity.isOnline,
   });
 
   // The dashboard's own fetcher — same `github.searchPrs`, same budget, but
@@ -3764,6 +3846,7 @@ export const startServer = async ({
   // deliberate click, never a typed character). See src/browse.ts.
   const browsePrs = createPrBrowser({
     remote: (request) => github.searchPrs(request),
+    budget: github.budget,
   });
 
   // The tab strip's boot batch (`GET /api/prs/identity`): ONE gh call for every
@@ -3772,6 +3855,7 @@ export const startServer = async ({
   const prIdentities = createPrIdentityProvider({
     remote: (refs) => github.pullRequestIdentities(refs),
     saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
+    budget: github.budget,
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -3779,7 +3863,7 @@ export const startServer = async ({
   // per keystroke.
   const mentionable = createMentionableProvider<Session>({
     key: (session) => `${session.repo}#${session.pr.number}`,
-    participants: mentionParticipants,
+    participants: (s) => mentionParticipants(s, getReviewPayload),
     remote: (session, query) => github.listMentionableUsers(session.repo, query),
     // Well-known GitHub Apps (`@copilot`, `@claude`, `@dependabot`…) — always
     // offered, since neither `mentionParticipants` (only sees bots that have
@@ -3846,7 +3930,7 @@ export const startServer = async ({
       try {
         return { id: await create(), body: "", created: true };
       } catch (error) {
-        if (!github.isOnePendingReviewError(error)) throw error;
+        if (!isOnePendingReviewError(error)) throw error;
         const raced = await github.getPendingReview(repo, number);
         if (!raced) throw error;
         return { ...raced, created: false };
@@ -3896,7 +3980,7 @@ export const startServer = async ({
     repo: string,
     number: number,
     pullRequestId: string,
-    input: github.AddReviewThreadInput,
+    input: AddReviewThreadInput,
   ): Promise<void> => {
     if (input.subjectType === "FILE") {
       await github.addReviewThread(
@@ -3986,9 +4070,11 @@ export const startServer = async ({
    */
   const replayDeps: outbox.ReplayDeps = {
     addReviewComment: addPendingReviewComment,
-    addSingleComment: github.createSingleComment,
-    replyToThread: github.replyToThread,
-    addConversationComment: github.addConversationComment,
+    addSingleComment: (repo, number, commitId, input) =>
+      github.createSingleComment(repo, number, commitId, input),
+    replyToThread: (threadId, text) => github.replyToThread(threadId, text),
+    addConversationComment: (pullRequestId, text) =>
+      github.addConversationComment(pullRequestId, text),
     // A synced single comment or reply is a submitted review on GitHub.
     onReviewPublished: async (repo, number) => {
       const [owner = "", name = ""] = repo.split("/");
@@ -4006,7 +4092,7 @@ export const startServer = async ({
    */
   const acceptIntoOutbox = (session: Session, entry: outbox.OutboxEntryInput): ReviewPayload => {
     outbox.addEntry(session.repo, session.pr.number, session.pr.id, entry);
-    return offlineReviewPayload(session);
+    return getOfflineReviewPayload(session);
   };
 
   /**
@@ -4036,7 +4122,7 @@ export const startServer = async ({
   ): Promise<ReviewPayload> => {
     const readSeq = ++entry.reviewReadSeq;
     const genAtStart = entry.reviewStaleGen;
-    const payload = await reviewPayload(entry.session, reconcile);
+    const payload = await getReviewPayload(entry.session, reconcile);
     if (readSeq < entry.reviewAdoptedSeq) {
       return payload;
     }
@@ -4584,7 +4670,8 @@ export const startServer = async ({
       });
     },
 
-    "GET sync-status": (entry, ref): SyncStatusPayload => viewedSync.syncStatus(refKey(ref)),
+    "GET sync-status": (entry, ref): SyncStatusPayload =>
+      viewedSyncInstance.syncStatus(refKey(ref)),
 
     "GET review": async (entry, ref, url) => {
       const force = url.searchParams.get("refresh") === "1";
@@ -4593,7 +4680,12 @@ export const startServer = async ({
           triggerBackgroundReviewRefresh(entry, ref);
         }
         const key = prKey(entry.session);
-        const reconciled = reconcilePendingComments(entry.reviewPayload, key);
+        const reconciled = reconcilePendingComments(
+          entry.reviewPayload,
+          key,
+          undefined,
+          pendingDiscards,
+        );
         return {
           ...outbox.mergeOutbox(reconciled, outboxFor(entry.session)),
           ...(connectivity.isOnline() ? {} : { offline: true }),
@@ -4676,12 +4768,12 @@ export const startServer = async ({
         }
       } catch (error) {
         // We only just found out we're offline: keep the comment anyway.
-        if (connectivity.isNetworkError(error)) {
+        if (isNetworkError(error)) {
           return acceptIntoOutbox(session, { kind: "comment", comment: input });
         }
         // The shared rule, in GitHub's words: no single comment while the
         // viewer has a pending review (the client withholds the button first).
-        if (mode === "single" && github.isOnePendingReviewError(error)) {
+        if (mode === "single" && isOnePendingReviewError(error)) {
           throw new BadRequest(SINGLE_WHILE_PENDING_REFUSAL);
         }
         throw error;
@@ -4700,7 +4792,7 @@ export const startServer = async ({
         ) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return reviewPayload(session);
+        return getReviewPayload(session);
       }
       requireOnline();
       // Works on pending AND published comments (verified live) — GitHub
@@ -4724,7 +4816,7 @@ export const startServer = async ({
         if (!outbox.removeEntry(session.repo, session.pr.number, outbox.fromLocalId(id))) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return reviewPayload(session);
+        return getReviewPayload(session);
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
@@ -4755,7 +4847,7 @@ export const startServer = async ({
           // tracked.
           await github.replyToThread(threadId, text);
         } catch (error) {
-          if (connectivity.isNetworkError(error)) {
+          if (isNetworkError(error)) {
             return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
           }
           throw error;
@@ -4873,7 +4965,7 @@ export const startServer = async ({
         const submitted = await github
           .submitPendingReview(reviewId, event, text)
           .catch((error: unknown) => {
-            if (!github.isEmptyReviewError(error)) throw error;
+            if (!isEmptyReviewError(error)) throw error;
             throw new BadRequest(
               "GitHub won't submit an empty review — write an overall comment or add an inline comment first.",
             );
@@ -4899,7 +4991,7 @@ export const startServer = async ({
       // comments if they linger in reviewThreads for a beat (read-after-
       // write lag, observed live) — without this evidence, a later plain GET
       // racing another client's pending review must not strip anything.
-      recordPendingDiscard(prKey(session));
+      recordPendingDiscard(prKey(session), undefined, pendingDiscards);
       return updateReviewPayload(entry, ref, true);
     },
 
@@ -4913,7 +5005,7 @@ export const startServer = async ({
         try {
           await github.addConversationComment(session.pr.id, text);
         } catch (error) {
-          if (connectivity.isNetworkError(error)) {
+          if (isNetworkError(error)) {
             return acceptIntoOutbox(session, { kind: "conversation", body: text });
           }
           throw error;
@@ -4934,7 +5026,7 @@ export const startServer = async ({
         ) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return reviewPayload(session);
+        return getReviewPayload(session);
       }
       requireOnline();
       // Same trust model as PATCH review/comments: GitHub enforces who may
@@ -4954,7 +5046,7 @@ export const startServer = async ({
         if (!outbox.removeEntry(session.repo, session.pr.number, outbox.fromLocalId(id))) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return reviewPayload(session);
+        return getReviewPayload(session);
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
@@ -5019,8 +5111,13 @@ export const startServer = async ({
       // NEW head, fired off unawaited and failure-tolerant (a failure keeps
       // the flag, so the next refresh owes it again). Refreshes with no
       // stale-skip owed skip this entirely — it is not a per-refresh sync.
-      void viewedSync.reconcileAfterRefresh(refKey(ref), async () => {
-        await review.syncViewed(refreshed.session);
+      void viewedSyncInstance.reconcileAfterRefresh(refKey(ref), async () => {
+        await review.syncViewed(refreshed.session, {
+          github,
+          connectivity,
+          viewedSync: viewedSyncInstance,
+          baseChangeDeps,
+        });
       });
       const refreshedShapes = await review.commitShapes(refreshed.session);
       await marks.prepareUntilStable(refreshed.session, () =>
@@ -5383,7 +5480,7 @@ export const startServer = async ({
           // its failure is reported rather than thrown: the merge already happened,
           // so failing the response here would tell the user their merge failed
           // when it did not (§1.7). The post-merge box offers a retry button.
-          const deletion = await deleteHeadRefAfterMerge(gate, input.deleteBranch);
+          const deletion = await deleteHeadRefAfterMerge(gate, input.deleteBranch, github);
           await acknowledgeOwnUpdate(ref);
           return { merged, deletion };
         });
@@ -5448,7 +5545,7 @@ export const startServer = async ({
         );
       }
       const deletion = await withOwnMutation(ref, async () => {
-        const outcome = await deleteHeadRef(refId);
+        const outcome = await deleteHeadRef(refId, github);
         await acknowledgeOwnUpdate(ref);
         return outcome;
       });
@@ -5754,8 +5851,8 @@ export const startServer = async ({
 
     "GET /api/connectivity": (): ConnectivityPayload => ({
       ...connectivity.snapshot(),
-      outboxCount: outbox.outboxCount(),
-      lastSync: outbox.lastSyncResult(),
+      outboxCount: outbox.outboxCount(store.stateDir()),
+      lastSync: dispatch.getLastSync(),
     }),
 
     /**
@@ -6603,7 +6700,7 @@ export const startServer = async ({
         error instanceof BadRequest ||
         error instanceof review.UnknownParentError ||
         error instanceof LineBeforeInputError ||
-        error instanceof github.LineOutsideDiffError ||
+        error instanceof LineOutsideDiffError ||
         error instanceof StaleScopeError ||
         error instanceof diffSearch.SearchQueryError ||
         error instanceof attachments.AttachmentError
@@ -6638,7 +6735,7 @@ export const startServer = async ({
       // Network-shaped failures — a guarded route's fast OfflineError, or a
       // gh/git call that just discovered the network is gone — all map to one
       // 503 with one message, so every "you're offline" toast reads the same.
-      if (error instanceof OfflineError || connectivity.isNetworkError(error)) {
+      if (error instanceof OfflineError || isNetworkError(error)) {
         return sendJson(res, 503, { error: OFFLINE_MESSAGE, offline: true });
       }
       // Nothing was attempted: a foreground fetch gave up waiting for the
@@ -6703,13 +6800,21 @@ export const startServer = async ({
   // online (in practice the poller's 60s probe), the outbox replays through
   // the normal mutations — single-flighted inside `replayAllOutboxes`, so a
   // burst of concurrent successes still replays exactly once.
+  const runReplay = () =>
+    outbox.replayAllOutboxes(replayDeps, {
+      stateDir: store.stateDir(),
+      onSyncResult: (res) => {
+        dispatch.setLastSync(res);
+      },
+    });
+
   const unsubscribeReplay = connectivity.onTransition((online) => {
-    if (online) void outbox.replayAllOutboxes(replayDeps);
+    if (online) void runReplay();
   });
   // Entries left over from a previous run (the server was killed while
   // offline) replay on startup too — if GitHub is still unreachable, the
   // first dispatch fails, flips the tracker offline, and aborts cleanly.
-  if (outbox.outboxCount() > 0) void outbox.replayAllOutboxes(replayDeps);
+  if (outbox.outboxCount(store.stateDir()) > 0) void runReplay();
 
   // Intercept server.close to terminate any open SSE streams, poller timers, and in-flight
   // refreshes immediately. In Node.js, server.close() will not fire its callback or "close"
@@ -6734,10 +6839,11 @@ export const startServer = async ({
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
+    unsubscribeReplay();
     lastCompletedFingerprints.clear();
     rollupRefreshFailing.clear();
     reviewRefreshFailing.clear();
-    viewedSync.stop();
+    dispatch.stop();
     annotationsCache.clear();
   });
   // Never leave a git child writing into a cache dir the NEXT purr instance's

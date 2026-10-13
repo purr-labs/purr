@@ -16,6 +16,10 @@ import { isAbsolute, join, relative } from "node:path";
 
 import * as git from "./git.ts";
 import * as github from "./github.ts";
+import type { Connectivity } from "./connectivity.ts";
+import type { ViewedSync } from "./viewedSync.ts";
+import type { BaseChangeDeps } from "./baseChange.ts";
+import { createScopeDeps } from "./scopeResolver.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
@@ -393,6 +397,11 @@ export interface OpenFnOptions {
    * be exercised end to end with no network.
    */
   cloneRemoteUrl?: (repo: string) => string;
+  github?: github.GitHub;
+  connectivity?: Connectivity;
+  viewedSync?: ViewedSync;
+  baseChangeDeps?: BaseChangeDeps;
+  reviewDeps?: review.ReviewDeps;
 }
 
 /**
@@ -405,21 +414,39 @@ export interface OpenFnOptions {
  * `defaultOpen` and every server started without a `Deepener` get.
  */
 export const createOpenFn =
-  ({ onCloneComplete, deepen, historyPolicy, cloneRemoteUrl }: OpenFnOptions = {}) =>
+  ({
+    onCloneComplete,
+    deepen,
+    historyPolicy,
+    cloneRemoteUrl,
+    github: explicitGithub,
+    connectivity: explicitConnectivity,
+    viewedSync: explicitViewedSync,
+    baseChangeDeps: explicitBaseChangeDeps,
+    reviewDeps: explicitReviewDeps,
+  }: OpenFnOptions = {}) =>
   async (ref: PrRef, ledger: Ledger, previous?: Session): Promise<Session> => {
     const repo = `${ref.owner}/${ref.repo}`;
+    const reviewDeps: review.ReviewDeps = {
+      ...explicitReviewDeps,
+      ...(explicitGithub ? { github: explicitGithub } : {}),
+      ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
+      ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
+      ...(explicitBaseChangeDeps ? { baseChangeDeps: explicitBaseChangeDeps } : {}),
+    };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
     // feature.
     const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
     const eager = policy === "eager";
+    const cloneBare = reviewDeps.github ? reviewDeps.github.cloneBare : defaultResolveDeps.clone;
     const dir = await resolveRepoDir(ref, {
       ...defaultResolveDeps,
       // The fast phase: an empty bare repo (milliseconds) that
       // `fetchPullRequest` then fills with just this PR's commits, instead of
       // the whole repository up front.
       clone: eager
-        ? defaultResolveDeps.clone
+        ? cloneBare
         : (cloneRepo, cloneDir) =>
             git.initCacheClone(cloneRepo, cloneDir, cloneRemoteUrl?.(cloneRepo)),
       // The cap-only sweep exists for the moment bytes land. Under the shallow
@@ -433,6 +460,7 @@ export const createOpenFn =
       dir,
       managed: isManagedCloneDir(dir),
       ledger,
+      deps: reviewDeps,
       // Read at WAIT time, inside the queue: a step that is running when this
       // fetch arrives is waited out however long it takes, and only the
       // finishing `--unshallow` — which has no next step to wait for — turns
@@ -441,21 +469,24 @@ export const createOpenFn =
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
-    await review.migrateLocalDrafts(session);
+    await review.migrateLocalDrafts(session, reviewDeps);
     // The "since my last review" anchor, per-commit checks rollup, and GitHub
     // Viewed states each ride their own GraphQL call, independent of each
     // other — run together rather than sequentially, so a session build/refresh
     // pays for the slower of the calls, not their sum.
+    const scopeDeps = createScopeDeps({ connectivity: reviewDeps.connectivity });
     await Promise.all([
-      review.warmMergeCommits(session),
+      review.warmMergeCommits(session, scopeDeps),
       review.attachLastReview(
         session,
         previous?.lastReview,
         previous?.viewerLogin,
         previous?.reviewCommits,
         previous?.reviewCommitsBefore,
+        scopeDeps,
+        { lookup: true, reviewDeps },
       ),
-      review.attachCommitChecks(session, previous?.commitChecks),
+      review.attachCommitChecks(session, previous?.commitChecks, reviewDeps),
     ]);
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first
@@ -583,6 +614,7 @@ export const createSessionManager = (
   cache?: SessionCacheOps,
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
+  reviewDeps?: review.ReviewDeps,
 ): SessionManager => {
   const entries = new Map<string, OpenRecord>();
   const acquire = (ref: PrRef): Promise<Ledger> =>
@@ -594,8 +626,14 @@ export const createSessionManager = (
         const cached = await cache.load(ref, ledger);
         if (cached) {
           const session = owned("session" in cached ? cached.session : cached, ledger);
+          if (reviewDeps) {
+            session.deps = { ...reviewDeps, ...session.deps };
+          }
           const reviewPayload = "reviewPayload" in cached ? cached.reviewPayload : undefined;
-          await review.warmMergeCommits(session);
+          const scopeDeps = createScopeDeps({
+            connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+          });
+          await review.warmMergeCommits(session, scopeDeps);
           ledger.attach(session);
           return build(session, reviewPayload, reviewPayload !== undefined);
         }
@@ -604,10 +642,13 @@ export const createSessionManager = (
       }
     }
     const session = owned(await openFn(ref, ledger), ledger);
+    if (reviewDeps) {
+      session.deps = { ...reviewDeps, ...session.deps };
+    }
     ledger.attach(session);
     // GitHub's Viewed checkboxes are imported once the session is the PR's
     // current one, so the import publishes like any review write.
-    await review.importViewedStates(session);
+    await review.importViewedStates(session, reviewDeps);
     if (cache?.save) {
       try {
         await cache.save(ref, session);
@@ -623,10 +664,17 @@ export const createSessionManager = (
       await openFn(ref, ledger, entries.get(key)?.managed?.entry.session),
       ledger,
     );
+    if (reviewDeps) {
+      session.deps = { ...reviewDeps, ...session.deps };
+    }
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = entries.get(key)?.managed?.entry.session;
-    if (serving) await review.adoptLastReview(session, serving);
+    const scopeDeps = createScopeDeps({
+      connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+    });
+    if (serving)
+      await review.adoptLastReview(session, serving, scopeDeps, session.deps ?? reviewDeps);
     if (cache?.save) {
       try {
         await cache.save(ref, session);
@@ -644,7 +692,7 @@ export const createSessionManager = (
         ledger.replace(session);
       },
     });
-    await review.importViewedStates(session);
+    await review.importViewedStates(session, reviewDeps);
     return managed.entry;
   };
 

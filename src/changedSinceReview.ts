@@ -42,7 +42,7 @@ import {
 } from "./marks.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import * as review from "./review.ts";
-import { ensureScope } from "./scopeResolver.ts";
+import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB } from "./state.ts";
 
@@ -277,17 +277,18 @@ const computeSeenItems = async (
  * scope that cannot be resolved is left to `compute`, which then offers its
  * groups for navigation only.
  */
-export const ensureSignalScopes = async (session: Session): Promise<void> => {
+export const ensureSignalScopes = async (session: Session, deps?: ScopeDeps): Promise<void> => {
   const commits = new Set((session.pr.commits ?? []).map((c) => c.oid));
   const reviewed = new Set(
     session.state.marks
       .map((m) => m.markedAt)
       .filter((rev) => rev !== session.head && commits.has(rev)),
   );
+  const scopeDeps = deps ?? createScopeDeps({ connectivity: session.deps?.connectivity });
   await Promise.all(
     [...reviewed].map(async (oid) => {
       try {
-        const resolved = await ensureScope(session, { kind: "since", oid });
+        const resolved = await ensureScope(session, { kind: "since", oid }, scopeDeps);
         await prefetchScopeDiff(session, { base: resolved.left, head: resolved.right }, "shown");
       } catch {
         // `compute` reports the scope's groups unmapped.

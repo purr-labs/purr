@@ -15,7 +15,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { FakeGh } from "./helpers/fakeGhEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
@@ -145,8 +146,14 @@ const setup = async (
     notes: [],
     repoPath: repo.cloneDir,
   });
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t, { connectivity: connectivity.defaultConnectivity });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -154,6 +161,7 @@ const setup = async (
   gh.respondWhen("pr view", prJson(repo));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
+  gh.reset();
   const post = (body: object): Promise<Response> =>
     fetch(`${pr}/review/comments`, {
       method: "POST",

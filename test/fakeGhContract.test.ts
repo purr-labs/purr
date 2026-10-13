@@ -20,6 +20,7 @@ import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
 import { installFakeGh, type FakeGhOptions, type FakeGh } from "./helpers/fakeGh.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { TestContext } from "node:test";
 import { skipOnBun } from "./helpers/runtime.ts";
@@ -915,10 +916,10 @@ void test("regression 2: failing stdin read exits 1 before sending and records n
   assert.equal(gh.recorded().length, 0);
 });
 
-void test("regression 3: probe timeout kills process group and child process exits within 7s", async () => {
-  const ghDir = process.env.PATH!.split(":")[0]!;
-  const shimDir = join(ghDir, "curl-shim-dir");
-  mkdirSync(shimDir);
+void test("regression 3: probe timeout kills process group and child process exits within 7s", async (t) => {
+  // Its own scratch dir: no fake gh is installed here, so the first PATH entry
+  // is a real directory of the user's (it once held a stray shim this way).
+  const shimDir = tmpDir(t, "purr-curl-shim-");
   const curlShim = join(shimDir, "curl");
   const shimPid = join(shimDir, "curl.pid");
   // `exec` keeps the shim's pid: the sleeping "curl" is exactly that process.

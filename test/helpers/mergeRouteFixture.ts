@@ -19,11 +19,13 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh, type FakeGh } from "./fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
+import type { FakeGh } from "./fakeGhEngine.ts";
+export type { FakeGh } from "./fakeGhEngine.ts";
 import { tmpDir } from "./tmp.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { startServer } from "../../src/server.ts";
-import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
+import { resetForTests as resetConnectivity, defaultConnectivity } from "../../src/connectivity.ts";
 
 export const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -141,14 +143,14 @@ export const json = async <T>(response: Response): Promise<T> => (await response
 export interface Fixture {
   pr: string;
   headOid: string;
-  gh: FakeGh;
+  gh: FakeGitHub;
   server: Server;
 }
 
 /**
- * Opens the scratch PR's session, then swaps in a DEFAULT-DENY fake `gh` for the
- * test itself: the session build needs three generic answers, but everything the
- * merge routes then do must be explicitly registered or fail loudly.
+ * Opens the scratch PR's session, using an in-process DEFAULT-DENY fake `gh`
+ * for the test itself: the session build needs three generic answers, but
+ * everything the merge routes then do must be explicitly registered or fail loudly.
  *
  * `sleep`/`now`, when given, replace the stacked-PR async merge poll loop's
  * real 1s-interval clock and wall-clock deadline (§5.4) with test stand-ins,
@@ -181,11 +183,13 @@ export const openFixture = async (
     repoPath: cloneDir,
   });
 
-  const boot = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
     ...(sleep !== undefined && { sleep }),
     ...(now !== undefined && { now }),
   });
@@ -195,11 +199,11 @@ export const openFixture = async (
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}/api/pr/octo/smoke/1`;
 
-  boot.respond(prJson(headOid), "{}", "{}");
+  gh.respond(prJson(headOid), "{}", "{}");
   assert.equal((await fetch(`${pr}/session`)).status, 200);
-  // From here on: nothing unregistered reaches gh, and no mutation reaches it
-  // at all unless the test says so.
-  return { pr, headOid, gh: installFakeGh(t, { defaultDeny: true }), server };
+
+  gh.reset({ defaultDeny: true });
+  return { pr, headOid, gh, server };
 };
 
 /**

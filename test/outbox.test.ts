@@ -4,7 +4,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, symlinkSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -515,4 +515,101 @@ void test("an aborted replayAllOutboxes run does not record a completed sync", a
   await replayAllOutboxes(deps);
   assert.equal(lastSyncResult(), null);
   assert.equal(outboxCount(), 1);
+});
+
+void test("replayAllOutboxes with different representations of the same store is single-flight and binds store", async (t) => {
+  const dir = tmpDir(t, "purr-outbox-path-");
+  const symDir = tmpDir(t, "purr-outbox-sym-");
+  const sym = join(symDir, "link");
+  symlinkSync(dir, sym);
+
+  t.after(() => {
+    resetReplayForTests();
+  });
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "canonical" },
+    },
+    dir,
+  );
+
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const deps = recordingDeps({ comment: () => gate });
+
+  const path1 = dir;
+  const path2 = sym;
+  const path3 = `${dir}/`;
+
+  const first = replayAllOutboxes(deps, { stateDir: path1 });
+  assert.equal(isReplaying(path1), true);
+  assert.equal(isReplaying(path2), true);
+  assert.equal(isReplaying(path3), true);
+
+  // The second and third replay calls with symlink/slash must recognize the in-flight replay on the canonical store.
+  const second = replayAllOutboxes(deps, { stateDir: path2 });
+  const third = replayAllOutboxes(deps, { stateDir: path3 });
+  release();
+  await Promise.all([first, second, third]);
+  assert.equal(isReplaying(path1), false);
+  assert.equal(isReplaying(path2), false);
+  assert.equal(isReplaying(path3), false);
+
+  assert.deepEqual(
+    deps.log.filter((line) => line.startsWith("comment")),
+    [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 canonical`],
+  );
+  assert.equal(loadOutbox(REPO, PR, dir), null);
+});
+
+void test("retargeting a symlink alias while a post is awaiting must not leave the original entry queued", async (t) => {
+  const dirA = tmpDir(t, "purr-store-a-");
+  const dirB = tmpDir(t, "purr-store-b-");
+  const symlinkPath = join(tmpDir(t, "purr-symlink-"), "link");
+  symlinkSync(dirA, symlinkPath);
+
+  t.after(() => {
+    resetReplayForTests();
+  });
+
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "LINE",
+        line: 5,
+        side: "RIGHT",
+        body: "symlink entry",
+      },
+    },
+    dirA,
+  );
+
+  const deps1 = recordingDeps({
+    comment: async () => {
+      // While the post dispatch is in flight, retarget the symlink to dirB
+      unlinkSync(symlinkPath);
+      symlinkSync(dirB, symlinkPath);
+    },
+  });
+
+  await replayAllOutboxes(deps1, { stateDir: symlinkPath });
+
+  // The original entry in dirA must have been removed using the captured canonical store
+  assert.equal(loadOutbox(REPO, PR, dirA), null, "entry must be removed from canonical store A");
+
+  // A subsequent replay on dirA must find nothing queued and dispatch nothing
+  const deps2 = recordingDeps();
+  await replayAllOutboxes(deps2, { stateDir: dirA });
+  assert.equal(deps2.log.length, 0, "no second post on the next replay");
 });

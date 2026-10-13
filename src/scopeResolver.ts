@@ -112,11 +112,17 @@ export interface ScopeDeps {
   reviewCommits?: readonly string[];
 }
 
-export const defaultScopeDeps: ScopeDeps = {
+export const createScopeDeps = (
+  options: {
+    connectivity?: connectivity.Connectivity;
+  } = {},
+): ScopeDeps => ({
   mergeTree: defaultPrRelativeDeps.mergeTree,
   fetchOid: git.fetchOid,
-  isOnline: connectivity.isOnline,
-};
+  isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
+});
+
+export const defaultScopeDeps: ScopeDeps = createScopeDeps();
 
 /**
  * A since R that couldn't be loaded: the scope falls back to the whole PR,

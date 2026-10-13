@@ -393,6 +393,7 @@ export const jobPercent = (commitsLocal: number, commitsTotal: number | null): n
     : null;
 
 export interface DeepenerOptions {
+  github?: github.GitHub;
   queue?: FetchQueue;
   now?: () => number;
   spawn?: DeepenSpawn;
@@ -561,7 +562,8 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
   const queue = options.queue ?? fetchQueue;
   const now = options.now ?? Date.now;
   const spawnStep = options.spawn ?? spawnDeepenStep;
-  const scaleOf = options.scale ?? github.repositoryScale;
+  const scaleOf =
+    options.scale ?? (options.github ? options.github.repositoryScale : github.repositoryScale);
   const commitsTotalOf =
     options.commitsTotal ?? (async (repo: string) => (await scaleOf(repo)).commits);
   const autoMaxBytes = options.autoMaxBytes ?? historyAutoMaxBytes;

@@ -4,6 +4,8 @@
 
 import { emitKeypressEvents } from "node:readline";
 
+import type { GitHub, GitHubContext } from "./github.ts";
+import type { Connectivity } from "./connectivity.ts";
 import * as review from "./review.ts";
 import { createPrOwners, readOwner } from "./prOwners.ts";
 import { ownerClient, type OwnerClient } from "./ownerClient.ts";
@@ -160,6 +162,9 @@ export const renderStatus = (message: string, columns: number): string =>
 export interface RunTuiOptions {
   target?: string;
   viewer?: string;
+  context?: GitHubContext;
+  github?: GitHub;
+  connectivity?: Connectivity;
 }
 
 /** Minimal shape of the readline 'keypress' event's key argument that this file relies on. */
@@ -242,13 +247,23 @@ export const applyRedraw = async (
   }
 };
 
-export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions): Promise<void> => {
+export const runTui = async ({
+  target,
+  viewer: requestedViewer,
+  context,
+  github: explicitGithub,
+  connectivity: explicitConnectivity,
+}: RunTuiOptions): Promise<void> => {
   loadWhitespaceMode();
   const initialMode = currentWhitespaceMode();
   // This process's own owner registry: released on quit, so the owner file
   // goes with it (spec §2.5).
   const owners = createPrOwners();
-  const session = await review.openSession(target, owners);
+  const reviewDeps: review.ReviewDeps = {
+    github: explicitGithub ?? context?.github,
+    connectivity: explicitConnectivity ?? context?.connectivity,
+  };
+  const session = await review.openSession(target, owners, reviewDeps);
   const [owner = "", repo = ""] = session.repo.toLowerCase().split("/");
   // A PR another window owns: written through it, and leased there while shown.
   const remote = session.ledger.readOnly
@@ -534,7 +549,7 @@ export const runTui = async ({ target, viewer: requestedViewer }: RunTuiOptions)
         loadWhitespaceMode();
         message = "syncing…";
         act(async () => {
-          const result = await review.syncViewed(session);
+          const result = await review.syncViewed(session, reviewDeps);
           message = `synced ${result.pushed} change(s) of ${result.total} files`;
         });
         break;

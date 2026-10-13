@@ -39,7 +39,7 @@ import type {
   SearchResultPr,
 } from "@purr/api-types";
 
-import { isNetworkError, isOnline } from "./connectivity.ts";
+import { isNetworkError, isOnline as defaultIsOnline } from "./connectivity.ts";
 import { ghBudget, type GhBudget } from "./ghBudget.ts";
 import { RateLimitedError } from "./github.ts";
 import { isValidRepoSegment } from "@purr/github-refs";
@@ -121,6 +121,9 @@ export interface PrSearcherDeps {
   recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
   /** The shared rate budget. Defaults to the process-wide meter. */
   budget?: Pick<GhBudget, "reserveFor" | "markExhausted">;
+  /** Online predicate. Defaults to the shared connectivity tracker. */
+  isOnline?: () => boolean;
+  connectivity?: { isOnline: () => boolean };
   /**
    * Identifies WHOSE `involves:@me` set the `yours` tier holds, so a
    * `gh auth switch` cannot serve one account's PRs to another. Defaults to a
@@ -245,12 +248,15 @@ export const createPrSearcher = ({
   remote,
   recents,
   budget = ghBudget,
+  isOnline,
+  connectivity,
   viewerKey = () => "@me",
   ttlMs = 60_000,
   scopeTtlMs = 60_000,
   yoursTtlMs = 300_000,
   now = Date.now,
 }: PrSearcherDeps): PrSearcher => {
+  const onlineCheck = isOnline ?? connectivity?.isOnline ?? defaultIsOnline;
   const textCache = new Map<string, CacheEntry>();
   const scopeCache = new Map<string, CacheEntry>();
   const yoursCache = new Map<string, CacheEntry>();
@@ -426,7 +432,7 @@ export const createPrSearcher = ({
     // gh can reach GitHub (every gh call reports in), so the three tiers of a
     // single keystroke used to spawn three doomed processes and wait out their
     // DNS timeouts to rediscover it. The connectivity poller owns the retry.
-    if (!isOnline()) return { prs: [], total: 0, state: { status: "offline" } };
+    if (!onlineCheck()) return { prs: [], total: 0, state: { status: "offline" } };
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
       return {

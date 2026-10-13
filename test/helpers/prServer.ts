@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { tmpDir } from "./tmp.ts";
-import { installFakeGh } from "./fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { startServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
@@ -127,7 +127,7 @@ export const startPrServer = async (
   answerOpen: () => void;
   server: Server;
   ref: PrRef;
-  gh: ReturnType<typeof installFakeGh>;
+  gh: FakeGitHub;
 }> => {
   // Push the base branch and the PR head ref for real: the session build's
   // `fetchPullRequestFull` fetches both from `origin` before any diff runs.
@@ -167,11 +167,13 @@ export const startPrServer = async (
     if (prevCache === undefined) delete process.env.PURR_CACHE_DIR;
     else process.env.PURR_CACHE_DIR = prevCache;
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   server = await startServer({
     initial: null,
     port: 0,
     open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
     ...(opts.owners ? { owners: opts.owners } : {}),
     ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
   });

@@ -483,6 +483,7 @@ export const installFakeGh = (
     respondWhen: engine.respondWhen,
     respondAlways: engine.respondAlways,
     respondWhenGated: engine.respondWhenGated,
+    reset: engine.reset,
     idle: async (timeoutMs = 5_000): Promise<void> => {
       const start = Date.now();
       await engine.idle(timeoutMs);

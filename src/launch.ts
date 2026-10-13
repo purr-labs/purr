@@ -5,6 +5,8 @@
 
 import type { Server } from "node:http";
 
+import type { GitHub, GitHubContext } from "./github.ts";
+import type { Connectivity } from "./connectivity.ts";
 import { createDeepener } from "./deepen.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
@@ -19,6 +21,9 @@ export interface LaunchWebOptions {
   open: boolean;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
+  github?: GitHub;
+  connectivity?: Connectivity;
+  context?: GitHubContext;
 }
 
 export interface LaunchedWeb {
@@ -49,7 +54,10 @@ export interface LaunchedWeb {
  */
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
   const storage = createStorageJanitor();
+  const github = options.github ?? options.context?.github;
+  const connectivity = options.connectivity ?? options.context?.connectivity;
   const deepen = createDeepener({
+    github,
     onCloneComplete: (dir) => storage.onCloneComplete(dir),
     // Settings → Storage must never show a row that is a minute behind the
     // download it is describing: the inventory's own 60s cache is fine, the
@@ -70,6 +78,8 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     shell: options.shell,
     storage,
     deepen,
+    github,
+    connectivity,
   });
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();

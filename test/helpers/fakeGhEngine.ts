@@ -50,6 +50,7 @@ export interface FakeGh {
     payload: string,
   ) => { reached: () => Promise<void>; release: () => void };
   idle: (timeoutMs?: number) => Promise<void>;
+  reset: (options?: FakeGhOptions) => void;
 }
 
 export interface FakeGhOptions {
@@ -322,6 +323,15 @@ export const createFakeGhEngine = ({ defaultDeny = false }: FakeGhOptions = {}):
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
       throw new Error("Timed out waiting for fake gh to be idle");
+    },
+    reset: (newOpts?: FakeGhOptions): void => {
+      callCounter = 0;
+      queue.length = 0;
+      allRules.length = 0;
+      recordedCalls.length = 0;
+      if (newOpts?.defaultDeny !== undefined) {
+        defaultDeny = newOpts.defaultDeny;
+      }
     },
     execute,
     dispose: (): void => {
