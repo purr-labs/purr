@@ -89,6 +89,10 @@ When fixing a bug:
 
 ### 4.2 Standard Quality Gates
 
+While working, validate changes with the fast loop: `pnpm run test:fast`
+(the server suite on Bun, in parallel, then the web suite). It is not a
+gate: a few tests that need Node are left out or skipped there.
+
 Before committing or creating a PR, run the required project checks:
 
 ```bash
