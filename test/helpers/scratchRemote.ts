@@ -20,6 +20,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { builderGit } from "./fixtureGit.ts";
 
 export interface ScratchRemoteOptions {
   /** Commits on `main` before the PR branches off. */
@@ -128,6 +129,11 @@ const commit = (dir: string, message: string): string => {
   return scratchGit(dir, "rev-parse", "HEAD");
 };
 
+const commitInBuilder = (dir: string, message: string): void => {
+  builderGit("-C", dir, "add", "-A");
+  builderGit("-C", dir, "commit", "-qm", message);
+};
+
 /**
  * Builds `<root>/github.com/<owner>/<repo>.git` (bare) plus the work clone
  * that produced it. Everything is deterministic: fixed author/committer
@@ -153,13 +159,13 @@ export const makeScratchRemote = (
   }
   const originDir = join(root, "github.com", owner, `${repo}.git`);
   mkdirSync(originDir, { recursive: true });
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+  builderGit("init", "-q", "--bare", "-b", "main", originDir);
   const workDir = join(root, "work");
-  execFileSync("git", ["init", "-q", "-b", "main", workDir]);
-  scratchGit(workDir, "config", "user.email", "scratch@example.invalid");
-  scratchGit(workDir, "config", "user.name", "scratch");
-  scratchGit(workDir, "config", "commit.gpgsign", "false");
-  scratchGit(workDir, "config", "remote.origin.url", originDir);
+  builderGit("init", "-q", "-b", "main", workDir);
+  builderGit("-C", workDir, "config", "user.email", "scratch@example.invalid");
+  builderGit("-C", workDir, "config", "user.name", "scratch");
+  builderGit("-C", workDir, "config", "commit.gpgsign", "false");
+  builderGit("-C", workDir, "config", "remote.origin.url", originDir);
 
   // Base history over f.txt and g.txt (renamed to h.txt half way through, so
   // `log --follow` has a rename to track and blame has a `previous` field).
@@ -169,58 +175,61 @@ export const makeScratchRemote = (
   for (let index = 1; index <= baseCommits; index += 1) {
     appendFileSync(join(workDir, "f.txt"), `f line ${index}\n`);
     if (index === renameAt) {
-      scratchGit(workDir, "mv", "g.txt", "h.txt");
+      builderGit("-C", workDir, "mv", "g.txt", "h.txt");
       appendFileSync(join(workDir, "h.txt"), `renamed at ${index}\n`);
     } else if (rename && index > renameAt) {
       appendFileSync(join(workDir, "h.txt"), `h line ${index}\n`);
     } else {
       appendFileSync(join(workDir, "g.txt"), `g line ${index}\n`);
     }
-    const oid = commit(workDir, `base ${index}`);
-    if (index === 1) rootOid = oid;
+    commitInBuilder(workDir, `base ${index}`);
+    if (index === 1) {
+      rootOid = builderGit("-C", workDir, "rev-parse", "HEAD");
+    }
   }
-  const forkOid = scratchGit(workDir, "rev-parse", "HEAD");
+  const forkOid = builderGit("-C", workDir, "rev-parse", "HEAD");
   const trackedFile = rename ? "h.txt" : "g.txt";
 
   // The PR branch. Its commits touch the tracked file (so blame over it has
   // both PR-authored and base-authored lines) plus its own p.txt.
-  scratchGit(workDir, "checkout", "-qb", "pr");
+  builderGit("-C", workDir, "checkout", "-qb", "pr");
   const ordinary = mergesBase ? prCommits - 1 : prCommits;
   const prOids: string[] = [];
   for (let index = 1; index <= ordinary; index += 1) {
     appendFileSync(join(workDir, trackedFile), `pr line ${index}\n`);
     writeFileSync(join(workDir, "p.txt"), `pr ${index}\n`);
-    prOids.push(commit(workDir, `pr ${index}`));
+    commitInBuilder(workDir, `pr ${index}`);
+    prOids.push(builderGit("-C", workDir, "rev-parse", "HEAD"));
   }
 
   // Advance main so the merge below has something to bring in. main only
   // touches f.txt, the PR only the tracked file and p.txt — never a conflict.
-  scratchGit(workDir, "checkout", "-q", "main");
+  builderGit("-C", workDir, "checkout", "-q", "main");
   if (mergesBase) {
     for (let index = 1; index <= 3; index += 1) {
       appendFileSync(join(workDir, "f.txt"), `main ahead ${index}\n`);
-      commit(workDir, `main ahead ${index}`);
+      commitInBuilder(workDir, `main ahead ${index}`);
     }
   }
-  const mainTip = scratchGit(workDir, "rev-parse", "HEAD");
-  scratchGit(workDir, "checkout", "-q", "pr");
+  const mainTip = builderGit("-C", workDir, "rev-parse", "HEAD");
+  builderGit("-C", workDir, "checkout", "-q", "pr");
   if (mergesBase) {
-    scratchGit(workDir, "merge", "-q", "--no-ff", "-m", "merge main into pr", mainTip);
-    prOids.push(scratchGit(workDir, "rev-parse", "HEAD"));
+    builderGit("-C", workDir, "merge", "-q", "--no-ff", "-m", "merge main into pr", mainTip);
+    prOids.push(builderGit("-C", workDir, "rev-parse", "HEAD"));
   }
-  const headOid = scratchGit(workDir, "rev-parse", "HEAD");
+  const headOid = builderGit("-C", workDir, "rev-parse", "HEAD");
   const trueMergeBase = mergesBase ? mainTip : forkOid;
   // The base branch moves on AFTER the PR's last commit and the PR does not
   // merge it: `main`'s tip stops being an ancestor of head at all.
   let publishedMainTip = mainTip;
   if (advanceBaseAfter > 0) {
-    scratchGit(workDir, "checkout", "-q", "main");
+    builderGit("-C", workDir, "checkout", "-q", "main");
     for (let index = 1; index <= advanceBaseAfter; index += 1) {
       appendFileSync(join(workDir, "f.txt"), `main after the pr ${index}\n`);
-      commit(workDir, `main after the pr ${index}`);
+      commitInBuilder(workDir, `main after the pr ${index}`);
     }
-    publishedMainTip = scratchGit(workDir, "rev-parse", "HEAD");
-    scratchGit(workDir, "checkout", "-q", "pr");
+    publishedMainTip = builderGit("-C", workDir, "rev-parse", "HEAD");
+    builderGit("-C", workDir, "checkout", "-q", "pr");
   }
   // A stale `baseRefOid`: the same number of steps further back along the
   // base chain that `mergeBaseDistance` asks for, measured from head.
@@ -230,9 +239,10 @@ export const makeScratchRemote = (
   const mergeBase =
     extraSteps === 0
       ? trueMergeBase
-      : scratchGit(workDir, "rev-parse", `${trueMergeBase}~${extraSteps}`);
+      : builderGit("-C", workDir, "rev-parse", `${trueMergeBase}~${extraSteps}`);
 
-  scratchGit(
+  builderGit(
+    "-C",
     workDir,
     "push",
     "-q",
@@ -240,9 +250,9 @@ export const makeScratchRemote = (
     `${publishedMainTip}:refs/heads/main`,
     `${headOid}:refs/pull/${number}/head`,
   );
-  // Leave the work clone on main so a later `pushPrCommits` can pick the
+  // Leave the work clone on pr so a later `pushPrCommits` can pick the
   // branch it wants explicitly.
-  scratchGit(workDir, "checkout", "-q", "pr");
+  builderGit("-C", workDir, "checkout", "-q", "pr");
 
   return {
     originDir,

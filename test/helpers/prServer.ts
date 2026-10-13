@@ -20,6 +20,7 @@ import type { ReviewState } from "../../src/state.ts";
 import type { PrOwners } from "../../src/prOwners.ts";
 import type { PrRef } from "../../src/sessions.ts";
 import { testLedger } from "./ledger.ts";
+import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -37,13 +38,18 @@ export const initRepo = (t: TestContext, prefix: string): string => {
   const root = tmpDir(t, prefix);
   const originDir = join(root, "github.com", "octo", "smoke.git");
   mkdirSync(originDir, { recursive: true });
-  execFileSync("git", ["init", "-q", "--bare", "-b", "main", originDir]);
+  builderGitInit("init", "-q", "--bare", "-b", "main", originDir);
   const cloneDir = join(root, "clone");
-  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
-    stdio: ["ignore", "ignore", "ignore"],
-  });
-  git(cloneDir, "config", "user.name", "tester");
-  git(cloneDir, "config", "user.email", "tester@example.com");
+  builderGitQuiet(
+    "clone",
+    "-c",
+    "user.name=tester",
+    "-c",
+    "user.email=tester@example.com",
+    "-q",
+    originDir,
+    cloneDir,
+  );
   return cloneDir;
 };
 
@@ -62,9 +68,12 @@ export const commitFile = (
     git(root, "add", path);
   }
   git(root, "commit", "-qm", message);
-  const oid = git(root, "rev-parse", "HEAD");
-  const blob = content === null ? "absent" : git(root, "rev-parse", `${oid}:${path}`);
-  return { oid, blob };
+  if (content === null) {
+    const oid = git(root, "rev-parse", "HEAD");
+    return { oid, blob: "absent" };
+  }
+  const [oid, blob] = git(root, "rev-parse", "HEAD", `HEAD:${path}`).trim().split(/\s+/);
+  return { oid: oid!, blob: blob! };
 };
 
 export const blobAt = (root: string, oid: string, path: string): string =>
