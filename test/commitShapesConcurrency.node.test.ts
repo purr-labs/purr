@@ -1,7 +1,9 @@
 // Commit shapes build a few commits at once (one refresh pays for the PR's
 // commits in rounds, not one by one), in the PR's order, off one parent read.
 // `src/git.ts` captures `promisify(execFile)` on load, so the counting shim is
-// installed first and every `src/` import below is dynamic.
+// installed first and every `src/` import below is dynamic. Node only
+// (`*.node.test.ts`): Bun's built-ins do not reflect the patched exports,
+// so every count would pass for the wrong reason.
 
 import assert from "node:assert/strict";
 import cp, { execFileSync } from "node:child_process";

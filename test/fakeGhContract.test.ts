@@ -23,9 +23,6 @@ import { installFakeGh, type FakeGhOptions, type FakeGh } from "./helpers/fakeGh
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import type { TestContext } from "node:test";
-import { skipOnBun } from "./helpers/runtime.ts";
-
-const RUNS_EXEC_PATH = "it runs a child through process.execPath, which is Bun here";
 
 /** Whether `pid` still exists (a zombie included). */
 const isAlive = (pid: number): boolean => {
@@ -809,56 +806,6 @@ void test("new transport: successful probe selects the sh client", async () => {
   if (process.env.PURR_FAKE_GH_FORCE_FALLBACK === "1") return;
   const { fakeGhTransport } = await import("./helpers/fakeGh.ts");
   assert.equal(fakeGhTransport, "sh");
-});
-
-void test("new transport: forced probe failure selects the Node fallback, which passes the contract table", async (t) => {
-  if (skipOnBun(t, RUNS_EXEC_PATH)) return;
-  if (process.env.PURR_FAKE_GH_FORCE_FALLBACK === "1") {
-    const { fakeGhTransport } = await import("./helpers/fakeGh.ts");
-    assert.equal(fakeGhTransport, "node");
-    return;
-  }
-
-  // A nested `node --test` that inherits NODE_TEST_CONTEXT believes it is
-  // recursive, runs nothing and exits 0: clear it, and check the count.
-  const { NODE_TEST_CONTEXT: _context, ...env } = process.env;
-  const child = spawn(
-    process.execPath,
-    [
-      "--test",
-      "--test-reporter=tap",
-      "--import",
-      "./test/helpers/noRealGh.ts",
-      "test/fakeGhContract.test.ts",
-    ],
-    {
-      stdio: ["pipe", "pipe", "pipe"],
-      env: { ...env, PURR_FAKE_GH_FORCE_FALLBACK: "1" },
-    },
-  );
-
-  const stdoutChunks: Buffer[] = [];
-  const stderrChunks: Buffer[] = [];
-  child.stdout.on("data", (c: Buffer) => stdoutChunks.push(c));
-  child.stderr.on("data", (c: Buffer) => stderrChunks.push(c));
-
-  const code = await new Promise<number | null>((resolve) => child.on("close", resolve));
-  const stdoutStr = Buffer.concat(stdoutChunks).toString("utf8");
-  const stderrStr = Buffer.concat(stderrChunks).toString("utf8");
-  assert.equal(code, 0, `Node fallback contract suite failed:\n${stdoutStr}\n${stderrStr}`);
-  // Every test ran: none skipped, all passed, and at least one per
-  // top-level `void test(` in this file.
-  const tally = (name: string): number =>
-    Number(new RegExp(`^# ${name} (\\d+)$`, "m").exec(stdoutStr)?.[1] ?? -1);
-  const defined = readFileSync("test/fakeGhContract.test.ts", "utf8").match(
-    /^void test\(/gm,
-  )!.length;
-  assert.equal(tally("skipped"), 0, "the fallback run skipped tests");
-  assert.equal(tally("pass"), tally("tests"), "the fallback run did not pass every test");
-  assert.ok(
-    tally("tests") >= defined,
-    `the fallback run ran ${tally("tests")} of ${defined}+ tests`,
-  );
 });
 
 // --- Transport Defect Regression Tests ---

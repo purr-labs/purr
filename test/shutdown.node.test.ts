@@ -1,4 +1,5 @@
-// What `kill <purr>` leaves behind (review finding C6).
+// What `kill <purr>` leaves behind (review finding C6). Node only
+// (`*.node.test.ts`): it runs the CLI through process.execPath, as Node runs it.
 //
 // `stopAll` was wired to `server.on("close")` and nothing ever closed the
 // server: `bin/purr.ts` had no signal handler, so `Ctrl-C` or `kill` took the

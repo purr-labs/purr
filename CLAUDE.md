@@ -13,8 +13,8 @@ Please refer to the authoritative agent instructions in **`AGENTS.md`**.
 ## Quality Gates
 
 ```bash
-pnpm run test:fast # While working: server suite on Bun + web suite (not a gate)
-pnpm test          # Runs server and web test suites
+pnpm test          # Server suite on Bun (+ *.node.test.ts on Node), then web
+pnpm run test:node # Whole server suite on Node (the CLI's runtime), before a release
 pnpm run typecheck # TypeScript checks (node, web, desktop)
 pnpm run lint      # oxlint (type-aware)
 pnpm run fmt:check # oxfmt check

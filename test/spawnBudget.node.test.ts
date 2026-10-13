@@ -1,7 +1,9 @@
 // The git spawn budget per scope kind (design 2026-09-28 §1): exact scopes
 // cost nothing to repeat, replayed ones one batched object check per request.
 // `src/git.ts` captures `promisify(execFile)` on load, so the counting shim is
-// installed first and every `src/` import below is dynamic.
+// installed first and every `src/` import below is dynamic. Node only
+// (`*.node.test.ts`): Bun's built-ins do not reflect the patched exports,
+// so every count would pass for the wrong reason.
 
 import assert from "node:assert/strict";
 import cp from "node:child_process";

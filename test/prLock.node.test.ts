@@ -1,3 +1,5 @@
+// The PR lock between processes, in Node and Deno. Node only
+// (`*.node.test.ts`): its "node" side is process.execPath, which must be Node.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";

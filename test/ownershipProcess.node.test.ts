@@ -1,5 +1,6 @@
 // Two processes claiming one PR get exactly one owner, in Node and Deno
-// (review-revision spec §2.5, §5 item 5).
+// (review-revision spec §2.5, §5 item 5). Node only (`*.node.test.ts`): its
+// "node" side is process.execPath, which must be Node.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";

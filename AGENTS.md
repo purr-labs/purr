@@ -89,14 +89,17 @@ When fixing a bug:
 
 ### 4.2 Standard Quality Gates
 
-While working, validate changes with the fast loop: `pnpm run test:fast`
-(the server suite on Bun, in parallel, then the web suite). It is not a
-gate: a few tests that need Node are left out or skipped there.
+`pnpm test` runs the server suite on Bun (1.4.3 or newer, from PATH or
+`~/.bun/bin`), the few tests that need Node (`test/*.node.test.ts`) on
+Node beside it, then the web suite. Use it while working too. A test that
+only works on Node goes in a `*.node.test.ts` file, with the reason in its
+header. `pnpm run test:node` runs the whole server suite on Node, the
+CLI's runtime: run it before a release.
 
 Before committing or creating a PR, run the required project checks:
 
 ```bash
-# 1. Full test suite (both web and server tests)
+# 1. Full test suite (server on Bun + Node-only tests, then web)
 pnpm test
 
 # 2. Type checking (Node, Web, and Desktop)
