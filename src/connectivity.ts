@@ -93,52 +93,83 @@ export interface ConnectivitySnapshot {
   since: string;
 }
 
-type TransitionListener = (online: boolean) => void;
+export type TransitionListener = (online: boolean) => void;
 
-let online = true;
-let since = new Date().toISOString();
-const listeners = new Set<TransitionListener>();
+export interface Connectivity {
+  isOnline: () => boolean;
+  reportGhSuccess: () => void;
+  reportGhFailure: (error: unknown) => GhFailureKind;
+  snapshot: () => ConnectivitySnapshot;
+  onTransition: (listener: TransitionListener) => () => void;
+  subscribe: (listener: TransitionListener) => () => void;
+  resetForTests: () => void;
+}
 
-const transitionTo = (next: boolean): void => {
-  if (online === next) return;
-  online = next;
-  since = new Date().toISOString();
-  for (const listener of listeners) listener(next);
+export const createConnectivity = (): Connectivity => {
+  let online = true;
+  let since = new Date().toISOString();
+  const listeners = new Set<TransitionListener>();
+
+  const transitionTo = (next: boolean): void => {
+    if (online === next) return;
+    online = next;
+    since = new Date().toISOString();
+    for (const listener of listeners) listener(next);
+  };
+
+  const onTransition = (listener: TransitionListener): (() => void) => {
+    listeners.add(listener);
+    return () => listeners.delete(listener);
+  };
+
+  return {
+    isOnline: (): boolean => online,
+    reportGhSuccess: (): void => {
+      transitionTo(true);
+    },
+    reportGhFailure: (error: unknown): GhFailureKind => {
+      const kind = classifyGhError(error);
+      if (kind === "network") transitionTo(false);
+      return kind;
+    },
+    snapshot: (): ConnectivitySnapshot => ({ online, since }),
+    onTransition,
+    subscribe: onTransition,
+    resetForTests: (): void => {
+      online = true;
+      since = new Date().toISOString();
+      listeners.clear();
+    },
+  };
 };
+
+export const defaultConnectivity = createConnectivity();
 
 /** Reported by every successful gh call — flips offline→online (and notifies). */
-export const reportGhSuccess = (): void => {
-  transitionTo(true);
-};
+export const reportGhSuccess = (): void => defaultConnectivity.reportGhSuccess();
 
 /**
  * Reported by every failed gh call. Only a network-classified failure flips
  * online→offline; API errors are proof GitHub answered. Returns the
  * classification so callers can branch on it without re-classifying.
  */
-export const reportGhFailure = (error: unknown): GhFailureKind => {
-  const kind = classifyGhError(error);
-  if (kind === "network") transitionTo(false);
-  return kind;
-};
+export const reportGhFailure = (error: unknown): GhFailureKind =>
+  defaultConnectivity.reportGhFailure(error);
 
-export const isOnline = (): boolean => online;
+export const isOnline = (): boolean => defaultConnectivity.isOnline();
 
-export const snapshot = (): ConnectivitySnapshot => ({ online, since });
+export const snapshot = (): ConnectivitySnapshot => defaultConnectivity.snapshot();
 
 /**
  * Subscribes to offline↔online transitions (called with the NEW state);
  * returns the unsubscribe. The server uses the offline→online edge to replay
  * the comment outbox exactly once per reconnect.
  */
-export const onTransition = (listener: TransitionListener): (() => void) => {
-  listeners.add(listener);
-  return () => listeners.delete(listener);
-};
+export const onTransition = (listener: TransitionListener): (() => void) =>
+  defaultConnectivity.onTransition(listener);
+
+export const subscribe = (listener: TransitionListener): (() => void) =>
+  defaultConnectivity.subscribe(listener);
 
 /** Test-only: back to a fresh online state with no listeners. */
-export const resetForTests = (): void => {
-  online = true;
-  since = new Date().toISOString();
-  listeners.clear();
-};
+export const resetForTests = (): void => defaultConnectivity.resetForTests();

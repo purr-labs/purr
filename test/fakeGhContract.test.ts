@@ -19,7 +19,9 @@ import {
 import { createServer } from "node:http";
 import { createServer as createNetServer } from "node:net";
 import { join } from "node:path";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { installFakeGh, type FakeGhOptions, type FakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { TestContext } from "node:test";
 import { skipOnBun } from "./helpers/runtime.ts";
 
 const RUNS_EXEC_PATH = "it runs a child through process.execPath, which is Bun here";
@@ -98,458 +100,562 @@ const runGh = (
   return { child, done };
 };
 
-// --- §3 Contract Table Row: rules ---
-
-void test("rules: one-shot rules match oldest-first and are claimed once", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respondWhen("shared-target", "oldest-rule");
-  gh.respondWhen("shared-target", "newer-rule");
-
-  const first = await runGh(["api", "shared-target", "1"]).done;
-  assert.equal(first.code, 0);
-  assert.equal(first.stdout.toString("utf8"), "oldest-rule");
-
-  const second = await runGh(["api", "shared-target", "2"]).done;
-  assert.equal(second.code, 0);
-  assert.equal(second.stdout.toString("utf8"), "newer-rule");
-});
-
-void test("rules: one-shot beats repeat rule regardless of registration order", async (t) => {
-  const gh = installFakeGh(t);
-  // Repeat registered first
-  gh.respondAlways("target-a", "repeat-payload-a");
-  gh.respondWhen("target-a", "oneshot-payload-a");
-
-  const firstA = await runGh(["api", "target-a", "1"]).done;
-  assert.equal(firstA.code, 0);
-  assert.equal(firstA.stdout.toString("utf8"), "oneshot-payload-a");
-
-  const secondA = await runGh(["api", "target-a", "2"]).done;
-  assert.equal(secondA.code, 0);
-  assert.equal(secondA.stdout.toString("utf8"), "repeat-payload-a");
-
-  // One-shot registered first
-  gh.respondWhen("target-b", "oneshot-payload-b");
-  gh.respondAlways("target-b", "repeat-payload-b");
-
-  const firstB = await runGh(["api", "target-b", "1"]).done;
-  assert.equal(firstB.code, 0);
-  assert.equal(firstB.stdout.toString("utf8"), "oneshot-payload-b");
-
-  const secondB = await runGh(["api", "target-b", "2"]).done;
-  assert.equal(secondB.code, 0);
-  assert.equal(secondB.stdout.toString("utf8"), "repeat-payload-b");
-});
-
-void test("rules: repeat rules match newest-first and repeat indefinitely", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respondAlways("repeat-target", "older-repeat");
-  gh.respondAlways("repeat-target", "newer-repeat");
-
-  for (let i = 0; i < 3; i++) {
-    const res = await runGh(["api", "repeat-target", String(i)]).done;
-    assert.equal(res.code, 0);
-    assert.equal(res.stdout.toString("utf8"), "newer-repeat");
-  }
-});
-
-void test("rules: GraphQL matches on query text, non-GraphQL matches on joined argv", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respondWhen("viewerLogin", "graphql-by-query-arg");
-  gh.respondWhen("mutationDelete", "graphql-by-stdin");
-  gh.respondWhen("repos/purr/pulls", "rest-by-argv");
-
-  const res1 = await runGh(["api", "graphql", "-f", "query={ viewerLogin }"]).done;
-  assert.equal(res1.code, 0);
-  assert.equal(res1.stdout.toString("utf8"), "graphql-by-query-arg");
-
-  const res2 = await runGh(["api", "graphql", "--input", "-"], {
-    stdin: JSON.stringify({ query: "mutation mutationDelete { deleteItem }" }),
-  }).done;
-  assert.equal(res2.code, 0);
-  assert.equal(res2.stdout.toString("utf8"), "graphql-by-stdin");
-
-  const res3 = await runGh(["api", "repos/purr/pulls", "--limit", "10"]).done;
-  assert.equal(res3.code, 0);
-  assert.equal(res3.stdout.toString("utf8"), "rest-by-argv");
-});
-
-// --- §3 Contract Table Row: indexing ---
-
-void test("indexing: an unmatched call answers queue[index] with rule-answered calls counted", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("zero", "one", "two");
-  gh.respondWhen("rule-call", "rule-answered");
-
-  // Call 0: matches rule
-  const res0 = await runGh(["rule-call"]).done;
-  assert.equal(res0.code, 0);
-  assert.equal(res0.stdout.toString("utf8"), "rule-answered");
-
-  // Call 1: unmatched -> answers queue[1] ("one"), NOT queue[0] ("zero")
-  const res1 = await runGh(["unmatched-call-1"]).done;
-  assert.equal(res1.code, 0);
-  assert.equal(res1.stdout.toString("utf8"), "one");
-
-  // Call 2: unmatched -> answers queue[2] ("two")
-  const res2 = await runGh(["unmatched-call-2"]).done;
-  assert.equal(res2.code, 0);
-  assert.equal(res2.stdout.toString("utf8"), "two");
-});
-
-// --- §3 Contract Table Row: gates ---
-
-void test("gates: claimed once; subsequent matching calls fall through", async (t) => {
-  const gh = installFakeGh(t);
-  const gate = gh.respondWhenGated("gated-target", "gated-payload");
-  gh.respondWhen("gated-target", "second-rule-payload");
-
-  const call1 = runGh(["gated-target", "first"]);
-  await gate.reached();
-
-  // Call 2 matches same string, but gate was claimed once, so it hits the second rule
-  const call2 = runGh(["gated-target", "second"]);
-  const res2 = await call2.done;
-  assert.equal(res2.code, 0);
-  assert.equal(res2.stdout.toString("utf8"), "second-rule-payload");
-
-  // Release first call
-  gate.release();
-  const res1 = await call1.done;
-  assert.equal(res1.code, 0);
-  assert.equal(res1.stdout.toString("utf8"), "gated-payload");
-});
-
-void test("gates: reached() resolves after arrival and release unblocks the call", async (t) => {
-  const gh = installFakeGh(t);
-  const gate = gh.respondWhenGated("hold-me", "released-payload");
-
-  let reached = false;
-  const call = runGh(["api", "hold-me"]);
-  await gate.reached();
-  reached = true;
-
-  // Verify call has not resolved before release
-  let resolvedEarly = false;
-  void call.done.then(() => {
-    resolvedEarly = !released;
-  });
-  await new Promise((r) => setTimeout(r, 20));
-  assert.equal(resolvedEarly, false);
-  assert.equal(reached, true);
-
-  let released = false;
-  released = true;
-  gate.release();
-
-  const res = await call.done;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "released-payload");
-});
-
-void test("gates: release before arrival works immediately", async (t) => {
-  const gh = installFakeGh(t);
-  const gate = gh.respondWhenGated("pre-release", "pre-released-payload");
-  gate.release();
-
-  const res = await runGh(["api", "pre-release"]).done;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "pre-released-payload");
-});
-
-void test("gates: teardown releases held call with its payload", async (t) => {
-  let donePromise: Promise<RunGhResult> | undefined;
-
-  await t.test("nested context", async (subT) => {
-    const gh = installFakeGh(subT);
-    const gate = gh.respondWhenGated("teardown-target", "teardown-payload");
-    const { done } = runGh(["api", "teardown-target"]);
-    donePromise = done;
-    await gate.reached();
-    // Intentionally finish subtest without calling gate.release()
-  });
-
-  const res = await donePromise!;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "teardown-payload");
-});
-
-// --- §3 Contract Table Row: deny (defaultDeny) ---
-
-void test("deny: unmatched mutation bodies fail even with queued payloads", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respond("{}", "{}", "{}");
-
-  // Query argument form
-  const res1 = await runGh([
-    "api",
-    "graphql",
-    "-f",
-    "query=mutation { mergePullRequest(input: $input) { clientMutationId } }",
-  ]).done;
-  assert.equal(res1.code, 1);
-  assert.match(res1.stderr.toString("utf8"), /refused an unregistered mutation body/);
-
-  // Stdin JSON form
-  const res2 = await runGh(["api", "graphql", "--input", "-"], {
-    stdin: JSON.stringify({
-      query: "mutation { mergePullRequest(input: $input) { clientMutationId } }",
-    }),
-  }).done;
-  assert.equal(res2.code, 1);
-  assert.match(res2.stderr.toString("utf8"), /refused an unregistered mutation body/);
-
-  // Stdin raw text form
-  const res3 = await runGh(["api", "graphql", "--input", "-"], {
-    stdin: "mutation { mergePullRequest(input: $input) { clientMutationId } }",
-  }).done;
-  assert.equal(res3.code, 1);
-  assert.match(res3.stderr.toString("utf8"), /refused an unregistered mutation body/);
-});
-
-void test("deny: explicit and implicit REST writes fail even with queued payloads", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respond("{}", "{}", "{}", "{}", "{}", "{}", "{}", "{}");
-
-  // Explicit methods: POST, PATCH, PUT, DELETE with --method and -X
-  for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
-    const res = await runGh(["api", "--method", method, "repos/o/r/labels"]).done;
-    assert.equal(res.code, 1);
-    assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
-  }
-  for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
-    const res = await runGh(["api", "-X", method, "repos/o/r/labels"]).done;
-    assert.equal(res.code, 1);
-    assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
-  }
-
-  // Implicit writes: -f, -F, --field, --raw-field on non-graphql endpoint
-  for (const fieldFlag of ["-f", "-F", "--field", "--raw-field"]) {
-    const res = await runGh(["api", "repos/o/r/issues/1/comments", fieldFlag, "body=test"]).done;
-    assert.equal(res.code, 1);
-    assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
-  }
-});
-
-void test("deny: unanswered calls fail under defaultDeny", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  void gh;
-  // No payloads queued, no rules registered
-  const res = await runGh(["api", "repos/o/r/pulls"]).done;
-  assert.equal(res.code, 1);
-  assert.match(res.stderr.toString("utf8"), /no rule for: api repos\/o\/r\/pulls/);
-});
-
-// --- §3 Contract Table Row: payload forms ---
-
-void test("payload forms: exact stdout, stderr, and status for !partial:, !error, !error:<stderr>, and {} default", async (t) => {
-  const gh = installFakeGh(t);
-
-  // !partial: with JSON error message
-  const partialJson = JSON.stringify({
-    errors: [{ message: "field not found" }],
-    data: { item: 1 },
-  });
-  gh.respond(`!partial:${partialJson}`);
-  const res1 = await runGh(["api", "call1"]).done;
-  assert.equal(res1.code, 1);
-  assert.equal(res1.stdout.toString("utf8"), partialJson);
-  assert.equal(res1.stderr.toString("utf8"), "gh: field not found");
-
-  // !partial: with non-JSON body
-  gh.respond("!partial:plain error body");
-  const res2 = await runGh(["api", "call2"]).done;
-  assert.equal(res2.code, 1);
-  assert.equal(res2.stdout.toString("utf8"), "plain error body");
-  assert.equal(res2.stderr.toString("utf8"), "gh: request failed");
-
-  // !error (default generic)
-  gh.respond("!error");
-  const res3 = await runGh(["api", "call3"]).done;
-  assert.equal(res3.code, 1);
-  assert.equal(res3.stdout.length, 0);
-  assert.equal(res3.stderr.toString("utf8"), "gh: kaboom");
-
-  // !error:<stderr>
-  gh.respond("!error:fatal: network down");
-  const res4 = await runGh(["api", "call4"]).done;
-  assert.equal(res4.code, 1);
-  assert.equal(res4.stdout.length, 0);
-  assert.equal(res4.stderr.toString("utf8"), "fatal: network down");
-
-  // default {} when unanswered and defaultDeny is false
-  const res5 = await runGh(["api", "call5"]).done;
-  assert.equal(res5.code, 0);
-  assert.equal(res5.stdout.toString("utf8"), "{}");
-  assert.equal(res5.stderr.length, 0);
-});
-
-// --- §3 Contract Table Row: bytes ---
-
-void test("bytes: stdout with NUL, quotes, $(), backticks, %, backslashes, Unicode, trailing newlines round-trips exactly", async (t) => {
-  const gh = installFakeGh(t);
-  const complex =
-    "NUL:\0 quotes:'\"' cmd:$(whoami) backtick:`id` pct:%s%d%% backslash:\\\\\\n uni:你好🌍🚀\u2028\u2029 trailing:\n\n\r\n";
-  gh.respond(complex);
-
-  const res = await runGh(["api", "bytes-test"]).done;
-  assert.equal(res.code, 0);
-  assert.deepEqual(res.stdout, Buffer.from(complex, "utf8"));
-  assert.equal(res.stderr.length, 0);
-});
-
-void test("bytes: 1 MB body round-trips byte-exact on stdout", async (t) => {
-  const gh = installFakeGh(t);
-  const chunk = "abcdef0123456789\0\n\"'`$%\\你好\n";
-  const repetitions = Math.ceil((1024 * 1024) / Buffer.byteLength(chunk, "utf8"));
-  const oneMb = chunk.repeat(repetitions);
-  const expectedBuffer = Buffer.from(oneMb, "utf8");
-
-  gh.respond(oneMb);
-
-  const res = await runGh(["api", "1mb-test"]).done;
-  assert.equal(res.code, 0);
-  assert.deepEqual(res.stdout, expectedBuffer);
-  assert.equal(res.stderr.length, 0);
-});
-
-void test("bytes: small stderr and !partial: bodies with special characters round-trip exactly", async (t) => {
-  const gh = installFakeGh(t);
-  const specialChars =
-    "NUL:\0 quotes:'\"' cmd:$(whoami) backtick:`id` pct:%s backslash:\\\\ uni:こんにちは trailing:\n\n";
-
-  // small stderr via !error:<stderr>
-  gh.respond(`!error:${specialChars}`);
-  const res1 = await runGh(["api", "err-special"]).done;
-  assert.equal(res1.code, 1);
-  assert.equal(res1.stdout.length, 0);
-  assert.deepEqual(res1.stderr, Buffer.from(specialChars, "utf8"));
-
-  // small !partial: with JSON containing special characters
-  const partialBody = JSON.stringify({
-    errors: [{ message: specialChars }],
-    data: { value: specialChars },
-  });
-  gh.respond(`!partial:${partialBody}`);
-  const res2 = await runGh(["api", "partial-special"]).done;
-  assert.equal(res2.code, 1);
-  assert.deepEqual(res2.stdout, Buffer.from(partialBody, "utf8"));
-  assert.deepEqual(res2.stderr, Buffer.from(`gh: ${specialChars}`, "utf8"));
-});
-
-// --- §3 Contract Table Row: input ---
-
-void test("input: stdin read only for --input - and recorded", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("ok");
-
-  const stdinData = JSON.stringify({ query: "query { test }" });
-  const res = await runGh(["api", "graphql", "--input", "-"], { stdin: stdinData }).done;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "ok");
-
-  const [call] = gh.recorded();
-  assert.deepEqual(call?.args, ["api", "graphql", "--input", "-"]);
-  assert.equal(call?.stdin, stdinData);
-});
-
-void test("input: --input <path> leaves stdin unread and unrecorded", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("ok");
-
-  // Send stdin to the pipe, but with --input /path/to/file instead of -
-  const res = await runGh(["api", "graphql", "--input", "/path/to/query.json"], {
-    stdin: "unconsumed stdin content",
-  }).done;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "ok");
-
-  const [call] = gh.recorded();
-  assert.deepEqual(call?.args, ["api", "graphql", "--input", "/path/to/query.json"]);
-  assert.equal(call?.stdin, undefined);
-});
-
-void test("input: parent keeping stdin open without --input - still returns promptly", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("ok");
-
-  // Spawn with stdin pipe open and never closed
-  const res = await runGh(["api", "user"], { keepStdinOpen: true }).done;
-  assert.equal(res.code, 0);
-  assert.equal(res.stdout.toString("utf8"), "ok");
-
-  const [call] = gh.recorded();
-  assert.deepEqual(call?.args, ["api", "user"]);
-  assert.equal(call?.stdin, undefined);
-});
-
-// --- §3 Contract Table Row: records ---
-
-void test("records: arrival-order records and stdin present only when read", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("1", "2", "3");
-
-  await runGh(["call", "first"]).done;
-  await runGh(["call", "second", "--input", "-"], { stdin: "second-stdin" }).done;
-  await runGh(["call", "third"]).done;
-
-  assert.deepEqual(gh.calls(), [
-    ["call", "first"],
-    ["call", "second", "--input", "-"],
-    ["call", "third"],
-  ]);
-
-  assert.deepEqual(gh.recorded(), [
-    { args: ["call", "first"] },
-    { args: ["call", "second", "--input", "-"], stdin: "second-stdin" },
-    { args: ["call", "third"] },
-  ]);
-});
-
-void test("records: recorded() and calls() return fresh snapshots", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("ok");
-  await runGh(["api", "user"]).done;
-
-  const calls1 = gh.calls();
-  const calls2 = gh.calls();
-  assert.notEqual(calls1, calls2);
-  assert.deepEqual(calls1, calls2);
-
-  const recorded1 = gh.recorded();
-  const recorded2 = gh.recorded();
-  assert.notEqual(recorded1, recorded2);
-  assert.deepEqual(recorded1, recorded2);
-
-  // Mutating the returned array does not affect subsequent calls
-  calls1.push(["mutated"]);
-  assert.equal(gh.calls().length, 1);
-  recorded1.push({ args: ["mutated"] });
-  assert.equal(gh.recorded().length, 1);
-});
-
-// --- §3 Contract Table Row: idle ---
-
-void test("idle: waits for unfinished calls and times out as today", async (t) => {
-  const gh = installFakeGh(t);
-  const gate = gh.respondWhenGated("idle-gate", "done");
-
-  const call = runGh(["idle-gate"]);
-  await gate.reached();
-
-  // Call is still unfinished, idle(50) should time out
-  await assert.rejects(
-    async () => {
-      await gh.idle(50);
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+interface ContractHarness {
+  name: string;
+  setup: (
+    t: TestContext,
+    options?: FakeGhOptions,
+  ) => {
+    gh: FakeGh;
+    run: (
+      args: string[],
+      options?: {
+        stdin?: string | Buffer;
+        keepStdinOpen?: boolean;
+        env?: NodeJS.ProcessEnv;
+      },
+    ) => {
+      child?: ChildProcess;
+      done: Promise<RunGhResult>;
+    };
+  };
+}
+
+const TRANSPORTS: readonly ContractHarness[] = [
+  {
+    name: "process",
+    setup: (t, options) => {
+      const gh = installFakeGh(t, options);
+      return {
+        gh,
+        run: (args, opt) => runGh(args, opt),
+      };
     },
-    { message: "Timed out waiting for fake gh to be idle" },
-  );
+  },
+  {
+    name: "in-process",
+    setup: (t, options) => {
+      const fake = fakeGitHub(t, options);
+      return {
+        gh: fake,
+        run: (args, opt) => {
+          const done = (async (): Promise<RunGhResult> => {
+            try {
+              const input =
+                typeof opt?.stdin === "string"
+                  ? opt.stdin
+                  : Buffer.isBuffer(opt?.stdin)
+                    ? opt.stdin.toString("utf8")
+                    : undefined;
+              const res = await fake.transport(args, {
+                input,
+                maxBuffer: 64 * 1024 * 1024,
+              });
+              return {
+                code: 0,
+                stdout: Buffer.from(res.stdout, "utf8"),
+                stderr: Buffer.from(res.stderr, "utf8"),
+              };
+            } catch (err: unknown) {
+              const code = isRecord(err) && typeof err.code === "number" ? err.code : 1;
+              const stdout = Buffer.from(
+                isRecord(err) && typeof err.stdout === "string" ? err.stdout : "",
+                "utf8",
+              );
+              const stderr = Buffer.from(
+                isRecord(err) && typeof err.stderr === "string"
+                  ? err.stderr
+                  : err instanceof Error
+                    ? err.message
+                    : "",
+                "utf8",
+              );
+              return { code, stdout, stderr };
+            }
+          })();
+          return { done };
+        },
+      };
+    },
+  },
+];
 
-  // Release the call and verify idle completes
-  gate.release();
-  await call.done;
-  await gh.idle();
-});
+for (const { name: transportName, setup } of TRANSPORTS) {
+  // --- §3 Contract Table Row: rules ---
+
+  void test(`rules: one-shot rules match oldest-first and are claimed once (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respondWhen("shared-target", "oldest-rule");
+    gh.respondWhen("shared-target", "newer-rule");
+
+    const first = await run(["api", "shared-target", "1"]).done;
+    assert.equal(first.code, 0);
+    assert.equal(first.stdout.toString("utf8"), "oldest-rule");
+
+    const second = await run(["api", "shared-target", "2"]).done;
+    assert.equal(second.code, 0);
+    assert.equal(second.stdout.toString("utf8"), "newer-rule");
+  });
+
+  void test(`rules: one-shot beats repeat rule regardless of registration order (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    // Repeat registered first
+    gh.respondAlways("target-a", "repeat-payload-a");
+    gh.respondWhen("target-a", "oneshot-payload-a");
+
+    const firstA = await run(["api", "target-a", "1"]).done;
+    assert.equal(firstA.code, 0);
+    assert.equal(firstA.stdout.toString("utf8"), "oneshot-payload-a");
+
+    const secondA = await run(["api", "target-a", "2"]).done;
+    assert.equal(secondA.code, 0);
+    assert.equal(secondA.stdout.toString("utf8"), "repeat-payload-a");
+
+    // One-shot registered first
+    gh.respondWhen("target-b", "oneshot-payload-b");
+    gh.respondAlways("target-b", "repeat-payload-b");
+
+    const firstB = await run(["api", "target-b", "1"]).done;
+    assert.equal(firstB.code, 0);
+    assert.equal(firstB.stdout.toString("utf8"), "oneshot-payload-b");
+
+    const secondB = await run(["api", "target-b", "2"]).done;
+    assert.equal(secondB.code, 0);
+    assert.equal(secondB.stdout.toString("utf8"), "repeat-payload-b");
+  });
+
+  void test(`rules: repeat rules match newest-first and repeat indefinitely (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respondAlways("repeat-target", "older-repeat");
+    gh.respondAlways("repeat-target", "newer-repeat");
+
+    for (let i = 0; i < 3; i++) {
+      const res = await run(["api", "repeat-target", String(i)]).done;
+      assert.equal(res.code, 0);
+      assert.equal(res.stdout.toString("utf8"), "newer-repeat");
+    }
+  });
+
+  void test(`rules: GraphQL matches on query text, non-GraphQL matches on joined argv (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respondWhen("viewerLogin", "graphql-by-query-arg");
+    gh.respondWhen("mutationDelete", "graphql-by-stdin");
+    gh.respondWhen("repos/purr/pulls", "rest-by-argv");
+
+    const res1 = await run(["api", "graphql", "-f", "query={ viewerLogin }"]).done;
+    assert.equal(res1.code, 0);
+    assert.equal(res1.stdout.toString("utf8"), "graphql-by-query-arg");
+
+    const res2 = await run(["api", "graphql", "--input", "-"], {
+      stdin: JSON.stringify({ query: "mutation mutationDelete { deleteItem }" }),
+    }).done;
+    assert.equal(res2.code, 0);
+    assert.equal(res2.stdout.toString("utf8"), "graphql-by-stdin");
+
+    const res3 = await run(["api", "repos/purr/pulls", "--limit", "10"]).done;
+    assert.equal(res3.code, 0);
+    assert.equal(res3.stdout.toString("utf8"), "rest-by-argv");
+  });
+
+  // --- §3 Contract Table Row: indexing ---
+
+  void test(`indexing: an unmatched call answers queue[index] with rule-answered calls counted (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("zero", "one", "two");
+    gh.respondWhen("rule-call", "rule-answered");
+
+    // Call 0: matches rule
+    const res0 = await run(["rule-call"]).done;
+    assert.equal(res0.code, 0);
+    assert.equal(res0.stdout.toString("utf8"), "rule-answered");
+
+    // Call 1: unmatched -> answers queue[1] ("one"), NOT queue[0] ("zero")
+    const res1 = await run(["unmatched-call-1"]).done;
+    assert.equal(res1.code, 0);
+    assert.equal(res1.stdout.toString("utf8"), "one");
+
+    // Call 2: unmatched -> answers queue[2] ("two")
+    const res2 = await run(["unmatched-call-2"]).done;
+    assert.equal(res2.code, 0);
+    assert.equal(res2.stdout.toString("utf8"), "two");
+  });
+
+  // --- §3 Contract Table Row: gates ---
+
+  void test(`gates: claimed once; subsequent matching calls fall through (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const gate = gh.respondWhenGated("gated-target", "gated-payload");
+    gh.respondWhen("gated-target", "second-rule-payload");
+
+    const call1 = run(["gated-target", "first"]);
+    await gate.reached();
+
+    // Call 2 matches same string, but gate was claimed once, so it hits the second rule
+    const call2 = run(["gated-target", "second"]);
+    const res2 = await call2.done;
+    assert.equal(res2.code, 0);
+    assert.equal(res2.stdout.toString("utf8"), "second-rule-payload");
+
+    // Release first call
+    gate.release();
+    const res1 = await call1.done;
+    assert.equal(res1.code, 0);
+    assert.equal(res1.stdout.toString("utf8"), "gated-payload");
+  });
+
+  void test(`gates: reached() resolves after arrival and release unblocks the call (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const gate = gh.respondWhenGated("hold-me", "released-payload");
+
+    let reached = false;
+    const call = run(["api", "hold-me"]);
+    await gate.reached();
+    reached = true;
+
+    // Verify call has not resolved before release
+    let resolvedEarly = false;
+    void call.done.then(() => {
+      resolvedEarly = !released;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resolvedEarly, false);
+    assert.equal(reached, true);
+
+    let released = false;
+    released = true;
+    gate.release();
+
+    const res = await call.done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "released-payload");
+  });
+
+  void test(`gates: release before arrival works immediately (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const gate = gh.respondWhenGated("pre-release", "pre-released-payload");
+    gate.release();
+
+    const res = await run(["api", "pre-release"]).done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "pre-released-payload");
+  });
+
+  void test(`gates: teardown releases held call with its payload (${transportName})`, async (t) => {
+    let donePromise: Promise<RunGhResult> | undefined;
+
+    await t.test("nested context", async (subT) => {
+      const { gh, run } = setup(subT);
+      const gate = gh.respondWhenGated("teardown-target", "teardown-payload");
+      const { done } = run(["api", "teardown-target"]);
+      donePromise = done;
+      await gate.reached();
+      // Intentionally finish subtest without calling gate.release()
+    });
+
+    const res = await donePromise!;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "teardown-payload");
+  });
+
+  // --- §3 Contract Table Row: deny (defaultDeny) ---
+
+  void test(`deny: unmatched mutation bodies fail even with queued payloads (${transportName})`, async (t) => {
+    const { gh, run } = setup(t, { defaultDeny: true });
+    gh.respond("{}", "{}", "{}");
+
+    // Query argument form
+    const res1 = await run([
+      "api",
+      "graphql",
+      "-f",
+      "query=mutation { mergePullRequest(input: $input) { clientMutationId } }",
+    ]).done;
+    assert.equal(res1.code, 1);
+    assert.match(res1.stderr.toString("utf8"), /refused an unregistered mutation body/);
+
+    // Stdin JSON form
+    const res2 = await run(["api", "graphql", "--input", "-"], {
+      stdin: JSON.stringify({
+        query: "mutation { mergePullRequest(input: $input) { clientMutationId } }",
+      }),
+    }).done;
+    assert.equal(res2.code, 1);
+    assert.match(res2.stderr.toString("utf8"), /refused an unregistered mutation body/);
+
+    // Stdin raw text form
+    const res3 = await run(["api", "graphql", "--input", "-"], {
+      stdin: "mutation { mergePullRequest(input: $input) { clientMutationId } }",
+    }).done;
+    assert.equal(res3.code, 1);
+    assert.match(res3.stderr.toString("utf8"), /refused an unregistered mutation body/);
+  });
+
+  void test(`deny: explicit and implicit REST writes fail even with queued payloads (${transportName})`, async (t) => {
+    const { gh, run } = setup(t, { defaultDeny: true });
+    gh.respond("{}", "{}", "{}", "{}", "{}", "{}", "{}", "{}");
+
+    // Explicit methods: POST, PATCH, PUT, DELETE with --method and -X
+    for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+      const res = await run(["api", "--method", method, "repos/o/r/labels"]).done;
+      assert.equal(res.code, 1);
+      assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
+    }
+    for (const method of ["POST", "PATCH", "PUT", "DELETE"]) {
+      const res = await run(["api", "-X", method, "repos/o/r/labels"]).done;
+      assert.equal(res.code, 1);
+      assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
+    }
+
+    // Implicit writes: -f, -F, --field, --raw-field on non-graphql endpoint
+    for (const fieldFlag of ["-f", "-F", "--field", "--raw-field"]) {
+      const res = await run(["api", "repos/o/r/issues/1/comments", fieldFlag, "body=test"]).done;
+      assert.equal(res.code, 1);
+      assert.match(res.stderr.toString("utf8"), /refused an unregistered REST write/);
+    }
+  });
+
+  void test(`deny: unanswered calls fail under defaultDeny (${transportName})`, async (t) => {
+    const { gh, run } = setup(t, { defaultDeny: true });
+    void gh;
+    // No payloads queued, no rules registered
+    const res = await run(["api", "repos/o/r/pulls"]).done;
+    assert.equal(res.code, 1);
+    assert.match(res.stderr.toString("utf8"), /no rule for: api repos\/o\/r\/pulls/);
+  });
+
+  // --- §3 Contract Table Row: payload forms ---
+
+  void test(`payload forms: exact stdout, stderr, and status for !partial:, !error, !error:<stderr>, and {} default (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+
+    // !partial: with JSON error message
+    const partialJson = JSON.stringify({
+      errors: [{ message: "field not found" }],
+      data: { item: 1 },
+    });
+    gh.respond(`!partial:${partialJson}`);
+    const res1 = await run(["api", "call1"]).done;
+    assert.equal(res1.code, 1);
+    assert.equal(res1.stdout.toString("utf8"), partialJson);
+    assert.equal(res1.stderr.toString("utf8"), "gh: field not found");
+
+    // !partial: with non-JSON body
+    gh.respond("!partial:plain error body");
+    const res2 = await run(["api", "call2"]).done;
+    assert.equal(res2.code, 1);
+    assert.equal(res2.stdout.toString("utf8"), "plain error body");
+    assert.equal(res2.stderr.toString("utf8"), "gh: request failed");
+
+    // !error (default generic)
+    gh.respond("!error");
+    const res3 = await run(["api", "call3"]).done;
+    assert.equal(res3.code, 1);
+    assert.equal(res3.stdout.length, 0);
+    assert.equal(res3.stderr.toString("utf8"), "gh: kaboom");
+
+    // !error:<stderr>
+    gh.respond("!error:fatal: network down");
+    const res4 = await run(["api", "call4"]).done;
+    assert.equal(res4.code, 1);
+    assert.equal(res4.stdout.length, 0);
+    assert.equal(res4.stderr.toString("utf8"), "fatal: network down");
+
+    // default {} when unanswered and defaultDeny is false
+    const res5 = await run(["api", "call5"]).done;
+    assert.equal(res5.code, 0);
+    assert.equal(res5.stdout.toString("utf8"), "{}");
+    assert.equal(res5.stderr.length, 0);
+  });
+
+  void test(`payload forms: !enoent is literal stdout on success (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("!enoent");
+
+    const res = await run(["api", "literal-enoent"]).done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "!enoent");
+    assert.equal(res.stderr.length, 0);
+  });
+
+  void test(`payload forms: !error:!enoent fails with literal !enoent stderr (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("!error:!enoent");
+
+    const res = await run(["api", "error-enoent"]).done;
+    assert.equal(res.code, 1);
+    assert.equal(res.stdout.length, 0);
+    assert.equal(res.stderr.toString("utf8"), "!enoent");
+  });
+
+  // --- §3 Contract Table Row: bytes ---
+
+  void test(`bytes: stdout with NUL, quotes, $(), backticks, %, backslashes, Unicode, trailing newlines round-trips exactly (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const complex =
+      "NUL:\0 quotes:'\"' cmd:$(whoami) backtick:`id` pct:%s%d%% backslash:\\\\\\n uni:你好🌍🚀\u2028\u2029 trailing:\n\n\r\n";
+    gh.respond(complex);
+
+    const res = await run(["api", "bytes-test"]).done;
+    assert.equal(res.code, 0);
+    assert.deepEqual(res.stdout, Buffer.from(complex, "utf8"));
+    assert.equal(res.stderr.length, 0);
+  });
+
+  void test(`bytes: 1 MB body round-trips byte-exact on stdout (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const chunk = "abcdef0123456789\0\n\"'`$%\\你好\n";
+    const repetitions = Math.ceil((1024 * 1024) / Buffer.byteLength(chunk, "utf8"));
+    const oneMb = chunk.repeat(repetitions);
+    const expectedBuffer = Buffer.from(oneMb, "utf8");
+
+    gh.respond(oneMb);
+
+    const res = await run(["api", "1mb-test"]).done;
+    assert.equal(res.code, 0);
+    assert.deepEqual(res.stdout, expectedBuffer);
+    assert.equal(res.stderr.length, 0);
+  });
+
+  void test(`bytes: small stderr and !partial: bodies with special characters round-trip exactly (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const specialChars =
+      "NUL:\0 quotes:'\"' cmd:$(whoami) backtick:`id` pct:%s backslash:\\\\ uni:こんにちは trailing:\n\n";
+
+    // small stderr via !error:<stderr>
+    gh.respond(`!error:${specialChars}`);
+    const res1 = await run(["api", "err-special"]).done;
+    assert.equal(res1.code, 1);
+    assert.equal(res1.stdout.length, 0);
+    assert.deepEqual(res1.stderr, Buffer.from(specialChars, "utf8"));
+
+    // small !partial: with JSON containing special characters
+    const partialBody = JSON.stringify({
+      errors: [{ message: specialChars }],
+      data: { value: specialChars },
+    });
+    gh.respond(`!partial:${partialBody}`);
+    const res2 = await run(["api", "partial-special"]).done;
+    assert.equal(res2.code, 1);
+    assert.deepEqual(res2.stdout, Buffer.from(partialBody, "utf8"));
+    assert.deepEqual(res2.stderr, Buffer.from(`gh: ${specialChars}`, "utf8"));
+  });
+
+  // --- §3 Contract Table Row: input ---
+
+  void test(`input: stdin read only for --input - and recorded (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("ok");
+
+    const stdinData = JSON.stringify({ query: "query { test }" });
+    const res = await run(["api", "graphql", "--input", "-"], { stdin: stdinData }).done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "ok");
+
+    const [call] = gh.recorded();
+    assert.deepEqual(call?.args, ["api", "graphql", "--input", "-"]);
+    assert.equal(call?.stdin, stdinData);
+  });
+
+  void test(`input: --input <path> leaves stdin unread and unrecorded (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("ok");
+
+    // Send stdin to the pipe, but with --input /path/to/file instead of -
+    const res = await run(["api", "graphql", "--input", "/path/to/query.json"], {
+      stdin: "unconsumed stdin content",
+    }).done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "ok");
+
+    const [call] = gh.recorded();
+    assert.deepEqual(call?.args, ["api", "graphql", "--input", "/path/to/query.json"]);
+    assert.equal(call?.stdin, undefined);
+  });
+
+  void test(`input: parent keeping stdin open without --input - still returns promptly (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("ok");
+
+    // Spawn with stdin pipe open and never closed
+    const res = await run(["api", "user"], { keepStdinOpen: true }).done;
+    assert.equal(res.code, 0);
+    assert.equal(res.stdout.toString("utf8"), "ok");
+
+    const [call] = gh.recorded();
+    assert.deepEqual(call?.args, ["api", "user"]);
+    assert.equal(call?.stdin, undefined);
+  });
+
+  // --- §3 Contract Table Row: records ---
+
+  void test(`records: arrival-order records and stdin present only when read (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("1", "2", "3");
+
+    await run(["call", "first"]).done;
+    await run(["call", "second", "--input", "-"], { stdin: "second-stdin" }).done;
+    await run(["call", "third"]).done;
+
+    assert.deepEqual(gh.calls(), [
+      ["call", "first"],
+      ["call", "second", "--input", "-"],
+      ["call", "third"],
+    ]);
+
+    assert.deepEqual(gh.recorded(), [
+      { args: ["call", "first"] },
+      { args: ["call", "second", "--input", "-"], stdin: "second-stdin" },
+      { args: ["call", "third"] },
+    ]);
+  });
+
+  void test(`records: recorded() and calls() return fresh snapshots (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    gh.respond("ok");
+    await run(["api", "user"]).done;
+
+    const calls1 = gh.calls();
+    const calls2 = gh.calls();
+    assert.notEqual(calls1, calls2);
+    assert.deepEqual(calls1, calls2);
+
+    const recorded1 = gh.recorded();
+    const recorded2 = gh.recorded();
+    assert.notEqual(recorded1, recorded2);
+    assert.deepEqual(recorded1, recorded2);
+
+    // Mutating the returned array does not affect subsequent calls
+    calls1.push(["mutated"]);
+    assert.equal(gh.calls().length, 1);
+    recorded1.push({ args: ["mutated"] });
+    assert.equal(gh.recorded().length, 1);
+  });
+
+  // --- §3 Contract Table Row: idle ---
+
+  void test(`idle: waits for unfinished calls and times out as today (${transportName})`, async (t) => {
+    const { gh, run } = setup(t);
+    const gate = gh.respondWhenGated("idle-gate", "done");
+
+    const call = run(["idle-gate"]);
+    await gate.reached();
+
+    // Call is still unfinished, idle(50) should time out
+    await assert.rejects(
+      async () => {
+        await gh.idle(50);
+      },
+      { message: "Timed out waiting for fake gh to be idle" },
+    );
+
+    // Release the call and verify idle completes
+    gate.release();
+    await call.done;
+    await gh.idle();
+  });
+}
 
 // --- §3 New Transport Tests ---
 

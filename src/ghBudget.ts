@@ -24,10 +24,8 @@
 // lookup uses `gh api rate_limit`, documented as not counting against any
 // limit.
 
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { type GhTransport, processGhTransport } from "./ghTransport.ts";
+import { defaultContext } from "./github.ts";
 
 /**
  * The meter purr can exhaust. Only `graphql` now: `gh search prs` — the sole
@@ -166,6 +164,7 @@ export interface GhBudget {
 const SECONDARY_BACKOFF_MS = 60_000;
 
 export interface GhBudgetDeps {
+  transport?: GhTransport;
   now?: () => number;
   /**
    * `resetAt` for a bucket without spending metered budget. Resolves null when
@@ -181,8 +180,9 @@ interface BucketState {
   exhaustedUntil: number | null;
 }
 
-/** Unix-seconds `reset` (what `gh api rate_limit` speaks) → ISO 8601. */
-const isoFromUnix = (seconds: number): string => new Date(seconds * 1000).toISOString();
+function isoFromUnix(seconds: number): string {
+  return new Date(seconds * 1000).toISOString();
+}
 
 interface RateLimitResource {
   reset?: number;
@@ -193,26 +193,30 @@ interface RateLimitResource {
  * counting against any rate limit. Null on any failure or unexpected shape —
  * never throws into the failure path it is meant to explain.
  */
-const ghRateLimitResetAt = async (bucket: GhBucket): Promise<string | null> => {
-  try {
-    const { stdout } = await execFileAsync("gh", ["api", "rate_limit"], { maxBuffer: 1024 * 1024 });
-    // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own JSON output
-    const parsed = JSON.parse(stdout) as { resources?: Record<string, RateLimitResource> };
-    const reset = parsed.resources?.[bucket]?.reset;
-    return typeof reset === "number" ? isoFromUnix(reset) : null;
-  } catch {
-    return null;
-  }
-};
+function ghRateLimitResetAt(transport?: GhTransport): (bucket: GhBucket) => Promise<string | null> {
+  return async (bucket: GhBucket): Promise<string | null> => {
+    try {
+      const t = transport ?? processGhTransport;
+      const { stdout } = await t(["api", "rate_limit"], { maxBuffer: 1024 * 1024 });
+      // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`: gh's own JSON output
+      const parsed = JSON.parse(stdout) as { resources?: Record<string, RateLimitResource> };
+      const reset = parsed.resources?.[bucket]?.reset;
+      return typeof reset === "number" ? isoFromUnix(reset) : null;
+    } catch {
+      return null;
+    }
+  };
+}
 
 /**
  * A budget meter. Injectable clock and lookup so tests never spawn gh and can
  * step past a `resetAt` without waiting.
  */
-export const createGhBudget = ({
+export function createGhBudget({
+  transport,
   now = Date.now,
-  lookupResetAt = ghRateLimitResetAt,
-}: GhBudgetDeps = {}): GhBudget => {
+  lookupResetAt = ghRateLimitResetAt(transport),
+}: GhBudgetDeps = {}): GhBudget {
   const buckets: Record<GhBucket, BucketState> = {
     graphql: { remaining: null, resetAt: null, exhaustedUntil: null },
   };
@@ -287,7 +291,7 @@ export const createGhBudget = ({
       };
     },
   };
-};
+}
 
 /**
  * The process-wide meter. Every `gh` call site that can spend metered budget
@@ -295,4 +299,11 @@ export const createGhBudget = ({
  * (src/search.ts) — one shared view of one shared budget, like
  * `src/connectivity.ts`'s online verdict.
  */
-export const ghBudget: GhBudget = createGhBudget();
+export const ghBudget: GhBudget = {
+  record: (bucket, report) => defaultContext.github.budget.record(bucket, report),
+  reserveFor: (bucket, points) => defaultContext.github.budget.reserveFor(bucket, points),
+  markExhausted: (bucket, resetAt) => defaultContext.github.budget.markExhausted(bucket, resetAt),
+  noteFailure: (bucket, stderr, inBandResetAt) =>
+    defaultContext.github.budget.noteFailure(bucket, stderr, inBandResetAt),
+  snapshot: (bucket) => defaultContext.github.budget.snapshot(bucket),
+};
