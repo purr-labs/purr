@@ -1,23 +1,54 @@
-// Bootstrap imported for every test file: prevents test suites from reaching
-// the real `gh` binary on the PATH and disables automatic git maintenance
-// in test repositories.
+// Bootstrap imported for every test file: keeps test git away from any
+// enclosing repository, prevents test suites from reaching the real `gh`
+// binary on the PATH, and disables automatic git maintenance in test
+// repositories.
 
 import { writeFileSync, chmodSync, readFileSync, existsSync } from "node:fs";
 import { join, delimiter } from "node:path";
 import { processTmpDir } from "./tmp.ts";
 
+// 0. Git exports its repository-location and config variables to hooks, and
+// `-C` does not override them: a suite run from a hook (pre-push runs
+// test:perf) would point every fixture's git at the repository being
+// pushed, and commit, reset and rebase there, or run the caller's hooks
+// inside fixtures. Tests never mean an enclosing repository. The list is
+// `git rev-parse --local-env-vars` (git 2.43) plus what hooks also get
+// (`GIT_NAMESPACE`, `GIT_QUARANTINE_PATH`) and the numbered config pairs.
+for (const key of [
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_CONFIG",
+  "GIT_CONFIG_PARAMETERS",
+  "GIT_CONFIG_COUNT",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_IMPLICIT_WORK_TREE",
+  "GIT_GRAFT_FILE",
+  "GIT_INDEX_FILE",
+  "GIT_NO_REPLACE_OBJECTS",
+  "GIT_REPLACE_REF_BASE",
+  "GIT_PREFIX",
+  "GIT_SHALLOW_FILE",
+  "GIT_COMMON_DIR",
+  "GIT_NAMESPACE",
+  "GIT_QUARANTINE_PATH",
+])
+  delete process.env[key];
+for (const key of Object.keys(process.env)) {
+  if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) delete process.env[key];
+}
+
 // 1. Disable automatic git maintenance and gc for test repositories
-const existingCount = Number.parseInt(process.env.GIT_CONFIG_COUNT ?? "0", 10) || 0;
+// Inherited config entries were dropped in step 0: these are the only ones.
 const configs = [
   { key: "maintenance.auto", value: "false" },
   { key: "gc.auto", value: "0" },
 ];
 configs.forEach(({ key, value }, i) => {
-  const idx = existingCount + i;
-  process.env[`GIT_CONFIG_KEY_${idx}`] = key;
-  process.env[`GIT_CONFIG_VALUE_${idx}`] = value;
+  process.env[`GIT_CONFIG_KEY_${i}`] = key;
+  process.env[`GIT_CONFIG_VALUE_${i}`] = value;
 });
-process.env.GIT_CONFIG_COUNT = String(existingCount + configs.length);
+process.env.GIT_CONFIG_COUNT = String(configs.length);
 
 // 2. Block real gh calls with an early shim on PATH
 const logName = "calls.log";

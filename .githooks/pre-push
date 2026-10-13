@@ -47,6 +47,15 @@ if ! command -v pnpm >/dev/null 2>&1; then
   exit 1
 fi
 
+# Git exported its repository-location and config variables to this hook;
+# the gates below run git of their own (fixtures, scratch repos), which must
+# not act on the repository being pushed. The set is git's own list, what
+# hooks also get, and the numbered config pairs behind GIT_CONFIG_COUNT.
+for var in $(git rev-parse --local-env-vars) GIT_NAMESPACE GIT_QUARANTINE_PATH \
+  $(env | sed -n 's/^\(GIT_CONFIG_\(KEY\|VALUE\)_[0-9]*\)=.*/\1/p'); do
+  unset "$var"
+done
+
 echo "pre-push: performance gate (pnpm run perf:check)"
 pnpm run perf:check
 
