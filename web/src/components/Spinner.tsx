@@ -91,7 +91,7 @@ export const BusyAnnouncer = (): ReactNode => {
     // `busy-announcer`: a class of its OWN, not just `visually-hidden` +
     // `role=status`. That pair is what ANY hidden live region looks like (the
     // PR tab strip has one for its reorder announcements), so the "exactly
-    // one BusyAnnouncer" invariant in App.test.tsx needs a marker that names
+    // one BusyAnnouncer" invariant in App.part*.test.tsx needs a marker that names
     // THIS component rather than the shape it happens to share.
     <div className="visually-hidden busy-announcer" role="status" aria-live="polite">
       {text}

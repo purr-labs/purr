@@ -5,14 +5,54 @@
 // proxies /api to a locally running purr server: start one on a fixed port
 // (`purr <pr> --port 7777 --no-open`) or point PURR_API at its printed URL.
 
+import { availableParallelism } from "node:os";
 import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export function generateScopedName(name: string, filename: string): string {
   return `${basename(filename.split("?")[0] ?? filename).replace(/\.module\.css$/, "")}__${name}`;
 }
+
+/**
+ * Test files that cannot run inside a VM context and keep the ordinary
+ * per-file worker: a real Vite/Rolldown production build.
+ */
+const NEEDS_FULL_WORKER = ["src/test/Scratch.test.tsx"];
+
+/**
+ * How many workers this run will use, as far as the command line and
+ * environment say: VITEST_MAX_WORKERS (which wins over the flag),
+ * `--maxWorkers`/`--max-workers` (a count or a percentage, rounded as Vitest
+ * rounds it), `--no-file-parallelism`/`--fileParallelism false`, or
+ * Vitest's default for `run` (cores - 1). src/test/setup.ts fails any file
+ * that still ends up sharing a context, so a setting missed here is caught.
+ */
+const workersThisRun = (): number => {
+  const args = process.argv;
+  const flag = (names: string[]): string | undefined => {
+    const at = args.findIndex((arg) => names.some((n) => arg === n || arg.startsWith(`${n}=`)));
+    return at < 0 ? undefined : (args[at]!.split("=")[1] ?? args[at + 1]);
+  };
+  if (
+    args.includes("--no-file-parallelism") ||
+    flag(["--fileParallelism", "--file-parallelism"]) === "false"
+  )
+    return 1;
+  const raw = process.env.VITEST_MAX_WORKERS ?? flag(["--maxWorkers", "--max-workers"]);
+  const cores = availableParallelism();
+  if (raw === undefined) return Math.max(1, cores - 1);
+  if (raw.endsWith("%")) return Math.max(1, Math.round((cores * Number(raw.slice(0, -1))) / 100));
+  return Number(raw);
+};
+
+/**
+ * VM pools give every file a fresh VM context only while there are several
+ * workers: with ONE, Vitest runs all of a project's files in one context, so
+ * state leaks between files. A one-worker run uses plain forks instead.
+ */
+const vmPool = workersThisRun() > 1;
 
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
@@ -49,10 +89,29 @@ export default defineConfig({
   },
   test: {
     environment: "jsdom",
-    include: ["src/**/*.test.{ts,tsx}"],
     setupFiles: ["src/test/setup.ts"],
     // css.include stays at its default ([]): module files hit Vitest's Proxy,
     // which returns the accessed key as the class name, unhashed.
     css: { modules: { classNameStrategy: "non-scoped" } },
+    // Read from the root only (a project's own value is ignored): a fork past
+    // it is recycled, so a long run cannot grow without bound.
+    vmMemoryLimit: "1024MB",
+    // Each project names its own files: with `extends: true` an `include` is
+    // merged with the root's, so the root has none.
+    projects: [
+      {
+        extends: true,
+        test: {
+          // Every file still gets a fresh global world (its own VM context),
+          // but inside a reused worker: no per-file worker start, which was
+          // most of the suite's CPU.
+          name: "vm",
+          include: ["src/**/*.test.{ts,tsx}"],
+          exclude: [...configDefaults.exclude, ...NEEDS_FULL_WORKER],
+          pool: vmPool ? "vmForks" : "forks",
+        },
+      },
+      { extends: true, test: { name: "worker", include: NEEDS_FULL_WORKER } },
+    ],
   },
 });

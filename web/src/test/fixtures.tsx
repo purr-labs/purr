@@ -660,7 +660,7 @@ const initialUi = (): Partial<UiState> => ({
   drawerOpen: false,
   // Closed by default here, so a suite that renders the whole app doesn't have
   // to reason about the pane unless it is what the suite is about. The SHIPPED
-  // default (open) is exercised by App.test.tsx's own block and by
+  // default (open) is exercised by App.part*.test.tsx's own block and by
   // bootRestore.test.tsx.
   inspector: { open: false, tab: "convo" },
   conversationOpen: false,

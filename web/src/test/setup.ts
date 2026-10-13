@@ -13,6 +13,7 @@ import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { resetEventsCoalescingForTests } from "../lib/events.ts";
 import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 import { queryClient } from "../queryClient.ts";
+import * as streams from "node:stream/web";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
@@ -50,7 +51,7 @@ beforeEach(() => {
 // since it no longer repeats the PR title (the header names the PR), an open
 // pane makes no `getByText` ambiguous. `resetUi` still starts it closed so a
 // suite that isn't about the pane doesn't have to think about it, and
-// `App.test.tsx` covers the shipped default.
+// `App.part*.test.tsx` covers the shipped default.
 beforeEach(() => {
   resetUiState();
   setUiStateTransport(null);
@@ -68,6 +69,26 @@ beforeEach(() => {
   resetReviewQueue();
   resetUndoIntentToken();
 });
+
+// Under the VM pool (vite.config.ts) every file gets a VM context of its own,
+// except when a run has a single worker: then Vitest runs every file in ONE
+// context and state leaks between them. vite.config.ts picks plain forks for
+// the one-worker runs it can see; this stops any file that still finds an
+// earlier file's context, rather than letting it share state.
+const FILE_CONTEXT = Symbol.for("purr.test.fileContext");
+if (FILE_CONTEXT in globalThis) {
+  throw new Error(
+    "a second test file is running in the same VM context (a one-worker run " +
+      "vite.config.ts could not see): give the run more workers or use --pool=forks",
+  );
+}
+Object.assign(globalThis, { [FILE_CONTEXT]: true });
+
+// Files run in a VM context (vite.config.ts, the `vm` project), whose jsdom
+// global lacks Node's web streams; the API client's NDJSON reader needs them.
+for (const [name, value] of Object.entries(streams)) {
+  if (!(name in globalThis)) Object.assign(globalThis, { [name]: value });
+}
 
 // jsdom has no ResizeObserver; Dockview requires one. A no-op stand-in is
 // enough — layout geometry is meaningless in jsdom anyway.

@@ -1067,7 +1067,7 @@ const CLONE_HINT_DELAY_MS = 5000;
  * that explicitly rather than leaving the same generic line up for the
  * full duration of a minute-long clone.
  */
-/** Exported for its own focused test (App.test.tsx) — the 5s hint swap is
+/** Exported for its own focused test (App.part*.test.tsx) — the 5s hint swap is
  * exercised directly with fake timers rather than through the full
  * session-build flow, which would need a hanging fetch plus every other
  * query the app boots with just to reach this view. */

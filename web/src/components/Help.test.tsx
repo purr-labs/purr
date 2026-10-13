@@ -125,7 +125,7 @@ const makeCommit = (oid: string, subject: string): CommitView => ({
   churn: emptyChurnPayload,
 });
 
-/** Same shape as `App.test.tsx`'s own `renderApp` — not imported from there
+/** Same shape as `App.part*.test.tsx`'s own `renderApp` — not imported from there
  * (that file doesn't export it) so this file has no coupling to it beyond
  * the shared builders in `test/fixtures.tsx`. */
 const renderApp = (

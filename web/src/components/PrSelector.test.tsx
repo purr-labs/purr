@@ -953,7 +953,7 @@ describe("PrSelector", () => {
 
   /**
    * Thin coverage flagged on review, second pass (F4): the ONLY prior
-   * coverage of restore-on-close lived in `App.test.tsx`, one integration
+   * coverage of restore-on-close lived in `App.part*.test.tsx`, one integration
    * test for one trigger (the toolbar button) and one close path (Escape).
    * These two cover BOTH close paths at the unit level, directly against
    * the component that owns the effect.

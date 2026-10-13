@@ -119,7 +119,7 @@ describe("Tooltip", () => {
   // A tooltip that outlives the click on its own trigger goes on to eat the next
   // Escape: the shared dismiss stack peels the topmost layer, and that is the
   // tooltip — which is how "Escape didn't close the inbox after I clicked Jump to
-  // diff" happened (see App.test.tsx for that end of it).
+  // diff" happened (see App.part*.test.tsx for that end of it).
   describe("a pointer activation dismisses the tip", () => {
     it("closes on pointerdown, the first half of a real mouse click", () => {
       render(
