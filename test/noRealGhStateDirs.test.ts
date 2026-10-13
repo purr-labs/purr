@@ -24,13 +24,14 @@ void test("purr's state and cache roots are throwaway in every test process", ()
     ],
     {
       encoding: "utf8",
-      env: {
-        ...process.env,
-        PURR_STATE_DIR: "",
-        PURR_CACHE_DIR: "",
-        XDG_STATE_HOME: "",
-        XDG_CACHE_HOME: "",
-      },
+      // Unset, not empty: an empty XDG_CACHE_HOME makes a Bun child write its
+      // transpiler cache under the working directory.
+      env: Object.fromEntries(
+        Object.entries(process.env).filter(
+          ([key]) =>
+            !["PURR_STATE_DIR", "PURR_CACHE_DIR", "XDG_STATE_HOME", "XDG_CACHE_HOME"].includes(key),
+        ),
+      ),
     },
   );
   const dirs: unknown = JSON.parse(out);
