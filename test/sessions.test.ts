@@ -32,6 +32,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
+import { withEnv } from "./helpers/env.ts";
 
 beforeEach((t) => {
   const gh = installFakeGh(t as TestContext);
@@ -128,20 +129,6 @@ void test("refs canonicalize case: GitHub names are case-insensitive", () => {
 });
 
 /* ------------------------------------------------------- clone cache paths */
-
-const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
-  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, values);
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined) delete process.env[key];
-  }
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-};
 
 void test("the clone cache follows XDG_CACHE_HOME, defaulting to ~/.cache", (t) => {
   withEnv(t, { XDG_CACHE_HOME: undefined, PURR_CACHE_DIR: undefined });

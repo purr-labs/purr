@@ -32,6 +32,7 @@ import {
 } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { withEnv } from "./helpers/env.ts";
 
 /* ------------------------------------------------------------ diff parsing */
 
@@ -356,20 +357,6 @@ void test("parseDiff: '\\ No newline at end of file' inside a hunk is preserved"
 });
 
 /* ----------------------------------------------------- state dir resolution */
-
-const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
-  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, values);
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined) delete process.env[key];
-  }
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-};
 
 void test("the state dir follows XDG_STATE_HOME, defaulting to ~/.local/state", (t) => {
   withEnv(t, { XDG_STATE_HOME: undefined, PURR_STATE_DIR: undefined });

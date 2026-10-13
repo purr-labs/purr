@@ -1,7 +1,7 @@
 // Bootstrap imported for every test file: keeps test git away from any
-// enclosing repository, prevents test suites from reaching the real `gh`
-// binary on the PATH, and disables automatic git maintenance in test
-// repositories.
+// enclosing repository, keeps purr's state and caches out of the user's
+// real directories, prevents test suites from reaching the real `gh` binary
+// on the PATH, and disables automatic git maintenance in test repositories.
 
 import { writeFileSync, chmodSync, readFileSync, existsSync } from "node:fs";
 import { join, delimiter } from "node:path";
@@ -37,6 +37,18 @@ for (const key of [
 for (const key of Object.keys(process.env)) {
   if (/^GIT_CONFIG_(KEY|VALUE)_\d+$/.test(key)) delete process.env[key];
 }
+
+// 0b. purr's state and caches default to the user's real directories
+// (~/.local/state/purr, ~/.cache/purr). A test that forgot its own override
+// would read and write those: queued comments replayed (and removed) through
+// a fake GitHub, preferences overwritten, test PRs left behind. Every test
+// process starts with throwaway roots instead; a test that sets its own
+// still wins.
+const scratchHome = processTmpDir("purr-test-dirs-");
+process.env.PURR_STATE_DIR = join(scratchHome, "state");
+process.env.PURR_CACHE_DIR = join(scratchHome, "cache");
+process.env.XDG_STATE_HOME = join(scratchHome, "xdg-state");
+process.env.XDG_CACHE_HOME = join(scratchHome, "xdg-cache");
 
 // 1. Disable automatic git maintenance and gc for test repositories
 // Inherited config entries were dropped in step 0: these are the only ones.
