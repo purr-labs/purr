@@ -2,10 +2,15 @@
   // The build scripts are not under the root config's `include`, and they use
   // Bun's own APIs (`Bun.build`), so they get Bun's types; the root config
   // keeps `node:` types only. Globbed, so a new script is covered without
-  // touching this file. The two tests that import the desktop build script are
+  // touching this file. The tests that import the desktop build script are
   // checked here rather than in the root project.
   "extends": "../tsconfig.json",
   "compilerOptions": { "types": ["node", "bun"] },
-  "include": ["./*.ts", "../test/compileInclude.test.ts", "../test/desktopBundle.test.ts"],
+  "include": [
+    "./*.ts",
+    "../test/compileInclude.test.ts",
+    "../test/desktopBundle.test.ts",
+    "../test/bumpBun.test.ts"
+  ],
   "exclude": []
 }

@@ -25,6 +25,76 @@ of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
 `~/.cache/purr/repos/`) automatically. The terminal commands (`tui`, `status`,
 `sync`, `list`) still run from inside a clone. `gh` must be authenticated.
 
+## Install
+
+The installers put the desktop app and a `purr` command in place, with no
+admin rights. They need an authenticated `gh` (`gh auth login`), check the
+download against the release's `SHA256SUMS`, and install nothing if it does
+not match. That catches a corrupt download, not a hostile host: `SHA256SUMS`
+comes from the same host as the app, so TLS plus that host's access control are
+what you are trusting (there is no signing).
+
+macOS and Linux, from the private repo through `gh` (`curl` cannot fetch a
+private release asset):
+
+```
+gh release download --repo faux-org/demo --pattern install.sh -O - | sh
+```
+
+Windows (PowerShell):
+
+```
+iex ((gh release download --repo faux-org/demo --pattern install.ps1 -O -) -join "`n")
+```
+
+From a plain HTTPS host that serves `latest.txt` and `vX.Y.Z/<asset>`, the
+variable has to reach `sh`, not `curl`:
+
+```
+curl -fsSL https://<host>/install.sh | PURR_DOWNLOAD_BASE=https://<host> sh
+```
+
+```
+$env:PURR_DOWNLOAD_BASE='https://<host>'; irm https://<host>/install.ps1 | iex
+```
+
+What lands where:
+
+| OS                    | App                                                                                            | `purr` command                                           |
+| --------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
+| macOS (Apple silicon) | `~/Applications/purr.app`                                                                      | `~/.local/bin/purr` (override with `PURR_BIN_DIR`)       |
+| Linux                 | `~/.local/share/purr/purr.AppImage`, plus a menu entry and icon; needs FUSE (`fuse3`) to start | `~/.local/bin/purr`                                      |
+| Windows               | `%LOCALAPPDATA%\Programs\purr`, plus a Start-menu shortcut                                     | `bin\purr.cmd` in that folder, added to your user `PATH` |
+
+The command runs the CLI on the app's own bundled Bun, so nothing else needs
+installing.
+The script says so if the bin dir is not on your `PATH`, and it never
+overwrites a `purr` it did not write. `PURR_VERSION=1.2.3` installs a specific
+version instead of the latest; running the installer again upgrades.
+
+Uninstall by adding `-s -- --uninstall` to the `sh` in the macOS/Linux
+one-liner (or `sh install.sh --uninstall` from a saved copy). On Windows, set
+`$env:PURR_UNINSTALL='1'` before the `iex` line, or run
+`powershell -File install.ps1 -Uninstall`. Review state and caches are kept
+(`~/.local/state/purr`, `~/.cache/purr`).
+
+There is no Gatekeeper or SmartScreen prompt because the app is not signed with
+a paid certificate and does not need to be: `curl`, `gh` and `Invoke-WebRequest`
+do not mark downloads as coming from the internet (no `com.apple.quarantine` on
+macOS, no Mark-of-the-Web on Windows), so neither check runs, and Apple Silicon
+only requires the ad-hoc signature the build already applies. An asset
+downloaded in a browser is marked: on macOS, right-click → Open, or run
+`xattr -dr com.apple.quarantine purr.app` first.
+
+### Cutting a release
+
+Bump `version` in `package.json`, commit, then `git tag vX.Y.Z && git push
+origin vX.Y.Z`. The Release workflow builds macOS (Apple silicon only; Intel
+Macs are not supported yet), Linux x64 and Windows x64, and creates a draft
+release holding the assets, `SHA256SUMS` and both install scripts; review it
+and publish. For a dry run, use Actions → Release → Run workflow with
+`dry_run`.
+
 ## Running from a fresh clone
 
 Prerequisites: Bun >= 1.4.3 (`curl -fsSL https://bun.sh/install | bash`) and
@@ -75,6 +145,8 @@ The browser UI also ships as a native app: a [Tauri v2](https://v2.tauri.app/)
 window (the system webview: WKWebView, WebView2, WebKitGTK) over purr's own
 server, which runs on a bundled [Bun](https://bun.sh/) as a sidecar process on
 a free loopback port. The UI talks HTTP to it exactly as it does in a browser.
+The installed `purr` command runs the CLI bundle (`server/cli.mjs`) on the
+app's own Bun.
 
 ```
 bun run build:desktop          # quick local build: .app (macOS), .deb (Linux), NSIS (Windows)
@@ -92,15 +164,18 @@ downloads the pinned official Bun binary (checked against the SHA-256 pinned
 in the repo, which must also match the release's `SHASUMS256.txt`) into
 `dist/desktop/sidecar/` (`scripts/build-desktop-sidecar.ts`); for Bun
 security fixes, bump the `BUN` block there: the version and its six
-hashes. `cargo clippy` and `cargo test` in `desktop/` need that sidecar
-binary to exist (tauri-build validates `externalBin`), so on a fresh clone
-run `bun run build:desktop:server` once first.
+hashes (`bun scripts/bump-bun.ts <tag>` rewrites both from the release's
+`SHASUMS256.txt`; the deps workflow, run by hand, opens that PR).
+`cargo clippy` and `cargo test` in `desktop/` need that sidecar binary to
+exist (tauri-build validates `externalBin`), so on a fresh clone run
+`bun run build:desktop:server` once first.
 
 On the machine that RUNS it: an authenticated `gh` (`brew install gh && gh auth
 login`); the app imports your login shell's `PATH` to find it and shows a
 dialog if it cannot.
 
-The app is ad-hoc signed, so the first launch is right-click → Open. It opens
+The app is ad-hoc signed, so a copy downloaded in a browser needs right-click →
+Open on first launch; the install script avoids that (see Install). It opens
 on the landing page (saved sessions and the PR finder) — there are no
 command-line arguments — and shares the CLI's state and cache
 (`~/.cache/purr`, `PURR_STATE_DIR`), so a desktop purr and a terminal purr are
@@ -109,8 +184,9 @@ open in your default browser. Closing the window stops any background history
 download, exactly as `Ctrl-C` does for `purr`; if the app itself dies, the
 server notices its closed stdin and stops too.
 
-The version lives in `package.json` only; the app reads it from there. The TUI
-and the other terminal commands are not part of the app. On linux-x64 the
+The version lives in `package.json` only; the app reads it from there. The window
+itself takes no command-line arguments; the TUI and the other terminal commands
+ship beside it as the CLI bundle the install script's `purr` runs. On linux-x64 the
 bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
 the native shell, 3.9 MB the server bundle and the built UI.
 

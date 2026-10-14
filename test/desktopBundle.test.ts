@@ -64,6 +64,6 @@ void test("the bundle step fails when a worker URL is not rewritten", async (t) 
   // so the rewrite points at a file that is never built.
   await assert.rejects(
     bundle(["src/moveService.ts"], tmpDir(t, "purr-desktop-bundle-")),
-    /exactly one rewrite per worker entrypoint/,
+    /exactly one rewrite per worker/,
   );
 });

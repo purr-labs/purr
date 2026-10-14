@@ -1,0 +1,80 @@
+# Dependency chores for the desktop app, run by hand (Actions > deps > Run
+# workflow): a PR when a newer Bun is out, and a RustSec audit of
+# desktop/Cargo.lock. No schedule: nothing in this repo runs CI on a timer.
+name: deps
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bun:
+    name: bump Bun
+    runs-on: ubuntu-latest
+    # Needs the repo setting "Allow GitHub Actions to create and approve pull
+    # requests" (Settings > Actions > General) to be on.
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+
+      # PRs opened with github.token do not trigger other workflows, so the
+      # checks do not run on this PR by themselves: push to the branch or
+      # re-run the checks by hand before merging.
+      - name: Open a PR for a newer Bun
+        run: |
+          current="$(bun scripts/bump-bun.ts current)"
+          latest="$(gh api repos/oven-sh/bun/releases/latest -q .tag_name)"
+          echo "current $current, latest $latest"
+          # Validate before `latest` goes into a branch name, title or commit.
+          if ! printf '%s\n' "$latest" | grep -Eq '^bun-v[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "::error::not a Bun release tag: $latest"
+            exit 1
+          fi
+          [ "$current" != "$latest" ] || exit 0
+          branch="deps/$latest"
+          if [ -n "$(gh pr list --head "$branch" --state open --json number -q '.[].number')" ]; then
+            echo "PR for $branch is already open"
+            exit 0
+          fi
+          bun scripts/bump-bun.ts "$latest"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$branch"
+          git add scripts/build-desktop-sidecar.ts
+          git commit -m "build(desktop): bump Bun to $latest"
+          git push origin "$branch"
+          gh pr create --base main --head "$branch" \
+            --title "build(desktop): bump Bun to $latest" \
+            --body "Bumps the Bun the desktop app ships from $current to $latest, with the SHA-256 of each distribution taken from that release's SHASUMS256.txt (scripts/bump-bun.ts). Checks do not run on this PR by themselves (PRs opened with the workflow token trigger no workflows): push to the branch or re-run them. Check Bun's release notes, then build the desktop app and try it."
+
+  cargo-audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+        with:
+          tool: cargo-audit
+      # Fails on vulnerabilities AND on any new warning (unmaintained, unsound,
+      # yanked). Tauri's Linux stack pulls in flagged crates we cannot replace
+      # (as of 2026-10: proc-macro-error unmaintained, glib 0.18 unsound); they
+      # are ignored by ID below so only a new advisory fails the job:
+      #   RUSTSEC-2024-0370  proc-macro-error 1.0.4, unmaintained
+      #   RUSTSEC-2024-0429  glib 0.18.5, unsound (VariantStrIter)
+      # Drop an ID once the dependency is gone from desktop/Cargo.lock.
+      - run: >-
+          cargo audit --file desktop/Cargo.lock -D warnings
+          --ignore RUSTSEC-2024-0370
+          --ignore RUSTSEC-2024-0429

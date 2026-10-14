@@ -1,11 +1,16 @@
 #!/usr/bin/env bun
 // Builds what the desktop shell (`desktop/`) bundles besides itself:
 //
-// - dist/desktop/server/: the server entry and its three worker entries, each
-//   bundled into one ESM file. The workers stay separate files because
-//   `new Worker(url)` loads them by path; the plugin below points those URLs
-//   at the `.mjs` outputs. `server.ts` finds the web UI at `../web/dist/`
-//   from its own file, which is where tauri.conf.json puts it.
+// - dist/desktop/server/: the server entry, its three worker entries and the
+//   CLI (`cli.mjs`, from bin/purr.ts), each bundled into one ESM file. The
+//   workers stay separate files because `new Worker(url)` loads them by
+//   path; the plugin below points those URLs at the `.mjs` outputs.
+//   `server.ts` finds the web UI at `../web/dist/` from its own file, which
+//   is where tauri.conf.json puts it. `bunfig.toml` is deliberately empty:
+//   Bun reads `./bunfig.toml` (and its `preload` scripts) and `./.env` from
+//   the CURRENT directory, and the CLI runs with the user's repo as cwd, so
+//   the launcher passes `--no-env-file --config=<server>/bunfig.toml` and
+//   this file is what `--config` finds.
 // - dist/desktop/sidecar/purr-bun-<target triple>: the official Bun binary for
 //   the target, checked against the SHA-256 pinned below. Tauri's
 //   `externalBin` wants the triple suffix and strips it when bundling.
@@ -16,7 +21,9 @@
 // no longer find `../web/dist/` on disk.
 //
 // `--target <triple>` builds for another platform (CI matrix, or a universal
-// macOS build); the default is this machine's.
+// macOS build). Without it: `TAURI_ENV_TARGET_TRIPLE`, which `tauri build
+// --target …` sets for its beforeBuildCommand (so a cross build fetches the
+// right Bun), else this machine's.
 //
 // Importing this file only gives `bundle` and `SERVER_ENTRYPOINTS`; the build
 // runs when it is the entry point.
@@ -43,6 +50,9 @@ const BUN = {
       name: "bun-darwin-aarch64",
       sha256: "80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403",
     },
+    // No Intel macOS build ships today; the entry stays so the six pins
+    // match what scripts/bump-bun.ts maintains, and an Intel build is one
+    // matrix line away.
     "x86_64-apple-darwin": {
       name: "bun-darwin-x64-baseline",
       sha256: "0fde04e8b092156b97fe6432e899baf16d9ed6ce52cbb4218d2d9c07a2f827ef",
@@ -88,6 +98,10 @@ export const SERVER_ENTRYPOINTS = [
 
 const WORKER_ENTRY = /(\w+Worker)\.ts$/;
 
+/** The worker names among `entrypoints` (`src/moveWorker.ts` → `moveWorker`). */
+const workerNames = (entrypoints: string[]): string[] =>
+  entrypoints.flatMap((entry) => WORKER_ENTRY.exec(entry)?.[1] ?? []);
+
 /** `new URL("./xWorker.ts", import.meta.url)` → `./xWorker.mjs`, the bundled worker. Records each rewrite. */
 const workerUrlsPlugin = (rewritten: string[]): Bun.BunPlugin => ({
   name: "worker-urls",
@@ -106,27 +120,38 @@ const workerUrlsPlugin = (rewritten: string[]): Bun.BunPlugin => ({
 });
 
 /**
- * Bundles `entrypoints` into `outdir` as `<name>.mjs`, pointing worker URLs at
- * the bundled workers. Fails loudly unless that happened exactly once per worker
- * entrypoint and no output still names a worker's `.ts` file: either breaks only
- * in the packaged app, never under `bun test`.
+ * Bundles `entrypoints` into `outdir` (as `<name>.mjs` by default), pointing
+ * worker URLs at the bundled workers. Fails loudly unless that happened exactly
+ * once per worker in `workers` and no output still names a worker's `.ts` file:
+ * either breaks only in the packaged app, never under `bun test`.
  */
-export const bundle = async (entrypoints: string[], outdir: string): Promise<void> => {
+export const bundle = async (
+  entrypoints: string[],
+  outdir: string,
+  {
+    naming = "[name].mjs",
+    workers = workerNames(entrypoints),
+  }: {
+    /** Bun.build's `naming`; it applies to every entry of the call. */
+    naming?: string;
+    /** The workers whose URLs the bundle must rewrite: by default its own worker entrypoints. */
+    workers?: string[];
+  } = {},
+): Promise<void> => {
   const rewritten: string[] = [];
   const result = await Bun.build({
     entrypoints,
     outdir,
-    naming: "[name].mjs",
+    naming,
     target: "bun",
     format: "esm",
     minify: true,
     plugins: [workerUrlsPlugin(rewritten)],
   });
   if (!result.success) throw new AggregateError(result.logs, "server bundle failed");
-  const expected = entrypoints.flatMap((entry) => WORKER_ENTRY.exec(entry)?.[1] ?? []);
-  if (JSON.stringify(rewritten.toSorted()) !== JSON.stringify(expected.toSorted()))
+  if (JSON.stringify(rewritten.toSorted()) !== JSON.stringify(workers.toSorted()))
     throw new Error(
-      `worker URLs rewritten: [${rewritten.join(", ")}]; worker entrypoints: [${expected.join(", ")}]; expected exactly one rewrite per worker entrypoint`,
+      `worker URLs rewritten: [${rewritten.join(", ")}]; expected workers: [${workers.join(", ")}]; expected exactly one rewrite per worker`,
     );
   for (const output of result.outputs)
     if (/Worker\.ts["'`]/.test(await output.text()))
@@ -135,7 +160,17 @@ export const bundle = async (entrypoints: string[], outdir: string): Promise<voi
 
 const bundleServer = async (): Promise<void> => {
   await rm(join(OUT, "server"), { recursive: true, force: true });
-  await bundle(SERVER_ENTRYPOINTS, join(OUT, "server"));
+  const outdir = join(OUT, "server");
+  await Promise.all([
+    bundle(SERVER_ENTRYPOINTS, outdir),
+    // A build of its own: `naming` applies to every entry, and the launchers
+    // run `cli.mjs`, not `purr.mjs`. It loads the server's workers, which the
+    // server build puts next to it.
+    bundle(["bin/purr.ts"], outdir, {
+      naming: "cli.mjs",
+      workers: workerNames(SERVER_ENTRYPOINTS),
+    }),
+  ]);
   await writeFile(
     join(OUT, "server", "bunfig.toml"),
     "# Intentionally empty: `purr-bun --config=<this file>` keeps Bun from loading the bunfig.toml\n# (and its preload scripts) of whatever repo the CLI runs in.\n",
@@ -193,7 +228,10 @@ const fetchBun = async (triple: string): Promise<void> => {
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { target: { type: "string" } } });
-  const triple = values.target ?? HOST_TRIPLES[`${process.platform}-${process.arch}`];
+  const triple =
+    values.target ??
+    process.env.TAURI_ENV_TARGET_TRIPLE ??
+    HOST_TRIPLES[`${process.platform}-${process.arch}`];
   if (triple === undefined)
     throw new Error(`no target triple for ${process.platform}-${process.arch}`);
   await Promise.all([bundleServer(), fetchBun(triple)]);
