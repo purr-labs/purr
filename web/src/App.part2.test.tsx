@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import type { BootPayload, MergeBoxPayload, PrRefPayload, ReviewPayload } from "@purr/api-types";
 
 import { openPr } from "./actions.ts";
-import { emptyReview, fixtureRef, makeSession, resetUi } from "./test/fixtures.tsx";
+import { emptyReview, fixtureRef, makeSession, mergeRead, resetUi } from "./test/fixtures.tsx";
 
 import { persistGlobal, readGlobal, resetUiState } from "./lib/uiState.ts";
 import { mergeBoxKey, reviewKey, sessionKey } from "./queries.ts";
@@ -56,7 +56,7 @@ const renderApp = (
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
-  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
   // The actions read the app-wide client; components render from the provider's.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());

@@ -17,6 +17,7 @@ import {
   makeMergeBox,
   makeRangeView,
   makeSession,
+  mergeRead,
   onlineConnectivity,
   resetUi,
   seedRangeView,
@@ -90,7 +91,7 @@ const renderApp = (
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
-  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
   // The actions read the app-wide client; components render from the provider's.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());

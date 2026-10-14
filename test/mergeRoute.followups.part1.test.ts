@@ -12,23 +12,29 @@
 //
 // See §4.5 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 //
-// This file: deleteBranch, the retry route, GitHub's refusals, review findings
-// and auto-merge. The shared fixture is in test/helpers/mergeRouteFixture.ts.
+// This file: deleteBranch, the retry route, and GitHub's refusals.
+// The shared fixture is in test/helpers/mergeRouteFixture.ts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { reportGhFailure } from "../src/connectivity.ts";
-import type { MergeResultPayload } from "@purr/api-types";
+import type { MergeBoxPayload, MergeResultPayload } from "@purr/api-types";
+import { CANCELS, type CancelContext } from "../src/mergeService.ts";
+import { http, httpError } from "./helpers/asyncMergeHttp.ts";
 import {
   boxJson,
   json,
   openFixture,
-  noMergeMutation,
+  noSubmission,
   mergeBody,
   postJson,
   mutationInput,
   mergedStatus,
+  respondStatusRefetches,
+  respondAsyncMerged,
+  fixtureStore,
+  MERGE_PUT,
 } from "./helpers/mergeRouteFixture.ts";
 
 /* --------------------------------------------------- deleteBranch (§1.7) */
@@ -36,45 +42,49 @@ import {
 void test("deleteBranch: true deletes the head ref, only AFTER the merge succeeded", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  gh.respondWhen(
-    "mergePullRequest",
-    JSON.stringify({
-      data: {
-        mergePullRequest: {
-          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
-        },
-      },
-    }),
-  );
+  respondAsyncMerged(gh, headOid);
+  // The ref read right before any deletion: still at the merged head.
+  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: headOid } } } }));
   gh.respondWhen("deleteRef", JSON.stringify({ data: { deleteRef: { clientMutationId: null } } }));
-  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+  respondStatusRefetches(gh, headOid);
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 200);
   assert.equal((await json<{ branchDeleted: boolean }>(res)).branchDeleted, true);
   // The ref id came from purr's OWN box read, never from the client (§3.6).
   assert.equal(mutationInput(gh, "deleteRef")?.refId, "REF_feature");
   // Ordering: the merge is recorded before the deletion, never the other way.
-  const bodies = gh.recorded().map((call) => call.stdin ?? "");
-  const mergeAt = bodies.findIndex((body) => body.includes("mergePullRequest"));
-  const deleteAt = bodies.findIndex((body) => body.includes("deleteRef"));
-  assert.ok(mergeAt >= 0 && deleteAt > mergeAt, `merge at ${mergeAt}, delete at ${deleteAt}`);
+  const recorded = gh.recorded();
+  const putIndex = recorded.findIndex((c) => c.args.join(" ").includes(MERGE_PUT));
+  const deleteIndex = recorded.findIndex((c) => (c.stdin ?? "").includes("deleteRef"));
+  assert.ok(putIndex >= 0 && deleteIndex > putIndex, "deletion preceded the merge");
+});
+
+void test("a head branch that moved after the merge is not deleted", async (t) => {
+  // A push that lands while the merge request is in flight is kept: deleting the
+  // branch now would destroy commits the user never saw (§1.7).
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  respondAsyncMerged(gh, headOid);
+  // `deleteHeadRefAfterMerge` reads the ref; someone pushed since the merge.
+  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: "moved" } } } }));
+  respondStatusRefetches(gh, headOid);
+  const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
+  assert.equal(res.status, 200);
+  const body = await json<{ branchDeleted: boolean; branchDeleteError?: string }>(res);
+  assert.equal(body.branchDeleted, false);
+  assert.match(body.branchDeleteError!, /moved after the merge/);
+  assert.equal(mutationInput(gh, "deleteRef"), null, "the moved ref must not be deleted");
 });
 
 void test("a failed deleteRef still answers 200 — the merge already happened", async (t) => {
+  // The merge succeeded; failing the response here would tell the user their merge
+  // failed when it did not (§1.7).
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  gh.respondWhen(
-    "mergePullRequest",
-    JSON.stringify({
-      data: {
-        mergePullRequest: {
-          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
-        },
-      },
-    }),
-  );
+  respondAsyncMerged(gh, headOid);
+  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: headOid } } } }));
   gh.respondWhen("deleteRef", "!error:GraphQL: Branch is protected and cannot be deleted");
-  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+  respondStatusRefetches(gh, headOid);
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 200, "reporting a failed merge the user DID land is the worse lie");
   const body = await json<MergeResultPayload>(res);
@@ -90,30 +100,21 @@ void test("deleteBranch: true is ignored for a fork head the box never offered",
     "viewerMergeHeadlineText",
     boxJson(headOid, { pr: { headRepository: { id: "R_fork" } } }),
   );
-  gh.respondWhen(
-    "mergePullRequest",
-    JSON.stringify({
-      data: {
-        mergePullRequest: {
-          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
-        },
-      },
-    }),
-  );
-  gh.respond("{}", "{}", mergedStatus(headOid));
+  respondAsyncMerged(gh, headOid);
+  // The ref read right before any deletion: still at the merged head.
+  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: headOid } } } }));
+  respondStatusRefetches(gh, headOid);
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 200);
   assert.equal((await json<{ branchDeleted: boolean }>(res)).branchDeleted, false);
   assert.equal(mutationInput(gh, "deleteRef"), null, "no deleteRef for a fork head");
 });
 
-/* ------------------------------------- POST merge/delete-branch (the retry) */
-
 void test("POST .../merge/delete-branch deletes the head of a merged PR", async (t) => {
+  // The post-merge box's retry button (§1.7): its own mutation, through its own route.
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: { state: "MERGED" } }));
   gh.respondWhen("deleteRef", JSON.stringify({ data: { deleteRef: { clientMutationId: null } } }));
-  gh.respond("{}", "{}", mergedStatus(headOid));
   const res = await postJson(`${pr}/merge/delete-branch`, {});
   assert.equal(res.status, 200);
   assert.equal((await json<{ branchDeleted: boolean }>(res)).branchDeleted, true);
@@ -121,17 +122,17 @@ void test("POST .../merge/delete-branch deletes the head of a merged PR", async 
 });
 
 void test("POST .../merge/delete-branch refuses an unmerged PR without deleting", async (t) => {
-  // The button only exists post-merge; a stale client reaching it must not be
-  // able to delete a live PR's branch out from under its author.
+  // Refuses BEFORE any deleteRef: an unmerged PR's branch must not be destroyed.
   const { pr, headOid, gh } = await openFixture(t);
-  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: { state: "OPEN" } }));
   const res = await postJson(`${pr}/merge/delete-branch`, {});
   assert.equal(res.status, 409);
   assert.equal((await json<{ code: string }>(res)).code, "not_mergeable");
-  noMergeMutation(gh);
+  noSubmission(gh);
 });
 
 void test("POST .../merge/delete-branch is a satisfied 200 when the branch is already gone", async (t) => {
+  // A colleague deleted it, or GitHub did automatically: the caller's goal is met.
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen(
     "viewerMergeHeadlineText",
@@ -140,7 +141,7 @@ void test("POST .../merge/delete-branch is a satisfied 200 when the branch is al
   const res = await postJson(`${pr}/merge/delete-branch`, {});
   assert.equal(res.status, 200);
   assert.equal((await json<{ branchDeleted: boolean }>(res)).branchDeleted, true);
-  noMergeMutation(gh);
+  noSubmission(gh);
 });
 
 void test("POST .../merge/delete-branch 503s offline and 403s with the kill switch", async (t) => {
@@ -150,40 +151,167 @@ void test("POST .../merge/delete-branch 503s offline and 403s with the kill swit
   delete process.env.PURR_NO_MERGE;
   reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
   assert.equal((await postJson(`${pr}/merge/delete-branch`, {})).status, 503);
-  noMergeMutation(gh);
+  noSubmission(gh);
+});
+
+void test("CANCELS rows at module scope are pure objects reading only parameters", () => {
+  const dummyRef = { owner: "octo", repo: "smoke", number: 1, baseRefName: "main" };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const dummySession = {
+    repo: "octo/smoke",
+    pr: { id: "PR_1", number: 1, baseRefName: "main" },
+  } as unknown as import("../src/review.ts").Session;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const dummyBox = {
+    prState: "OPEN",
+    mergeStateStatus: "CLEAN",
+    isDraft: false,
+    writeAccess: false,
+    cancelActions: [],
+    branchDeletion: { offered: false, fork: false, defaultBranch: false },
+  } as unknown as MergeBoxPayload;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const dummyWire = {} as unknown as import("../src/github.ts").MergeBoxWire;
+  const gate: import("@purr/api-types").MergeErrorPayload["gate"] = {
+    status: "CLEAN",
+    isDraft: false,
+    state: "OPEN",
+  };
+  const ctx: CancelContext = {
+    session: dummySession,
+    ref: dummyRef,
+    box: dummyBox,
+    wire: dummyWire,
+    gate,
+  };
+
+  const deleteBranchRefusal = CANCELS["delete-branch"].refuse(ctx);
+  assert.equal(deleteBranchRefusal?.code, "not_mergeable");
+
+  const disableAutoRefusal = CANCELS["disable-auto"].refuse(ctx);
+  assert.equal(disableAutoRefusal?.code, "forbidden");
 });
 
 /* --------------------------------------- GitHub's other refusals, mapped */
 
-for (const [stderr, code] of [
-  ["GraphQL: Pull Request is not mergeable", "not_mergeable"],
-  ["GraphQL: Base branch was modified. Review and try the merge again.", "base_moved"],
-  ["GraphQL: Squash merges are not allowed on this repository", "method_not_allowed"],
-  ["GraphQL: The branch must not contain merge commits", "rebase_conflict"],
-  ["GraphQL: Resource not accessible by integration", "forbidden"],
-  ["GraphQL: Something new GitHub says", "unknown"],
+for (const [message, code] of [
+  ["Pull Request is not mergeable", "not_mergeable"],
+  ["Base branch was modified. Review and try the merge again.", "base_moved"],
+  ["Squash merges are not allowed on this repository", "method_not_allowed"],
+  ["The branch must not contain merge commits", "rebase_conflict"],
+  ["Resource not accessible by integration", "forbidden"],
+  ["Something new GitHub says", "unknown"],
 ] as const) {
-  void test(`a mutation failing with "${stderr.slice(9, 44)}…" answers 409 ${code}`, async (t) => {
+  void test(`a merge-async refusal "${message.slice(0, 35)}…" answers 409 ${code}`, async (t) => {
     const { pr, headOid, gh } = await openFixture(t);
     gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-    gh.respondWhen("mergePullRequest", `!error:${stderr}`);
+    gh.respondWhen(
+      MERGE_PUT,
+      httpError("400 Bad Request", { status: "failed", details: { message } }),
+    );
+    respondStatusRefetches(gh, headOid);
     const res = await postJson(`${pr}/merge`, mergeBody(headOid));
     assert.equal(res.status, 409);
-    const body = await json<{ code: string; error: string }>(res);
+    const body = await json<{ code: string; error: string; operation?: { state: string } }>(res);
     assert.equal(body.code, code);
     // GitHub's own words survive to the user, whatever the code.
-    assert.ok(stderr.includes(body.error), `${body.error} not found in ${stderr}`);
+    assert.ok(body.error.includes(message), `${body.error} does not carry ${message}`);
+    assert.equal(body.operation?.state, "failed");
   });
 }
 
-void test("a mutation that fails on the network is the offline 503, not a merge verdict", async (t) => {
+void test("a PUT that gets no answer is an unknown outcome, never re-sent", async (t) => {
+  // GitHub may have accepted it before the answer was lost (async-merge spec §3.6).
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  gh.respondWhen("mergePullRequest", "!error:dial tcp: lookup api.github.com: no such host");
+  gh.respondWhen(MERGE_PUT, "!error:dial tcp: lookup api.github.com: no such host");
+  respondStatusRefetches(gh, headOid);
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
-  assert.equal(res.status, 503);
-  assert.equal((await json<{ offline: boolean }>(res)).offline, true);
+  assert.equal(res.status, 200);
+  assert.equal((await json<MergeResultPayload>(res)).operation.state, "outcome_unknown");
+  const puts = (): number =>
+    gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT)).length;
+  assert.equal(puts(), 1);
+  // A second attempt is refused until the unknown outcome is dismissed.
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  const again = await postJson(`${pr}/merge`, mergeBody(headOid));
+  assert.equal(again.status, 409);
+  assert.equal((await json<{ code: string }>(again)).code, "outcome_unknown");
+  assert.equal(puts(), 1, "an uncertain submission is never re-sent");
 });
+
+for (const [label, answer] of [
+  ["a 502 from a gateway", httpError("502 Bad Gateway", { message: "upstream response lost" })],
+  ["a 500", httpError("500 Internal Server Error", { message: "Server Error" })],
+  ["a 504", httpError("504 Gateway Timeout", { message: "timeout" })],
+  ["a 200 whose body says nothing", http("200 OK", { unexpected: true })],
+] as const) {
+  void test(`${label} on the PUT is an unknown outcome, never a failure that permits a retry`, async (t) => {
+    // GitHub may have accepted the merge before the gateway lost its answer:
+    // only a definitive refusal (4xx) is a failure (async-merge spec §3.6).
+    const { pr, headOid, gh } = await openFixture(t);
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    gh.respondWhen(MERGE_PUT, answer);
+    respondStatusRefetches(gh, headOid);
+    const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+    const body = await json<{ operation?: { state: string } }>(res);
+    assert.equal(body.operation?.state, "outcome_unknown");
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    const again = await postJson(`${pr}/merge`, mergeBody(headOid));
+    assert.equal(again.status, 409);
+    assert.equal((await json<{ code: string }>(again)).code, "outcome_unknown");
+    assert.equal(
+      gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT)).length,
+      1,
+      "never re-sent",
+    );
+  });
+}
+
+void test("GitHub's answer to the PUT is durable before any follow-up read", async (t) => {
+  // A crash while a status refresh hangs must not lose an accepted merge's uuid:
+  // another process recovers the op only from the record (async-merge §3.6).
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  gh.respondWhen(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: "accepted-uuid" } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen("merge-async/accepted-uuid", http("200 OK", { status: "merged", details: {} }));
+  }
+  const refresh = gh.respondWhenGated("pr view 1", mergedStatus(headOid));
+  const request = postJson(`${pr}/merge`, mergeBody(headOid));
+  await refresh.reached();
+  const [files] = await fixtureStore().list("octo/smoke#1");
+  assert.equal(files?.submitted?.uuid, "accepted-uuid");
+  refresh.release();
+  respondStatusRefetches(gh, headOid);
+  assert.equal((await request).status, 200);
+});
+
+// Its own deadline: with the bound removed the request hangs, and this fails
+// in bounded time instead of waiting on the runner.
+void test(
+  "a follow-up status refresh that hangs does not hold the merge's answer",
+  { timeout: 10_000 },
+  async (t) => {
+    const { pr, headOid, gh } = await openFixture(t, { ackTimeoutMs: 50 });
+    gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+    gh.respondWhen(
+      MERGE_PUT,
+      http("202 Accepted", { status: "pending", details: { uuid: "hung-uuid" } }),
+    );
+    for (let i = 0; i < 3; i++) {
+      gh.respondWhen("merge-async/hung-uuid", http("200 OK", { status: "merged", details: {} }));
+    }
+    const refresh = gh.respondWhenGated("pr view 1", mergedStatus(headOid));
+    const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+    assert.equal(res.status, 200);
+    assert.equal((await json<MergeResultPayload>(res)).operation.state, "merged");
+    refresh.release();
+  },
+);
 
 /* -------------------------------------- finding 2: the retry route's own gate */
 
@@ -208,14 +336,14 @@ for (const [label, over] of [
     const res = await postJson(`${pr}/merge/delete-branch`, {});
     assert.equal(res.status, 409);
     assert.equal((await json<{ code: string }>(res)).code, "forbidden");
-    noMergeMutation(gh);
+    noSubmission(gh);
   });
 }
 
 /* ------------------------- finding 4: deleteBranch:true on a REFUSED merge */
 
 // Every refusal test above sends `deleteBranch: false`, which made
-// `noMergeMutation`'s own deleteRef assertion vacuous — it could not have caught
+// `noSubmission`'s own deleteRef assertion vacuous — it could not have caught
 // `deleteHeadRefAfterMerge` running on a path where the merge never landed. These
 // two send `true`, so the assertion has something to prove.
 void test("a gate refusal with deleteBranch:true deletes nothing", async (t) => {
@@ -226,8 +354,8 @@ void test("a gate refusal with deleteBranch:true deletes nothing", async (t) => 
   );
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 409);
-  assert.equal((await json<{ code: string }>(res)).code, "not_mergeable");
-  noMergeMutation(gh);
+  assert.equal((await json<{ code: string }>(res)).code, "action_not_offered");
+  noSubmission(gh);
 });
 
 void test("a GitHub-refused merge with deleteBranch:true deletes nothing", async (t) => {
@@ -235,7 +363,14 @@ void test("a GitHub-refused merge with deleteBranch:true deletes nothing", async
   // head of a PR that did not merge destroys the only copy of the work.
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  gh.respondWhen("mergePullRequest", "!error:GraphQL: Pull Request is not mergeable");
+  gh.respondWhen(
+    MERGE_PUT,
+    httpError("400 Bad Request", {
+      status: "failed",
+      details: { message: "Pull Request is not mergeable" },
+    }),
+  );
+  respondStatusRefetches(gh, headOid);
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 409);
   assert.equal(mutationInput(gh, "deleteRef"), null, "a refused merge deleted the head branch");
@@ -247,20 +382,5 @@ void test("a head_moved refusal with deleteBranch:true deletes nothing", async (
   const res = await postJson(`${pr}/merge`, mergeBody(headOid, { deleteBranch: true }));
   assert.equal(res.status, 409);
   assert.equal((await json<{ code: string }>(res)).code, "head_moved");
-  noMergeMutation(gh);
+  noSubmission(gh);
 });
-
-/* ----------------------------- finding 3: the kill switch's value parsing */
-
-for (const value of ["1", "true", "TRUE", "yes", "on", " 1 ", "anything", " ", ""]) {
-  void test(`PURR_NO_MERGE=${JSON.stringify(value)} disables merging`, async (t) => {
-    // A switch that recognised only the literal "1" silently ALLOWED merging for
-    // `PURR_NO_MERGE=true`, which is the most likely way anyone would write it.
-    const { pr, headOid, gh } = await openFixture(t);
-    process.env.PURR_NO_MERGE = value;
-    const res = await postJson(`${pr}/merge`, mergeBody(headOid));
-    assert.equal(res.status, 403);
-    assert.equal((await json<{ code: string }>(res)).code, "merge_disabled");
-    noMergeMutation(gh);
-  });
-}

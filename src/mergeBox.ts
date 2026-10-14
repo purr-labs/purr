@@ -17,10 +17,13 @@
 import type {
   MergeBlockedReason,
   MergeBoxPayload,
+  MergeCancelAction,
   MergeGate,
   MergeMethod,
   MergeStackBlocker,
   MergeStackInfo,
+  MergeStartAction,
+  MergeStartOffer,
   MergeStateStatus,
   MergeableState,
   PrChecksPayload,
@@ -29,6 +32,7 @@ import type {
 
 import { isFailingCheck, isPendingCheck } from "./checks.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "./github.ts";
+import { mergeActionPin, pinInputFor } from "./mergePin.ts";
 
 /**
  * The only gates the merge mutation is allowed through. `UNSTABLE` is in
@@ -212,7 +216,7 @@ export const defaultMethodFor = (
  * skipped, not fatal.
  */
 export const deriveMergeStack = (
-  pr: { number: number },
+  pr: { number: number; id?: string; headRefOid?: string },
   wire: {
     stackEntry: { position: number } | null;
     stack: {
@@ -231,7 +235,8 @@ export const deriveMergeStack = (
   const { number, size, baseRefName } = wire.stack;
   const position = wire.stackEntry.position;
 
-  const layers = (wire.stack.entries?.nodes ?? [])
+  const nodes = wire.stack.entries?.nodes ?? [];
+  const layers = nodes
     .filter(
       (
         node,
@@ -275,7 +280,31 @@ export const deriveMergeStack = (
   }
   merging.push(pr.number);
 
-  return { number, size, position, baseRefName, merging, blockedBy };
+  // Complete only when every entry is visible, carries what a merge set needs,
+  // and the entries account for the whole stack (async-merge spec §3.1).
+  const complete =
+    nodes.every(
+      (node) =>
+        node !== null &&
+        node.pullRequest !== null &&
+        typeof node.pullRequest.id === "string" &&
+        typeof node.pullRequest.headRefOid === "string",
+    ) &&
+    layers.length === size &&
+    typeof pr.id === "string" &&
+    typeof pr.headRefOid === "string";
+  const mergeSet = [
+    ...layers
+      .filter((layer) => layer.position < position && layer.pullRequest.state !== "MERGED")
+      .map((layer) => ({
+        number: layer.pullRequest.number,
+        nodeId: layer.pullRequest.id ?? "",
+        headOid: layer.pullRequest.headRefOid ?? "",
+      })),
+    { number: pr.number, nodeId: pr.id ?? "", headOid: pr.headRefOid ?? "" },
+  ];
+
+  return { number, size, position, baseRefName, merging, blockedBy, complete, mergeSet };
 };
 
 /**
@@ -298,7 +327,7 @@ export const deriveMergeBox = (
   const mergeStateStatus = asMergeStateStatus(pr.mergeStateStatus);
   const baseGate = mergeGateFor({ state, isDraft: pr.isDraft, mergeStateStatus });
   const stack = deriveMergeStack(
-    { number: pr.number },
+    { number: pr.number, id: pr.id, headRefOid: pr.headRefOid },
     { stackEntry: pr.stackEntry, stack: pr.stack },
   );
   // A blocked lower stack layer forces THIS PR's gate to `blocked` too — but
@@ -332,28 +361,17 @@ export const deriveMergeBox = (
   const writeAccess =
     repository.viewerPermission !== null && WRITE_PERMISSIONS.has(repository.viewerPermission);
   const canMerge = canMergeGate({ gate, state, isDraft: pr.isDraft });
-  const hasAutoMerge = pr.autoMergeRequest !== null;
-  const hasQueue = repository.mergeQueue !== null;
-  // GitHub's GraphQL schema exposes `viewerCanEnableAutoMerge: true` on stacked
-  // PRs, but GitHub's mutation backend explicitly refuses: "Auto-merge is not
-  // supported for stacked pull requests." Stacked PRs must be merged through
-  // GitHub's asynchronous merge API (`merge-async`).
-  const viewerCanEnableAutoMerge =
-    !options.mergeDisabled &&
-    state === "OPEN" &&
-    !pr.isDraft &&
-    gate !== "dirty" &&
-    !hasQueue &&
-    !hasAutoMerge &&
-    stack === null &&
-    (pr.viewerCanEnableAutoMerge ?? (autoMergeAllowed && writeAccess && !canMerge));
-  const viewerCanDisableAutoMerge =
-    !options.mergeDisabled &&
-    state === "OPEN" &&
-    hasAutoMerge &&
-    (pr.viewerCanDisableAutoMerge ?? writeAccess);
+  // GitHub's raw capabilities, for the offered-action rules (async-merge spec
+  // §3.2). Each action applies its own conditions (no queue, no stack, not
+  // mergeable, not already enabled); these say only what the viewer may do.
+  const facts: MergeCapabilityFacts = {
+    viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin,
+    viewerCanEnableAutoMerge: pr.viewerCanEnableAutoMerge ?? (autoMergeAllowed && writeAccess),
+    viewerCanDisableAutoMerge: pr.viewerCanDisableAutoMerge ?? writeAccess,
+    effectiveTarget: wire.effectiveTarget ?? pr.stack?.baseRefName ?? pr.baseRefName,
+  };
 
-  return {
+  const box: Omit<MergeBoxPayload, "startActions" | "cancelActions"> = {
     headRefOid: pr.headRefOid,
     prState: state,
     isDraft: pr.isDraft,
@@ -382,6 +400,7 @@ export const deriveMergeBox = (
     viewerCanMergeAsAdmin: pr.viewerCanMergeAsAdmin,
     viewerCanUpdateBranch: pr.viewerCanUpdateBranch,
     baseRefName: pr.baseRefName,
+    effectiveTarget: facts.effectiveTarget,
     headRefName: pr.headRef?.name ?? null,
     branchDeletion: {
       automatic: repository.deleteBranchOnMerge,
@@ -417,8 +436,6 @@ export const deriveMergeBox = (
             login: pr.autoMergeRequest.enabledBy?.login ?? null,
           },
     autoMergeAllowed,
-    viewerCanEnableAutoMerge,
-    viewerCanDisableAutoMerge,
     // A queue on the BASE branch is what refuses the direct merge API, whether
     // or not this PR is already queued; `mergeQueueEntry` only adds position.
     queue:
@@ -430,6 +447,74 @@ export const deriveMergeBox = (
           },
     mergeDisabled: options.mergeDisabled,
     stack,
+    inQueue:
+      pr.mergeQueueEntry === null
+        ? null
+        : {
+            position: pr.mergeQueueEntry.position ?? null,
+            state: pr.mergeQueueEntry.state ?? null,
+          },
+  };
+  return { ...box, ...offeredActions(box, facts) };
+};
+
+/**
+ * What the viewer may do, from GitHub's own capability fields: server-internal,
+ * never sent to the client (async-merge spec §3.2).
+ */
+export interface MergeCapabilityFacts {
+  viewerCanMergeAsAdmin: boolean;
+  viewerCanEnableAutoMerge: boolean;
+  viewerCanDisableAutoMerge: boolean;
+  effectiveTarget: string;
+}
+
+/**
+ * The server-owned offers (async-merge spec §3.2). Cancellations are computed
+ * first and depend on authorisation only; start actions also need an open,
+ * non-draft, conflict-free PR and, for a stack, a complete picture. Each start
+ * action carries the pin `mergeActionPin` derives, which the gate recomputes.
+ */
+/**
+ * Whether the viewer can enable auto-merge (or merge-when-ready on a queue target):
+ * the repo allows auto-merge, the PR does not already have auto-merge enabled,
+ * and the viewer has permission to enable it.
+ */
+export const canEnableAutoMerge = (
+  box: { autoMergeAllowed: boolean; autoMerge: unknown },
+  facts: MergeCapabilityFacts,
+): boolean => box.autoMergeAllowed && box.autoMerge === null && facts.viewerCanEnableAutoMerge;
+
+export const offeredActions = (
+  box: Omit<MergeBoxPayload, "startActions" | "cancelActions">,
+  facts: MergeCapabilityFacts,
+): { startActions: MergeStartOffer[]; cancelActions: MergeCancelAction[] } => {
+  const cancelActions: MergeCancelAction[] = [];
+  const authorised = !box.mergeDisabled && box.writeAccess;
+  if (authorised && box.autoMerge !== null && facts.viewerCanDisableAutoMerge) {
+    cancelActions.push("disable_auto_merge");
+  }
+
+  const none = { startActions: [], cancelActions };
+  if (!authorised || box.prState !== "OPEN" || box.isDraft || box.gate === "dirty") return none;
+  const stack = box.stack;
+  if (stack !== null && !stack.complete) return none;
+  const queued = box.queue !== null;
+  const actions: MergeStartAction[] = [];
+  if (!queued && box.canMerge) actions.push("merge");
+  if (!queued && stack === null && !box.canMerge && canEnableAutoMerge(box, facts)) {
+    actions.push("enable_auto_merge");
+  }
+  const lowerUnmerged = stack === null ? 0 : stack.mergeSet.length - 1;
+  const bypassGate = box.gate === "blocked" || box.gate === "behind" || (queued && box.canMerge);
+  if (facts.viewerCanMergeAsAdmin && bypassGate && lowerUnmerged === 0)
+    actions.push("bypass_merge");
+  return {
+    startActions: actions.map((action) => ({
+      action,
+      pin: mergeActionPin(pinInputFor(action, box, facts.effectiveTarget)),
+    })),
+    cancelActions,
   };
 };
 

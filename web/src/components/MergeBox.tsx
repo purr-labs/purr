@@ -18,25 +18,35 @@
 // against a fresh GitHub read before the mutation — for whether to allow it.
 // Nothing here is load-bearing for safety on its own.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Menu } from "@base-ui/react";
 
+import type { MergeOperationView } from "@purr/api-types";
+
 import {
+  acknowledgeMergeOperation,
   deleteHeadBranch,
   disableAutoMerge,
   enableAutoMerge,
   mergePullRequest,
 } from "../actions.ts";
+import { ApiError } from "../api.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
+import { newClientToken } from "../lib/mergeOperations.ts";
 import { autoMergeKey, deleteBranchKey, mergeKey, useInflight } from "../lib/inflight.ts";
 import {
   autoMergeRequestFor,
   headMovedUnderEditor,
   initialMergeBoxUi,
   mergeBoxView,
+  bypassConsentValid,
   mergeRequestFor,
+  operationNotices,
+  snapshotStillValid,
   type MergeBoxUi,
   type MergeBoxView,
+  type MergeConfirmSnapshot,
+  type MergeOperationNotice,
 } from "../lib/mergeBox.ts";
 import {
   AUTO_MERGE_REQUIREMENTS_NOTE,
@@ -45,9 +55,11 @@ import {
   COMMIT_TITLE_LABEL,
   DELETE_BRANCH_BUTTON,
   DISABLE_AUTO_MERGE_BUTTON,
+  DISMISS,
+  MERGE_METHOD_COPY,
   RESET_TO_DEFAULT,
 } from "../lib/mergeCopy.ts";
-import { mergeBoxKey, useChecks, useMergeBox, useSession, useStatus } from "../queries.ts";
+import { mergeBoxKey, useMergeBox, useMergeOperations, useSession, useStatus } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
@@ -188,8 +200,9 @@ const useMergeBoxUi = (
 ): {
   ui: MergeBoxUi;
   set: (patch: Partial<MergeBoxUi>) => void;
-  expand: (headRefOid: string) => void;
+  expand: (headRefOid: string, snapshot: MergeConfirmSnapshot) => void;
   collapse: () => void;
+  retarget: () => void;
 } => {
   const [own, setOwn] = useState(initialMergeBoxUi);
   const pr = useUi((state) => state.pr);
@@ -214,12 +227,16 @@ const useMergeBoxUi = (
   // expanded editor shows — the commit count, the default message, the strip —
   // describes this oid, so it is the only one Confirm may send, and a refetch that
   // comes back describing a different one has to shut the editor.
-  const expand = (headRefOid: string): void => {
+  // It also captures the offer being confirmed (async-merge §4.1): Confirm sends
+  // that pin, and stops being live the moment the server's offer moves off it.
+  const expand = (headRefOid: string, snapshot: MergeConfirmSnapshot): void => {
     setOwn((current) => ({
       ...current,
       expanded: true,
       armed: false,
       openedForHeadOid: headRefOid,
+      snapshot,
+      targetChanged: false,
     }));
     if (armTimer.current !== null) clearTimeout(armTimer.current);
     armTimer.current = setTimeout(() => {
@@ -231,9 +248,24 @@ const useMergeBoxUi = (
   // cancel, a stale-head collapse, and a switch to the review drawer (§3.1/§3.4).
   // It also keeps `openedForHeadOid`, deliberately: the head-moved notice has to
   // outlive the collapse it caused, and only a fresh `expand` may clear it.
+  // Bypass consent never survives a collapse (async-merge §4.3): edits do,
+  // consent does not.
   const collapse = (): void => {
     if (armTimer.current !== null) clearTimeout(armTimer.current);
-    setOwn((current) => ({ ...current, expanded: false, armed: false }));
+    setOwn((current) => ({
+      ...current,
+      expanded: false,
+      armed: false,
+      snapshot: null,
+      bypassConsentPin: null,
+    }));
+  };
+
+  // The confirmation no longer describes what the server offers (§4.1): shut it
+  // and say why, without waiting for a reread that may never come.
+  const retarget = (): void => {
+    collapse();
+    setOwn((current) => ({ ...current, targetChanged: true }));
   };
 
   return {
@@ -241,7 +273,68 @@ const useMergeBoxUi = (
     set: (patch) => setOwn((current) => ({ ...current, ...patch })),
     expand,
     collapse,
+    retarget,
   };
+};
+
+const NO_OPERATIONS: MergeOperationView[] = [];
+
+/**
+ * The operation notice (async-merge §4.4) — inside the box, or standing on its
+ * own while there is no box to sit in. Focusable (`tabIndex={-1}`) so focus can
+ * land on it when it replaces the start button the user was on.
+ */
+const MergeOperationNoticeView = ({
+  notice,
+  noticeRef,
+}: {
+  notice: MergeOperationNotice;
+  noticeRef?: Ref<HTMLDivElement>;
+}): ReactNode => (
+  <div
+    className={`merge-note merge-op merge-op-${notice.tone}`}
+    role={notice.role}
+    tabIndex={-1}
+    ref={noticeRef}
+  >
+    <span className="merge-op-text">{notice.text}</span>
+    {notice.lines.map((line) => (
+      <span key={line} className="merge-op-line">
+        {line}
+      </span>
+    ))}
+    {notice.link !== null && (
+      <a className="merge-op-link" href={notice.link} target="_blank" rel="noreferrer">
+        Open on GitHub
+      </a>
+    )}
+    {notice.dismissible && (
+      <button
+        type="button"
+        className="btn btn-ghost"
+        onClick={() => void acknowledgeMergeOperation(notice.op)}
+      >
+        {DISMISS}
+      </button>
+    )}
+  </div>
+);
+
+/**
+ * The operation notice with no PR open to put it in (async-merge spec §3.6): a
+ * tab whose session can't be built — GitHub unreachable after a restart — still
+ * shows a persisted unknown outcome or failure, from the session-free merge read.
+ */
+export const MergeOperationsWithoutSession = (): ReactNode => {
+  const pr = useUi((state) => state.pr);
+  const query = useMergeOperations({ open: true });
+  const notice = pr === null ? null : operationNotices(query.data?.operations ?? NO_OPERATIONS, pr);
+  if (pr === null || notice === null) return null;
+  return (
+    <section className="merge-box merge-box-standalone" aria-label={`Merge #${pr.number}`}>
+      <MergeOperationNoticeView notice={notice} />
+    </section>
+  );
 };
 
 /**
@@ -254,7 +347,6 @@ export const MergeBox = (): ReactNode => {
   const conversationOpen = useUi((state) => state.conversationOpen);
   const drawerOpen = useUi((state) => state.drawerOpen);
   const session = useSession().data;
-  const checks = useChecks().data;
   const status = useStatus().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
@@ -267,15 +359,12 @@ export const MergeBox = (): ReactNode => {
     if (focusNonce > 0) startRef.current?.focus();
   }, [focusNonce]);
 
-  // The poller's state wins over the session's snapshot, exactly as the header's
-  // own status chip does — that is what lets a merge (or someone else's) flip
-  // this box without a session rebuild.
-  const prState = checks?.prState ?? session?.pr.state ?? "OPEN";
   const query = useMergeBox({ open: conversationOpen });
-  const payload = query.data;
+  const payload = query.data?.box ?? undefined;
+  const operations = query.data?.operations ?? NO_OPERATIONS;
   // `isFetching`, not `isLoading`: a REFETCH of an already-loaded box is exactly
   // the case Confirm must not be live through (§4.3).
-  const { ui, set, expand, collapse } = useMergeBoxUi(query.isFetching);
+  const { ui, set, expand, collapse, retarget } = useMergeBoxUi(query.isFetching);
 
   // Refetch when the poller's `updatedAt` moves: a push, a check, a base merge,
   // anything that could change mergeability. Never on the 30s loop itself — the
@@ -300,15 +389,42 @@ export const MergeBox = (): ReactNode => {
   //     poller may report no drift at all, because the failed mutation reseeded
   //     its baseline. Without this, Confirm stayed live and the second click
   //     merged a head whose diff was never in the session;
-  //   * the gate stopped allowing a merge, so the user must re-read the strip.
-  const stale =
-    ui.headMoved ||
-    (payload !== undefined && !payload.canMerge) ||
-    (payload !== undefined && headMovedUnderEditor(payload, ui));
+  const stale = ui.headMoved || (payload !== undefined && headMovedUnderEditor(payload, ui));
   useEffect(() => {
     if (stale) collapse();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- `collapse` is stable in effect; re-running on its identity would loop
   }, [stale]);
+
+  // The server stopped offering the confirmed action, or offers it under a
+  // different pin (async-merge §4.1): the confirmation describes something that
+  // is no longer on offer, so it shuts and says the target changed.
+  const confirmStale =
+    payload !== undefined &&
+    ui.expanded &&
+    ui.snapshot !== null &&
+    !snapshotStillValid(payload, ui.snapshot);
+  useEffect(() => {
+    if (confirmStale) retarget();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
+  }, [confirmStale]);
+
+  // Bypass consent lapses with its offer — a changed blocker re-pins it — even
+  // while collapsed (§4.3); and with any head change, pin or no pin.
+  const consentLapsed =
+    payload !== undefined && ui.bypassConsentPin !== null && !bypassConsentValid(payload, ui);
+  useEffect(() => {
+    if (consentLapsed) set({ bypassConsentPin: null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `set` is stable in effect
+  }, [consentLapsed]);
+  const headRefOid = payload?.headRefOid;
+  const consentHead = useRef(headRefOid);
+  useEffect(() => {
+    if (consentHead.current !== undefined && consentHead.current !== headRefOid) {
+      set({ bypassConsentPin: null });
+    }
+    consentHead.current = headRefOid;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- as above
+  }, [headRefOid]);
 
   // §2: only one big-action surface is armed at a time. Opening the review
   // drawer collapses an expanded merge box (the edited text is kept in state).
@@ -329,51 +445,87 @@ export const MergeBox = (): ReactNode => {
     () =>
       payload === undefined || session === undefined || pr === null
         ? null
-        : mergeBoxView(payload, ui, {
-            owner: pr.owner,
-            repo: pr.repo,
-            number: pr.number,
-            commitCount: session.commits.length,
-            // The poller's state, preferred over the payload's: the moment a merge
-            // lands the two disagree for as long as the box's own refetch takes,
-            // and offering **Squash and merge** on a PR the header already shows as
-            // merged is the wrong side of that gap to be on.
-            observedPrState: prState,
-          }),
-    [payload, session, pr, ui, prState],
+        : mergeBoxView(
+            payload,
+            ui,
+            {
+              owner: pr.owner,
+              repo: pr.repo,
+              number: pr.number,
+              commitCount: session.commits.length,
+            },
+            operations,
+          ),
+    [payload, session, pr, ui, operations],
   );
 
+  // When a running op's notice replaces the start button the user was on, focus
+  // follows it rather than dropping to the document (§4.4). Read during render,
+  // while the start button is still mounted: by the effect it is gone.
+  const noticeRef = useRef<HTMLDivElement | null>(null);
+  const startWasFocused = useRef(false);
+  // oxlint-disable-next-line react-hooks/refs -- a DOM fact captured before the commit removes the button
+  startWasFocused.current =
+    startRef.current !== null && document.activeElement === startRef.current;
+  const startHidden = view?.startHidden ?? false;
+  useEffect(() => {
+    if (startHidden && startWasFocused.current) noticeRef.current?.focus();
+  }, [startHidden]);
+
   if (pr === null || view === null || payload === undefined) {
-    // A merged/closed PR whose box query is disabled still deserves the strip,
-    // but it comes from the timeline and the header chip rather than from here —
-    // rendering a half box would be worse than rendering none.
-    return query.error ? (
-      <div className="merge-box merge-box-error" role="status">
-        <span>
-          Couldn&apos;t load the merge box
-          {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
-        </span>
-        <button type="button" className="btn" onClick={() => void query.refetch()}>
-          Retry
-        </button>
-      </div>
-    ) : null;
+    // No box to render. The op records outlive it: an unknown outcome or a
+    // failure still has to be seen (and dismissed) when GitHub can't be asked
+    // for a fresh box (§3.6). A failed read — thrown, or answered as
+    // `boxError` — says so with Retry. A merged/closed PR whose box query is
+    // disabled gets nothing here: its strip comes from the timeline and the
+    // header chip, and a half box would be worse than none.
+    const notice = pr === null ? null : operationNotices(operations, pr);
+    const boxError = query.data?.boxError?.error ?? null;
+    const failure =
+      boxError ?? (query.error ? (query.error instanceof Error ? query.error.message : "") : null);
+    if (notice === null && failure === null) return null;
+    const error =
+      failure === null ? null : (
+        <div className="merge-box-error" role="status">
+          <span>Couldn&apos;t load the merge box{failure === "" ? "" : ` — ${failure}`}.</span>
+          <button type="button" className="btn" onClick={() => void query.refetch()}>
+            Retry
+          </button>
+        </div>
+      );
+    return (
+      <section className="merge-box" aria-label={pr === null ? "Merge" : `Merge #${pr.number}`}>
+        {notice !== null && <MergeOperationNoticeView notice={notice} />}
+        {error}
+      </section>
+    );
   }
 
   const confirm = async (): Promise<void> => {
     try {
-      if (view.isAutoMerge) {
+      if (view.presentation?.route === "auto") {
         await enableAutoMerge(autoMergeRequestFor(payload, ui));
       } else {
-        await mergePullRequest(mergeRequestFor(payload, ui));
+        await mergePullRequest(mergeRequestFor(payload, ui, newClientToken()));
       }
       collapse();
-    } catch {
+    } catch (error) {
       // `mergePullRequest`/`enableAutoMerge` already toasted and invalidated the box.
       // The editor deliberately stays expanded with the user's text: a refusal is a
       // state they may want to act on, not a reason to lose what they wrote (§4.3).
+      // Except `confirm_changed`: the confirmation no longer matches the offer, so
+      // it shuts NOW — not when a reread lands, which may never happen (§4.1).
+      if (error instanceof ApiError && error.code === "confirm_changed") retarget();
     }
   };
+
+  const splitShown =
+    !view.startHidden &&
+    view.kind === "merge" &&
+    (view.selectedAction !== null || view.bypass.offered || payload.autoMerge === null);
+  const bypassShown =
+    !view.startHidden && view.bypass.offered && (view.kind === "merge" || view.kind === "queue");
+  const presentation = view.presentation;
 
   return (
     <section className="merge-box" aria-label={`Merge #${pr.number}`}>
@@ -392,6 +544,14 @@ export const MergeBox = (): ReactNode => {
       )}
       {view.staleNotice !== null && (
         <div className="merge-note merge-stale">{view.staleNotice}</div>
+      )}
+      {view.targetChangedNotice !== null && (
+        <div className="merge-note merge-stale" role="status">
+          {view.targetChangedNotice}
+        </div>
+      )}
+      {view.operationNotice !== null && (
+        <MergeOperationNoticeView notice={view.operationNotice} noticeRef={noticeRef} />
       )}
       {view.notice !== null && <div className="merge-note merge-locked">{view.notice}</div>}
       {view.queueNotice !== null && (
@@ -418,7 +578,7 @@ export const MergeBox = (): ReactNode => {
         <div className="merge-note">{view.branch.text}</div>
       )}
 
-      {view.kind === "merge" && view.canDisableAutoMerge && (
+      {view.canDisableAutoMerge && (
         <div className="merge-actions">
           <button
             type="button"
@@ -435,22 +595,53 @@ export const MergeBox = (): ReactNode => {
         </div>
       )}
 
-      {view.kind === "merge" && (payload.autoMerge === null || payload.canMerge) && (
+      {bypassShown && (
+        <label className="merge-bypass">
+          <input
+            type="checkbox"
+            checked={view.bypass.checked}
+            onChange={(event) => {
+              // Toggling while expanded shuts the confirmation and restarts its
+              // arming: the user confirms what the button now says (§4.3).
+              if (ui.expanded) collapse();
+              const offer = payload.startActions.find((start) => start.action === "bypass_merge");
+              set({ bypassConsentPin: event.target.checked ? (offer?.pin ?? null) : null });
+            }}
+          />
+          {view.bypass.label}
+        </label>
+      )}
+
+      {splitShown && (
         <>
           {/* Step 1. Expands only — nothing here sends a request. */}
           <div className="merge-actions">
             <Tooltip content={view.disabledReason ?? view.explainer}>
               <button
                 type="button"
-                className="btn btn-primary merge-start"
+                className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"} merge-start`}
                 ref={startRef}
                 disabled={!view.canStart}
-                onClick={() => expand(payload.headRefOid)}
+                onClick={() => {
+                  if (view.selectedAction === null) return;
+                  // Step 1 captures the offer; Confirm sends its pin (§4.1).
+                  const offer = payload.startActions.find(
+                    (start) => start.action === view.selectedAction,
+                  );
+                  if (offer === undefined) return;
+                  expand(payload.headRefOid, {
+                    prKey: `${pr.owner}/${pr.repo}#${pr.number}`,
+                    action: offer.action,
+                    pin: offer.pin,
+                  });
+                }}
               >
-                {view.buttonLabel}
+                {presentation?.buttonLabel ?? MERGE_METHOD_COPY[view.selected].button}
               </button>
             </Tooltip>
-            <MethodMenu view={view} disabled={ui.busy} onPick={(method) => set({ method })} />
+            {(presentation?.caret ?? true) && (
+              <MethodMenu view={view} disabled={ui.busy} onPick={(method) => set({ method })} />
+            )}
           </div>
           <div className="merge-explainer">{view.explainer}</div>
 
@@ -466,7 +657,7 @@ export const MergeBox = (): ReactNode => {
           )}
           {view.branch?.kind === "note" && <div className="merge-note">{view.branch.text}</div>}
 
-          {ui.expanded && (
+          {ui.expanded && presentation !== null && (
             <div className="merge-expanded">
               {view.editor !== null && (
                 <CommitMessageEditor
@@ -485,14 +676,25 @@ export const MergeBox = (): ReactNode => {
               {view.editorNote !== null && (
                 <div className="merge-note merge-stack-note">{view.editorNote}</div>
               )}
+              {view.bypass.scopeLine !== null && (
+                <div className="merge-note merge-bypass-scope">{view.bypass.scopeLine}</div>
+              )}
               {/* Step 2, LAST in the DOM and at the bottom of the expanded
                   editor — never where step 1 was. The second click of a
                   double-click lands in the title input above, not here. */}
               <div className="merge-confirm-row">
+                <button type="button" className="btn btn-ghost" onClick={collapse}>
+                  {CANCEL}
+                </button>
+                <span className="merge-target">{view.targetLine}</span>
+                {view.stackMergeNumbers !== null && (
+                  <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
+                )}
+                {/* Confirm is the LAST button in the box (§4.6). */}
                 <button
                   type="button"
-                  className="btn btn-primary merge-confirm"
-                  aria-label={view.confirmAccessibleName}
+                  className={`btn ${presentation.danger ? "btn-danger" : "btn-primary"} merge-confirm`}
+                  aria-label={presentation.confirmAccessibleName}
                   // `aria-disabled` (not `disabled`) during the arming window:
                   // the button must not visibly flicker between disabled and
                   // enabled states 300ms apart, and the click is refused by the
@@ -510,17 +712,10 @@ export const MergeBox = (): ReactNode => {
                       the one where that matters most. */}
                   <ButtonProgress
                     busy={ui.busy}
-                    idleLabel={view.confirmLabel}
-                    busyLabel={view.isAutoMerge ? "Enabling…" : "Merging…"}
+                    idleLabel={presentation.confirmLabel}
+                    busyLabel={presentation.route === "auto" ? "Enabling…" : "Merging…"}
                   />
                 </button>
-                <button type="button" className="btn btn-ghost" onClick={collapse}>
-                  {CANCEL}
-                </button>
-                <span className="merge-target">{view.targetLine}</span>
-                {view.stackMergeNumbers !== null && (
-                  <span className="merge-stack-numbers">{view.stackMergeNumbers}</span>
-                )}
               </div>
             </div>
           )}

@@ -38,7 +38,8 @@ import type {
   MarksPayload,
   LineMapPayload,
   MentionablePayload,
-  MergeBoxPayload,
+  MergeOperationsPayload,
+  MergeReadPayload,
   MoveComparisonResponse,
   MovesResponse,
   MovedSinceReviewPayload,
@@ -89,6 +90,7 @@ import { adoptMode, modeGen } from "./lib/whitespaceMode.ts";
 import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
+import { settleMergeOperation } from "./lib/mergeOperations.ts";
 import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts";
 import { adopts, SupersededAnswer } from "./lib/adoption.ts";
 import { handleNewCarryOver, sameCarryOver, toastNewCarryOver } from "./lib/carryOver.ts";
@@ -1141,17 +1143,45 @@ export const useCommitChecks = (): UseQueryResult<CommitChecksPayload> => {
  * NOW: serving a cached one would hand the user a head pin for a head that has
  * moved, which is the failure §3.3 exists to prevent.
  */
-export const useMergeBox = ({ open }: { open: boolean }): UseQueryResult<MergeBoxPayload> => {
+export const useMergeBox = ({ open }: { open: boolean }): UseQueryResult<MergeReadPayload> => {
   const pr = useRoutedPr();
-  return useQuery({
+  const query = useQuery({
     queryKey: pr ? mergeBoxKey(pr) : ["pr-merge", "none"],
     enabled: pr !== null && open,
     staleTime: 0,
     // One refusal is not a reason to hammer a GraphQL endpoint; the box shows the
     // error and the user's own refresh (or the next `updatedAt` change) retries.
     retry: false,
-    queryFn: () => api<MergeBoxPayload>(`${prPath(pr!)}/merge`),
+    queryFn: () => api<MergeReadPayload>(`${prPath(pr!)}/merge`),
   });
+  // Every operation the read carries goes through the one settle path (§4.5).
+  useEffect(() => {
+    for (const operation of query.data?.operations ?? []) settleMergeOperation(operation);
+  }, [query.data]);
+  return query;
+};
+
+export const mergeOperationsKey = (pr: PrRefPayload) => ["pr-merge-operations", prKey(pr)] as const;
+
+/**
+ * Persisted merge operations for a PR without a built session (standalone view in loading/error views).
+ * Only reads the server's local merge operation store — zero GitHub calls.
+ */
+export const useMergeOperations = ({
+  open = true,
+}: { open?: boolean } = {}): UseQueryResult<MergeOperationsPayload> => {
+  const pr = useRoutedPr();
+  const query = useQuery({
+    queryKey: pr ? mergeOperationsKey(pr) : ["pr-merge-operations", "none"],
+    enabled: pr !== null && open,
+    staleTime: 0,
+    retry: false,
+    queryFn: () => api<MergeOperationsPayload>(`${prPath(pr!)}/merge/operations`),
+  });
+  useEffect(() => {
+    for (const operation of query.data?.operations ?? []) settleMergeOperation(operation);
+  }, [query.data]);
+  return query;
 };
 
 /** Sorted so the key is stable regardless of tab strip order — exported so

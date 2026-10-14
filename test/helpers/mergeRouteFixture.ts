@@ -17,15 +17,18 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Server } from "node:http";
 
 import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
 import type { FakeGh } from "./fakeGhEngine.ts";
 export type { FakeGh } from "./fakeGhEngine.ts";
 import { tmpDir } from "./tmp.ts";
 import { writeStateFile } from "./stateFile.ts";
-import { startServer } from "../../src/server.ts";
+import { startServer, type PurrServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity, defaultConnectivity } from "../../src/connectivity.ts";
+import { deriveMergeBox } from "../../src/mergeBox.ts";
+import type { MergeBoxWire } from "../../src/github.ts";
+import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
+import { http } from "./asyncMergeHttp.ts";
 
 export const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -88,54 +91,120 @@ export const prJson = (headOid: string): string =>
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
+export let lastBox: MergeBoxWire = {
+  repository: {
+    id: "R_smoke",
+    viewerPermission: "WRITE",
+    mergeCommitAllowed: true,
+    squashMergeAllowed: true,
+    rebaseMergeAllowed: true,
+    viewerDefaultMergeMethod: "SQUASH",
+    deleteBranchOnMerge: false,
+    autoMergeAllowed: true,
+    defaultBranchRef: { name: "main" },
+    mergeQueue: null,
+    pullRequest: {
+      id: "PR_smoke1",
+      number: 1,
+      state: "OPEN",
+      isDraft: false,
+      headRefOid: "a".repeat(40),
+      baseRefName: "main",
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+      headRef: { id: "REF_feature", name: "feature" },
+      headRepository: { id: "R_smoke" },
+      baseRepository: { id: "R_smoke" },
+      autoMergeRequest: null,
+      mergeQueueEntry: null,
+      viewerCanUpdateBranch: false,
+      viewerCanMergeAsAdmin: false,
+      reviewDecision: null,
+      baseRef: null,
+      mergeHeadline: "Merge pull request #1 from octo/feature",
+      mergeBody: "the body",
+      squashHeadline: "pr change (#1)",
+      squashBody: "",
+      stackEntry: null,
+      stack: null,
+    },
+  },
+};
+
+const EMPTY_CHECKS_PAYLOAD: PrChecksPayload = {
+  checks: { overall: "none", checks: [] },
+  review: {
+    decision: "none",
+    githubDecision: null,
+    reviewRequired: false,
+    approvedBy: [],
+    changesRequestedBy: [],
+    commentedBy: [],
+    dismissed: [],
+    awaiting: [],
+    latest: null,
+    reviewers: [],
+  },
+  lifecycle: { merged: null, closedAt: null },
+};
+
+export const pinFor = (wire: MergeBoxWire, action: MergeStartAction): string => {
+  const box = deriveMergeBox(wire, EMPTY_CHECKS_PAYLOAD, { mergeDisabled: false });
+  const offer = box.startActions.find((start) => start.action === action);
+  return offer?.pin ?? "pin-fallback";
+};
+
 /** The `mergeBoxFor` GraphQL response, with per-test overrides on either level. */
 export const boxJson = (
   headOid: string,
   over: { repository?: Record<string, unknown>; pr?: Record<string, unknown> } = {},
-): string =>
-  JSON.stringify({
-    data: {
-      repository: {
-        id: "R_smoke",
-        viewerPermission: "WRITE",
-        mergeCommitAllowed: true,
-        squashMergeAllowed: true,
-        rebaseMergeAllowed: true,
-        viewerDefaultMergeMethod: "SQUASH",
-        deleteBranchOnMerge: false,
-        autoMergeAllowed: true,
-        defaultBranchRef: { name: "main" },
-        mergeQueue: null,
-        ...over.repository,
-        pullRequest: {
-          id: "PR_smoke1",
-          number: 1,
-          state: "OPEN",
-          isDraft: false,
-          headRefOid: headOid,
-          baseRefName: "main",
-          mergeStateStatus: "CLEAN",
-          mergeable: "MERGEABLE",
-          headRef: { id: "REF_feature", name: "feature" },
-          headRepository: { id: "R_smoke" },
-          baseRepository: { id: "R_smoke" },
-          autoMergeRequest: null,
-          mergeQueueEntry: null,
-          viewerCanUpdateBranch: false,
-          viewerCanMergeAsAdmin: false,
-          reviewDecision: null,
-          baseRef: null,
-          mergeHeadline: "Merge pull request #1 from octo/feature",
-          mergeBody: "the body",
-          squashHeadline: "pr change (#1)",
-          squashBody: "",
-          stackEntry: null,
-          stack: null,
-          ...over.pr,
-        },
-      },
+): string => {
+  const data = {
+    repository: {
+      id: "R_smoke",
+      viewerPermission: "WRITE",
+      mergeCommitAllowed: true,
+      squashMergeAllowed: true,
+      rebaseMergeAllowed: true,
+      viewerDefaultMergeMethod: "SQUASH",
+      deleteBranchOnMerge: false,
+      autoMergeAllowed: true,
+      defaultBranchRef: { name: "main" },
+      mergeQueue: null,
+      ...over.repository,
+      // oxlint-disable-next-line no-unsafe-type-assertion
+      pullRequest: {
+        id: "PR_smoke1",
+        number: 1,
+        state: "OPEN",
+        isDraft: false,
+        headRefOid: headOid,
+        baseRefName: "main",
+        mergeStateStatus: "CLEAN",
+        mergeable: "MERGEABLE",
+        headRef: { id: "REF_feature", name: "feature" },
+        headRepository: { id: "R_smoke" },
+        baseRepository: { id: "R_smoke" },
+        autoMergeRequest: null,
+        mergeQueueEntry: null,
+        viewerCanUpdateBranch: false,
+        viewerCanMergeAsAdmin: false,
+        reviewDecision: null,
+        baseRef: null,
+        mergeHeadline: "Merge pull request #1 from octo/feature",
+        mergeBody: "the body",
+        squashHeadline: "pr change (#1)",
+        squashBody: "",
+        stackEntry: null,
+        stack: null,
+        ...over.pr,
+      } as unknown as NonNullable<MergeBoxWire["repository"]>["pullRequest"],
     },
-  });
+  };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  lastBox = data as unknown as MergeBoxWire;
+  return JSON.stringify({ data });
+};
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 export const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -144,7 +213,7 @@ export interface Fixture {
   pr: string;
   headOid: string;
   gh: FakeGitHub;
-  server: Server;
+  server: PurrServer;
 }
 
 /**
@@ -159,7 +228,15 @@ export interface Fixture {
  */
 export const openFixture = async (
   t: import("node:test").TestContext,
-  { sleep, now }: { sleep?: (ms: number) => Promise<void>; now?: () => number } = {},
+  {
+    sleep,
+    now,
+    ackTimeoutMs,
+  }: {
+    sleep?: (ms: number) => Promise<void>;
+    now?: () => number;
+    ackTimeoutMs?: number;
+  } = {},
 ): Promise<Fixture> => {
   const root = tmpDir(t, "purr-merge-route-");
   const stateDir = join(root, "state");
@@ -190,8 +267,9 @@ export const openFixture = async (
     open: false,
     github: gh.github,
     connectivity: gh.connectivity,
-    ...(sleep !== undefined && { sleep }),
+    sleep: sleep ?? (async () => {}),
     ...(now !== undefined && { now }),
+    ...(ackTimeoutMs !== undefined && { mergeAckTimeoutMs: ackTimeoutMs }),
   });
   t.after(() => server.close());
   const address = server.address();
@@ -224,15 +302,138 @@ export const noMergeMutation = (gh: FakeGh): void => {
   }
 };
 
+/** No merge, auto-merge, enqueue or branch deletion of any kind reached gh. */
+export const noSubmission = (gh: FakeGh): void => {
+  for (const call of gh.recorded()) {
+    const argv = call.args.join(" ");
+    const text = `${argv}\n${call.stdin ?? ""}`;
+    assert.ok(
+      !(argv.includes("merge-async") && argv.includes("PUT")),
+      "a merge-async PUT reached gh — it must not have",
+    );
+    for (const name of [
+      "mergePullRequest",
+      "enablePullRequestAutoMerge",
+      "enqueuePullRequest",
+      "deleteRef",
+    ]) {
+      assert.ok(!text.includes(name), `${name} reached gh — it must not have`);
+    }
+  }
+};
+
+/** The legacy GraphQL merge never reached gh (the async path must not fall back to it). */
+export const noLegacyMerge = (gh: FakeGh): void => {
+  for (const call of gh.recorded()) {
+    assert.ok(
+      !`${call.args.join(" ")}\n${call.stdin ?? ""}`.includes("mergePullRequest"),
+      "mergePullRequest reached gh — it must not have",
+    );
+  }
+};
+
 /** A well-formed merge body — the baseline every gate test perturbs one field of. */
-export const mergeBody = (headOid: string, over: Record<string, unknown> = {}): unknown => ({
+export const mergeBody = (headOid: string, over: Record<string, unknown> = {}): unknown => {
+  const action = typeof over.action === "string" ? over.action : "merge";
+  return {
+    action,
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test bodies name real actions
+    pin: pinFor(lastBox, action as MergeStartAction),
+    clientToken: "tok-1",
+    method: "SQUASH",
+    expectedHeadOid: headOid,
+    commitHeadline: "pr change (#1)",
+    commitBody: "",
+    deleteBranch: false,
+    ...over,
+  };
+};
+
+export const autoMergeBody = (headOid: string, over: Record<string, unknown> = {}): unknown => ({
+  action: "enable_auto_merge",
+  pin: pinFor(lastBox, "enable_auto_merge"),
   method: "SQUASH",
   expectedHeadOid: headOid,
   commitHeadline: "pr change (#1)",
   commitBody: "",
-  deleteBranch: false,
   ...over,
 });
+
+import { createMergeOpStore } from "../../src/mergeOps.ts";
+
+export const fixtureStore = () =>
+  createMergeOpStore(join(process.env.PURR_STATE_DIR ?? "", "merge-ops"));
+
+export const MERGE_PUT = "--method PUT repos/octo/smoke/pulls/1/merge-async";
+export const MERGE_UUID = "u-merge";
+
+export const respondStatusRefetches = (gh: FakeGh, headOid: string, times = 4): void => {
+  for (let i = 0; i < times; i++) gh.respondWhen("pr view 1", mergedStatus(headOid));
+};
+
+export const respondAsyncMerged = (gh: FakeGh, headOid: string, sha = "f".repeat(40)): void => {
+  gh.respondWhen(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen(
+      `merge-async/${MERGE_UUID}`,
+      http("200 OK", { status: "merged", details: { sha } }),
+    );
+  }
+  respondStatusRefetches(gh, headOid);
+};
+
+export const asyncMergeJson = (
+  status: string,
+  details: Record<string, unknown> = {},
+  httpStatus = status === "pending"
+    ? "202 Accepted"
+    : status === "failed"
+      ? "400 Bad Request"
+      : "200 OK",
+): string => http(httpStatus, { status, details });
+
+export const asyncSubmitBody = (gh: FakeGh): Record<string, unknown> | null => {
+  const call = gh
+    .recorded()
+    .find((c) => c.args.includes("PUT") && c.args.some((a) => a.endsWith("/merge-async")));
+  if (!call?.stdin) return null;
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what purr itself sent
+  return JSON.parse(call.stdin) as Record<string, unknown>;
+};
+
+export const stackedPrOverride = {
+  stackEntry: { position: 1 },
+  stack: {
+    number: 9,
+    size: 1,
+    baseRefName: "main",
+    entries: {
+      nodes: [
+        {
+          position: 1,
+          pullRequest: {
+            id: "PR_smoke1",
+            number: 1,
+            state: "OPEN",
+            isDraft: false,
+            mergeStateStatus: "CLEAN",
+            headRefOid: "0".repeat(40),
+          },
+        },
+      ],
+    },
+  },
+};
+
+export const unrelatedGitHubErrorBody = (message: string): string =>
+  http("403 Forbidden", {
+    message,
+    documentation_url: "https://docs.github.com/rest",
+    errors: [{ message }],
+  });
 
 export const postJson = (url: string, body: unknown): Promise<Response> =>
   fetch(url, {

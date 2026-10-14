@@ -35,12 +35,26 @@ export class ApiError extends Error {
   readonly committed: number | undefined;
   readonly epoch: number | undefined;
 
-  constructor(message: string, status: number, code?: string, committed?: number, epoch?: number) {
+  /**
+   * The whole error body, so a refusal's structured fields reach the caller —
+   * a merge refusal's `operation` and `box`, for one.
+   */
+  readonly payload: Record<string, unknown>;
+
+  constructor(
+    message: string,
+    status: number,
+    code?: string,
+    committed?: number,
+    epoch?: number,
+    payload: Record<string, unknown> = {},
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.committed = committed;
     this.epoch = epoch;
+    this.payload = payload;
   }
 }
 
@@ -100,8 +114,12 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
   } catch (cause) {
     throw new NetworkError("purr is not responding", { cause });
   }
-  const payload = await response.json();
-  if (!response.ok) throw failureOf(response.status, payload);
+  // A 204 carries nothing to parse — an acknowledgement, say.
+  const payload = response.status === 204 ? undefined : await response.json();
+  if (!response.ok) {
+    if (payload === undefined) throw new ApiError("request failed", response.status);
+    throw failureOf(response.status, payload);
+  }
   return payload;
 };
 
@@ -122,6 +140,7 @@ const failureOf = (status: number, payload: Record<string, unknown>): Error => {
     text(payload.code),
     committed,
     epoch,
+    payload,
   );
 };
 

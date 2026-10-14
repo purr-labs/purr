@@ -102,7 +102,9 @@ export const responseError = (error: unknown): ResponseError => {
   }
   if (isRecord(error) && typeof error.syscall === "string" && error.syscall.startsWith("spawn ")) {
     const name =
-      commandNameOf(error) ?? (typeof error.path === "string" ? basename(error.path) : undefined);
+      commandNameOf(error) ??
+      (typeof error.path === "string" ? basename(error.path) : undefined) ??
+      error.syscall.slice(6).trim();
     return { message: commandExitMessage(name, error) };
   }
   if (isSystemError(error)) {

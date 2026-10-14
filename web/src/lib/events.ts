@@ -7,6 +7,7 @@ import {
   reviewPublishedEventSchema,
   reviewRecordsUpdatedEventSchema,
   scopeBaselineChangedEventSchema,
+  type MergeOperationView,
   whitespaceModeChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
@@ -20,6 +21,8 @@ import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
   dependencyChangesPrefix,
+  mergeBoxKey,
+  mergeOperationsKey,
   invalidateMarks,
   commitChecksKey,
   fetchSession,
@@ -35,6 +38,7 @@ import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
 import { need, needAll } from "./reviewReads.ts";
 import { installViewReaction } from "./viewReaction.ts";
+import { settleMergeOperation } from "./mergeOperations.ts";
 import { parsePrRefKey } from "./prRef.ts";
 import { parseScope } from "./scope.ts";
 import { prTabKey, useUi } from "../store.ts";
@@ -630,6 +634,10 @@ const recheckTabs = async (
   for (const tab of onScreen ? [onScreen, ...rest] : rest) await recheckReviewRecords(tab);
 };
 
+/** A `merge-operation` event's payload: the server's own derived op (§3.6). */
+const parseMergeOperation = (data: string): MergeOperationView =>
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own event payload
+  JSON.parse(data) as MergeOperationView;
 export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = true): void => {
   resetEventsCoalescingForTests();
   // Events sent while the stream was down are gone; annotations are
@@ -656,6 +664,12 @@ export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = t
   }
   if (reconnect) void recheckTabs(pr, tabs);
   if (!pr) return;
+  // A merge operation may have settled while the stream was down: its event is
+  // gone, so the box re-reads the persisted operations (async-merge spec §3.6).
+  if (reconnect) {
+    void currentQueryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    void currentQueryClient.invalidateQueries({ queryKey: mergeOperationsKey(pr) });
+  }
   const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
   if (!session) return;
   void currentQueryClient.invalidateQueries({
@@ -738,6 +752,11 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
       opened = true;
     };
 
+    const onMergeOperation = (event: MessageEvent<string>): void => {
+      settleMergeOperation(parseMergeOperation(event.data));
+    };
+
+    es.addEventListener("merge-operation", onMergeOperation);
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("review-records-updated", onRecordsMessage);
@@ -751,6 +770,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
 
     return () => {
       resetEventsCoalescingForTests();
+      es.removeEventListener("merge-operation", onMergeOperation);
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("review-records-updated", onRecordsMessage);

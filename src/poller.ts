@@ -242,6 +242,15 @@ export const pruneEvents = (events: readonly PrActivityEvent[], now: number): Pr
     .filter((event) => now - Date.parse(event.at) <= ACTIVITY_EVENT_TTL_MS)
     .slice(0, MAX_ACTIVITY_EVENTS);
 
+/**
+ * What the merge-operation records say about purr's own merge of a PR
+ * (async-merge spec §3.9): one still running, or one that settled `merged`
+ * recently, with its merge commit.
+ */
+export type OwnMergeState =
+  | { opId: string; settled: false }
+  | { opId: string; settled: true; mergeCommitOid: string | null };
+
 export interface PollerDeps {
   /** `gh pr view --json headRefOid,updatedAt`, faked in tests. */
   fetchStatus: (ref: PrRef) => Promise<PrStatus>;
@@ -257,6 +266,12 @@ export interface PollerDeps {
    */
   onPoll?: (ref: PrRef, prev: PrStatus, next: PrStatus) => void | Promise<void>;
   /**
+   * Asked before a `MERGED` transition is published: purr's own merge of this
+   * PR, from any process's records. A running one holds the transition until
+   * `releaseMerged`; a settled one decides it at once (async-merge spec §3.9).
+   */
+  ownMergeState?: (ref: PrRef) => Promise<OwnMergeState | null>;
+  /**
    * Called when the PR's `updatedAt` moves upstream.
    * Runs after overlapped checks, so purr's own mutations are excluded.
    */
@@ -264,6 +279,9 @@ export interface PollerDeps {
   /** The longest `settled` waits for a first-seen check. Defaults to 5s. */
   settleTimeoutMs?: number;
 }
+
+/** How long a held MERGED transition waits for its own merge to settle. */
+export const HELD_MERGE_RELEASE_MS = 2 * 60 * 1000;
 
 export interface Poller {
   /**
@@ -375,6 +393,19 @@ export interface Poller {
    * spends: an open tab's PR stays hot for as long as its tab is open.
    */
   activity: (ref: PrRef) => PrActivityPayload;
+  /**
+   * The PRs this process currently shows: tracked and touched within the idle
+   * window. The merge-operation reconciler watches exactly these (async-merge
+   * spec §3.6).
+   */
+  watched: () => PrRef[];
+  /**
+   * Settles a held `MERGED` transition (async-merge spec §3.9): dropped when the
+   * op's merge commit is the one the PR merged with (the user's own merge,
+   * notified by its own settle path), else published as ordinary activity with
+   * `at` = now and `observedAt` = when the poller first saw it.
+   */
+  releaseMerged: (ref: PrRef, opId: string, mergeCommitOid: string | null) => void;
   /** Clears every interval. Call on server shutdown to avoid leaking timers. */
   stop: () => void;
 }
@@ -384,13 +415,24 @@ const DEFAULT_SETTLE_TIMEOUT_MS = 5_000;
 /** Any PR untouched for 5 minutes is idle — cheap to check, avoids unbounded `gh` calls. */
 const DEFAULT_IDLE_MS = 5 * 60 * 1000;
 
-const defaultIntervalMs = (): number => {
+export const defaultIntervalMs = (): number => {
   const raw = process.env.PURR_POLL_INTERVAL_MS;
   const parsed = raw ? Number(raw) : NaN;
   return Number.isFinite(parsed) && parsed > 0 ? parsed : 60_000;
 };
 
+interface HeldTransition {
+  event: PrActivityEvent;
+  opId: string;
+  observedAt: string;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 interface TrackedPr {
+  /** The PR this entry tracks, for `watched()`. */
+  ref: PrRef;
+  /** MERGED transitions waiting on purr's own merge to settle (§3.9). */
+  held: HeldTransition[];
   baseline: PrStatus;
   /** The freshest status the poller has observed; equals `baseline` until a poll sees drift. */
   latest: PrStatus;
@@ -447,6 +489,10 @@ interface TrackedPr {
   markFetched: () => void;
 }
 
+/** Whether a MERGED transition is the user's own merge with this commit (§3.9). */
+const isOwnMerge = (state: TrackedPr, mergeCommitOid: string | null): boolean =>
+  mergeCommitOid !== null && state.latest.lifecycle?.merged?.commitOid === mergeCommitOid;
+
 export const createPoller = (deps: PollerDeps): Poller => {
   const intervalMs = deps.intervalMs ?? defaultIntervalMs();
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
@@ -463,6 +509,72 @@ export const createPoller = (deps: PollerDeps): Poller => {
   // hook to clear the timer itself, only to skip its work. The cost is one
   // no-op wakeup per idle PR per interval, which is negligible next to the
   // `gh` calls it's saving.
+  /** Ops that settled recently, so a hook read that raced the settlement is not held. */
+  const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
+
+  const publishHeld = (state: TrackedPr, held: HeldTransition): void => {
+    if (held.event.type !== "state") return;
+    const now = Date.now();
+    state.events = pruneEvents(
+      [
+        { ...held.event, at: new Date(now).toISOString(), observedAt: held.observedAt },
+        ...state.events,
+      ],
+      now,
+    );
+  };
+
+  const settleHeld = (state: TrackedPr, opId: string, mergeCommitOid: string | null): void => {
+    const [mine, others] = [
+      state.held.filter((held) => held.opId === opId),
+      state.held.filter((held) => held.opId !== opId),
+    ];
+    state.held = others;
+    for (const held of mine) {
+      clearTimeout(held.timer);
+      if (!isOwnMerge(state, mergeCommitOid)) publishHeld(state, held);
+    }
+  };
+
+  /**
+   * Splits out `MERGED` transitions purr's own merge may own (async-merge spec
+   * §3.9): held while that merge runs, dropped when it already settled with this
+   * commit, kept otherwise.
+   */
+  const withOwnMergesHeld = async (
+    ref: PrRef,
+    state: TrackedPr,
+    events: PrActivityEvent[],
+  ): Promise<PrActivityEvent[]> => {
+    if (deps.ownMergeState === undefined) return events;
+    const kept: PrActivityEvent[] = [];
+    for (const event of events) {
+      if (event.type !== "state" || event.to !== "MERGED") {
+        kept.push(event);
+        continue;
+      }
+      // oxlint-disable-next-line no-await-in-loop -- at most one MERGED transition per poll
+      const own = await deps.ownMergeState(ref).catch(() => null);
+      if (own === null) {
+        kept.push(event);
+      } else if (own.settled) {
+        if (!isOwnMerge(state, own.mergeCommitOid)) kept.push(event);
+      } else {
+        const held: HeldTransition = {
+          event,
+          opId: own.opId,
+          observedAt: event.at,
+          timer: setTimeout(() => settleHeld(state, own.opId, null), HELD_MERGE_RELEASE_MS),
+        };
+        state.held.push(held);
+        // The op may have settled while the hook was reading an older picture.
+        const settled = released.get(own.opId);
+        if (settled !== undefined) settleHeld(state, own.opId, settled.mergeCommitOid);
+      }
+    }
+    return kept;
+  };
+
   const pollOnce = async (ref: PrRef, key: string): Promise<void> => {
     const state = tracked.get(key);
     if (!state) return; // stopped/evicted between scheduling and firing
@@ -498,7 +610,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       }
       if (overlapped) return;
       const at = new Date(state.latestAt).toISOString();
-      const events = diffStatus(previous, state.latest, at);
+      const events = await withOwnMergesHeld(ref, state, diffStatus(previous, state.latest, at));
       if (events.length > 0) {
         state.events = pruneEvents([...events, ...state.events], state.latestAt);
       }
@@ -536,6 +648,8 @@ export const createPoller = (deps: PollerDeps): Poller => {
     }, intervalMs);
     const { promise: fetched, resolve: markFetched } = Promise.withResolvers<void>();
     tracked.set(key, {
+      ref,
+      held: [],
       baseline,
       latest: baseline,
       latestAt: now,
@@ -689,6 +803,21 @@ export const createPoller = (deps: PollerDeps): Poller => {
      * fetching just because a tab polled — the ref becomes tracked the
      * normal way, via its own session's PR-scoped requests).
      */
+    releaseMerged: (ref, opId, mergeCommitOid) => {
+      const now = Date.now();
+      released.set(opId, { mergeCommitOid, at: now });
+      for (const [id, entry] of released) {
+        if (now - entry.at > HELD_MERGE_RELEASE_MS) released.delete(id);
+      }
+      const state = tracked.get(refKey(ref));
+      if (state) settleHeld(state, opId, mergeCommitOid);
+    },
+
+    watched: () =>
+      [...tracked.values()]
+        .filter((state) => Date.now() - state.lastAccess < idleMs)
+        .map((state) => state.ref),
+
     activity: (ref) => {
       const state = tracked.get(refKey(ref));
       if (!state) {
@@ -718,7 +847,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     stop: () => {
-      for (const state of tracked.values()) clearInterval(state.timer);
+      for (const state of tracked.values()) {
+        clearInterval(state.timer);
+        for (const held of state.held) clearTimeout(held.timer);
+      }
       tracked.clear();
     },
   };

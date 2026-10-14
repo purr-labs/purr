@@ -3,42 +3,59 @@
 // through this, so "what the box shows" is testable without a DOM and cannot
 // diverge between the two.
 //
-// It decides NOTHING about whether a merge may happen. `payload.canMerge` is the
-// server's verdict, re-evaluated server-side against a fresh read before any
-// mutation (§3.7); this only folds in the reasons the CLIENT knows about — being
-// offline, a request already in flight, the head having moved under the open
-// editor — and turns the whole thing into a disabled state with a stated reason.
+// It decides NOTHING about whether a merge may happen. The server offers the
+// start actions (`payload.startActions`, each with a pin it recomputes before
+// acting — async-merge spec §3.2–§3.3); this picks which offered action the box
+// presents, and folds in the reasons only the CLIENT knows about — being offline,
+// a request already in flight, the head having moved under the open editor, a
+// merge operation still running — into a disabled state with a stated reason.
 //
-// See §1/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
+// See §1/§3 of `docs/superpowers/specs/2026-09-02-merge-design.md` and §4 of
+// `docs/superpowers/specs/2026-10-05-async-merge-design.md`.
 
 import type {
   EnableAutoMergeRequestBody,
   MergeBoxPayload,
   MergeCommitDefaults,
   MergeMethod,
-  PrGithubState,
+  MergeOperationView,
+  MergeRequestBody,
+  MergeStartAction,
+  MergeStackInfo,
 } from "@purr/api-types";
 
 import {
+  BYPASS_BUTTON,
+  BYPASS_CHECKBOX,
+  BYPASS_CONFIRM,
   CONFIRM_AUTO_MERGE_BUTTON,
   DELETE_BRANCH_CHECKBOX,
   EMPTY_HEADLINE,
   ENABLE_AUTO_MERGE_BUTTON,
   HEAD_MOVED_NOTICE,
+  INCOMPLETE_STACK,
   MERGE_DISABLED_HERE,
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
-  STACK_EDITOR_NOTE,
+  TARGET_CHANGED_NOTICE,
+  adoptedInProgress,
   autoDeleteNotice,
   autoMergeNotice,
+  bypassScopeLine,
   deletedBranchNotice,
+  layerResults,
+  mergeFailed,
   mergeQueueNotice,
   mergeStripCopy,
   mergeTargetLine,
+  mergingInBackgroundSince,
+  outcomeUnknown,
   queuedPositionNotice,
   stackMergeButtonLabel,
   stackMergeList,
+  stackTopLayerNote,
+  type MergeMethodCopy,
   type MergeStripCopy,
 } from "./mergeCopy.ts";
 
@@ -83,6 +100,40 @@ export interface MergeBoxUi {
    * refusal and its refetch is a live Confirm pointed at data purr knows is stale.
    */
   refetching: boolean;
+  /**
+   * The offer the open confirmation was captured for (async-merge spec §4.1):
+   * step 1 records the selected action and its pin, and Confirm sends THAT pin.
+   * The confirmation is stale the moment the server stops offering the action
+   * or offers it under a different pin — even with the same head.
+   */
+  snapshot: MergeConfirmSnapshot | null;
+  /**
+   * The `bypass_merge` offer's pin at the moment the checkbox was checked;
+   * `null` = unchecked (§4.3). Stored as the pin, not a boolean, so consent
+   * lapses by itself when the blocker it was given for changes — even while
+   * the box is collapsed and nothing else was touched.
+   */
+  bypassConsentPin: string | null;
+  /** The merge target moved under the open confirmation (a stack retargeted, §4.1). */
+  targetChanged: boolean;
+}
+
+/** What step 1 captured: which PR, which offered action, and that offer's pin. */
+export interface MergeConfirmSnapshot {
+  prKey: string;
+  action: MergeStartAction;
+  pin: string;
+}
+
+/** The operation notice above the box (async-merge spec §4.4). */
+export interface MergeOperationNotice {
+  op: MergeOperationView;
+  tone: "neutral" | "warning" | "blocked";
+  text: string;
+  lines: string[];
+  dismissible: boolean;
+  link: string | null;
+  role: "status" | "alert";
 }
 
 /** One row of the method chooser menu. */
@@ -102,6 +153,104 @@ export interface MergeEditorView {
   dirty: boolean;
 }
 
+export interface ActionPresentationRow {
+  caret: boolean;
+  hasEditor: boolean;
+  branchCheckbox: boolean;
+  danger: boolean;
+  route: "merge" | "auto";
+  buttonLabel: (ctx: {
+    methodCopy: MergeMethodCopy;
+    stack: MergeStackInfo | null;
+    target: string;
+  }) => string;
+  confirmLabel: (ctx: { methodCopy: MergeMethodCopy }) => string;
+  explainer: (ctx: { methodCopy: MergeMethodCopy; commitCount: number }) => string;
+  confirmAccessibleName: (ctx: {
+    methodCopy: MergeMethodCopy;
+    prNumber: number;
+    target: string;
+  }) => string;
+}
+
+export const ACTION_PRESENTATION: Record<MergeStartAction, ActionPresentationRow> = {
+  merge: {
+    caret: true,
+    hasEditor: true,
+    branchCheckbox: true,
+    danger: false,
+    route: "merge",
+    buttonLabel: ({ methodCopy, stack, target }) =>
+      stack !== null && stack.merging.length > 1
+        ? stackMergeButtonLabel(stack.merging.length, target)
+        : methodCopy.button,
+    confirmLabel: ({ methodCopy }) => methodCopy.confirm,
+    explainer: ({ methodCopy, commitCount }) => methodCopy.explainer(commitCount),
+    confirmAccessibleName: ({ methodCopy, prNumber, target }) =>
+      `${methodCopy.confirm} — #${prNumber} into ${target}`,
+  },
+  bypass_merge: {
+    caret: true,
+    hasEditor: true,
+    branchCheckbox: true,
+    danger: true,
+    route: "merge",
+    buttonLabel: () => BYPASS_BUTTON,
+    confirmLabel: () => BYPASS_CONFIRM,
+    explainer: ({ methodCopy, commitCount }) => methodCopy.explainer(commitCount),
+    confirmAccessibleName: ({ methodCopy, prNumber, target }) =>
+      `${BYPASS_CONFIRM} (${methodCopy.title.toLowerCase()}) — #${prNumber} into ${target}`,
+  },
+  enable_auto_merge: {
+    caret: true,
+    hasEditor: true,
+    branchCheckbox: false,
+    danger: false,
+    route: "auto",
+    buttonLabel: () => ENABLE_AUTO_MERGE_BUTTON,
+    confirmLabel: () => CONFIRM_AUTO_MERGE_BUTTON,
+    explainer: ({ methodCopy, commitCount }) => methodCopy.explainer(commitCount),
+    confirmAccessibleName: ({ methodCopy, prNumber, target }) =>
+      `${CONFIRM_AUTO_MERGE_BUTTON} (${methodCopy.title.toLowerCase()}) — #${prNumber} into ${target}`,
+  },
+  enqueue: {
+    caret: false,
+    hasEditor: false,
+    branchCheckbox: false,
+    danger: false,
+    route: "merge",
+    buttonLabel: () => "Enqueue",
+    confirmLabel: () => "Confirm enqueue",
+    explainer: ({ methodCopy, commitCount }) => methodCopy.explainer(commitCount),
+    confirmAccessibleName: ({ prNumber, target }) => `Enqueue — #${prNumber} into ${target}`,
+  },
+  merge_when_ready: {
+    caret: false,
+    hasEditor: false,
+    branchCheckbox: false,
+    danger: false,
+    route: "auto",
+    buttonLabel: () => "Merge when ready",
+    confirmLabel: () => "Confirm merge when ready",
+    explainer: ({ methodCopy, commitCount }) => methodCopy.explainer(commitCount),
+    confirmAccessibleName: ({ prNumber, target }) =>
+      `Merge when ready — #${prNumber} into ${target}`,
+  },
+};
+
+export interface ActionPresentation {
+  action: MergeStartAction;
+  caret: boolean;
+  hasEditor: boolean;
+  branchCheckbox: boolean;
+  danger: boolean;
+  route: "merge" | "auto";
+  buttonLabel: string;
+  confirmLabel: string;
+  explainer: string;
+  confirmAccessibleName: string;
+}
+
 /** What the box renders. `kind` is which of the four shapes it is in. */
 export interface MergeBoxView {
   kind: "merge" | "post-merge" | "queue" | "read-only";
@@ -112,23 +261,17 @@ export interface MergeBoxView {
   selected: MergeMethod;
   /** The selected method's explainer, rendered under the split button as GitHub does. */
   explainer: string;
-  /** Step 1's button label. */
-  buttonLabel: string;
-  /** Step 2's button label, and its accessible name (which names the PR — §3.6). */
-  confirmLabel: string;
-  confirmAccessibleName: string;
+  /** Presentation row for the selected start action, or null when none is offered. */
+  presentation: ActionPresentation | null;
   /** `<head> → <base> in owner/repo`, under Confirm. */
   targetLine: string;
-  /** Absent for `REBASE`, while collapsed, and for any stacked PR (`editorNote`
-   * takes its place — §5.4). */
+  /** Absent for `REBASE`, while collapsed, and for an action whose messages
+   * GitHub or the queue writes. */
   editor: MergeEditorView | null;
-  /** Whether the primary action is enabling auto-merge. */
-  isAutoMerge: boolean;
   /** Whether auto-merge can be disabled right now. */
   canDisableAutoMerge: boolean;
-  /** The line replacing the editor for a stacked PR, while expanded: GitHub
-   * writes the commit messages for a stack merge, so there is nothing to edit
-   * (§5.4). Null unless `payload.stack !== null` and the box is expanded. */
+  /** The note under the editor of a stack merge landing more than one layer:
+   * the text applies to this PR's commit only (async-merge spec §4.2). */
   editorNote: string | null;
   /** The confirm step's PR list, in stack order — present only when
    * `stack.merging.length > 1` (§5.4's "Copy" bullet); the bottom layer alone
@@ -152,7 +295,111 @@ export interface MergeBoxView {
   autoMergeNotice: string | null;
   /** §3.4's "new commits since this box was opened" warning. */
   staleNotice: string | null;
+  /** The offered start action the box presents, or `null` when none is offered. */
+  selectedAction: MergeStartAction | null;
+  /** The bypass consent checkbox (§4.3). `scopeLine` is set only while consent holds. */
+  bypass: { offered: boolean; checked: boolean; label: string; scopeLine: string | null };
+  operationNotice: MergeOperationNotice | null;
+  /** A running op or an undismissed unknown outcome replaces the start surface (§4.4). */
+  startHidden: boolean;
+  targetChangedNotice: string | null;
 }
+
+/** The server's offer for `action`, if it makes one. */
+const offerFor = (payload: MergeBoxPayload, action: MergeStartAction) =>
+  payload.startActions.find((offer) => offer.action === action);
+
+/**
+ * Whether the bypass consent still stands: the box was checked for the offer
+ * the server makes NOW. The bypass pin covers the gate and the blocker's kind,
+ * so a changed blocker withdraws consent without anyone touching the box.
+ */
+export const bypassConsentValid = (payload: MergeBoxPayload, ui: MergeBoxUi): boolean =>
+  ui.bypassConsentPin !== null && offerFor(payload, "bypass_merge")?.pin === ui.bypassConsentPin;
+
+/** Whether the server still offers the captured action under the captured pin (§4.1). */
+export const snapshotStillValid = (
+  payload: MergeBoxPayload,
+  snapshot: MergeConfirmSnapshot,
+): boolean => offerFor(payload, snapshot.action)?.pin === snapshot.pin;
+
+/**
+ * Which offered start action the box presents: a standing bypass consent wins,
+ * then a direct merge, then auto-merge. `null` when the server offers none of
+ * them — the button is then disabled with the strip's reason.
+ */
+export const selectedActionFor = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+): MergeStartAction | null => {
+  if (bypassConsentValid(payload, ui)) return "bypass_merge";
+  if (offerFor(payload, "merge") !== undefined) return "merge";
+  if (offerFor(payload, "enable_auto_merge") !== undefined) return "enable_auto_merge";
+  return null;
+};
+
+const ACTIVE_STATES: ReadonlySet<MergeOperationView["state"]> = new Set(["submitting", "pending"]);
+
+/**
+ * The operation notice, from the op records alone (async-merge spec §4.4): a
+ * running op first, else the newest unacknowledged failure or unknown outcome.
+ * `observed` ops say nothing — the lifecycle already shows what GitHub did.
+ * Box-free, so a notice survives a box GitHub could not be asked for.
+ */
+export const operationNotices = (
+  operations: MergeOperationView[],
+  pr: { number: number; owner: string; repo: string },
+): MergeOperationNotice | null => {
+  const prKey = `${pr.owner}/${pr.repo}#${pr.number}`;
+  const mine = operations.filter((op) => op.prKey === prKey && op.origin !== "observed");
+  const active = mine.find((op) => ACTIVE_STATES.has(op.state));
+  if (active !== undefined) {
+    return {
+      op: active,
+      tone: "neutral",
+      text:
+        active.origin === "adopted"
+          ? adoptedInProgress(
+              pr.number,
+              active.adopted?.method ?? null,
+              active.detectedAt ?? active.startedAt,
+            )
+          : mergingInBackgroundSince(active.startedAt),
+      lines: [],
+      dismissible: false,
+      link: null,
+      role: "status",
+    };
+  }
+  const unsettled = mine
+    .filter((op) => !op.acked && (op.state === "failed" || op.state === "outcome_unknown"))
+    .toSorted((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+  if (unsettled === undefined) return null;
+  if (unsettled.state === "failed") {
+    return {
+      op: unsettled,
+      tone: "blocked",
+      text: mergeFailed(unsettled.result?.message ?? "GitHub refused the merge"),
+      lines: unsettled.layers === null ? [] : [layerResults(unsettled.layers)],
+      dismissible: true,
+      link: null,
+      role: "alert",
+    };
+  }
+  return {
+    op: unsettled,
+    tone: "warning",
+    text: outcomeUnknown(pr.number),
+    lines: [],
+    dismissible: true,
+    link: `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`,
+    role: "alert",
+  };
+};
+
+/** A running op, or an unknown outcome nobody has dismissed, hides the start actions (§4.4). */
+const blocksStart = (notice: MergeOperationNotice | null): boolean =>
+  notice !== null && (ACTIVE_STATES.has(notice.op.state) || notice.op.state === "outcome_unknown");
 
 /** GitHub's default message for `method`, with the user's edits laid over it. */
 export const editorValues = (
@@ -198,13 +445,13 @@ export const selectedMethod = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeM
 const startDisabledReason = (
   payload: MergeBoxPayload,
   ui: MergeBoxUi,
-  isAutoMerge = false,
+  selectedAction: MergeStartAction | null,
 ): string | null => {
   if (payload.mergeDisabled) return MERGE_DISABLED_HERE;
   if (!payload.writeAccess) return NO_WRITE_ACCESS;
   if (!ui.online) return OFFLINE_MERGE_DISABLED;
   if (ui.headMoved) return HEAD_MOVED_NOTICE;
-  if (!payload.canMerge && !isAutoMerge) {
+  if (selectedAction === null) {
     const strip = stripFor(payload);
     return strip.detail ?? strip.headline;
   }
@@ -238,43 +485,17 @@ export const commitHeadlineEmpty = (payload: MergeBoxPayload, ui: MergeBoxUi): b
 };
 
 const stripFor = (payload: MergeBoxPayload): MergeStripCopy =>
-  mergeStripCopy(payload.gate, {
-    baseRefName: payload.baseRefName,
-    headRefName: payload.headRefName,
-    counts: payload.checkCounts,
-    blocked: payload.blocked,
-    stack: payload.stack,
-  });
-
-/**
- * Lays a FRESHER lifecycle observation over the payload — the poller's
- * `checks.prState`, which is what the header's own status chip reads.
- *
- * Needed because the two move at different speeds. The moment a merge lands, the
- * response's `adoptChecks` write says `MERGED`, but the box's own payload is still
- * the pre-merge read it was computed from: without this, the box went on offering
- * **Squash and merge** on a PR the header already showed as merged (caught in the
- * browser pass, not by a test — every unit test seeded both consistently).
- *
- * This is the SAME rule `deriveMergeBox` applies server-side (§1.3: the PR's
- * lifecycle wins over its branch state, because a merged PR's `mergeStateStatus`
- * is meaningless — cli/cli#1 still reports `DIRTY`), just applied again to
- * whichever observation is newer. `canMerge` is forced false alongside it: purr
- * must never offer to merge something it has just been told is merged, and the
- * server would refuse anyway.
- */
-const withObservedLifecycle = (
-  payload: MergeBoxPayload,
-  observed: PrGithubState | undefined,
-): MergeBoxPayload => {
-  if (observed === undefined || observed === payload.prState || observed === "OPEN") return payload;
-  return {
-    ...payload,
-    prState: observed,
-    gate: observed === "MERGED" ? "merged" : "closed",
-    canMerge: false,
-  };
-};
+  // A stack GitHub returned only part of offers nothing (§3.1); say why,
+  // rather than whatever the PR's own gate would say about itself.
+  payload.prState === "OPEN" && payload.stack !== null && !payload.stack.complete
+    ? { headline: INCOMPLETE_STACK, detail: null, tone: "warning" }
+    : mergeStripCopy(payload.gate, {
+        baseRefName: payload.baseRefName,
+        headRefName: payload.headRefName,
+        counts: payload.checkCounts,
+        blocked: payload.blocked,
+        stack: payload.stack,
+      });
 
 /**
  * The whole view. `prNumber`/`owner`/`repo`/`commitCount` come from the session
@@ -283,30 +504,35 @@ const withObservedLifecycle = (
  * mergeability worth a second wire field.
  */
 export const mergeBoxView = (
-  rawPayload: MergeBoxPayload,
+  payload: MergeBoxPayload,
   ui: MergeBoxUi,
   pr: {
     owner: string;
     repo: string;
     number: number;
     commitCount: number;
-    /**
-     * The poller's own `checks.prState`, when it has one — the same observation the
-     * header's status chip prefers. Overrides the payload's when it is fresher; see
-     * `withObservedLifecycle`.
-     */
-    observedPrState?: PrGithubState;
   },
+  operations: MergeOperationView[] = [],
 ): MergeBoxView => {
-  const payload = withObservedLifecycle(rawPayload, pr.observedPrState);
   const strip = stripFor(payload);
   const selected = selectedMethod(payload, ui);
   const copy = MERGE_METHOD_COPY[selected];
-  const isAutoMerge =
-    !payload.canMerge && payload.viewerCanEnableAutoMerge && payload.autoMerge === null;
-  const canDisableAutoMerge =
-    payload.viewerCanDisableAutoMerge && !payload.mergeDisabled && ui.online && !ui.busy;
-  const disabledReason = startDisabledReason(payload, ui, isAutoMerge);
+  // A PR the poller has just seen merge or close offers nothing, whatever the
+  // (older) payload's offers say.
+  const selectedAction = payload.prState === "OPEN" ? selectedActionFor(payload, ui) : null;
+  // A cancellation is never blocked by a merge in flight (§3.2): only its own
+  // request disables the button, which the component reads from its own key.
+  const canDisableAutoMerge = payload.cancelActions.includes("disable_auto_merge") && ui.online;
+  const operationNotice = operationNotices(operations, pr);
+  const disabledReason = startDisabledReason(payload, ui, selectedAction);
+  const bypassOffered =
+    payload.prState === "OPEN" && offerFor(payload, "bypass_merge") !== undefined;
+  const snapshotValid =
+    ui.snapshot !== null &&
+    ui.snapshot.action === selectedAction &&
+    snapshotStillValid(payload, ui.snapshot);
+  // Where the merge lands, as the server resolved it (§3.1) — never rebuilt here.
+  const target = payload.effectiveTarget;
   // GitHub's async merge endpoint (§5.4) merges this PR AND every unmerged layer
   // below it together — `k === 1` (the bottom layer alone, or a non-stacked PR)
   // confirms exactly like today; only `k > 1` gets the stack-flavoured copy.
@@ -316,7 +542,9 @@ export const mergeBoxView = (
   // empty, and reporting one would disable step 1 for no reason the user can see.
   const headlineEmpty = ui.expanded && commitHeadlineEmpty(payload, ui);
   const merged = payload.prState === "MERGED";
-  const queued = payload.queue !== null;
+  // A standing bypass consent on a queued target reveals the split button in its
+  // bypass form beside the queue banner (§4.3).
+  const queued = payload.queue !== null && selectedAction !== "bypass_merge";
 
   // A CLOSED PR is read-only, not a merge box with a disabled button: there is no
   // gesture purr offers for it (reopening is a PR edit, outside the sanctioned
@@ -328,6 +556,35 @@ export const mergeBoxView = (
       : payload.mergeDisabled || !payload.writeAccess || payload.prState === "CLOSED"
         ? "read-only"
         : "merge";
+
+  const presentation: ActionPresentation | null =
+    selectedAction !== null
+      ? {
+          action: selectedAction,
+          caret: ACTION_PRESENTATION[selectedAction].caret,
+          hasEditor: ACTION_PRESENTATION[selectedAction].hasEditor,
+          branchCheckbox: ACTION_PRESENTATION[selectedAction].branchCheckbox,
+          danger: ACTION_PRESENTATION[selectedAction].danger,
+          route: ACTION_PRESENTATION[selectedAction].route,
+          buttonLabel: ACTION_PRESENTATION[selectedAction].buttonLabel({
+            methodCopy: copy,
+            stack,
+            target,
+          }),
+          confirmLabel: ACTION_PRESENTATION[selectedAction].confirmLabel({ methodCopy: copy }),
+          explainer: ACTION_PRESENTATION[selectedAction].explainer({
+            methodCopy: copy,
+            commitCount: pr.commitCount,
+          }),
+          confirmAccessibleName: ACTION_PRESENTATION[selectedAction].confirmAccessibleName({
+            methodCopy: copy,
+            prNumber: pr.number,
+            target,
+          }),
+        }
+      : null;
+
+  const explainer = presentation !== null ? presentation.explainer : copy.explainer(pr.commitCount);
 
   return {
     kind,
@@ -345,33 +602,29 @@ export const mergeBoxView = (
       selected: method === selected,
     })),
     selected,
-    explainer: copy.explainer(pr.commitCount),
-    isAutoMerge,
+    explainer,
+    presentation,
     canDisableAutoMerge,
-    buttonLabel: isAutoMerge
-      ? ENABLE_AUTO_MERGE_BUTTON
-      : stack !== null && stack.merging.length > 1
-        ? stackMergeButtonLabel(stack.merging.length, stack.baseRefName)
-        : copy.button,
-    confirmLabel: isAutoMerge ? CONFIRM_AUTO_MERGE_BUTTON : copy.confirm,
-    // The accessible name names the METHOD and the PR: a screen-reader user
-    // confirming an irreversible action on one of several open tabs has to hear
-    // which one, and the visible label alone does not say (§3.6, a11y).
-    confirmAccessibleName: isAutoMerge
-      ? `${CONFIRM_AUTO_MERGE_BUTTON} (${copy.title.toLowerCase()}) — #${pr.number} into ${payload.baseRefName}`
-      : `${copy.confirm} — #${pr.number} into ${payload.baseRefName}`,
     targetLine: mergeTargetLine({
       headRefName: payload.headRefName,
-      baseRefName: payload.baseRefName,
+      baseRefName: target,
       owner: pr.owner,
       repo: pr.repo,
     }),
-    // A stacked PR never gets the editor — `editorNote` explains why instead
-    // (§5.4). Checked on `payload.stack`, not `stackedMerge`: the bottom layer of
-    // a stack (`merging.length === 1`) still merges through the async endpoint and
-    // still gets no editor, even though its button/confirm copy is unchanged.
-    editor: ui.expanded && payload.stack === null ? editorValues(payload, ui, selected) : null,
-    editorNote: ui.expanded && payload.stack !== null ? STACK_EDITOR_NOTE : null,
+    // Every action whose text the user writes shows the editor, stacked PRs
+    // included: the merge endpoint takes this PR's commit text, and the layers
+    // below keep GitHub's defaults, which the note says (async-merge §4.2).
+    editor:
+      ui.expanded && presentation !== null && presentation.hasEditor
+        ? editorValues(payload, ui, selected)
+        : null,
+    editorNote:
+      ui.expanded && stack !== null && stack.mergeSet.length > 1 && selected !== "REBASE"
+        ? stackTopLayerNote(
+            pr.number,
+            stack.mergeSet.slice(0, -1).map((layer) => layer.number),
+          )
+        : null,
     stackMergeNumbers:
       stack !== null && stack.merging.length > 1 ? stackMergeList(stack.merging) : null,
     // Deliberately NOT gated on `headMovedUnderEditor`: pressing step 1 again is
@@ -379,11 +632,16 @@ export const mergeBoxView = (
     // with a permanently dead box and no way out (§3.4 says "collapses to step 1",
     // which only means anything if step 1 still works).
     canStart:
-      kind === "merge" && disabledReason === null && !ui.busy && (payload.canMerge || isAutoMerge),
-    // Every condition for step 1, PLUS the four that only apply to step 2: the
+      kind === "merge" &&
+      disabledReason === null &&
+      !ui.busy &&
+      selectedAction !== null &&
+      !blocksStart(operationNotice),
+    // Every condition for step 1, PLUS the five that only apply to step 2: the
     // editor must be open, the 300ms arming window must have passed (§3.1), the box
-    // must not be mid-refetch (§4.3 — re-arm on SETTLE, not on the invalidate), and
-    // the head must still be the one this editor was opened for (§3.4). `busy` is
+    // must not be mid-refetch (§4.3 — re-arm on SETTLE, not on the invalidate), the
+    // head must still be the one this editor was opened for (§3.4), and the server
+    // must still offer the captured action under the captured pin (async §4.1). `busy` is
     // `useInflight(mergeKey)` — the same fact that makes a duplicate request
     // impossible, so the button and the guard cannot disagree.
     canConfirm:
@@ -395,27 +653,32 @@ export const mergeBoxView = (
       !ui.refetching &&
       !headUnderEditorMoved &&
       !headlineEmpty &&
-      (payload.canMerge || isAutoMerge),
+      selectedAction !== null &&
+      !blocksStart(operationNotice) &&
+      snapshotValid,
     disabledReason: headUnderEditorMoved
       ? HEAD_MOVED_NOTICE
       : headlineEmpty
         ? EMPTY_HEADLINE
         : disabledReason,
-    branch: isAutoMerge
-      ? payload.branchDeletion.automatic
-        ? { kind: "note", text: autoDeleteNotice(payload.headRefName) }
-        : null
-      : branchAffordance(payload, ui),
-    queueNotice: queued
-      ? [
-          mergeQueueNotice(payload.baseRefName),
-          payload.queue?.position === null || payload.queue?.position === undefined
-            ? null
-            : queuedPositionNotice(payload.queue.position),
-        ]
-          .filter((line) => line !== null)
-          .join(" · ")
-      : null,
+    branch:
+      presentation !== null && !presentation.branchCheckbox
+        ? payload.branchDeletion.automatic
+          ? { kind: "note", text: autoDeleteNotice(payload.headRefName) }
+          : null
+        : branchAffordance(payload, ui),
+    // The banner stays beside a bypass-form split button on a queued target (§4.3).
+    queueNotice:
+      payload.queue !== null && !merged
+        ? [
+            mergeQueueNotice(target),
+            payload.queue?.position === null || payload.queue?.position === undefined
+              ? null
+              : queuedPositionNotice(payload.queue.position),
+          ]
+            .filter((line) => line !== null)
+            .join(" · ")
+        : null,
     autoMergeNotice:
       payload.autoMerge === null
         ? null
@@ -425,6 +688,21 @@ export const mergeBoxView = (
     // Survives the collapse `headMovedUnderEditor` triggers, so the user can see
     // WHY the editor shut rather than watching it vanish for no stated reason.
     staleNotice: (ui.headMoved || headUnderEditorMoved) && !merged ? HEAD_MOVED_NOTICE : null,
+    selectedAction,
+    bypass: {
+      offered: bypassOffered,
+      checked: selectedAction === "bypass_merge",
+      label: BYPASS_CHECKBOX,
+      // While checked, the strip keeps the real blocker and this line names what
+      // is being skipped: the blocker, or — on a mergeable PR — the queue (§4.3).
+      scopeLine:
+        selectedAction === "bypass_merge"
+          ? bypassScopeLine(payload.queue !== null && payload.canMerge ? null : strip.headline)
+          : null,
+    },
+    operationNotice,
+    startHidden: blocksStart(operationNotice),
+    targetChangedNotice: ui.targetChanged ? TARGET_CHANGED_NOTICE : null,
   };
 };
 
@@ -473,19 +751,17 @@ const branchAffordance = (payload: MergeBoxPayload, ui: MergeBoxUi): MergeBoxVie
 export const mergeRequestFor = (
   payload: MergeBoxPayload,
   ui: MergeBoxUi,
-): {
-  method: MergeMethod;
-  expectedHeadOid: string;
-  commitHeadline?: string;
-  commitBody?: string;
-  deleteBranch: boolean;
-} => {
+  clientToken: string,
+): MergeRequestBody => {
   const method = selectedMethod(payload, ui);
-  // §5.4: a stacked PR gets no editor at all — GitHub writes the commit messages
-  // for a stack merge, so there is nothing here for the user to have seen, and
-  // `commitHeadline`/`commitBody` must not ride along regardless of method.
-  const editor = payload.stack === null ? editorValues(payload, ui, method) : null;
+  // Stacked PRs too: the text becomes this PR's commit (async-merge §4.2).
+  const editor = editorValues(payload, ui, method);
+  const bypass = bypassConsentValid(payload, ui);
+  const action = bypass ? "bypass_merge" : "merge";
   return {
+    action,
+    pin: confirmedPin(payload, ui, action),
+    clientToken,
     method,
     expectedHeadOid: payload.headRefOid,
     // §5.4: never offered for a stack merge (checked explicitly, same reasoning
@@ -493,8 +769,23 @@ export const mergeRequestFor = (
     // rather than leaning on the server always sending `offered: false` here).
     deleteBranch: payload.stack === null && ui.deleteBranch && payload.branchDeletion.offered,
     ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
+    ...(bypass && { bypass: true as const }),
   };
 };
+
+/**
+ * The pin Confirm sends: the one step 1 captured for this action (§4.1), so
+ * the server's recheck compares against what the user was shown; the current
+ * offer's pin only when nothing was captured.
+ */
+const confirmedPin = (
+  payload: MergeBoxPayload,
+  ui: MergeBoxUi,
+  action: MergeStartAction,
+): string =>
+  ui.snapshot !== null && ui.snapshot.action === action
+    ? ui.snapshot.pin
+    : (offerFor(payload, action)?.pin ?? "");
 
 /**
  * The request body for enabling auto-merge.
@@ -506,6 +797,8 @@ export const autoMergeRequestFor = (
   const method = selectedMethod(payload, ui);
   const editor = editorValues(payload, ui, method);
   return {
+    action: "enable_auto_merge",
+    pin: confirmedPin(payload, ui, "enable_auto_merge"),
     method,
     expectedHeadOid: payload.headRefOid,
     ...(editor !== null && { commitHeadline: editor.headline, commitBody: editor.body }),
@@ -523,4 +816,7 @@ export const initialMergeBoxUi = (): Omit<
   deleteBranch: false,
   armed: false,
   openedForHeadOid: null,
+  snapshot: null,
+  bypassConsentPin: null,
+  targetChanged: false,
 });

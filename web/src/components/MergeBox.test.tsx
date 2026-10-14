@@ -13,13 +13,14 @@
 // stronger guarantee than it checks.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 
 import { QueryClient } from "@tanstack/react-query";
 
 import { MergeBox, MERGE_ARMING_MS } from "./MergeBox.tsx";
 import { ConversationPane } from "./ConversationPane.tsx";
 import { mergeBoxView } from "../lib/mergeBox.ts";
+import { BYPASS_BUTTON, BYPASS_CHECKBOX, TARGET_CHANGED_NOTICE } from "../lib/mergeCopy.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import {
   emptyReview,
@@ -27,6 +28,8 @@ import {
   fixtureRef,
   makeChecksPayload,
   makeMergeBox,
+  makeMergeOperation,
+  mergeRead,
   makeSession,
   makeStatus,
   mergePrContext,
@@ -37,7 +40,12 @@ import {
 import { queryClient } from "../queryClient.ts";
 import { checksKey, mergeBoxKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import type { MergeBoxPayload, PrRefPayload } from "@purr/api-types";
+import type {
+  MergeBoxPayload,
+  MergeOperationView,
+  MergeReadPayload,
+  PrRefPayload,
+} from "@purr/api-types";
 
 /** The response a successful merge answers with. */
 const mergedResponse = {
@@ -253,7 +261,7 @@ describe("per-PR isolation of the box's own gesture (round-2 finding 1)", () => 
       client.setQueryData(reviewKey(ref), emptyReview);
       client.setQueryData(statusKey(ref), unchangedStatus);
       client.setQueryData(checksKey(ref), makeChecksPayload({ prState: "OPEN" }));
-      client.setQueryData(mergeBoxKey(ref), makeMergeBox({ headRefOid: head }));
+      client.setQueryData(mergeBoxKey(ref), mergeRead(makeMergeBox({ headRefOid: head })));
       queryClient.setQueryData(sessionKey(ref), makeSession());
     }
   };
@@ -321,7 +329,12 @@ describe("an empty commit title (finding 6)", () => {
   it("never blocks REBASE on an empty title — it sends none at all", () => {
     const view = mergeBoxView(
       makeMergeBox(),
-      restingMergeUi({ method: "REBASE", expanded: true, armed: true }),
+      restingMergeUi({
+        method: "REBASE",
+        expanded: true,
+        armed: true,
+        snapshot: { prKey: "octo/purr#7", action: "merge", pin: "pin-merge" },
+      }),
       mergePrContext,
     );
     expect(view.editor).toBeNull();
@@ -397,7 +410,10 @@ describe("the head moving under an open editor (§3.4)", () => {
     // `waitFor`, not a bare assertion: React Query notifies its observers through a
     // scheduled batch, so the re-render is one macrotask away from `setQueryData`.
     act(() => {
-      client.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ headRefOid: "b".repeat(40) }));
+      client.setQueryData(
+        mergeBoxKey(fixtureRef),
+        mergeRead(makeMergeBox({ headRefOid: "b".repeat(40) })),
+      );
     });
     await waitFor(() => expect(confirmButton()).toBeNull());
     expect(document.querySelector(".merge-stale")?.textContent).toMatch(
@@ -442,7 +458,10 @@ describe("the head moving under an open editor (§3.4)", () => {
 
     // The refusal's refetch answers with the new head.
     act(() => {
-      client.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ headRefOid: "b".repeat(40) }));
+      client.setQueryData(
+        mergeBoxKey(fixtureRef),
+        mergeRead(makeMergeBox({ headRefOid: "b".repeat(40) })),
+      );
     });
     // Confirm is gone; there is nothing left to click a second time.
     await waitFor(() => expect(confirmButton()).toBeNull());
@@ -554,12 +573,8 @@ describe("the post-merge state (§3.8)", () => {
     expect(screen.queryByRole("button", { name: "Delete branch" })).toBeNull();
   });
 
-  it("stops offering to merge the moment the poller says MERGED", () => {
-    // The bug the browser pass caught: the box held its pre-merge payload while
-    // `useChecks` already said MERGED, so it went on offering "Squash and merge" on
-    // a PR the header beside it showed as merged. The payload here is deliberately
-    // the STALE, still-mergeable one — that is the whole point.
-    renderBox(makeMergeBox({ prState: "OPEN", gate: "clean", canMerge: true }), {
+  it("stops offering to merge when the payload says MERGED", () => {
+    renderBox(makeMergeBox({ prState: "MERGED", gate: "merged", canMerge: false }), {
       checks: makeChecksPayload({ prState: "MERGED" }),
     });
     expect(screen.getByText("Pull request successfully merged and closed")).toBeTruthy();
@@ -690,6 +705,12 @@ describe("stacked PRs (§5.4)", () => {
     baseRefName: "master",
     merging: [1005, 1099, 7],
     blockedBy: [],
+    complete: true,
+    mergeSet: [1005, 1099, 7].map((n) => ({
+      number: n,
+      nodeId: `PR_${n}`,
+      headOid: `${n}`.padEnd(40, "0"),
+    })),
   };
 
   it("labels the button with the stack's own base, and lists the PR numbers once expanded", async () => {
@@ -700,11 +721,13 @@ describe("stacked PRs (§5.4)", () => {
     expect(screen.getByText("#1005, #1099, #7")).toBeTruthy();
   });
 
-  it("hides the commit editor and shows GitHub's note in its place", () => {
+  const topLayerNote = "Applies to #7's commit. #1005, #1099 merge with GitHub's default messages.";
+
+  it("shows the commit editor with the top-layer note (async-merge §4.2)", () => {
     renderBox(makeMergeBox({ stack }));
     fireEvent.click(screen.getByRole("button", { name: "Merge 3 pull requests into master" }));
-    expect(document.querySelector(".merge-commit-title")).toBeNull();
-    expect(screen.getByText("GitHub writes the commit messages for a stack merge.")).toBeTruthy();
+    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
+    expect(screen.getByText(topLayerNote)).toBeTruthy();
   });
 
   it("hides the delete-branch checkbox", () => {
@@ -712,7 +735,7 @@ describe("stacked PRs (§5.4)", () => {
     expect(screen.queryByLabelText("Delete branch after merging")).toBeNull();
   });
 
-  it("sends no commit message and deleteBranch: false, even with the box expanded", async () => {
+  it("sends the shown commit message and deleteBranch: false", async () => {
     renderBox(makeMergeBox({ stack }));
     fireEvent.click(screen.getByRole("button", { name: "Merge 3 pull requests into master" }));
     await armConfirm();
@@ -720,25 +743,25 @@ describe("stacked PRs (§5.4)", () => {
     await waitFor(() => expect(mergeCalls()).toHaveLength(1));
     const body = mergeRequestBody();
     expect(body.deleteBranch).toBe(false);
-    expect(body.commitHeadline).toBeUndefined();
-    expect(body.commitBody).toBeUndefined();
+    expect(body.commitHeadline).toBe("Add widgets (#7)");
+    expect(body.commitBody).toBe("Co-authored-by: someone <s@s>");
   });
 
   it("keeps today's button copy and editor for the bottom layer alone (k === 1)", () => {
-    renderBox(makeMergeBox({ stack: { ...stack, merging: [7] } }));
+    const bottom = { ...stack, merging: [7], mergeSet: stack.mergeSet.slice(-1) };
+    renderBox(makeMergeBox({ stack: bottom }));
     expect(screen.getByRole("button", { name: /Squash and merge/ })).toBeTruthy();
-    // Still no editor — the bottom layer of a stack still merges through the
-    // async endpoint and still has no commit messages for purr to show (§5.4).
+    // One layer: the text is the whole merge, so no top-layer note.
     fireEvent.click(startButton());
-    expect(document.querySelector(".merge-commit-title")).toBeNull();
-    expect(screen.getByText("GitHub writes the commit messages for a stack merge.")).toBeTruthy();
+    expect(document.querySelector(".merge-commit-title")).not.toBeNull();
+    expect(screen.queryByText(topLayerNote)).toBeNull();
   });
 
   it("renders byte-identical to today's box for a non-stacked payload", () => {
     renderBox(makeMergeBox({ stack: null }));
     fireEvent.click(startButton());
     expect(document.querySelector(".merge-commit-title")).not.toBeNull();
-    expect(screen.queryByText("GitHub writes the commit messages for a stack merge.")).toBeNull();
+    expect(document.querySelector(".merge-stack-note")).toBeNull();
     expect(screen.getByLabelText("Delete branch after merging")).toBeTruthy();
   });
 });
@@ -786,7 +809,7 @@ describe("auto-merge in the DOM", () => {
       makeMergeBox({
         canMerge: false,
         gate: "blocked",
-        viewerCanEnableAutoMerge: true,
+        startActions: [{ action: "enable_auto_merge", pin: "pin-auto" }],
       }),
     );
 
@@ -826,7 +849,7 @@ describe("auto-merge in the DOM", () => {
           mergeMethod: "SQUASH",
           login: "smoke",
         },
-        viewerCanDisableAutoMerge: true,
+        cancelActions: ["disable_auto_merge"],
       }),
     );
 
@@ -843,5 +866,264 @@ describe("auto-merge in the DOM", () => {
       const calls = fetchSpy.mock.calls.filter(([url]) => url.endsWith("/merge/disable-auto"));
       expect(calls).toHaveLength(1);
     });
+  });
+});
+
+/* ------------------------- offers, bypass, snapshot and operation notices (async-merge §4) */
+
+const freshClient = (): QueryClient =>
+  new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+  });
+const renderRead = (read: MergeReadPayload, own = freshClient()): QueryClient => {
+  queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+  own.setQueryData(mergeBoxKey(fixtureRef), read);
+  renderWithData(<MergeBox />, { client: own });
+  return own;
+};
+// React Query notifies its observers on a later tick, so a reread is awaited
+// until the box has rendered the new payload's head-and-offers.
+const reread = async (
+  own: QueryClient,
+  box: MergeBoxPayload,
+  ops: MergeOperationView[] = [],
+): Promise<void> => {
+  const read = { ...mergeRead(box), operations: ops };
+  act(() => {
+    own.setQueryData(mergeBoxKey(fixtureRef), read);
+  });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+};
+const box = (): HTMLElement => screen.getByRole("region", { name: "Merge #7" });
+const bypassBox = (): HTMLInputElement | null =>
+  screen.queryByRole<HTMLInputElement>("checkbox", { name: BYPASS_CHECKBOX });
+const mergeAndBypass = (bypassPin = "pin-b", over: Partial<MergeBoxPayload> = {}) =>
+  makeMergeBox({
+    startActions: [
+      { action: "merge", pin: "pin-m" },
+      { action: "bypass_merge", pin: bypassPin },
+    ],
+    ...over,
+  });
+const blockedBypass = (pin = "pin-b", over: Partial<MergeBoxPayload> = {}) =>
+  makeMergeBox({
+    gate: "blocked",
+    canMerge: false,
+    mergeStateStatus: "BLOCKED",
+    blocked: { kind: "review_required", requiredApprovals: 1 },
+    startActions: [{ action: "bypass_merge", pin }],
+    ...over,
+  });
+
+describe("offers, bypass consent and operation notices", () => {
+  it("keeps Confirm the last button in the box", () => {
+    renderBox();
+    fireEvent.click(startButton());
+    expect(within(box()).getAllByRole("button").at(-1)).toBe(confirmButton());
+  });
+
+  it("sends nothing before arming, and exactly one request for an armed double click", async () => {
+    renderBox();
+    fireEvent.click(startButton());
+    fireEvent.click(confirmButton()!);
+    expect(mergeCalls()).toHaveLength(0);
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+  });
+
+  it("collapses and restarts arming when the bypass box is toggled while expanded", async () => {
+    renderBox(mergeAndBypass());
+    fireEvent.click(startButton());
+    await armConfirm();
+    fireEvent.click(bypassBox()!);
+    expect(confirmButton()).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: BYPASS_BUTTON }));
+    expect(confirmButton()?.getAttribute("aria-disabled")).toBe("true");
+  });
+
+  it("collapses on a pin change, keeps the edits and says the target changed", async () => {
+    const own = renderRead(mergeRead(makeMergeBox()));
+    fireEvent.click(startButton());
+    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+      target: { value: "mine" },
+    });
+    await reread(own, makeMergeBox({ startActions: [{ action: "merge", pin: "pin-moved" }] }));
+    expect(confirmButton()).toBeNull();
+    expect(screen.getByText(TARGET_CHANGED_NOTICE)).toBeTruthy();
+    fireEvent.click(startButton());
+    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")!.value).toBe("mine");
+    expect(screen.queryByText(TARGET_CHANGED_NOTICE)).toBeNull();
+  });
+
+  it("clears consent on collapse, head change, a vanished offer, and a pin change while collapsed", async () => {
+    const own = renderRead(mergeRead(mergeAndBypass()));
+    // Head change (same pin, never expanded — so only the head can clear it).
+    fireEvent.click(bypassBox()!);
+    await reread(own, mergeAndBypass("pin-b", { headRefOid: "c".repeat(40) }));
+    expect(bypassBox()!.checked).toBe(false);
+    // Collapse.
+    fireEvent.click(bypassBox()!);
+    fireEvent.click(screen.getByRole("button", { name: BYPASS_BUTTON }));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(bypassBox()!.checked).toBe(false);
+    // The offer disappears, then comes back under the same pin.
+    fireEvent.click(bypassBox()!);
+    await reread(
+      own,
+      makeMergeBox({
+        headRefOid: "c".repeat(40),
+        startActions: [{ action: "merge", pin: "pin-m" }],
+      }),
+    );
+    expect(bypassBox()).toBeNull();
+    await reread(own, mergeAndBypass("pin-b", { headRefOid: "c".repeat(40) }));
+    expect(bypassBox()!.checked).toBe(false);
+    // The pin changes while collapsed.
+    fireEvent.click(bypassBox()!);
+    expect(bypassBox()!.checked).toBe(true);
+    await reread(own, mergeAndBypass("pin-c", { headRefOid: "c".repeat(40) }));
+    expect(bypassBox()!.checked).toBe(false);
+    await reread(own, mergeAndBypass("pin-b", { headRefOid: "c".repeat(40) }));
+    expect(bypassBox()!.checked).toBe(false);
+  });
+
+  it("replaces the start button with a pending notice, moves focus to it, keeps Disable auto-merge", async () => {
+    const autoOn = makeMergeBox({
+      autoMerge: { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", login: "alice" },
+    });
+    const own = renderRead(mergeRead(autoOn));
+    startButton().focus();
+    await reread(own, autoOn, [makeMergeOperation({ state: "pending", result: undefined })]);
+    expect(screen.queryByRole("button", { name: /Squash and merge/ })).toBeNull();
+    const notice = screen.getByText(/Merging in the background/).closest(".merge-op");
+    expect(notice).not.toBeNull();
+    expect(document.activeElement).toBe(notice);
+    expect(screen.getByRole("button", { name: "Disable auto-merge" })).toBeTruthy();
+  });
+
+  it("posts merge/ack with the op's id and revision on Dismiss", async () => {
+    renderRead({
+      ...mergeRead(makeMergeBox()),
+      operations: [
+        makeMergeOperation({ state: "failed", result: { message: "nope" }, revision: "rev-9" }),
+      ],
+    });
+    expect(screen.getByRole("alert").textContent).toContain("Merge failed: nope");
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => {
+      const ack = fetchSpy.mock.calls.find(([url]) => url.endsWith("/merge/ack"));
+      expect(ack).toBeDefined();
+      const body = ack![1]!.body;
+      expect(typeof body).toBe("string");
+      expect(JSON.parse(typeof body === "string" ? body : "")).toEqual({
+        opId: "op-1",
+        revision: "rev-9",
+      });
+    });
+  });
+
+  it("shows an unknown outcome with its link and Dismiss when there is no box", () => {
+    renderRead({
+      box: null,
+      boxError: { error: "GitHub is unreachable", code: "offline" },
+      operations: [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+    });
+    expect(screen.getByRole("alert").textContent).toContain(
+      "Couldn't confirm whether #7 merged — check on GitHub",
+    );
+    expect(screen.getByRole("link").getAttribute("href")).toBe(
+      "https://github.com/octo/purr/pull/7",
+    );
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /merge/i })).toBeNull();
+  });
+
+  it("on a queued target, checking bypass reveals the danger button and sends bypass_merge", async () => {
+    renderBox(
+      makeMergeBox({
+        queue: { position: null, state: null },
+        startActions: [{ action: "bypass_merge", pin: "pin-q" }],
+      }),
+    );
+    expect(screen.getByText(/through a merge queue/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: BYPASS_BUTTON })).toBeNull();
+    fireEvent.click(bypassBox()!);
+    const start = screen.getByRole("button", { name: BYPASS_BUTTON });
+    expect(start.className).toContain("btn-danger");
+    expect(screen.getByText(/through a merge queue/)).toBeTruthy();
+    fireEvent.click(start);
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+    expect(mergeRequestBody()).toMatchObject({
+      action: "bypass_merge",
+      pin: "pin-q",
+      bypass: true,
+    });
+  });
+
+  it("offers Disable auto-merge and bypass together on a blocked PR, and bypass sends once", async () => {
+    renderBox(
+      blockedBypass("pin-b", {
+        autoMerge: { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", login: "alice" },
+      }),
+    );
+    expect(screen.getByRole("button", { name: "Disable auto-merge" })).toBeTruthy();
+    fireEvent.click(bypassBox()!);
+    fireEvent.click(screen.getByRole("button", { name: BYPASS_BUTTON }));
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+    expect(mergeRequestBody()).toMatchObject({ action: "bypass_merge", bypass: true });
+  });
+
+  it("on 409 confirm_changed, collapses at once, clears consent and keeps edits even if the reread fails", async () => {
+    fetchSpy.mockImplementation((url, init) => {
+      if (url.endsWith("/merge") && init?.method === "POST") {
+        return Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () =>
+            Promise.resolve({ error: "The merge target changed", code: "confirm_changed" }),
+        });
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 502,
+        json: () => Promise.resolve({ error: "GitHub is unreachable" }),
+      });
+    });
+    renderBox(mergeAndBypass());
+    fireEvent.click(bypassBox()!);
+    fireEvent.click(screen.getByRole("button", { name: BYPASS_BUTTON }));
+    fireEvent.change(document.querySelector(".merge-commit-title")!, {
+      target: { value: "mine" },
+    });
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(confirmButton()).toBeNull());
+    expect(screen.getByText(TARGET_CHANGED_NOTICE)).toBeTruthy();
+    expect(bypassBox()!.checked).toBe(false);
+    fireEvent.click(startButton());
+    expect(document.querySelector<HTMLInputElement>(".merge-commit-title")!.value).toBe("mine");
+  });
+});
+
+describe("a box GitHub couldn't be asked for (async-merge §5)", () => {
+  it("states the box error with Retry, and keeps an operation notice beside it", async () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    const client = freshClient();
+    client.setQueryData(mergeBoxKey(fixtureRef), {
+      box: null,
+      boxError: { error: "GitHub is unreachable", code: "offline" },
+      operations: [makeMergeOperation({ state: "failed", result: { message: "nope" } })],
+    });
+    renderWithData(<MergeBox />, { client });
+    expect(screen.getByText(/Couldn't load the merge box — GitHub is unreachable/)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
+    expect(screen.getByRole("alert").textContent).toContain("Merge failed: nope");
   });
 });

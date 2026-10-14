@@ -333,13 +333,81 @@ export const stackMergeButtonLabel = (size: number, baseRefName: string): string
 export const stackMergeList = (numbers: number[]): string =>
   numbers.map((number) => `#${number}`).join(", ");
 
-/** §5.4: replaces the commit-message editor for any stacked PR — GitHub, not
- * purr, writes the commit messages for a stack merge. */
-export const STACK_EDITOR_NOTE = "GitHub writes the commit messages for a stack merge.";
+/**
+ * Under the editor of a stack merge that lands more than one layer (async-merge
+ * spec §4.2): the edited text becomes THIS PR's commit; the layers below it keep
+ * GitHub's defaults.
+ */
+export const stackTopLayerNote = (self: number, lower: number[]): string =>
+  `Applies to #${self}'s commit. ${lower.map((n) => `#${n}`).join(", ")} merge with GitHub's default messages.`;
+
+/** The strip for a stack GitHub returned only part of (async-merge spec §3.1). */
+export const INCOMPLETE_STACK = "GitHub didn't return the whole stack — merge it on GitHub";
+
+/** In place of the editor for a queue action: the queue, not purr, writes the messages (§4.2). */
+export const QUEUE_WRITES_MESSAGES = "The merge queue writes the commit messages.";
+
+/** The bypass consent checkbox, its two buttons and its scope line (async-merge spec §4.3). */
+export const BYPASS_CHECKBOX = "Merge without waiting for requirements to be met (bypass rules)";
+export const BYPASS_BUTTON = "Bypass rules and merge";
+export const BYPASS_CONFIRM = "Confirm bypass and merge";
+/** `headline` is the strip's current blocker; `null` on a mergeable PR whose target has a queue. */
+export const bypassScopeLine = (headline: string | null): string =>
+  headline === null
+    ? "Merges directly, without waiting for the merge queue."
+    : `Merges without waiting for unmet requirements (currently: ${headline})`;
+
+/** The confirmation's merge target moved (a stack retargeted) — §4.1. */
+export const TARGET_CHANGED_NOTICE = "The merge target changed — review the box, then merge";
+
+/** `HH:MM` in the reader's clock, for the operation notices (§4.4). */
+const clockTime = (iso: string): string =>
+  new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+
+/** Our own merge, still running on GitHub (§4.4). */
+export const mergingInBackgroundSince = (startedAt: string): string =>
+  `Merging in the background… (since ${clockTime(startedAt)})`;
+
+/** A merge GitHub was already running when we asked (§4.4); GitHub gives no start time. */
+export const adoptedInProgress = (
+  number: number,
+  method: MergeMethod | null,
+  detectedAt: string,
+): string =>
+  `A merge of #${number} is already in progress (${
+    method === null ? "method unknown" : method.toLowerCase()
+  }, detected ${clockTime(detectedAt)})`;
+
+/** A settled stack's per-layer outcomes, bottom layer first: "Merged #1. #2 failed: <message>." */
+export const layerResults = (
+  layers: { number: number; outcome: "merged" | "failed" | "open"; message?: string }[],
+): string => {
+  const merged = layers.filter((layer) => layer.outcome === "merged").map((l) => `#${l.number}`);
+  const failed = layers
+    .filter((layer) => layer.outcome === "failed")
+    .map((l) => `#${l.number} failed${l.message === undefined ? "" : `: ${l.message}`}.`);
+  const open = layers.filter((layer) => layer.outcome === "open").map((l) => `#${l.number}`);
+  return [
+    merged.length === 0 ? null : `Merged ${merged.join(", ")}.`,
+    ...failed,
+    open.length === 0 ? null : `${open.join(", ")} still open.`,
+  ]
+    .filter((part) => part !== null)
+    .join(" ");
+};
+
+/** Neither GitHub's answer nor a later read settled whether the PR merged (§4.4). */
+export const outcomeUnknown = (number: number): string =>
+  `Couldn't confirm whether #${number} merged — check on GitHub`;
+
+export const DISMISS = "Dismiss";
 
 /** §5.4: the result strip/toast when the server's 90s poll budget ran out before
  * a terminal status — not an error, the box's own polling picks up the outcome. */
 export const MERGING_IN_BACKGROUND = "Merging in the background…";
+
+/** A merge GitHub refused after accepting it (async-merge spec §4.4). */
+export const mergeFailed = (message: string): string => `Merge failed: ${message}`;
 
 /** §1.3: auto-merge notice line. */
 export const autoMergeNotice = (login: string | null, method: MergeMethod | null): string =>

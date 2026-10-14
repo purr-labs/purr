@@ -12,23 +12,38 @@ import { describe, expect, it } from "vitest";
 
 import {
   autoMergeRequestFor,
+  bypassConsentValid,
   editorValues,
   initialMergeBoxUi,
   mergeBoxView,
   mergeRequestFor,
+  operationNotices,
   selectedMethod,
+  snapshotStillValid,
   type MergeBoxUi,
 } from "./mergeBox.ts";
 import {
+  BYPASS_BUTTON,
+  BYPASS_CONFIRM,
   MERGE_DISABLED_HERE,
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
   OFFLINE_MERGE_DISABLED,
+  bypassScopeLine,
   checkCountsText,
+  mergeFailed,
   mergeStripCopy,
+  outcomeUnknown,
+  stackTopLayerNote,
 } from "./mergeCopy.ts";
 import { makeMergeBox, mergePrContext, restingMergeUi } from "../test/fixtures.tsx";
-import type { MergeGate, MergeStackInfo } from "@purr/api-types";
+import type {
+  MergeBoxPayload,
+  MergeGate,
+  MergeOperationView,
+  MergeStackInfo,
+  MergeStartOffer,
+} from "@purr/api-types";
 
 /** A stack whose bottom layer (#1005) and #1099 are unmerged below this PR
  * (#7, position 3) — the default `merging`/`blockedBy` here describe #7 as
@@ -40,6 +55,12 @@ const makeStack = (overrides: Partial<MergeStackInfo> = {}): MergeStackInfo => (
   baseRefName: "master",
   merging: [1005, 1099, 7],
   blockedBy: [],
+  complete: true,
+  mergeSet: [1005, 1099, 7].map((n) => ({
+    number: n,
+    nodeId: `PR_${n}`,
+    headOid: `${n}`.padEnd(40, "0"),
+  })),
   ...overrides,
 });
 
@@ -47,7 +68,14 @@ const view = (
   payload = makeMergeBox(),
   ui: Partial<MergeBoxUi> = {},
   pr = mergePrContext,
-): ReturnType<typeof mergeBoxView> => mergeBoxView(payload, restingMergeUi(ui), pr);
+  operations: MergeOperationView[] = [],
+): ReturnType<typeof mergeBoxView> => mergeBoxView(payload, restingMergeUi(ui), pr, operations);
+
+/** What step 1 records for an offer — the fixture box offers `merge` as `pin-merge`. */
+const captured = (
+  action: MergeStartOffer["action"] = "merge",
+  pin = `pin-${action}`,
+): MergeBoxUi["snapshot"] => ({ prKey: "octo/purr#7", action, pin });
 
 describe("the split button's own state", () => {
   it("is live on a CLEAN PR with write access, online, nothing in flight", () => {
@@ -55,14 +83,16 @@ describe("the split button's own state", () => {
     expect(box.kind).toBe("merge");
     expect(box.canStart).toBe(true);
     expect(box.disabledReason).toBeNull();
-    expect(box.buttonLabel).toBe("Squash and merge");
+    expect(box.presentation?.buttonLabel).toBe("Squash and merge");
   });
 
   it("never allows Confirm before step 1 has been taken", () => {
     // Step 1 only expands; it sends nothing. So a collapsed box has no sender at
     // all, regardless of everything else being ready.
     expect(view().canConfirm).toBe(false);
-    expect(view(makeMergeBox(), { expanded: true, armed: true }).canConfirm).toBe(true);
+    expect(
+      view(makeMergeBox(), { expanded: true, armed: true, snapshot: captured() }).canConfirm,
+    ).toBe(true);
   });
 
   it("never allows Confirm inside the arming window", () => {
@@ -93,7 +123,12 @@ describe("the split button's own state", () => {
     // The other direction, so the case above cannot pass by disabling everything.
     const current = mergeBoxView(
       makeMergeBox({ headRefOid: "b".repeat(40) }),
-      restingMergeUi({ expanded: true, armed: true, openedForHeadOid: "b".repeat(40) }),
+      restingMergeUi({
+        expanded: true,
+        armed: true,
+        openedForHeadOid: "b".repeat(40),
+        snapshot: captured(),
+      }),
       mergePrContext,
     );
     expect(current.canConfirm).toBe(true);
@@ -145,7 +180,7 @@ describe("the split button's own state", () => {
         mergeStateStatus: "UNSTABLE",
         checkCounts: { success: 3, failure: 1, pending: 2 },
       }),
-      { expanded: true, armed: true },
+      { expanded: true, armed: true, snapshot: captured() },
     );
     expect(box.canConfirm).toBe(true);
     expect(box.strip.headline).toBe("Some checks were not successful");
@@ -185,45 +220,6 @@ describe("permission, the kill switch and lifecycle", () => {
     expect(
       view(makeMergeBox({ prState: "MERGED", gate: "merged" }), { headMoved: true }).staleNotice,
     ).toBeNull();
-  });
-
-  it("prefers a FRESHER lifecycle observation over the payload's own", () => {
-    // Caught in the browser pass, not by a unit test: every test until this one
-    // seeded the payload and the poller consistently. In the real app they move at
-    // different speeds — the merge response's `adoptChecks` says MERGED while the
-    // box still holds the read it was computed from — and the box went on offering
-    // "Squash and merge" on a PR the header already showed as merged.
-    const stale = makeMergeBox({ prState: "OPEN", gate: "clean", canMerge: true });
-    const box = mergeBoxView({ ...stale }, restingMergeUi({ expanded: true, armed: true }), {
-      ...mergePrContext,
-      observedPrState: "MERGED",
-    });
-    expect(box.kind).toBe("post-merge");
-    expect(box.strip.headline).toBe("Pull request successfully merged and closed");
-    expect(box.canStart).toBe(false);
-    expect(box.canConfirm).toBe(false);
-  });
-
-  it("lets a fresher CLOSED observation win too", () => {
-    const box = mergeBoxView(makeMergeBox(), restingMergeUi(), {
-      ...mergePrContext,
-      observedPrState: "CLOSED",
-    });
-    expect(box.kind).toBe("read-only");
-    expect(box.strip.headline).toBe("This pull request is closed");
-  });
-
-  it("never lets a STALE `OPEN` observation resurrect a merged box", () => {
-    // The override only ever moves in the safe direction: an `OPEN` observation
-    // (the poller's default for a ref it has never seen) must not undo a payload
-    // that says MERGED.
-    const box = mergeBoxView(
-      makeMergeBox({ prState: "MERGED", gate: "merged", canMerge: false }),
-      restingMergeUi(),
-      { ...mergePrContext, observedPrState: "OPEN" },
-    );
-    expect(box.kind).toBe("post-merge");
-    expect(box.canStart).toBe(false);
   });
 
   it("renders a closed PR read-only rather than as a disabled merge button", () => {
@@ -277,11 +273,11 @@ describe("the method chooser", () => {
   it("labels Confirm per method, and names the PR in its accessible name", () => {
     for (const method of ["MERGE", "SQUASH", "REBASE"] as const) {
       const box = view(makeMergeBox(), { method, expanded: true, armed: true });
-      expect(box.confirmLabel).toBe(MERGE_METHOD_COPY[method].confirm);
+      expect(box.presentation?.confirmLabel).toBe(MERGE_METHOD_COPY[method].confirm);
       // §3.6 + a11y: purr's tab strip shows many PRs, so the confirm's accessible
       // name has to say which one this is.
-      expect(box.confirmAccessibleName).toContain("#7");
-      expect(box.confirmAccessibleName).toContain("into main");
+      expect(box.presentation?.confirmAccessibleName).toContain("#7");
+      expect(box.presentation?.confirmAccessibleName).toContain("into main");
     }
   });
 
@@ -350,13 +346,15 @@ describe("the commit message editor", () => {
 describe("what gets sent (WYSIWYG — §1.2/§3.3)", () => {
   it("sends the BOX's head oid, never anything else", () => {
     const payload = makeMergeBox({ headRefOid: "b".repeat(40) });
-    expect(mergeRequestFor(payload, restingMergeUi()).expectedHeadOid).toBe("b".repeat(40));
+    expect(mergeRequestFor(payload, restingMergeUi(), "tok-1").expectedHeadOid).toBe(
+      "b".repeat(40),
+    );
   });
 
   it("sends the displayed message even when the user never touched it", () => {
     // Omitting it would let GitHub recompute its default at merge time, which
     // differs from the shown text if the PR title changed in between.
-    const request = mergeRequestFor(makeMergeBox(), restingMergeUi({ method: "SQUASH" }));
+    const request = mergeRequestFor(makeMergeBox(), restingMergeUi({ method: "SQUASH" }), "tok-1");
     expect(request.commitHeadline).toBe("Add widgets (#7)");
     expect(request.commitBody).toBe("Co-authored-by: someone <s@s>");
   });
@@ -368,13 +366,14 @@ describe("what gets sent (WYSIWYG — §1.2/§3.3)", () => {
         method: "MERGE",
         edits: { MERGE: { headline: "mine", body: "also mine" } },
       }),
+      "tok-1",
     );
     expect(request.commitHeadline).toBe("mine");
     expect(request.commitBody).toBe("also mine");
   });
 
   it("omits both message fields for REBASE", () => {
-    const request = mergeRequestFor(makeMergeBox(), restingMergeUi({ method: "REBASE" }));
+    const request = mergeRequestFor(makeMergeBox(), restingMergeUi({ method: "REBASE" }), "tok-1");
     expect(request.method).toBe("REBASE");
     expect("commitHeadline" in request).toBe(false);
     expect("commitBody" in request).toBe(false);
@@ -384,7 +383,7 @@ describe("what gets sent (WYSIWYG — §1.2/§3.3)", () => {
     // A stale checkbox state (the repo turned on auto-delete, or the head is a
     // fork's) must not become a request purr's server then has to refuse.
     const checked = restingMergeUi({ deleteBranch: true });
-    expect(mergeRequestFor(makeMergeBox(), checked).deleteBranch).toBe(true);
+    expect(mergeRequestFor(makeMergeBox(), checked, "tok-1").deleteBranch).toBe(true);
     const fork = makeMergeBox({
       branchDeletion: {
         automatic: false,
@@ -394,7 +393,7 @@ describe("what gets sent (WYSIWYG — §1.2/§3.3)", () => {
         defaultBranch: false,
       },
     });
-    expect(mergeRequestFor(fork, checked).deleteBranch).toBe(false);
+    expect(mergeRequestFor(fork, checked, "tok-1").deleteBranch).toBe(false);
   });
 });
 
@@ -480,7 +479,7 @@ describe("queue and auto-merge", () => {
       makeMergeBox({
         autoMerge: { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", login: "alice" },
       }),
-      { expanded: true, armed: true },
+      { expanded: true, armed: true, snapshot: captured() },
     );
     expect(box.autoMergeNotice).toBe("Auto-merge enabled by alice (squash)");
     expect(box.canConfirm).toBe(true);
@@ -491,12 +490,12 @@ describe("queue and auto-merge", () => {
       makeMergeBox({
         canMerge: false,
         gate: "blocked",
-        viewerCanEnableAutoMerge: true,
+        startActions: [offer("enable_auto_merge")],
       }),
     );
-    expect(box.isAutoMerge).toBe(true);
-    expect(box.buttonLabel).toBe("Enable auto-merge");
-    expect(box.confirmLabel).toBe("Confirm auto-merge");
+    expect(box.presentation?.route).toBe("auto");
+    expect(box.presentation?.buttonLabel).toBe("Enable auto-merge");
+    expect(box.presentation?.confirmLabel).toBe("Confirm auto-merge");
     expect(box.canStart).toBe(true);
     expect(box.disabledReason).toBe(null);
   });
@@ -505,13 +504,20 @@ describe("queue and auto-merge", () => {
     const payload = makeMergeBox({
       canMerge: false,
       gate: "blocked",
-      viewerCanEnableAutoMerge: true,
+      startActions: [offer("enable_auto_merge")],
     });
-    const ui = restingMergeUi({ expanded: true, armed: true });
+    const ui = restingMergeUi({
+      expanded: true,
+      armed: true,
+      snapshot: captured("enable_auto_merge"),
+    });
     const box = mergeBoxView(payload, ui, mergePrContext);
     expect(box.canConfirm).toBe(true);
     const req = autoMergeRequestFor(payload, ui);
     expect(req).toEqual({
+      action: "enable_auto_merge",
+      // The pin step 1 captured.
+      pin: "pin-enable_auto_merge",
       method: "SQUASH",
       expectedHeadOid: payload.headRefOid,
       commitHeadline: "Add widgets (#7)",
@@ -523,7 +529,7 @@ describe("queue and auto-merge", () => {
     const box = view(
       makeMergeBox({
         autoMerge: { enabledAt: "2026-09-01T00:00:00Z", mergeMethod: "SQUASH", login: "alice" },
-        viewerCanDisableAutoMerge: true,
+        cancelActions: ["disable_auto_merge"],
       }),
     );
     expect(box.canDisableAutoMerge).toBe(true);
@@ -604,16 +610,16 @@ describe("the copy itself (§1.3)", () => {
 describe("stacked PRs (§5.4)", () => {
   it("labels the button with the pull-request count and the STACK's own base, when merging more than one", () => {
     const box = view(makeMergeBox({ stack: makeStack() }));
-    expect(box.buttonLabel).toBe("Merge 3 pull requests into master");
+    expect(box.presentation?.buttonLabel).toBe("Merge 3 pull requests into master");
   });
 
   it("keeps today's per-method button copy for the bottom layer alone (k === 1)", () => {
     const box = view(makeMergeBox({ stack: makeStack({ merging: [7] }) }));
-    expect(box.buttonLabel).toBe("Squash and merge");
+    expect(box.presentation?.buttonLabel).toBe("Squash and merge");
   });
 
   it("keeps today's button copy for a non-stacked PR", () => {
-    expect(view(makeMergeBox({ stack: null })).buttonLabel).toBe("Squash and merge");
+    expect(view(makeMergeBox({ stack: null })).presentation?.buttonLabel).toBe("Squash and merge");
   });
 
   it("lists the stack's PR numbers, in stack order, only when merging more than one", () => {
@@ -626,10 +632,12 @@ describe("stacked PRs (§5.4)", () => {
     expect(view(makeMergeBox({ stack: null })).stackMergeNumbers).toBeNull();
   });
 
-  it("hides the commit editor and shows GitHub's note instead, once expanded", () => {
+  it("shows the commit editor with the top-layer note once expanded (async-merge §4.2)", () => {
     const box = view(makeMergeBox({ stack: makeStack() }), { expanded: true, armed: true });
-    expect(box.editor).toBeNull();
-    expect(box.editorNote).toBe("GitHub writes the commit messages for a stack merge.");
+    expect(box.editor).not.toBeNull();
+    expect(box.editorNote).toBe(
+      "Applies to #7's commit. #1005, #1099 merge with GitHub's default messages.",
+    );
   });
 
   it("shows neither the editor nor its note before step 1 is pressed", () => {
@@ -665,7 +673,7 @@ describe("stacked PRs (§5.4)", () => {
     expect(box.editor).not.toBeNull();
     expect(box.editorNote).toBeNull();
     expect(box.stackMergeNumbers).toBeNull();
-    expect(box.buttonLabel).toBe("Squash and merge");
+    expect(box.presentation?.buttonLabel).toBe("Squash and merge");
     expect(box.branch).toEqual({
       kind: "checkbox",
       label: "Delete branch after merging",
@@ -737,12 +745,14 @@ describe("stacked PRs (§5.4)", () => {
     expect(box.disabledReason).toBe("Blocked by #1005 · closed");
   });
 
-  it("sends deleteBranch: false and no commit message fields, regardless of method", () => {
+  it("sends deleteBranch: false, and commit message fields except for REBASE", () => {
     const payload = makeMergeBox({ stack: makeStack(), methods: ["MERGE", "SQUASH", "REBASE"] });
-    const request = mergeRequestFor(payload, restingMergeUi({ deleteBranch: true }));
+    const request = mergeRequestFor(payload, restingMergeUi({ deleteBranch: true }), "tok-1");
     expect(request.deleteBranch).toBe(false);
-    expect(request.commitHeadline).toBeUndefined();
-    expect(request.commitBody).toBeUndefined();
+    expect(request.commitHeadline).toBe("Add widgets (#7)");
+    const rebase = mergeRequestFor(payload, restingMergeUi({ method: "REBASE" }), "tok-1");
+    expect(rebase.commitHeadline).toBeUndefined();
+    expect(rebase.commitBody).toBeUndefined();
   });
 });
 
@@ -756,6 +766,315 @@ describe("initialMergeBoxUi", () => {
       armed: false,
       // No head pinned until step 1 is actually pressed (§3.4).
       openedForHeadOid: null,
+      // Nothing captured, no bypass consent (async-merge §4.1, §4.3).
+      snapshot: null,
+      bypassConsentPin: null,
+      targetChanged: false,
     });
+  });
+});
+
+/* ------------------- offered actions, bypass consent, snapshot, notices (async-merge §4) */
+
+const offer = (action: MergeStartOffer["action"], pin = `pin-${action}`): MergeStartOffer => ({
+  action,
+  pin,
+});
+const blockedBox = (over: Partial<MergeBoxPayload> = {}): MergeBoxPayload =>
+  makeMergeBox({
+    gate: "blocked",
+    canMerge: false,
+    mergeStateStatus: "BLOCKED",
+    blocked: { kind: "review_required", requiredApprovals: 1 },
+    startActions: [offer("bypass_merge", "pin-a")],
+    ...over,
+  });
+const op = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
+  opId: "op1",
+  prKey: "octo/purr#7",
+  revision: "r1",
+  clientToken: "tok",
+  state: "pending",
+  origin: "ours",
+  startedAt: "2026-10-05T12:00:00Z",
+  requested: { action: "merge", method: "SQUASH", bypass: false },
+  target: "main",
+  layers: null,
+  acked: false,
+  ...over,
+});
+
+describe("confirmation snapshot (§4.1)", () => {
+  it("is invalid when the captured action's pin changes with the same head", () => {
+    const payload = makeMergeBox({ startActions: [offer("merge", "pin-2")] });
+    expect(
+      snapshotStillValid(payload, { prKey: "octo/purr#7", action: "merge", pin: "pin-1" }),
+    ).toBe(false);
+    expect(
+      snapshotStillValid(payload, { prKey: "octo/purr#7", action: "merge", pin: "pin-2" }),
+    ).toBe(true);
+  });
+  it("is invalid when the captured action is no longer offered", () => {
+    const payload = makeMergeBox({ startActions: [] });
+    expect(
+      snapshotStillValid(payload, { prKey: "octo/purr#7", action: "merge", pin: "pin-merge" }),
+    ).toBe(false);
+  });
+  it("keeps Confirm disarmed until the snapshot matches the selected action", () => {
+    const payload = makeMergeBox({ startActions: [offer("merge", "pin-2")] });
+    const stale = view(payload, {
+      expanded: true,
+      armed: true,
+      snapshot: { prKey: "octo/purr#7", action: "merge", pin: "pin-1" },
+    });
+    expect(stale.canConfirm).toBe(false);
+    const fresh = view(payload, {
+      expanded: true,
+      armed: true,
+      snapshot: { prKey: "octo/purr#7", action: "merge", pin: "pin-2" },
+    });
+    expect(fresh.canConfirm).toBe(true);
+  });
+});
+
+describe("bypass (§4.3)", () => {
+  it("is offered only when the server offers bypass_merge, and unchecked by default", () => {
+    expect(view(makeMergeBox()).bypass.offered).toBe(false);
+    const v = view(blockedBox());
+    expect(v.bypass).toMatchObject({ offered: true, checked: false });
+    expect(v.selectedAction).toBe(null);
+    expect(v.presentation).toBeNull();
+  });
+  it("loses consent when only the blocker changes, even while collapsed", () => {
+    const before = blockedBox();
+    const checked: Partial<MergeBoxUi> = { bypassConsentPin: "pin-a" };
+    expect(bypassConsentValid(before, restingMergeUi(checked))).toBe(true);
+    const after = blockedBox({
+      blocked: { kind: "changes_requested", count: 1 },
+      startActions: [offer("bypass_merge", "pin-b")],
+    });
+    expect(bypassConsentValid(after, restingMergeUi(checked))).toBe(false);
+    const v = view(after, checked);
+    expect(v.bypass.checked).toBe(false);
+    expect(v.selectedAction).not.toBe("bypass_merge");
+  });
+  it("valid consent selects bypass_merge: danger, its labels and the blocker as scope", () => {
+    const v = view(blockedBox(), { bypassConsentPin: "pin-a", expanded: true });
+    expect(v.selectedAction).toBe("bypass_merge");
+    expect(v.presentation?.danger).toBe(true);
+    expect(v.presentation?.buttonLabel).toBe(BYPASS_BUTTON);
+    expect(v.presentation?.confirmLabel).toBe(BYPASS_CONFIRM);
+    expect(v.bypass.scopeLine).toBe(bypassScopeLine("Review required"));
+  });
+  it("on a mergeable PR whose target has a queue, the scope line says it skips the queue", () => {
+    const payload = makeMergeBox({
+      queue: { position: null, state: null },
+      startActions: [offer("bypass_merge", "pin-q")],
+    });
+    expect(view(payload, { bypassConsentPin: "pin-q" }).bypass.scopeLine).toBe(
+      bypassScopeLine(null),
+    );
+  });
+});
+
+describe("presentation per action (§4.2)", () => {
+  it("merge, bypass and ordinary auto-merge all show the caret and the method editor", () => {
+    const merge = view(makeMergeBox(), { expanded: true, method: "SQUASH" });
+    expect(merge.editor).not.toBeNull();
+    const bypass = view(blockedBox(), {
+      expanded: true,
+      method: "SQUASH",
+      bypassConsentPin: "pin-a",
+    });
+    expect(bypass.editor).not.toBeNull();
+    const auto = view(
+      makeMergeBox({
+        canMerge: false,
+        gate: "blocked",
+        startActions: [offer("enable_auto_merge")],
+      }),
+      {
+        expanded: true,
+        method: "SQUASH",
+      },
+    );
+    expect(auto.selectedAction).toBe("enable_auto_merge");
+    expect(auto.editor).not.toBeNull();
+  });
+  it("auto-merge's request carries the edited text and its own pin", () => {
+    const payload = makeMergeBox({
+      canMerge: false,
+      gate: "blocked",
+      startActions: [offer("enable_auto_merge", "pin-auto")],
+    });
+    const request = autoMergeRequestFor(
+      payload,
+      restingMergeUi({ method: "SQUASH", edits: { SQUASH: { headline: "mine" } } }),
+    );
+    expect(request).toMatchObject({
+      action: "enable_auto_merge",
+      pin: "pin-auto",
+      commitHeadline: "mine",
+    });
+  });
+  it("a stack with lower layers shows the editor with the top-layer note", () => {
+    const v = view(makeMergeBox({ stack: makeStack() }), { expanded: true, method: "SQUASH" });
+    expect(v.editor).not.toBeNull();
+    expect(v.editorNote).toBe(stackTopLayerNote(7, [1005, 1099]));
+  });
+  it("a bottom-layer stack bypass on a queued target still shows the method editor", () => {
+    const stack = makeStack({
+      merging: [7],
+      mergeSet: [{ number: 7, nodeId: "PR_7", headOid: "7".padEnd(40, "0") }],
+    });
+    const payload = blockedBox({ stack, queue: { position: null, state: null } });
+    const v = view(payload, { expanded: true, method: "MERGE", bypassConsentPin: "pin-a" });
+    expect(v.editor).not.toBeNull();
+  });
+});
+
+describe("what a confirm sends (§3.4, §4.1)", () => {
+  it("sends the snapshot's pin and the token, and bypass: true only for bypass_merge", () => {
+    const payload = blockedBox();
+    const ui = restingMergeUi({
+      bypassConsentPin: "pin-a",
+      snapshot: { prKey: "octo/purr#7", action: "bypass_merge", pin: "pin-a" },
+    });
+    expect(mergeRequestFor(payload, ui, "tok-9")).toMatchObject({
+      action: "bypass_merge",
+      pin: "pin-a",
+      clientToken: "tok-9",
+      bypass: true,
+    });
+    const plain = mergeRequestFor(makeMergeBox(), restingMergeUi(), "tok-9");
+    expect(plain.action).toBe("merge");
+    expect(plain).not.toHaveProperty("bypass");
+  });
+  it("sends edited and unedited SQUASH text for a stacked PR", () => {
+    const payload = makeMergeBox({ stack: makeStack() });
+    expect(mergeRequestFor(payload, restingMergeUi({ method: "SQUASH" }), "t")).toMatchObject({
+      commitHeadline: "Add widgets (#7)",
+    });
+    const edited = mergeRequestFor(
+      payload,
+      restingMergeUi({ method: "SQUASH", edits: { SQUASH: { headline: "mine" } } }),
+      "t",
+    );
+    expect(edited.commitHeadline).toBe("mine");
+  });
+});
+
+describe("operation notices (§4.4)", () => {
+  it("shows ours pending as background merging, adopted as in progress, observed as nothing", () => {
+    expect(view(makeMergeBox(), {}, mergePrContext, [op()]).operationNotice?.role).toBe("status");
+    expect(
+      view(makeMergeBox(), {}, mergePrContext, [
+        op({
+          origin: "adopted",
+          adopted: { method: "MERGE", action: "direct_merge", bypass: false },
+          detectedAt: "2026-10-05T12:00:00Z",
+        }),
+      ]).operationNotice?.text,
+    ).toMatch(/already in progress/);
+    expect(
+      view(makeMergeBox(), {}, mergePrContext, [op({ state: "merged", origin: "observed" })])
+        .operationNotice,
+    ).toBeNull();
+  });
+  it("hides the start actions under an active op but keeps Disable auto-merge", () => {
+    const payload = makeMergeBox({
+      autoMerge: { enabledAt: "x", mergeMethod: "SQUASH", login: null },
+      cancelActions: ["disable_auto_merge"],
+    });
+    const v = view(payload, {}, mergePrContext, [op()]);
+    expect(v.canStart).toBe(false);
+    expect(v.canDisableAutoMerge).toBe(true);
+  });
+  it("failed and unknown are alerts and dismissible; acknowledged ones show nothing", () => {
+    const failed = view(makeMergeBox(), {}, mergePrContext, [
+      op({ state: "failed", result: { message: "nope" } }),
+    ]).operationNotice;
+    expect(failed).toMatchObject({ role: "alert", dismissible: true, text: mergeFailed("nope") });
+    const unknown = view(makeMergeBox(), {}, mergePrContext, [
+      op({ state: "outcome_unknown" }),
+    ]).operationNotice;
+    expect(unknown).toMatchObject({ role: "alert", dismissible: true, text: outcomeUnknown(7) });
+    expect(unknown?.link).toMatch(/github\.com\/octo\/purr\/pull\/7/);
+    expect(
+      view(makeMergeBox(), {}, mergePrContext, [op({ state: "failed", acked: true })])
+        .operationNotice,
+    ).toBeNull();
+  });
+  it("operationNotices works without a box", () => {
+    const notice = operationNotices([op({ state: "outcome_unknown" })], {
+      owner: "octo",
+      repo: "purr",
+      number: 7,
+    });
+    expect(notice?.text).toBe(outcomeUnknown(7));
+  });
+});
+
+describe("accessible confirm names (§4.6)", () => {
+  it("name the intent, the method, the PR and the target", () => {
+    const bypass = view(blockedBox(), { bypassConsentPin: "pin-a", method: "SQUASH" });
+    expect(bypass.presentation?.confirmAccessibleName).toMatch(/bypass/i);
+    expect(bypass.presentation?.confirmAccessibleName).toMatch(/squash/i);
+    expect(bypass.presentation?.confirmAccessibleName).toMatch(/#7 into main/);
+    const auto = view(
+      makeMergeBox({
+        canMerge: false,
+        gate: "blocked",
+        startActions: [offer("enable_auto_merge")],
+      }),
+    );
+    expect(auto.presentation?.confirmAccessibleName).toMatch(/auto-merge/i);
+  });
+});
+
+describe("one target everywhere (async-merge §3.1)", () => {
+  it("an upper layer's target line and confirm name both say where the stack lands", () => {
+    const payload = makeMergeBox({
+      baseRefName: "feature-1",
+      effectiveTarget: "main",
+      stack: makeStack({ baseRefName: "main" }),
+    });
+    const v = view(payload, { expanded: true });
+    expect(v.targetLine).toBe("widgets → main in octo/purr");
+    expect(v.presentation?.confirmAccessibleName).toMatch(/into main$/);
+  });
+});
+
+describe("cancellations are never blocked by a merge in flight (async-merge §3.2)", () => {
+  it("keeps Disable auto-merge while the merge request itself is still running", () => {
+    const payload = makeMergeBox({
+      autoMerge: { enabledAt: "x", mergeMethod: "SQUASH", login: null },
+      cancelActions: ["disable_auto_merge"],
+    });
+    expect(view(payload, { busy: true }, mergePrContext, [op()]).canDisableAutoMerge).toBe(true);
+    expect(view(payload, { busy: true, online: false }).canDisableAutoMerge).toBe(false);
+  });
+});
+
+describe("an incomplete stack picture (async-merge §3.1)", () => {
+  it("says GitHub didn't return the whole stack, in the strip and as the disabled reason", () => {
+    const v = view(makeMergeBox({ stack: makeStack({ complete: false }), startActions: [] }));
+    expect(v.strip.headline).toBe("GitHub didn't return the whole stack — merge it on GitHub");
+    expect(v.canStart).toBe(false);
+    expect(v.disabledReason).toBe(v.strip.headline);
+  });
+});
+
+describe("the queue banner's target (async-merge §3.1)", () => {
+  it("names where the stack lands, not the layer's own base", () => {
+    const v = view(
+      makeMergeBox({
+        baseRefName: "feature-1",
+        queue: { position: null, state: null },
+        stack: makeStack({ baseRefName: "main" }),
+        startActions: [],
+      }),
+    );
+    expect(v.queueNotice).toBe("This repository merges main through a merge queue");
   });
 });

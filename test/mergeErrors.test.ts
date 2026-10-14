@@ -8,7 +8,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { classifyMergeError } from "../src/mergeErrors.ts";
+import {
+  classifyAsyncMergeResponse,
+  classifyGraphqlMergeError,
+  classifyMergeError,
+} from "../src/mergeErrors.ts";
+import { GhTimeoutError } from "../src/github.ts";
 import type { MergeErrorCode } from "@purr/api-types";
 
 /** A gh failure as `execFile` reports it: an Error with `stderr` attached. */
@@ -29,7 +34,6 @@ const TABLE: [message: string, code: MergeErrorCode][] = [
   ["Squash merges are not allowed on this repository", "method_not_allowed"],
   ["Merge commits are not allowed on this repository", "method_not_allowed"],
   ["Rebase merges are not allowed on this repository", "method_not_allowed"],
-  ["This branch must be merged via the merge queue", "merge_queue"],
   ["The branch must not contain merge commits", "rebase_conflict"],
   ["Resource not accessible by integration", "forbidden"],
   ["Must have push access to repository", "forbidden"],
@@ -67,15 +71,6 @@ void test("a network-shaped failure is `offline`, whatever else the text says", 
   assert.equal(classified.code, "offline");
 });
 
-void test("the merge-queue refusal wins over the required-check wording it may carry", () => {
-  // A queue refusal that also mentions checks must send the user to the queue
-  // banner, not to "fix your checks" — hence `merge_queue` before `blocked`.
-  const classified = classifyMergeError(
-    ghFailure("GraphQL: This branch must be merged via the merge queue (required status check)"),
-  );
-  assert.equal(classified.code, "merge_queue");
-});
-
 void test("gh/GraphQL framing is stripped, GitHub's own words are not", () => {
   const classified = classifyMergeError(ghFailure("gh: GraphQL: Pull Request is not mergeable"));
   assert.equal(
@@ -106,4 +101,90 @@ void test("a Buffer stderr is read, not stringified as [object Object]", () => {
 
 void test("matching is case-insensitive — GitHub capitalizes inconsistently", () => {
   assert.equal(classifyMergeError(ghFailure("HEAD BRANCH WAS MODIFIED.")).code, "head_moved");
+});
+
+void test("a refusal whose matching phrase sits past 300 chars still gets its code", () => {
+  const error = ghFailure("GraphQL: " + "a".repeat(350) + " Head branch was modified.");
+  const classified = classifyMergeError(error);
+  assert.equal(classified.code, "head_moved");
+});
+
+void test("classifyAsyncMergeResponse: known messages, errors[], status kept on unknown", () => {
+  assert.equal(
+    classifyAsyncMergeResponse({
+      httpStatus: 400,
+      status: "failed",
+      message: "Pull request head branch was modified.",
+    }).code,
+    "head_moved",
+  );
+  assert.equal(
+    classifyAsyncMergeResponse({
+      httpStatus: 400,
+      status: "failed",
+      message: "Pull request is in draft.",
+    }).code,
+    "not_mergeable",
+  );
+  assert.equal(
+    classifyAsyncMergeResponse({
+      httpStatus: 422,
+      status: null,
+      errorMessage: "Validation Failed",
+      errors: ["Head branch was modified"],
+    }).code,
+    "head_moved",
+  );
+  assert.equal(
+    classifyAsyncMergeResponse({
+      httpStatus: 403,
+      status: null,
+      errorMessage: "Resource not accessible",
+    }).code,
+    "forbidden",
+  );
+  assert.deepEqual(
+    classifyAsyncMergeResponse({ httpStatus: 400, status: "failed", message: "Something new" }),
+    {
+      code: "unknown",
+      message: "Something new (HTTP 400)",
+      httpStatus: 400,
+    },
+  );
+});
+
+void test("classifyGraphqlMergeError reads errors[].type and message", () => {
+  const error = Object.assign(new Error("gh: x"), {
+    stdout: JSON.stringify({ errors: [{ type: "FORBIDDEN", message: "Viewer cannot dequeue" }] }),
+  });
+  assert.equal(classifyGraphqlMergeError(error).code, "forbidden");
+});
+
+void test("a gh child failure with raw stderr formats as <cmd> exited <code> and suppresses paths", () => {
+  const error = Object.assign(new Error("Command failed: gh api"), {
+    status: 1,
+    cmd: "gh api pulls/1/merge-async",
+    stderr: "fatal: /secret/path/repo clone failed\nerror: something else",
+  });
+  const classified = classifyMergeError(error);
+  assert.equal(classified.code, "unknown");
+  assert.equal(classified.message, "gh exited 1");
+  assert.ok(!JSON.stringify(classified).includes("/secret/path"));
+});
+
+void test("a gh child failure with ENOENT reads gh not found", () => {
+  const error = Object.assign(new Error("spawn gh ENOENT"), {
+    code: "ENOENT",
+    syscall: "spawn gh",
+  });
+  const classified = classifyMergeError(error);
+  assert.equal(classified.code, "unknown");
+  assert.equal(classified.message, "gh not found");
+});
+
+void test("a GhTimeoutError reads its timeout message", () => {
+  const error = new GhTimeoutError("gh timed out after 30000ms");
+  const classified = classifyMergeError(error);
+  assert.equal(classified.code, "unknown");
+  assert.equal(classified.message, "gh timed out after 30000ms");
 });

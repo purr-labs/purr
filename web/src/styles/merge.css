@@ -173,3 +173,60 @@
   font-size: var(--fs-small);
   color: var(--text-muted);
 }
+
+/* Bypass consent (async-merge §4.3): the same anatomy as the delete-branch
+   opt-in it sits beside. */
+.merge-bypass {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-caption);
+  color: var(--text-muted);
+}
+.merge-bypass-scope {
+  color: var(--red);
+}
+
+/* Operation notices (async-merge §4.4): tone on a left border AND text, as the
+   strip does, never by colour alone. */
+.merge-op {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--text-muted);
+  border-radius: var(--r-sm);
+  background: var(--bg-raised);
+  box-shadow: 0 0 0 0.5px var(--hairline);
+  color: var(--text);
+}
+.merge-op:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.merge-op-warning {
+  border-left-color: var(--yellow);
+}
+.merge-op-blocked {
+  border-left-color: var(--red);
+}
+.merge-op-line {
+  flex-basis: 100%;
+  color: var(--text-muted);
+}
+.merge-op-link {
+  color: var(--accent);
+}
+.merge-op .btn {
+  margin-left: auto;
+}
+
+/* The operation notice on a PR that couldn't open (async-merge §3.6): the same
+   box anatomy, out of the Conversation pane's sticky footer. */
+.merge-box-standalone {
+  position: static;
+  max-width: 560px;
+  border-top: none;
+  background: none;
+}

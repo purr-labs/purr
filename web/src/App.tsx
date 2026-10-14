@@ -33,6 +33,7 @@ import { isCloneBusyError, isOwnershipError, isTransientError } from "./api.ts";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
+import { MergeOperationsWithoutSession } from "./components/MergeBox.tsx";
 import { openComposer } from "./components/DiffPane.tsx";
 import { ReviewBar } from "./components/ReviewBar.tsx";
 import { Sidebar } from "./components/Sidebar.tsx";
@@ -1233,6 +1234,7 @@ export const App = (): ReactNode => {
         <button type="button" className="btn" onClick={() => void session.refetch()}>
           Try again
         </button>
+        <MergeOperationsWithoutSession />
       </main>
     ) : session.data === undefined ? (
       // A tab whose session is still building (a cold auto-clone can take tens of
@@ -1245,6 +1247,9 @@ export const App = (): ReactNode => {
         aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
       >
         <SessionLoadingView pr={pr} />
+        {/* A session that never finishes building must not hide a persisted
+            merge outcome either (async-merge spec §3.6). */}
+        <MergeOperationsWithoutSession />
       </main>
     ) : (
       <main

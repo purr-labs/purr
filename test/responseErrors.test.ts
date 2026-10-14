@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { commandExitMessage, commandNameOf } from "../src/responseErrors.ts";
+import { commandExitMessage, commandNameOf, responseError } from "../src/responseErrors.ts";
 
 void test("commandExitMessage formats ENOENT, numeric exit codes, and non-ENOENT string codes", () => {
   assert.equal(commandExitMessage("gh", { code: "EACCES" }), "gh exited EACCES");
@@ -20,4 +20,9 @@ void test("commandNameOf extracts binary basename across invocation fields", () 
   assert.equal(commandNameOf({ file: "/bin/sh" }), "sh");
   assert.equal(commandNameOf({}), undefined);
   assert.equal(commandNameOf({ cmd: "   " }), undefined);
+});
+
+void test("responseError extracts command from syscall when invocation fields are absent", () => {
+  const err = Object.assign(new Error("spawn gh ENOENT"), { code: "ENOENT", syscall: "spawn gh" });
+  assert.equal(responseError(err).message, "gh not found");
 });

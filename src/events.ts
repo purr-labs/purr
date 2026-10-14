@@ -20,6 +20,7 @@ import type {
   ReviewRecordsUpdatedEvent,
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
+  MergeOperationEvent,
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
@@ -27,6 +28,7 @@ import type {
 export const BOOT_ID = randomUUID();
 
 export type PurrEventPayloadMap = {
+  "merge-operation": MergeOperationEvent;
   "move-index-updated": MoveIndexUpdatedEvent;
   "check-annotations-updated": CheckAnnotationsUpdatedEvent;
   "review-records-updated": ReviewRecordsUpdatedEvent;

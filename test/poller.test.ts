@@ -14,6 +14,7 @@ import {
   pruneEvents,
   MAX_ACTIVITY_EVENTS,
   ACTIVITY_EVENT_TTL_MS,
+  type OwnMergeState,
 } from "../src/poller.ts";
 import type { PrStatus } from "../src/poller.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
@@ -1528,4 +1529,120 @@ void test("a tick whose fetch straddles the end of an own mutation is reseeded, 
   await Promise.resolve();
   await Promise.resolve();
   assert.deepEqual(poller.activity(REF).events, [], "the user's own action is not an event");
+});
+
+/* ------------------------- own merges: held MERGED transitions (async-merge §3.9) */
+
+const COMMIT = "f".repeat(40);
+const OPEN_STATUS: PrStatus = { headOid: "aaa", updatedAt: "t0", prState: "OPEN" };
+const mergedStatus = (commitOid: string): PrStatus => ({
+  headOid: "aaa",
+  updatedAt: "t1",
+  prState: "MERGED",
+  lifecycle: { merged: { by: "smoke", at: "t1", commitOid, into: "main" }, closedAt: "t1" },
+});
+const flush = async (): Promise<void> => {
+  for (let i = 0; i < 20; i++) await Promise.resolve();
+};
+const stateEvents = (poller: ReturnType<typeof createPoller>) =>
+  poller.activity(REF).events.filter((event) => event.type === "state");
+
+/** A poller whose own-merge hook answers from `own`, with the PR tracked OPEN. */
+const holdingPoller = (t: TestContext, own: () => Promise<OwnMergeState | null>) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout", "Date"] });
+  const { fetchStatus, push } = queuedFetch();
+  const poller = createPoller({ fetchStatus, intervalMs: 1000, ownMergeState: (_ref) => own() });
+  t.after(() => poller.stop());
+  poller.track(REF, OPEN_STATUS);
+  return { poller, push };
+};
+
+void test("a MERGED transition is held while an own merge is pending; other events flow", async (t) => {
+  const { poller, push } = holdingPoller(t, async () => ({ opId: "op1", settled: false }));
+  push({ ...mergedStatus(COMMIT), checks: { overall: "success", checks: [] } });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(stateEvents(poller), []);
+  assert.ok(poller.activity(REF).events.some((event) => event.type === "checks"));
+});
+
+void test("releasing a held transition whose commit matches the op drops it", async (t) => {
+  const { poller, push } = holdingPoller(t, async () => ({ opId: "op1", settled: false }));
+  push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  poller.releaseMerged(REF, "op1", COMMIT);
+  assert.deepEqual(stateEvents(poller), []);
+});
+
+void test("a non-matching release appends the transition with at = release time and observedAt", async (t) => {
+  const { poller, push } = holdingPoller(t, async () => ({ opId: "op1", settled: false }));
+  push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  const observedAt = new Date(Date.now()).toISOString();
+  t.mock.timers.tick(5000);
+  poller.releaseMerged(REF, "op1", "e".repeat(40));
+  const [event] = stateEvents(poller);
+  assert.ok(event && event.type === "state");
+  assert.equal(event.to, "MERGED");
+  assert.equal(event.observedAt, observedAt);
+  assert.equal(event.at, new Date(Date.now()).toISOString());
+});
+
+void test("a held transition auto-releases after two minutes as ordinary activity", async (t) => {
+  const { poller, push } = holdingPoller(t, async () => ({ opId: "op1", settled: false }));
+  push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(stateEvents(poller), []);
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.equal(stateEvents(poller).length, 1);
+});
+
+void test("an own merge already settled: a matching commit is dropped at once, another is emitted", async (t) => {
+  const matching = holdingPoller(t, async () => ({
+    opId: "op1",
+    settled: true,
+    mergeCommitOid: COMMIT,
+  }));
+  matching.push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(stateEvents(matching.poller), []);
+});
+
+void test("an own merge settled with another commit lets the transition through", async (t) => {
+  const other = holdingPoller(t, async () => ({
+    opId: "op1",
+    settled: true,
+    mergeCommitOid: "e".repeat(40),
+  }));
+  other.push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(stateEvents(other.poller).length, 1);
+});
+
+void test("an op that settles while the hook is reading is released at once, not after two minutes", async (t) => {
+  let releaseNow!: () => void;
+  const { poller, push } = holdingPoller(
+    t,
+    () =>
+      new Promise((resolve) => {
+        releaseNow = () => resolve({ opId: "op1", settled: false });
+      }),
+  );
+  push(mergedStatus(COMMIT));
+  t.mock.timers.tick(1000);
+  await flush();
+  // The op settles before the hook's (stale) read returns.
+  poller.releaseMerged(REF, "op1", COMMIT);
+  releaseNow();
+  await flush();
+  assert.deepEqual(stateEvents(poller), [], "dropped by the release that raced the hook");
+  t.mock.timers.tick(120_000);
+  await flush();
+  assert.deepEqual(stateEvents(poller), [], "and not re-released by the timer");
 });

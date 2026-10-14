@@ -18,17 +18,24 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { type FakeGh } from "./helpers/fakeGh.ts";
-import type { MergeResultPayload, PrActivityPayload, PrChecksPayload } from "@purr/api-types";
+import type { MergeReadPayload, MergeResultPayload, PrActivityPayload } from "@purr/api-types";
 import {
   boxJson,
   json,
   openFixture,
-  noMergeMutation,
+  noSubmission,
+  noLegacyMerge,
   mergeBody,
   postJson,
   mutationInput,
   mergedStatus,
+  respondAsyncMerged,
+  respondStatusRefetches,
+  asyncSubmitBody,
+  asyncMergeJson,
+  stackedPrOverride,
+  unrelatedGitHubErrorBody,
+  MERGE_PUT,
 } from "./helpers/mergeRouteFixture.ts";
 
 /* ------------------------------------------------------ step 6: the mutation */
@@ -36,60 +43,44 @@ import {
 for (const status of ["CLEAN", "UNSTABLE", "HAS_HOOKS"] as const) {
   for (const method of ["MERGE", "SQUASH", "REBASE"] as const) {
     void test(`POST .../merge merges a ${status} PR via ${method}`, async (t) => {
-      const { pr, headOid, gh } = await openFixture(t);
+      const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
       gh.respondWhen(
         "viewerMergeHeadlineText",
         boxJson(headOid, { pr: { mergeStateStatus: status } }),
       );
-      gh.respondWhen(
-        "mergePullRequest",
-        JSON.stringify({
-          data: {
-            mergePullRequest: {
-              pullRequest: {
-                id: "PR_smoke1",
-                state: "MERGED",
-                mergedAt: "2026-09-01T00:10:00Z",
-                mergeCommit: { oid: "f".repeat(40) },
-              },
-            },
-          },
-        }),
-      );
-      // `acknowledgeOwnUpdate`'s `gh pr view` is not GraphQL, so it comes off the
-      // FIFO queue by index: two calls precede it (the box read, the mutation).
-      gh.respond("{}", "{}", mergedStatus(headOid));
+      respondAsyncMerged(gh, headOid);
       const res = await postJson(
         `${pr}/merge`,
         mergeBody(headOid, { method, commitHeadline: "subject", commitBody: "body\nlines" }),
       );
       assert.equal(res.status, 200);
-      const body = await json<{ checks: PrChecksPayload; mergeCommitOid: string }>(res);
+      const body = await json<MergeResultPayload>(res);
 
-      const input = mutationInput(gh, "mergePullRequest");
-      assert.ok(input, "the merge mutation was never recorded");
-      assert.equal(input.mergeMethod, method);
-      assert.equal(input.expectedHeadOid, headOid, "the pin the user was shown, always");
-      assert.equal(input.pullRequestId, "PR_smoke1");
+      const input = asyncSubmitBody(gh);
+      assert.ok(input, "the merge-async submit was never recorded");
+      assert.equal(input.merge_action, "direct_merge");
+      assert.equal(input.merge_method, method.toLowerCase());
+      assert.equal(input.sha, headOid, "the pin the user was shown, always");
+      assert.equal(input.bypass_rules, false, "bypass is always explicit");
       if (method === "REBASE") {
-        // REBASE's commits keep their own messages and the mutation ignores these
-        // two fields — sending them would imply an effect that does not exist.
-        assert.ok(!("commitHeadline" in input), "REBASE must not carry a headline");
-        assert.ok(!("commitBody" in input));
+        // REBASE's commits keep their own messages — sending text would imply an
+        // effect that does not exist.
+        assert.ok(!("commit_title" in input), "REBASE must not carry a title");
+        assert.ok(!("commit_message" in input));
       } else {
-        // WYSIWYG (§1.2): what was displayed is what is sent, even unedited —
-        // omitting them would let GitHub recompute a default that has since
-        // changed.
-        assert.equal(input.commitHeadline, "subject");
-        assert.equal(input.commitBody, "body\nlines");
+        // WYSIWYG (§1.2): what was displayed is what is sent, even unedited.
+        assert.equal(input.commit_title, "subject");
+        assert.equal(input.commit_message, "body\nlines");
       }
 
-      // The result path: the poller's own view now says MERGED, with lifecycle.
+      // The result path: the operation merged, and the poller's view says MERGED.
+      assert.deepEqual([body.operation.state, body.operation.origin], ["merged", "ours"]);
+      assert.equal(body.operation.result?.mergeCommitOid, "f".repeat(40));
       assert.equal(body.checks.prState, "MERGED");
       assert.equal(body.checks.lifecycle.merged?.by, "smoke");
-      assert.equal(body.mergeCommitOid, "f".repeat(40));
       // No `deleteRef` — the checkbox was unchecked.
       assert.equal(mutationInput(gh, "deleteRef"), null);
+      noLegacyMerge(gh);
     });
   }
 }
@@ -101,39 +92,6 @@ for (const status of ["CLEAN", "UNSTABLE", "HAS_HOOKS"] as const) {
  * instead. Every test below injects an immediately-resolving `sleep` so the
  * poll loop's real 1s cadence never actually elapses.
  */
-
-/** A minimal one-layer stack override for `boxJson`'s `pr` half — position 1,
- * nothing below it, so `merging: [1]` and the async request covers just this PR. */
-const stackedPrOverride = {
-  stackEntry: { position: 1 },
-  stack: {
-    number: 9,
-    size: 1,
-    baseRefName: "main",
-    entries: {
-      nodes: [
-        {
-          position: 1,
-          pullRequest: { number: 1, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" },
-        },
-      ],
-    },
-  },
-};
-
-const asyncMergeJson = (status: string, details: Record<string, unknown> = {}): string =>
-  JSON.stringify({ status, details });
-
-/** The submit call's JSON body — the one gh invocation whose argv carries both
- * `PUT` and the bare `merge-async` path (no uuid tail, unlike a poll GET). */
-const asyncSubmitBody = (gh: FakeGh): Record<string, unknown> | null => {
-  const call = gh
-    .recorded()
-    .find((c) => c.args.includes("PUT") && c.args.some((a) => a.endsWith("/merge-async")));
-  if (!call?.stdin) return null;
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what purr itself sent
-  return JSON.parse(call.stdin) as Record<string, unknown>;
-};
 
 void test("POST .../merge merges a stacked PR through the async endpoint (pending → merged)", async (t) => {
   const sleeps: number[] = [];
@@ -154,12 +112,12 @@ void test("POST .../merge merges a stacked PR through the async endpoint (pendin
   );
   // acknowledgeOwnUpdate's own refetch is unmatched REST; four calls precede it
   // (box read, PUT submit, two GET polls), so the real payload sits at index 4.
-  gh.respond("{}", "{}", "{}", "{}", mergedStatus(headOid));
+  respondStatusRefetches(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
   const body = await json<MergeResultPayload>(res);
-  assert.deepEqual(body.async, { status: "merged", uuid: "uuid-1" });
+  assert.deepEqual([body.operation.state, body.operation.origin], ["merged", "ours"]);
   // Not offered for a stack — no deleteRef, no branch-deletion attempt at all.
   assert.equal(body.branchDeleted, false);
   assert.equal(mutationInput(gh, "deleteRef"), null);
@@ -172,9 +130,10 @@ void test("POST .../merge merges a stacked PR through the async endpoint (pendin
   assert.equal(submitted.merge_method, "squash");
   assert.equal(submitted.merge_action, "direct_merge");
   assert.equal(submitted.sha, headOid);
-  // GitHub writes the commit messages for a stack merge — purr sends neither.
-  assert.ok(!("commit_title" in submitted));
-  assert.ok(!("commit_message" in submitted));
+  // The edited (or default) text the user saw is sent for a stack merge too;
+  // GitHub applies it to this layer's commit (async-merge spec §1.1, §3.5).
+  assert.equal(submitted.commit_title, "pr change (#1)");
+  assert.equal(submitted.commit_message, "");
   // The legacy mutation must never have fired for a stacked PR.
   for (const call of gh.recorded()) {
     assert.ok(!(call.stdin ?? "").includes("mergePullRequest"));
@@ -212,12 +171,12 @@ void test("POST .../merge reports the stack trunk, not the layer's own base, as 
     "merge-async/uuid-trunk",
     asyncMergeJson("merged", { uuid: "uuid-trunk", sha: "f".repeat(40) }),
   );
-  gh.respond(
-    "{}",
-    "{}",
-    "{}",
-    JSON.stringify({ ...JSON.parse(mergedStatus(headOid)), baseRefName: "layer-1" }),
-  );
+  for (let i = 0; i < 4; i++) {
+    gh.respondWhen(
+      "pr view 1",
+      JSON.stringify({ ...JSON.parse(mergedStatus(headOid)), baseRefName: "layer-1" }),
+    );
+  }
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
@@ -238,12 +197,12 @@ void test("POST .../merge treats an enqueued async merge as terminal success", a
     asyncMergeJson("pending", { uuid: "uuid-2" }),
   );
   gh.respondWhen("merge-async/uuid-2", asyncMergeJson("enqueued", { uuid: "uuid-2" }));
-  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+  respondStatusRefetches(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
   const body = await json<MergeResultPayload>(res);
-  assert.deepEqual(body.async, { status: "enqueued", uuid: "uuid-2" });
+  assert.equal(body.operation.state, "enqueued");
 });
 
 void test("POST .../merge classifies a failed async merge as a merge refusal", async (t) => {
@@ -264,7 +223,7 @@ void test("POST .../merge classifies a failed async merge as a merge refusal", a
   assert.equal(body.code, "not_mergeable");
   assert.match(body.error, /Pull Request is not mergeable/);
   // A failure never reaches acknowledgeOwnUpdate/deleteRef.
-  noMergeMutation(gh);
+  noLegacyMerge(gh);
 });
 
 void test("POST .../merge 400 on the async submit is a merge refusal", async (t) => {
@@ -280,25 +239,8 @@ void test("POST .../merge 400 on the async submit is a merge refusal", async (t)
   const body = await json<{ code: string; error: string }>(res);
   assert.equal(body.code, "base_moved");
   assert.match(body.error, /Base branch was modified/);
-  noMergeMutation(gh);
+  noLegacyMerge(gh);
 });
-
-/**
- * A genuine GitHub REST error envelope — `{message, documentation_url,
- * errors}` — for the endpoint's own `{status, details}` shape it is NOT: it
- * carries no `status` at all. `gh` exits non-zero for plenty of failures
- * that have nothing to do with `merge-async`'s own envelope (a withdrawn
- * preview's 404, a read-only token's 403), and this is what that body looks
- * like. `errors[0].message` is only here so the fake `gh`'s own `!partial:`
- * stderr synthesis carries the same text a real `gh api` failure's stderr
- * would — the fixture's concession, not part of GitHub's real shape.
- */
-const unrelatedGitHubErrorBody = (message: string): string =>
-  JSON.stringify({
-    message,
-    documentation_url: "https://docs.github.com/rest",
-    errors: [{ message }],
-  });
 
 void test("POST .../merge submit failing with an unrelated GitHub error body is classified, never treated as pending", async (t) => {
   const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
@@ -314,34 +256,38 @@ void test("POST .../merge submit failing with an unrelated GitHub error body is 
   assert.equal(body.code, "forbidden");
   assert.match(body.error, /Resource not accessible by integration/);
   // The body was never recognized as a genuine async-merge envelope (no
-  // `status`), so it was rethrown instead of read as `pending` — no poll,
-  // no acknowledgeOwnUpdate refetch: exactly the box read plus the one
-  // failing submit call, nothing more.
-  assert.equal(gh.recorded().length, 2);
-  noMergeMutation(gh);
+  // `status`), so it was never read as `pending`: no poll followed.
+  assert.ok(
+    !gh.recorded().some((call) => call.args.some((arg) => arg.includes("merge-async/"))),
+    "a refused submit is never polled",
+  );
+  noLegacyMerge(gh);
 });
 
-void test("POST .../merge poll failing with an unrelated GitHub error body is classified, never treated as pending", async (t) => {
-  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+void test("POST .../merge: a poll answered with a non-async body leaves the merge pending, observation unavailable", async (t) => {
+  // A GET that does not answer with the async envelope tells purr nothing about
+  // the merge GitHub accepted: it is never a failure (async-merge spec §3.6).
+  let clock = Date.now();
+  const { pr, headOid, gh } = await openFixture(t, {
+    sleep: async () => {},
+    now: () => (clock += 5000),
+  });
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { pr: stackedPrOverride }));
-  gh.respondWhen(
-    "--method PUT repos/octo/smoke/pulls/1/merge-async",
-    asyncMergeJson("pending", { uuid: "uuid-6" }),
-  );
-  gh.respondWhen(
-    "merge-async/uuid-6",
-    `!partial:${unrelatedGitHubErrorBody("Resource not accessible by integration")}`,
-  );
+  gh.respondWhen(MERGE_PUT, asyncMergeJson("pending", { uuid: "uuid-6" }));
+  for (let i = 0; i < 40; i++) {
+    gh.respondWhen(
+      "merge-async/uuid-6",
+      `!partial:${unrelatedGitHubErrorBody("Resource not accessible by integration")}`,
+    );
+  }
+  respondStatusRefetches(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
-  assert.equal(res.status, 409);
-  const body = await json<{ code: string; error: string }>(res);
-  assert.equal(body.code, "forbidden");
-  assert.match(body.error, /Resource not accessible by integration/);
-  // Box read, PUT submit, one failing poll — never a second poll, never
-  // acknowledgeOwnUpdate.
-  assert.equal(gh.recorded().length, 3);
-  noMergeMutation(gh);
+  assert.equal(res.status, 200);
+  const body = await json<MergeResultPayload>(res);
+  assert.equal(body.operation.state, "pending");
+  assert.equal(body.operation.observation, "unavailable");
+  noLegacyMerge(gh);
 });
 
 void test("POST .../merge answers async.status:pending with the uuid once the 90s WALL-CLOCK budget runs out", async (t) => {
@@ -375,7 +321,7 @@ void test("POST .../merge answers async.status:pending with the uuid once the 90
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
   const body = await json<MergeResultPayload>(res);
-  assert.deepEqual(body.async, { status: "pending", uuid: "uuid-4" });
+  assert.equal(body.operation.state, "pending");
   assert.ok(sleeps.length >= 1, "at least one poll happened before the deadline");
   assert.equal(
     sleeps.length,
@@ -391,21 +337,23 @@ void test("POST .../merge reuses the uuid from a 409 (an already-pending request
   // still carries the existing request's own uuid to reuse.
   gh.respondWhen(
     "--method PUT repos/octo/smoke/pulls/1/merge-async",
-    `!partial:${asyncMergeJson("pending", { uuid: "uuid-existing" })}`,
+    `!partial:${asyncMergeJson("pending", { uuid: "uuid-existing" }, "409 Conflict")}`,
   );
   gh.respondWhen(
     "merge-async/uuid-existing",
     asyncMergeJson("merged", { uuid: "uuid-existing", sha: "f".repeat(40) }),
   );
-  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
+  respondStatusRefetches(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
   const body = await json<MergeResultPayload>(res);
-  assert.deepEqual(body.async, { status: "merged", uuid: "uuid-existing" });
+  assert.deepEqual([body.operation.state, body.operation.origin], ["merged", "adopted"]);
 });
 
-void test("POST .../merge sends merge_action:merge_queue when the stack's base has a queue", async (t) => {
+void test("POST .../merge does not offer a stack on a queued target in the async-merge PR", async (t) => {
+  // Queue admission arrives with the merge-queue work; until then the stack's
+  // queued target shows the banner and refuses (async-merge spec §3.2, §8).
   const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
   gh.respondWhen(
     "viewerMergeHeadlineText",
@@ -414,51 +362,132 @@ void test("POST .../merge sends merge_action:merge_queue when the stack's base h
       pr: stackedPrOverride,
     }),
   );
-  gh.respondWhen(
-    "--method PUT repos/octo/smoke/pulls/1/merge-async",
-    asyncMergeJson("pending", { uuid: "uuid-5" }),
-  );
-  gh.respondWhen(
-    "merge-async/uuid-5",
-    asyncMergeJson("merged", { uuid: "uuid-5", sha: "f".repeat(40) }),
-  );
-  gh.respond("{}", "{}", "{}", mergedStatus(headOid));
-
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
-  assert.equal(res.status, 200);
-  assert.equal(asyncSubmitBody(gh)?.merge_action, "merge_queue");
+  assert.equal(res.status, 409);
+  assert.equal((await json<{ code: string }>(res)).code, "action_not_offered");
+  noSubmission(gh);
 });
 
-void test("a non-stacked PR still merges through the mutation — merge-async never appears", async (t) => {
+void test("an upper stack layer's gate reads the queue of the stack's trunk, not its own base", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
-  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
   gh.respondWhen(
-    "mergePullRequest",
-    JSON.stringify({
-      data: {
-        mergePullRequest: {
-          pullRequest: {
-            id: "PR_smoke1",
-            state: "MERGED",
-            mergedAt: "2026-09-01T00:10:00Z",
-            mergeCommit: { oid: "f".repeat(40) },
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      pr: {
+        stackEntry: { position: 2 },
+        stack: {
+          number: 9,
+          size: 2,
+          baseRefName: "trunk",
+          entries: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes: [
+              {
+                position: 1,
+                pullRequest: {
+                  id: "PR_0",
+                  number: 0,
+                  state: "OPEN",
+                  isDraft: false,
+                  mergeStateStatus: "CLEAN",
+                  headRefOid: "0".repeat(40),
+                },
+              },
+              {
+                position: 2,
+                pullRequest: {
+                  id: "PR_smoke1",
+                  number: 1,
+                  state: "OPEN",
+                  isDraft: false,
+                  mergeStateStatus: "CLEAN",
+                  headRefOid: headOid,
+                },
+              },
+            ],
           },
         },
       },
     }),
   );
-  gh.respond("{}", "{}", mergedStatus(headOid));
+  gh.respondWhen(
+    "MergeBoxQueue",
+    JSON.stringify({ data: { repository: { mergeQueue: { id: "MQ_trunk" } } } }),
+  );
+  const payload = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
+  assert.notEqual(payload.box?.queue, null);
+  assert.equal(payload.box?.stack?.complete, true);
+  const queueCall = gh.recorded().find((c) => c.args.join(" ").includes("MergeBoxQueue"));
+  assert.ok(queueCall, "the trunk's queue was read");
+  assert.match(queueCall.args.join(" "), /branch=trunk(\s|$)/);
+});
+
+/** One visible stack entry, as the merge box query returns it. */
+const stackNode = (position: number, number: number, oid: string) => ({
+  position,
+  pullRequest: {
+    id: `PR_${number}`,
+    number,
+    state: "OPEN",
+    isDraft: false,
+    mergeStateStatus: "CLEAN",
+    headRefOid: oid,
+  },
+});
+
+void test("stack entries beyond one page are paged in", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      pr: {
+        stackEntry: { position: 2 },
+        stack: {
+          number: 9,
+          size: 2,
+          baseRefName: "main",
+          entries: {
+            pageInfo: { hasNextPage: true, endCursor: "c1" },
+            nodes: [stackNode(1, 0, "0".repeat(40))],
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "MergeBoxStackPage",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            stack: {
+              entries: {
+                pageInfo: { hasNextPage: false, endCursor: null },
+                nodes: [stackNode(2, 1, headOid)],
+              },
+            },
+          },
+        },
+      },
+    }),
+  );
+  const payload = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
+  assert.equal(payload.box?.stack?.complete, true);
+  const page = gh.recorded().find((c) => c.args.join(" ").includes("MergeBoxStackPage"));
+  assert.match(page?.args.join(" ") ?? "", /after=c1(\s|$)/);
+});
+
+void test("a non-stacked PR merges through merge-async — the legacy mutation never appears", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  respondAsyncMerged(gh, headOid);
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 200);
   const body = await json<MergeResultPayload>(res);
-  assert.equal(body.async, undefined);
-  for (const call of gh.recorded()) {
-    assert.ok(
-      !call.args.some((a) => a.includes("merge-async")),
-      `merge-async reached gh for a non-stacked PR: ${call.args.join(" ")}`,
-    );
-  }
+  assert.deepEqual([body.operation.state, body.operation.origin], ["merged", "ours"]);
+  assert.ok(asyncSubmitBody(gh), "the merge went through merge-async");
+  noLegacyMerge(gh);
 });
 
 void test("the merge's own OPEN→MERGED observation lands without logging a state event", async (t) => {
@@ -475,17 +504,10 @@ void test("the merge's own OPEN→MERGED observation lands without logging a sta
   // re-staged here.
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  gh.respondWhen(
-    "mergePullRequest",
-    JSON.stringify({
-      data: {
-        mergePullRequest: {
-          pullRequest: { id: "PR_smoke1", state: "MERGED", mergedAt: "x", mergeCommit: null },
-        },
-      },
-    }),
-  );
-  gh.respond("{}", "{}", mergedStatus(headOid));
+  respondAsyncMerged(gh, headOid);
+  // The ref read right before any deletion: still at the merged head.
+  gh.respondWhen("HeadRefOid", JSON.stringify({ data: { node: { target: { oid: headOid } } } }));
+  respondStatusRefetches(gh, headOid);
   assert.equal((await postJson(`${pr}/merge`, mergeBody(headOid))).status, 200);
   const base = pr.slice(0, pr.indexOf("/api/"));
   const activity = await json<Record<string, PrActivityPayload>>(

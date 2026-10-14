@@ -14,6 +14,7 @@ import type {
   FinderScope,
   MentionableUser,
   MergeAutoMergeInfo,
+  MergeLayerOutcome,
   MergeableState,
   MergeMethod,
   MergeStateStatus,
@@ -1295,6 +1296,12 @@ export interface UserAttachmentUpload {
 }
 
 export interface MergeBoxWire {
+  /**
+   * The branch a merge of this PR actually lands on: the stack's trunk for a
+   * stacked PR, else the PR's own base (async-merge spec §3.1). Set by
+   * `mergeBoxFor`; `repository.mergeQueue` describes THIS branch's queue.
+   */
+  effectiveTarget?: string;
   repository: {
     id: string;
     viewerPermission: string | null;
@@ -1357,6 +1364,7 @@ export interface MergeBoxWire {
         size: number;
         baseRefName: string;
         entries: {
+          pageInfo?: { hasNextPage: boolean; endCursor: string | null } | null;
           nodes: (MergeBoxStackLayerWire | null)[] | null;
         } | null;
       } | null;
@@ -1370,6 +1378,9 @@ export interface MergeBoxWire {
 export interface MergeBoxStackLayerWire {
   position: number;
   pullRequest: {
+    /** Node id and head, so a merge set can be pinned and refreshed later (§3.1). */
+    id?: string;
+    headRefOid?: string;
     number: number;
     state: string;
     isDraft: boolean;
@@ -1377,12 +1388,130 @@ export interface MergeBoxStackLayerWire {
   } | null;
 }
 
-export interface AsyncMergeResult {
-  status: "pending" | "merged" | "enqueued" | "failed";
+/* ------------------------------------------------------------ async merge
+ *
+ * Every purr merge goes through GitHub's asynchronous merge API (async-merge
+ * spec §3.5): `PUT /repos/{o}/{r}/pulls/{n}/merge-async` submits, `GET
+ * .../merge-async/{uuid}` observes. `gh api --include` keeps the HTTP status,
+ * which is what tells a new merge (202) from one that was already done (200)
+ * or already running (409). Both endpoints answer the same envelope; a non-2xx
+ * status still carries a body on stdout, recovered from gh's non-zero exit.
+ */
+
+export const ASYNC_MERGE_API_VERSION = "2026-03-10";
+
+export const ASYNC_MERGE_STATUSES: ReadonlySet<string> = new Set([
+  "pending",
+  "merged",
+  "enqueued",
+  "failed",
+]);
+
+/** One merge-async answer, as purr reads it (async-merge spec §3.5, §3.8). */
+export interface AsyncMergeResponse {
+  httpStatus: number;
+  /** The async envelope's status; `null` when the body is not an async envelope. */
+  status: "pending" | "merged" | "enqueued" | "failed" | null;
   uuid?: string;
   message?: string;
   sha?: string;
+  /** A 409's existing operation: GitHub's own options, which may differ from ours. */
+  adopted?: {
+    method: MergeMethod | null;
+    action: string;
+    bypass: boolean;
+    expectedHeadSha?: string;
+  };
+  /** A plain REST error envelope's `message`. */
+  errorMessage?: string;
+  /** A plain REST error envelope's `errors[]` messages (or codes), in order. */
+  errors?: string[];
 }
+
+/** A `gh` subprocess killed by its `timeoutMs`. Never a merge failure by itself. */
+export class GhTimeoutError extends Error {}
+
+export type MergeAsyncInput =
+  | {
+      action: "direct_merge";
+      method: MergeMethod;
+      sha: string;
+      bypass: boolean;
+      commitTitle?: string;
+      commitMessage?: string;
+    }
+  | { action: "merge_queue"; sha: string };
+
+/** Splits `gh api --include` output into its HTTP status and parsed JSON body. */
+const parseIncluded = (output: string): { httpStatus: number; body: unknown } | null => {
+  const crlf = output.indexOf("\r\n\r\n");
+  const split = crlf >= 0 ? crlf : output.indexOf("\n\n");
+  const head = split >= 0 ? output.slice(0, split) : output;
+  const match = /^HTTP\/[\d.]+ (\d{3})/.exec(head);
+  if (!match) return null;
+  const text = split >= 0 ? output.slice(split + (crlf >= 0 ? 4 : 2)).trim() : "";
+  let body: unknown = {};
+  if (text !== "") {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = {};
+    }
+  }
+  return { httpStatus: Number(match[1]), body };
+};
+
+const asMergeMethodOrNull = (value: unknown): MergeMethod | null => {
+  const upper = typeof value === "string" ? value.toUpperCase() : "";
+  return upper === "MERGE" || upper === "SQUASH" || upper === "REBASE" ? upper : null;
+};
+
+const toAsyncMergeResponse = (httpStatus: number, body: unknown): AsyncMergeResponse => {
+  if (isRecord(body) && typeof body.status === "string" && ASYNC_MERGE_STATUSES.has(body.status)) {
+    const details = isRecord(body.details) ? body.details : {};
+    // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the Set membership check above
+    const status = body.status as NonNullable<AsyncMergeResponse["status"]>;
+    return {
+      httpStatus,
+      status,
+      ...(typeof details.uuid === "string" && { uuid: details.uuid }),
+      ...(typeof details.message === "string" && { message: details.message }),
+      ...(typeof details.sha === "string" && { sha: details.sha }),
+      ...(httpStatus === 409 && {
+        adopted: {
+          method: asMergeMethodOrNull(details.merge_method),
+          action: typeof details.merge_action === "string" ? details.merge_action : "default",
+          bypass: details.bypass_rules === true,
+          ...(typeof details.expected_head_sha === "string" && {
+            expectedHeadSha: details.expected_head_sha,
+          }),
+        },
+      }),
+    };
+  }
+  const record = isRecord(body) ? body : {};
+  const errors = Array.isArray(record.errors)
+    ? record.errors
+        .map((entry) =>
+          isRecord(entry)
+            ? typeof entry.message === "string"
+              ? entry.message
+              : typeof entry.code === "string"
+                ? entry.code
+                : null
+            : typeof entry === "string"
+              ? entry
+              : null,
+        )
+        .filter((entry): entry is string => entry !== null)
+    : [];
+  return {
+    httpStatus,
+    status: null,
+    ...(typeof record.message === "string" && { errorMessage: record.message }),
+    ...(errors.length > 0 && { errors }),
+  };
+};
 
 export interface CreateGitHubOptions {
   transport: GhTransport;
@@ -4185,7 +4314,10 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
    * asked for — that method has no commit-message editor (its commits keep their
    * own messages, and the mutation ignores `commitHeadline`/`commitBody`).
    */
-  const MERGE_BOX_QUERY = `query($owner:String!,$name:String!,$number:Int!,$base:String!){
+  const STACK_ENTRY_FIELDS =
+    "pageInfo{ hasNextPage endCursor } nodes{ position pullRequest{ id number state isDraft mergeStateStatus headRefOid } }";
+
+  const MERGE_BOX_QUERY = `query MergeBox($owner:String!,$name:String!,$number:Int!,$base:String!){
   repository(owner:$owner,name:$name){
     id
     viewerPermission
@@ -4222,10 +4354,25 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
       squashHeadline: viewerMergeHeadlineText(mergeType: SQUASH)
       squashBody: viewerMergeBodyText(mergeType: SQUASH)
       stackEntry{ position }
-      stack{ number size baseRefName entries(first:50){ nodes{ position pullRequest{ number state isDraft mergeStateStatus } } } }
+      stack{ number size baseRefName entries(first:50){ ${STACK_ENTRY_FIELDS} } }
     }
   }
 }`;
+
+  /** One further page of a stack's entries (async-merge spec §3.1). */
+  const MERGE_BOX_STACK_PAGE_QUERY = `query MergeBoxStackPage($owner:String!,$name:String!,$number:Int!,$after:String!){
+  repository(owner:$owner,name:$name){
+    pullRequest(number:$number){ stack{ entries(first:50, after:$after){ ${STACK_ENTRY_FIELDS} } } }
+  }
+}`;
+
+  /** The merge queue of one branch: the effective target when it differs from the guess. */
+  const MERGE_BOX_QUEUE_QUERY = `query MergeBoxQueue($owner:String!,$name:String!,$branch:String!){
+    repository(owner:$owner,name:$name){ mergeQueue(branch:$branch){ id } }
+  }`;
+
+  /** Read 1 plus at most this many further stack pages (50 entries each). */
+  const MAX_STACK_PAGES = 4;
 
   /**
    * Reads everything the merge box shows, for one PR. On demand only (box mount,
@@ -4241,77 +4388,58 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
       number,
       base,
     });
-    if (!response.data?.repository?.pullRequest) {
+    const data = response.data;
+    const pr = data?.repository?.pullRequest;
+    if (!data?.repository || !pr) {
       throw new Error(`could not resolve to a PullRequest: ${repo}#${number}`);
     }
-    return response.data;
-  };
-
-  /**
-   * Merges the PR — the one irreversible, publicly visible mutation purr performs.
-   *
-   * `expectedHeadOid` is REQUIRED and checked here, before any process is spawned:
-   * GitHub enforces it ATOMICALLY at merge time ("Head branch was modified. Review
-   * and try the merge again."), which is the one guarantee purr's own server-side
-   * pre-check cannot give, so there must be no code path through this function
-   * that merges whatever happens to be at head (§3.3). A 40-hex shape check lives
-   * on the route (`asMergeBody`); this is the deeper of the two guards — it holds
-   * even for a caller that bypassed the route entirely.
-   *
-   * `ghGraphqlStdinAsync`, not the `-f`-flag helper: a commit body is multi-line
-   * free text, which gh's flat flags cannot carry. And not `gh pr merge`, which
-   * exists and even has `--match-head-commit`/`--delete-branch` but operates on the
-   * LOCAL checkout — deleting the local branch, possibly switching branches,
-   * prompting interactively when the PR is not mergeable — and purr's session cwd
-   * is frequently the user's own clone.
-   *
-   * `commitHeadline`/`commitBody` are `undefined` for `REBASE` (the mutation
-   * ignores them for that method) and `JSON.stringify` drops undefined members, so
-   * they are simply absent from the wire body rather than sent empty.
-   */
-  const mergePullRequest = async (input: {
-    pullRequestId: string;
-    mergeMethod: MergeMethod;
-    expectedHeadOid: string;
-    commitHeadline?: string;
-    commitBody?: string;
-  }): Promise<{ state: string; mergedAt: string | null; mergeCommitOid: string | null }> => {
-    if (!input.expectedHeadOid) {
-      throw new Error("mergePullRequest requires a non-empty expectedHeadOid");
-    }
-    const response = await ghGraphqlStdinAsync<{
-      data?: {
-        mergePullRequest?: {
-          pullRequest?: {
-            state?: string;
-            mergedAt?: string | null;
-            mergeCommit?: { oid: string } | null;
-          };
-        };
-      };
-    }>(
-      `mutation($input: MergePullRequestInput!){
-      mergePullRequest(input:$input){
-        pullRequest{ id state mergedAt mergeCommit{ oid } }
+    // Page the rest of the stack in, so "nothing unmerged below" is provable (§3.1).
+    const entries = pr.stack?.entries;
+    if (entries) {
+      let pageInfo = entries.pageInfo ?? null;
+      for (
+        let page = 1;
+        page < MAX_STACK_PAGES && pageInfo?.hasNextPage && pageInfo.endCursor;
+        page++
+      ) {
+        // oxlint-disable-next-line no-await-in-loop -- each page needs the previous page's cursor
+        const next = await ghGraphqlAsync<{ data?: MergeBoxWire }>(MERGE_BOX_STACK_PAGE_QUERY, {
+          owner,
+          name,
+          number,
+          after: pageInfo.endCursor,
+        });
+        const more = next.data?.repository?.pullRequest?.stack?.entries;
+        entries.nodes = [...(entries.nodes ?? []), ...(more?.nodes ?? [])];
+        pageInfo = more?.pageInfo ?? null;
       }
-    }`,
-      { input },
-    );
-    const merged = response.data?.mergePullRequest?.pullRequest;
-    return {
-      state: merged?.state ?? "MERGED",
-      mergedAt: merged?.mergedAt ?? null,
-      mergeCommitOid: merged?.mergeCommit?.oid ?? null,
-    };
+      entries.pageInfo = pageInfo;
+    }
+    // The queue that matters is the one on the branch the merge lands on. Read 1
+    // asked about the caller's guess; a stacked PR's trunk (or a retargeted base)
+    // takes a second, targeted read (§3.1).
+    const effectiveTarget = pr.stack?.baseRefName ?? pr.baseRefName;
+    if (effectiveTarget !== base) {
+      const queue = await ghGraphqlAsync<{
+        data?: { repository?: { mergeQueue: { id: string } | null } | null };
+      }>(MERGE_BOX_QUEUE_QUERY, { owner, name, branch: effectiveTarget });
+      data.repository.mergeQueue = queue.data?.repository?.mergeQueue ?? null;
+    }
+    return { ...data, effectiveTarget };
   };
 
   /**
-   * Deletes a ref by node id — the head branch, after a merge. Only ever called
-   * with the `headRef.id` purr's OWN box read returned (never a client-supplied
-   * id), and only once a merge has already succeeded: its failure (a protected
-   * head, an already-deleted branch, fork permissions) must never fail the merge's
-   * own response, because the merge already happened (§1.7).
+   * The commit a ref points at now, by the ref's node id — read immediately
+   * before deleting a just-merged head, so a branch that moved is kept
+   * (async-merge spec §3.7). `null` when the ref is gone.
    */
+  const headRefOidFor = async (refId: string): Promise<string | null> => {
+    const response = await ghGraphqlAsync<{
+      data?: { node?: { target?: { oid?: string } | null } | null };
+    }>("query HeadRefOid($id:ID!){ node(id:$id){ ... on Ref { target { oid } } } }", { id: refId });
+    return response.data?.node?.target?.oid ?? null;
+  };
+
   const deleteRef = async (refId: string): Promise<void> => {
     await ghGraphqlStdinAsync(
       `mutation($input: DeleteRefInput!){
@@ -4320,15 +4448,10 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
       { input: { refId } },
     );
   };
-
-  /**
-   * Enables auto-merge for the PR.
-   * `expectedHeadOid` is passed so GitHub atomically verifies that the PR's head
-   * commit has not changed.
-   */
   const enablePullRequestAutoMerge = async (input: {
     pullRequestId: string;
-    mergeMethod: MergeMethod;
+    /** Omitted on a queued target, where GitHub ignores it (async-merge spec §3.5). */
+    mergeMethod?: MergeMethod;
     expectedHeadOid?: string;
     commitHeadline?: string;
     commitBody?: string;
@@ -4356,7 +4479,7 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     const autoMerge = response.data?.enablePullRequestAutoMerge?.pullRequest?.autoMergeRequest;
     return {
       enabledAt: autoMerge?.enabledAt ?? null,
-      mergeMethod: autoMerge?.mergeMethod ?? input.mergeMethod,
+      mergeMethod: autoMerge?.mergeMethod ?? input.mergeMethod ?? null,
       login: autoMerge?.enabledBy?.login ?? null,
     };
   };
@@ -4373,144 +4496,93 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     );
   };
 
-  /* --------------------------------------------------- stacked PR async merge
-   *
-   * GitHub rejects `mergePullRequest` for any PR that is part of a stack with
-   * "This pull request is part of a stack and must be merged using the
-   * asynchronous merge REST API." (verified 2026-09-21; see spec §5.4). The
-   * required path is `PUT /repos/{o}/{r}/pulls/{n}/merge-async`
-   * (`X-GitHub-Api-Version: 2026-03-10`), which merges the requested layer AND
-   * every unmerged layer below it as one all-or-nothing operation, then
-   * `GET .../merge-async/{uuid}` to poll it. Both answer the same envelope.
+  /**
+   * `gh` with an optional wall-clock timeout. `undefined` means none; a
+   * non-positive value is a caller bug (it would otherwise read as "no timeout").
    */
-
-  const ASYNC_MERGE_API_VERSION = "2026-03-10";
-
-  interface AsyncMergeWire {
-    status?: string;
-    details?: {
-      uuid?: string;
-      message?: string;
-      sha?: string;
-      merge_method?: string;
-      merge_action?: string;
-      expected_head_sha?: string;
-    };
-  }
-
-  /** purr's own shape for either endpoint's answer — the wire's `status` narrowed
-   * to the four values GitHub documents, an unrecognized one reading as `pending`
-   * (the safe direction: it keeps the poll loop going rather than reporting a
-   * false terminal state). */
-
-  const ASYNC_MERGE_STATUSES: ReadonlySet<string> = new Set([
-    "pending",
-    "merged",
-    "enqueued",
-    "failed",
-  ]);
-
-  const ASYNC_MERGE_TERMINAL = new Set(["merged", "enqueued", "failed"]);
-
-  const asyncMergeResultFrom = (wire: AsyncMergeWire): AsyncMergeResult => {
-    const status = ASYNC_MERGE_TERMINAL.has(wire.status ?? "") ? wire.status : "pending";
-    return {
-      // oxlint-disable-next-line no-unsafe-type-assertion -- narrowed by the Set membership check above
-      status: (status ?? "pending") as AsyncMergeResult["status"],
-      uuid: wire.details?.uuid,
-      message: wire.details?.message,
-      sha: wire.details?.sha,
-    };
+  const execGh = async (
+    args: string[],
+    options: { stdin?: string; timeoutMs?: number } = {},
+  ): Promise<{ stdout: string }> => {
+    const { stdin, timeoutMs } = options;
+    if (timeoutMs !== undefined && timeoutMs <= 0) throw new Error("timeoutMs must be positive");
+    if (timeoutMs !== undefined) {
+      const abort = new AbortController();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          abort.abort();
+          reject(new GhTimeoutError(`gh timed out after ${timeoutMs}ms`));
+        }, timeoutMs);
+      });
+      try {
+        const result = await tracked(
+          Promise.race([
+            transport(args, { input: stdin, maxBuffer: MAX_BUFFER, signal: abort.signal }),
+            timeoutPromise,
+          ]),
+        );
+        clearTimeout(timer);
+        return result;
+      } catch (error) {
+        clearTimeout(timer);
+        if (abort.signal.aborted) {
+          throw new GhTimeoutError(`gh timed out after ${timeoutMs}ms`);
+        }
+        throw error;
+      }
+    }
+    return await tracked(transport(args, { input: stdin, maxBuffer: MAX_BUFFER }));
   };
 
-  /**
-   * Whether `value` looks like a genuine `merge-async` envelope — an object
-   * whose `status` is one of the four GitHub documents. This is the gate the
-   * non-zero-exit recovery below checks before trusting a body: `gh` exits
-   * non-zero for plenty of failures that have NOTHING to do with the async
-   * merge endpoint's own `{status, details}` shape — a withdrawn preview's
-   * 404, a read-only token's 403 — and those carry GitHub's generic
-   * `{message, documentation_url}` error envelope instead, which has no
-   * `status` field at all. Accepting it unchecked used to make
-   * `asyncMergeResultFrom` default the missing `status` to `"pending"` (its
-   * own safe-direction fallback, meant for an unrecognized status GitHub
-   * legitimately sent, not for an unrelated error body) — silently turning a
-   * 403/404/422 into a false "merging in the background" for the client.
-   */
-  const looksLikeAsyncMergeWire = (value: unknown): value is AsyncMergeWire =>
-    typeof value === "object" &&
-    value !== null &&
-    "status" in value &&
-    typeof value.status === "string" &&
-    ASYNC_MERGE_STATUSES.has(value.status);
-
-  /**
-   * `gh api` for the merge-async endpoints, recovering the response body even
-   * when `gh` exits non-zero (a 400 `failed`, sometimes a 409 "already
-   * pending") — the SAME recovery `runGhGraphql` above uses for a per-alias
-   * GraphQL failure (`stdoutOf`): GitHub answered with a meaningful JSON body,
-   * `gh`'s own non-zero exit for a non-2xx status just means the caller has to
-   * go looking for it on stdout instead of trusting the promise to resolve.
-   *
-   * The recovered body is trusted ONLY when it actually looks like the
-   * endpoint's own envelope (`looksLikeAsyncMergeWire`) — a genuine non-response
-   * (a network failure, an unrelated GitHub error body with no `status` field)
-   * rethrows the ORIGINAL error instead, so the caller's own
-   * `rethrowAsMergeRefusal`/`classifyMergeError` sees it and surfaces it as a
-   * refusal rather than a false "pending".
-   */
-  const ghApiJsonRecovering = async (args: string[], stdin?: string): Promise<AsyncMergeWire> => {
-    const pending = transport(args, {
-      ...(stdin !== undefined ? { input: stdin } : {}),
-      maxBuffer: MAX_BUFFER,
-    });
+  /** `gh api --include`, recovering the HTTP answer from a non-zero exit too. */
+  const ghApiIncluding = async (
+    args: string[],
+    options: { stdin?: string; timeoutMs?: number },
+  ): Promise<{ httpStatus: number; body: unknown }> => {
     try {
-      const { stdout } = await tracked(pending);
-      // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as `ghJson`
-      return JSON.parse(stdout) as AsyncMergeWire;
+      const { stdout } = await execGh(["api", "--include", ...args], options);
+      const parsed = parseIncluded(stdout);
+      if (parsed === null) throw new Error("gh api --include printed no HTTP status line");
+      return parsed;
     } catch (error) {
+      if (error instanceof GhTimeoutError) throw error;
       const recovered = stdoutOf(error);
-      if (recovered !== null) {
-        let parsed: unknown;
-        try {
-          parsed = JSON.parse(recovered);
-        } catch {
-          parsed = undefined;
-        }
-        if (looksLikeAsyncMergeWire(parsed)) return parsed;
-      }
-      throw error;
+      const parsed = recovered === null ? null : parseIncluded(recovered);
+      if (parsed === null) throw error;
+      return parsed;
     }
   };
 
   /**
-   * Submits (or, on a 409, reuses) the async merge request for a stacked PR.
-   * `sha` is `expectedHeadOid` — purr's existing head-moved guard, which the
-   * async API accepts the same way the mutation's own `expectedHeadOid` did.
-   * No `commit_title`/`commit_message`: GitHub writes the messages itself, as
-   * `github/gh-stack` does (spec §5.4). `mergeAction` is the caller's own
-   * `merge_queue`-vs-`direct_merge` decision, from whether the fresh box
-   * detected a queue on the base — this function is not where that decision
-   * gets made, only sent.
+   * Submits one merge-async request (async-merge spec §3.5). Every request sends
+   * `sha` (the reviewed head) and an explicit `bypass_rules`; a queued submission
+   * sends no method and no commit text, which GitHub would refuse with a 422.
+   * Resolves for any HTTP answer, 2xx or not; rejects only when there was none
+   * (network) or the subprocess timed out (`GhTimeoutError`).
    */
-  const mergeStackAsync = async (
+  const mergeAsync = async (
     repo: string,
     number: number,
-    input: {
-      method: MergeMethod;
-      expectedHeadOid: string;
-      mergeAction: "direct_merge" | "merge_queue";
-    },
-  ): Promise<AsyncMergeResult> => {
+    input: MergeAsyncInput,
+    options: { timeoutMs?: number } = {},
+  ): Promise<AsyncMergeResponse> => {
+    // `!sha`, not `=== ""`: an absent field can still arrive at runtime from JSON.
+    if (!input.sha) throw new Error("mergeAsync requires a non-empty sha");
+    const body =
+      input.action === "merge_queue"
+        ? { merge_action: "merge_queue", sha: input.sha, bypass_rules: false }
+        : {
+            merge_action: "direct_merge",
+            merge_method: input.method.toLowerCase(),
+            sha: input.sha,
+            bypass_rules: input.bypass,
+            ...(input.commitTitle !== undefined && { commit_title: input.commitTitle }),
+            ...(input.commitMessage !== undefined && { commit_message: input.commitMessage }),
+          };
     const { owner, name } = splitRepo(repo);
-    const body = JSON.stringify({
-      merge_method: input.method.toLowerCase(),
-      merge_action: input.mergeAction,
-      sha: input.expectedHeadOid,
-    });
-    const wire = await ghApiJsonRecovering(
+    const { httpStatus, body: answer } = await ghApiIncluding(
       [
-        "api",
         "--method",
         "PUT",
         `repos/${owner}/${name}/pulls/${number}/merge-async`,
@@ -4519,25 +4591,66 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
         "--input",
         "-",
       ],
-      body,
+      {
+        stdin: JSON.stringify(body),
+        ...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+      },
     );
-    return asyncMergeResultFrom(wire);
+    return toAsyncMergeResponse(httpStatus, answer);
   };
 
-  /** Polls one async merge request by its `uuid` — same envelope as the submit call. */
-  const asyncMergeResult = async (
+  /** Observes one merge-async request by its uuid — same envelope as the submit. */
+  const mergeAsyncResult = async (
     repo: string,
     number: number,
     uuid: string,
-  ): Promise<AsyncMergeResult> => {
+    options: { timeoutMs?: number } = {},
+  ): Promise<AsyncMergeResponse> => {
+    if (options.timeoutMs !== undefined && options.timeoutMs <= 0) {
+      throw new Error("timeoutMs must be positive");
+    }
     const { owner, name } = splitRepo(repo);
-    const wire = await ghApiJsonRecovering([
-      "api",
-      `repos/${owner}/${name}/pulls/${number}/merge-async/${uuid}`,
-      "-H",
-      `X-GitHub-Api-Version: ${ASYNC_MERGE_API_VERSION}`,
-    ]);
-    return asyncMergeResultFrom(wire);
+    const { httpStatus, body } = await ghApiIncluding(
+      [
+        `repos/${owner}/${name}/pulls/${number}/merge-async/${uuid}`,
+        "-H",
+        `X-GitHub-Api-Version: ${ASYNC_MERGE_API_VERSION}`,
+      ],
+      options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {},
+    );
+    return toAsyncMergeResponse(httpStatus, body);
+  };
+
+  /**
+   * The current state of each stack layer a merge set named, by node id — the
+   * enrichment of a settled stack merge (async-merge spec §3.6): MERGED → merged,
+   * OPEN → open, anything else → failed.
+   */
+  const mergeLayersFor = async (
+    nodeIds: string[],
+    options: { timeoutMs?: number } = {},
+  ): Promise<MergeLayerOutcome[]> => {
+    if (nodeIds.length === 0) return [];
+    const query =
+      "query MergeLayers($ids:[ID!]!){ nodes(ids:$ids){ ... on PullRequest { number state } } }";
+    const { stdout } = await execGh(["api", "graphql", "--input", "-"], {
+      stdin: JSON.stringify({ query, variables: { ids: nodeIds } }),
+      ...(options.timeoutMs !== undefined && { timeoutMs: options.timeoutMs }),
+    });
+    const parsed: unknown = JSON.parse(stdout);
+    const nodes =
+      isRecord(parsed) && isRecord(parsed.data) && Array.isArray(parsed.data.nodes)
+        ? parsed.data.nodes
+        : [];
+    return nodes
+      .filter(
+        (node): node is { number: number; state: string } =>
+          isRecord(node) && typeof node.number === "number" && typeof node.state === "string",
+      )
+      .map((node) => ({
+        number: node.number,
+        outcome: node.state === "MERGED" ? "merged" : node.state === "OPEN" ? "open" : "failed",
+      }));
   };
 
   const MERGED_HEAD_QUERY = `query($owner:String!,$name:String!,$ref:String!){
@@ -4646,12 +4759,13 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     getUserProfile,
     uploadUserAttachmentAsync,
     mergeBoxFor,
-    mergePullRequest,
+    headRefOidFor,
     deleteRef,
     enablePullRequestAutoMerge,
     disablePullRequestAutoMerge,
-    mergeStackAsync,
-    asyncMergeResult,
+    mergeAsync,
+    mergeAsyncResult,
+    mergeLayersFor,
     mergedHeadOf,
   };
 };
@@ -4841,8 +4955,8 @@ export const uploadUserAttachmentAsync = (
 export const mergeBoxFor = (...args: Parameters<GitHub["mergeBoxFor"]>) =>
   defaultContext.github.mergeBoxFor(...args);
 
-export const mergePullRequest = (...args: Parameters<GitHub["mergePullRequest"]>) =>
-  defaultContext.github.mergePullRequest(...args);
+export const headRefOidFor = (...args: Parameters<GitHub["headRefOidFor"]>) =>
+  defaultContext.github.headRefOidFor(...args);
 
 export const deleteRef = (...args: Parameters<GitHub["deleteRef"]>) =>
   defaultContext.github.deleteRef(...args);
@@ -4855,11 +4969,14 @@ export const disablePullRequestAutoMerge = (
   ...args: Parameters<GitHub["disablePullRequestAutoMerge"]>
 ) => defaultContext.github.disablePullRequestAutoMerge(...args);
 
-export const mergeStackAsync = (...args: Parameters<GitHub["mergeStackAsync"]>) =>
-  defaultContext.github.mergeStackAsync(...args);
+export const mergeAsync = (...args: Parameters<GitHub["mergeAsync"]>) =>
+  defaultContext.github.mergeAsync(...args);
 
-export const asyncMergeResult = (...args: Parameters<GitHub["asyncMergeResult"]>) =>
-  defaultContext.github.asyncMergeResult(...args);
+export const mergeAsyncResult = (...args: Parameters<GitHub["mergeAsyncResult"]>) =>
+  defaultContext.github.mergeAsyncResult(...args);
+
+export const mergeLayersFor = (...args: Parameters<GitHub["mergeLayersFor"]>) =>
+  defaultContext.github.mergeLayersFor(...args);
 
 export const mergedHeadOf = (...args: Parameters<GitHub["mergedHeadOf"]>) =>
   defaultContext.github.mergedHeadOf(...args);

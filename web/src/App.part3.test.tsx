@@ -16,15 +16,18 @@ import {
   fixtureRef,
   makeChecksPayload,
   makeComment,
+  makeMergeOperation,
   makeReview,
   makeSession,
   makeThread,
+  mergeRead,
   onlineConnectivity,
   resetUi,
   unchangedStatus,
 } from "./test/fixtures.tsx";
 
 import { restoreUiStateTransport } from "./lib/uiState.ts";
+import { resetMergeOperationsForTests, settleMergeOperation } from "./lib/mergeOperations.ts";
 import {
   connectivityKey,
   notesKey,
@@ -61,7 +64,7 @@ const renderApp = (
   client.setQueryData(["recent-prs"], { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
-  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
   // The actions read the app-wide client; components render from the provider's.
   queryClient.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -80,10 +83,11 @@ const renderApp = (
  * tests are about, and a successful retry then has exactly one endpoint to
  * satisfy rather than the whole header's worth.
  */
-const renderAppNoSessions = (): void => {
-  const client = new QueryClient({
+const renderAppNoSessions = (
+  client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+  }),
+): void => {
   client.setQueryData(["boot"], {
     initialPr: null,
     currentRepo: null,
@@ -1010,5 +1014,82 @@ describe("composer submit keyboard flow", () => {
         json: () => Promise.resolve({ ...emptyReview, offline: false }),
       });
     }
+  });
+});
+
+describe("a persisted merge outcome without a usable session (async-merge §3.6)", () => {
+  it("still shows the unknown outcome, its link and Dismiss while the PR can't open", async () => {
+    const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+      if (options?.method === undefined && path.endsWith("/api/pr/octo/purr/7/merge/operations")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              operations: [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+      return Promise.resolve(offlineResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+    renderAppNoSessions();
+    await waitFor(() =>
+      expect(
+        screen.getByText("Couldn't confirm whether #7 merged — check on GitHub"),
+      ).toBeDefined(),
+    );
+    expect(screen.getByRole("button", { name: "Dismiss" })).toBeDefined();
+    expect(screen.getByRole("link", { name: "Open on GitHub" }).getAttribute("href")).toBe(
+      "https://github.com/octo/purr/pull/7",
+    );
+    const fullMergeReads = fetchMock.mock.calls.filter(([p]) =>
+      p.endsWith("/api/pr/octo/purr/7/merge"),
+    );
+    expect(fullMergeReads).toHaveLength(0);
+  });
+
+  it("Dismiss in the standalone view removes the notice", async () => {
+    queryClient.clear();
+    resetMergeOperationsForTests();
+    let acked = false;
+    const fetchMock = vi.fn((path: string, options?: RequestInit) => {
+      if (options?.method === undefined && path.endsWith("/api/pr/octo/purr/7/merge/operations")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              operations: acked
+                ? []
+                : [makeMergeOperation({ state: "outcome_unknown", result: undefined })],
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          ),
+        );
+      }
+      if (options?.method === "POST" && path.endsWith("/api/pr/octo/purr/7/merge/ack")) {
+        acked = true;
+        settleMergeOperation(
+          makeMergeOperation({ state: "outcome_unknown", acked: true, revision: "rev-2" }),
+        );
+        return Promise.resolve(new Response(null, { status: 204 }));
+      }
+      if (options?.method === "PUT") return Promise.resolve(new Response("{}"));
+      return Promise.resolve(offlineResponse());
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    resetUi({ pr: fixtureRef, tabs: [fixtureRef], booted: false });
+    renderAppNoSessions(queryClient);
+    await waitFor(() =>
+      expect(
+        screen.getByText("Couldn't confirm whether #7 merged — check on GitHub"),
+      ).toBeDefined(),
+    );
+    const dismiss = screen.getByRole("button", { name: "Dismiss" });
+    fireEvent.click(dismiss);
+    await waitFor(() => {
+      expect(screen.queryByText("Couldn't confirm whether #7 merged — check on GitHub")).toBeNull();
+    });
   });
 });

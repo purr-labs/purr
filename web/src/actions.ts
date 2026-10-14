@@ -18,7 +18,7 @@ import type {
   EnableAutoMergeResultPayload,
   NotePayload,
   NotesPayload,
-  MergeBoxPayload,
+  MergeOperationView,
   MergeRequestBody,
   MergeResultPayload,
   MoveLocation,
@@ -58,7 +58,7 @@ import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
 
 import { isCancelledError, type Query } from "@tanstack/react-query";
-import { api, ApiError, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
+import { ApiError, api, isCloneBusyError, isOfflineError, post, send } from "./api.ts";
 import { encodeBase64 } from "./lib/attachments.ts";
 import { modeGen, modeOf } from "./lib/whitespaceMode.ts";
 import { onNewCarryOver } from "./lib/carryOver.ts";
@@ -97,8 +97,6 @@ import {
   MERGING_IN_BACKGROUND,
   autoMergeDisabledToast,
   autoMergeEnabledToast,
-  mergeQueueNotice,
-  mergedToast,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import {
@@ -181,6 +179,11 @@ import { need, needAll } from "./lib/reviewReads.ts";
 import { busy, enqueue, setWaitingForServer } from "./lib/reviewQueue.ts";
 import { epochOf } from "./lib/reviewOwners.ts";
 import { queryClient } from "./queryClient.ts";
+import {
+  acknowledgeMergeOperation,
+  rememberSubmitted,
+  settleMergeOperation,
+} from "./lib/mergeOperations.ts";
 import { inSelection, selectionBounds } from "./lib/lineSelection.ts";
 import { reviewModel, type ReviewModel } from "./lib/reviewModels.ts";
 import {
@@ -3025,76 +3028,61 @@ const mergePullRequestOn = async (
   pr: PrRefPayload,
   input: MergeRequestBody,
 ): Promise<MergeResultPayload> => {
+  // Remembered BEFORE the request: the SSE event for this operation can arrive
+  // before the HTTP answer, or the answer can be lost (async-merge spec §4.5).
+  rememberSubmitted(input.clientToken);
   // No optimistic patch, so `at` is simply the count before the request — there is
   // no own provisional write for it to sit after (contrast `addReviewerOn`).
   const at = checksWriteSeq(pr);
   try {
     const result = await post<MergeResultPayload>(prUrl(pr, "/merge"), input);
     await adoptChecks(pr, at, result.checks);
-
-    // §5.4: a stacked PR merges through GitHub's asynchronous endpoint, which can
-    // answer before there is a terminal outcome. Neither branch below is the
-    // ordinary merged flow — the PR is not merged yet, so there is no timeline
-    // row to fetch and no "Merged #n" toast to show; the box's own polling (and
-    // the lifecycle poller) observe the eventual outcome from here.
-    if (result.async?.status === "pending") {
-      // The server's 90s poll budget ran out before `merged`/`enqueued`/`failed` —
-      // not an error. Refetch the box so ITS OWN polling picks up from here.
-      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    if (result.operation.state === "merged") {
+      // The timeline's merged row. Keyed by the PINNED ref, so a tab switch during
+      // the request cannot land this on the new tab's cache (§3.6).
+      try {
+        setReviewFor(pr, await fetchReview(pr));
+      } catch {
+        // The merge landed; a stale timeline for one poll is not worth an error.
+      }
+    }
+    if (result.operation.state === "pending" || result.operation.state === "submitting") {
+      // GitHub accepted it and is still merging: the box follows the operation.
       toast(MERGING_IN_BACKGROUND);
-      return result;
     }
-    if (result.async?.status === "enqueued") {
-      // Terminal success: the merge queue owns it now, matching
-      // `github/gh-stack`'s own treatment. Reuses the box's own queue-banner
-      // copy (§1.8) rather than inventing a second line for the same fact.
-      const baseRefName =
-        queryClient.getQueryData<MergeBoxPayload>(mergeBoxKey(pr))?.baseRefName ??
-        "the base branch";
-      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-      toast(mergeQueueNotice(baseRefName));
-      return result;
-    }
-
-    // The timeline's merged row. Keyed by the PINNED ref, so a tab switch during
-    // the request cannot land this on the new tab's cache (§3.6).
-    try {
-      setReviewFor(pr, await fetchReview(pr));
-    } catch {
-      // The merge landed; a stale timeline for one poll is not worth an error.
-    }
-    toast(
-      mergedToast({
-        number: pr.number,
-        // The server's own post-merge observation, not a client-side guess: this is
-        // the branch GitHub says the commit landed on.
-        baseRefName: result.checks.lifecycle.merged?.into ?? "the base branch",
-        mergeCommitOid: result.mergeCommitOid,
-      }),
-    );
+    // The one settle path: caches, the single "Merged #n" toast, the ack.
+    settleMergeOperation(result.operation);
     // A failed branch deletion is its own line, never folded into the merge's —
     // the merge succeeded and the user needs to know both facts separately (§1.7).
     if (result.branchDeleteError !== undefined) {
       toast(`Merged, but the branch wasn't deleted: ${result.branchDeleteError}`);
     }
-    // The box's payload now describes a PR that no longer exists in that state —
-    // its head branch may be gone, its `mergeStateStatus` is meaningless. Refetch
-    // rather than leaving it to the next `updatedAt` change (up to a poll away).
-    // The box's own lifecycle override covers the gap until this lands.
-    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    // And the dashboard, which lists this PR as open. `pr-browse` holds its answer
-    // for a 60s `staleTime` (see `CONNECTIVITY_DEPENDENT_KEYS`'s own note on that),
-    // so without this the row the user just merged sits there looking open for up to
-    // a minute — on the one surface where they went looking for what is still open.
-    void queryClient.invalidateQueries({ queryKey: ["pr-browse"] });
     return result;
   } catch (error) {
     // Nothing to roll back (no optimistic patch). The box is refetched so the user
     // sees the state that refused them, with their edited message still in place.
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    failureToast("Merge failed", error);
+    const operation = error instanceof ApiError ? operationIn(error.payload) : null;
+    if (operation !== null) settleMergeOperation(operation);
+    // A failed operation of ours toasts through the settle path; anything else here.
+    if (operation?.state !== "failed" || operation.clientToken !== input.clientToken) {
+      failureToast("Merge failed", error);
+    }
     throw error;
   }
+};
+
+/** The operation a refusal carries, when it carries one (async-merge spec §3.6). */
+const operationIn = (payload: Record<string, unknown>): MergeOperationView | null => {
+  const candidate = payload.operation;
+  return typeof candidate === "object" &&
+    candidate !== null &&
+    "opId" in candidate &&
+    "revision" in candidate &&
+    "state" in candidate
+    ? // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own MergeOperationView, checked by its identifying fields
+      (candidate as MergeOperationView)
+    : null;
 };
 
 export const mergePullRequest = (input: MergeRequestBody): Promise<MergeResultPayload> => {
@@ -3139,7 +3127,15 @@ const enableAutoMergeOn = async (
   try {
     const result = await post<EnableAutoMergeResultPayload>(prUrl(pr, "/merge/enable-auto"), input);
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    toast(autoMergeEnabledToast({ number: pr.number, method: input.method }));
+    toast(
+      autoMergeEnabledToast({
+        number: pr.number,
+        method:
+          input.action === "enable_auto_merge"
+            ? input.method
+            : (result.autoMerge.mergeMethod ?? "MERGE"),
+      }),
+    );
     return result;
   } catch (error) {
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
@@ -4793,3 +4789,5 @@ export const toggleWhitespace = (): void => {
 export const toggleWrap = (): void => {
   setWrap(!useUi.getState().wrap);
 };
+
+export { acknowledgeMergeOperation };

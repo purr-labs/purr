@@ -18,8 +18,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { parseSync } from "oxc-parser";
 
 const SERVER = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "server.ts");
+const MERGE_SERVICE = join(dirname(fileURLToPath(import.meta.url)), "..", "src", "mergeService.ts");
 
 /**
  * Routes that mutate something on GITHUB and therefore need the own-mutation window:
@@ -77,6 +79,22 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
 ];
 
+interface Delegate {
+  helper: string;
+}
+
+/**
+ * Routes whose GitHub call lives in a named helper in `mergeService.ts`:
+ * the route in `server.ts` must call the helper, and within `mergeService.ts`
+ * the mutating call is structurally checked below.
+ */
+const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
+  ["POST merge", { helper: "mergeService.startMerge" }],
+  ["POST merge/enable-auto", { helper: "mergeService.startAutoMerge" }],
+  ["POST merge/delete-branch", { helper: "mergeService.cancel" }],
+  ["POST merge/disable-auto", { helper: "mergeService.cancel" }],
+]);
+
 /** Every route key in `server.ts`, with the source between it and the next key. */
 const routeBodies = (): Map<string, string> => {
   const source = readFileSync(SERVER, "utf-8");
@@ -90,6 +108,41 @@ const routeBodies = (): Map<string, string> => {
   return bodies;
 };
 
+interface AstNode {
+  type: string;
+  start: number;
+  end: number;
+  parent?: AstNode;
+  [k: string]: unknown;
+}
+
+const isAstNode = (n: unknown): n is AstNode =>
+  typeof n === "object" &&
+  n !== null &&
+  "type" in n &&
+  typeof (n as { type?: unknown }).type === "string";
+
+const walk = (node: unknown, parent: AstNode | undefined, cb: (n: AstNode) => void): void => {
+  if (Array.isArray(node)) {
+    for (const child of node) walk(child, parent, cb);
+    return;
+  }
+  if (!isAstNode(node)) return;
+  node.parent = parent;
+  cb(node);
+  for (const key in node) {
+    if (key === "parent" || key === "loc" || key === "range" || key === "start" || key === "end") {
+      continue;
+    }
+    walk(node[key], node, cb);
+  }
+};
+
+const getCalleeSrc = (node: AstNode, source: string): string =>
+  isAstNode(node.callee)
+    ? source.slice(node.callee.start, node.callee.end).replace(/\s+/g, "")
+    : "";
+
 void test("the route scan finds the routes it claims to (not vacuous)", () => {
   const bodies = routeBodies();
   // A regex typo would make every assertion below pass against an empty map.
@@ -102,19 +155,156 @@ void test("the route scan finds the routes it claims to (not vacuous)", () => {
   }
 });
 
-void test("every GitHub-mutating route wraps its call in withOwnMutation", () => {
+void test("every GitHub-mutating route wraps its call in withOwnMutation or delegates to mergeService", () => {
   const bodies = routeBodies();
-  const missing = MUST_WRAP.filter((route) => !bodies.get(route)?.includes("withOwnMutation"));
+  const missing = MUST_WRAP.filter((route) => {
+    const delegate = DELEGATES.get(route);
+    const body = bodies.get(route);
+    if (delegate !== undefined) {
+      return !body?.includes(delegate.helper);
+    }
+    return !body?.includes("withOwnMutation");
+  });
   assert.deepEqual(missing, [], "these routes mutate GitHub outside the own-mutation window");
 });
 
-void test("every wrapped route also acknowledges, so the window is actually consumed", () => {
-  // The window suppresses the diff; `acknowledgeOwnUpdate` is what reconciles the
-  // real value into `latest`. A wrap without one leaves the poller's baseline stale
-  // and the next tick diffs the change anyway — half the fix is none of it.
+void test("every wrapped server.ts route also acknowledges, so the window is actually consumed", () => {
   const bodies = routeBodies();
-  const missing = MUST_WRAP.filter((route) => !bodies.get(route)?.includes("acknowledgeOwnUpdate"));
+  const missing = MUST_WRAP.filter((route) => {
+    if (DELEGATES.has(route)) return false;
+    return !bodies.get(route)?.includes("acknowledgeOwnUpdate");
+  });
   assert.deepEqual(missing, [], "these routes open the window but never reconcile");
+});
+
+void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMutation and followed by acknowledgeOwnUpdate", () => {
+  const source = readFileSync(MERGE_SERVICE, "utf-8");
+  const parsed = parseSync(MERGE_SERVICE, source, { lang: "ts", sourceType: "module" });
+  assert.equal(parsed.errors.length, 0, `oxc parse errors in ${MERGE_SERVICE}`);
+
+  const callNodes: AstNode[] = [];
+  walk(parsed.program, undefined, (node) => {
+    if (node.type === "CallExpression") callNodes.push(node);
+  });
+
+  const withOwnMutationCalls = callNodes.filter((n) =>
+    getCalleeSrc(n, source).endsWith("withOwnMutation"),
+  );
+  assert.ok(withOwnMutationCalls.length > 0, "must find withOwnMutation calls in mergeService.ts");
+
+  const isActProperty = (node: AstNode): boolean => {
+    if (node.type !== "Property" && node.type !== "ObjectProperty") return false;
+    const key = isAstNode(node.key) ? node.key : undefined;
+    return key?.name === "act" || key?.value === "act";
+  };
+
+  const findWithOwnMutationScope = (
+    node: AstNode,
+  ): { fn: AstNode; withOwnMutationCall: AstNode; direct: boolean } | null => {
+    // 1. Direct syntactic enclosing
+    let curr = node.parent;
+    while (curr) {
+      if (curr.type === "ArrowFunctionExpression" || curr.type === "FunctionExpression") {
+        const p = curr.parent;
+        if (
+          p &&
+          p.type === "CallExpression" &&
+          getCalleeSrc(p, source).endsWith("withOwnMutation")
+        ) {
+          return { fn: curr, withOwnMutationCall: p, direct: true };
+        }
+      }
+      curr = curr.parent;
+    }
+
+    // 2. Cancel row act function called inside withOwnMutation
+    let isInsideCancelAct = false;
+    curr = node.parent;
+    while (curr) {
+      if (isActProperty(curr)) {
+        isInsideCancelAct = true;
+        break;
+      }
+      curr = curr.parent;
+    }
+
+    if (isInsideCancelAct) {
+      for (const wom of withOwnMutationCalls) {
+        const args = Array.isArray(wom.arguments) ? wom.arguments : [];
+        const fnArg = args.find(
+          (a) =>
+            isAstNode(a) &&
+            (a.type === "ArrowFunctionExpression" || a.type === "FunctionExpression"),
+        );
+        if (!fnArg) continue;
+        let callsAct = false;
+        walk(fnArg.body, fnArg, (n) => {
+          if (n.type === "CallExpression" && getCalleeSrc(n, source).endsWith(".act")) {
+            callsAct = true;
+          }
+        });
+        if (callsAct) {
+          return { fn: fnArg, withOwnMutationCall: wom, direct: false };
+        }
+      }
+    }
+
+    return null;
+  };
+
+  const mutatingCalls: { name: string; node: AstNode | undefined }[] = [
+    {
+      name: "github.mergeAsync",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("mergeAsync")),
+    },
+    {
+      name: "enablePullRequestAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("enablePullRequestAutoMerge")),
+    },
+    {
+      name: "disablePullRequestAutoMerge",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("disablePullRequestAutoMerge")),
+    },
+    {
+      name: "the cancel row's deleteHeadRef",
+      node: callNodes.find((n) => {
+        if (getCalleeSrc(n, source) !== "deleteHeadRef") return false;
+        let curr = n.parent;
+        while (curr) {
+          if (isActProperty(curr)) return true;
+          curr = curr.parent;
+        }
+        return false;
+      }),
+    },
+    {
+      name: "deleteMergedHeadRef",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("deleteMergedHeadRef")),
+    },
+  ];
+
+  for (const mc of mutatingCalls) {
+    assert.ok(mc.node !== undefined, `mutating call ${mc.name} must exist in mergeService.ts`);
+    const scope = findWithOwnMutationScope(mc.node);
+    assert.ok(
+      scope !== null,
+      `${mc.name} must lie inside the function argument of a withOwnMutation call`,
+    );
+
+    let ackCall: AstNode | null = null;
+    walk(scope.fn.body, scope.fn, (n) => {
+      if (n.type === "CallExpression" && /acknowledgeOwnUpdate/.test(getCalleeSrc(n, source))) {
+        const checkPos = scope.direct ? mc.node!.start : scope.fn.start;
+        if (n.start > checkPos) {
+          ackCall = n;
+        }
+      }
+    });
+    assert.ok(
+      ackCall !== null,
+      `${mc.name} must be followed by an acknowledgeOwnUpdate* call in the same withOwnMutation body`,
+    );
+  }
 });
 
 void test("no exempt route wraps needlessly", () => {

@@ -22,6 +22,8 @@ import type {
   PrLifecyclePayload,
   PrRefPayload,
   MergeBoxPayload,
+  MergeOperationView,
+  MergeReadPayload,
   PrStatusPayload,
   RangeViewPayload,
   ReviewCommentPayload,
@@ -573,42 +575,97 @@ export const makeStatus = (overrides: Partial<PrStatusPayload> = {}): PrStatusPa
  * methods-allowed baseline every merge test perturbs one field of. Matches what
  * `makeSession()` describes (base `main`, head `widgets`).
  */
-export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBoxPayload => ({
-  headRefOid: "a".repeat(40),
-  prState: "OPEN",
-  isDraft: false,
-  mergeStateStatus: "CLEAN",
-  mergeableState: "MERGEABLE",
-  gate: "clean",
-  canMerge: true,
-  blocked: null,
-  checkCounts: { success: 0, failure: 0, pending: 0 },
-  methods: ["MERGE", "SQUASH", "REBASE"],
-  defaultMethod: "SQUASH",
-  defaults: {
-    MERGE: { headline: "Merge pull request #7 from octo/widgets", body: "Adds **widgets**." },
-    SQUASH: { headline: "Add widgets (#7)", body: "Co-authored-by: someone <s@s>" },
-  },
-  writeAccess: true,
-  viewerCanMergeAsAdmin: false,
-  viewerCanUpdateBranch: false,
-  baseRefName: "main",
-  headRefName: "widgets",
-  branchDeletion: {
-    automatic: false,
-    offered: true,
-    headRefDeleted: false,
-    fork: false,
-    defaultBranch: false,
-  },
-  autoMerge: null,
-  autoMergeAllowed: true,
-  viewerCanEnableAutoMerge: false,
-  viewerCanDisableAutoMerge: false,
-  queue: null,
-  mergeDisabled: false,
-  stack: null,
-  ...overrides,
+export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBoxPayload => {
+  const box: MergeBoxPayload = {
+    headRefOid: "a".repeat(40),
+    prState: "OPEN",
+    isDraft: false,
+    mergeStateStatus: "CLEAN",
+    mergeableState: "MERGEABLE",
+    gate: "clean",
+    canMerge: true,
+    blocked: null,
+    checkCounts: { success: 0, failure: 0, pending: 0 },
+    methods: ["MERGE", "SQUASH", "REBASE"],
+    defaultMethod: "SQUASH",
+    defaults: {
+      MERGE: { headline: "Merge pull request #7 from octo/widgets", body: "Adds **widgets**." },
+      SQUASH: { headline: "Add widgets (#7)", body: "Co-authored-by: someone <s@s>" },
+    },
+    writeAccess: true,
+    viewerCanMergeAsAdmin: false,
+    viewerCanUpdateBranch: false,
+    baseRefName: "main",
+    effectiveTarget: "main",
+    headRefName: "widgets",
+    branchDeletion: {
+      automatic: false,
+      offered: true,
+      headRefDeleted: false,
+      fork: false,
+      defaultBranch: false,
+    },
+    autoMerge: null,
+    autoMergeAllowed: true,
+    queue: null,
+    mergeDisabled: false,
+    stack: null,
+    startActions: [],
+    cancelActions: [],
+    inQueue: null,
+    ...overrides,
+  };
+  return {
+    ...box,
+    // The server's resolution (§3.1), unless a test names its own.
+    effectiveTarget: overrides.effectiveTarget ?? box.stack?.baseRefName ?? box.baseRefName,
+    startActions: overrides.startActions ?? fixtureStartActions(box),
+    cancelActions: overrides.cancelActions ?? fixtureCancelActions(box),
+  };
+};
+
+/**
+ * The offers a fixture box carries unless a test names its own: a direct
+ * merge wherever the gate allows one, and Disable auto-merge while it is on.
+ * Tests that exercise bypass or auto-merge pass `startActions` explicitly —
+ * which offers exist is the server's decision (`src/mergeBox.ts`), and this
+ * is only the baseline the existing box tests were written against.
+ */
+const fixtureStartActions = (box: MergeBoxPayload): MergeBoxPayload["startActions"] =>
+  !box.mergeDisabled &&
+  box.writeAccess &&
+  box.prState === "OPEN" &&
+  !box.isDraft &&
+  box.queue === null &&
+  box.canMerge
+    ? [{ action: "merge", pin: "pin-merge" }]
+    : [];
+
+const fixtureCancelActions = (box: MergeBoxPayload): MergeBoxPayload["cancelActions"] =>
+  !box.mergeDisabled && box.writeAccess && box.autoMerge !== null ? ["disable_auto_merge"] : [];
+
+/** A merge operation as the server reports it (async-merge spec §5); `merged`/`ours` by default. */
+export const makeMergeOperation = (over: Partial<MergeOperationView> = {}): MergeOperationView => ({
+  opId: "op-1",
+  prKey: "octo/purr#7",
+  revision: "rev-1",
+  clientToken: "tok-1",
+  state: "merged",
+  origin: "ours",
+  startedAt: "2026-09-02T00:00:00Z",
+  requested: { action: "merge", method: "SQUASH", bypass: false },
+  target: "main",
+  result: { mergeCommitOid: "f".repeat(40) },
+  layers: null,
+  acked: false,
+  ...over,
+});
+
+/** `GET .../merge`'s payload around a box: no operations, no box error. */
+export const mergeRead = (box: MergeBoxPayload): MergeReadPayload => ({
+  box,
+  boxError: null,
+  operations: [],
 });
 
 /** The box's UI state with nothing touched, online, idle, head not moved. */
@@ -858,7 +915,7 @@ export const renderWithData = (
   client.setQueryData(marksKey(fixtureRef, "head"), marks);
   client.setQueriesData({ queryKey: ["marks"] }, marks);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
-  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeBox);
+  if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
   if (annotations) {
     client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), {
       ...annotations,

@@ -125,6 +125,7 @@ import {
   useReview,
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
+import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
   emptyChurn,
   emptyReview,
@@ -135,6 +136,8 @@ import {
   makeCommit,
   makeFile,
   makeMergeBox,
+  makeMergeOperation,
+  mergeRead,
   makeNote,
   makeLastReview,
   makeReview,
@@ -7821,6 +7824,9 @@ describe("switchScope and open composers", () => {
 });
 
 const mergeBody = (over: Partial<MergeRequestBody> = {}): MergeRequestBody => ({
+  action: "merge",
+  pin: "pin-1",
+  clientToken: "tok-1",
   method: "SQUASH",
   expectedHeadOid: "a".repeat(40),
   commitHeadline: "Add widgets (#7)",
@@ -7842,10 +7848,19 @@ const mergedResult = (over: Partial<MergeResultPayload> = {}): MergeResultPayloa
       closedAt: "2026-09-02T00:00:00Z",
     },
   }),
-  mergeCommitOid: "f".repeat(40),
+  operation: makeMergeOperation(),
   branchDeleted: false,
   ...over,
 });
+
+/** Every distinct toast shown until `stop()`. */
+const collectToasts = (): { toasts: string[]; stop: () => void } => {
+  const toasts: string[] = [];
+  const stop = useUi.subscribe((state, previous) => {
+    if (state.toast && state.toast !== previous.toast) toasts.push(state.toast.message);
+  });
+  return { toasts, stop };
+};
 
 describe("mergePullRequest — the one irreversible action", () => {
   const otherRef: PrRefPayload = { owner: "octo", repo: "widgets", number: 3 };
@@ -7874,9 +7889,45 @@ describe("mergePullRequest — the one irreversible action", () => {
   beforeEach(() => {
     localStorage.clear();
     resetUi({ path: "src/widget.ts" });
+    resetMergeOperationsForTests();
     seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(checksKey(fixtureRef), makeChecksPayload({ prState: "OPEN" }));
+  });
+
+  it("remembers its client token before posting and settles the result through one toast", async () => {
+    const { toasts, stop } = collectToasts();
+    const { release } = deferredMerge(mergedResult());
+    const pending = mergePullRequest(mergeBody({ clientToken: "tok-1" }));
+    release();
+    await pending;
+    stop();
+    expect(toasts.filter((text) => text.startsWith("Merged #7"))).toHaveLength(1);
+  });
+
+  it("a refusal carrying our failed operation toasts once, through the settle path", async () => {
+    const { toasts, stop } = collectToasts();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 409,
+          json: () =>
+            Promise.resolve({
+              error: "Pull Request is not mergeable",
+              code: "not_mergeable",
+              operation: makeMergeOperation({
+                state: "failed",
+                result: { message: "Pull Request is not mergeable" },
+              }),
+            }),
+        }),
+      ),
+    );
+    await expect(mergePullRequest(mergeBody({ clientToken: "tok-1" }))).rejects.toThrow();
+    stop();
+    expect(toasts.filter((text) => text.includes("not mergeable"))).toHaveLength(1);
   });
 
   afterEach(() => {
@@ -7908,6 +7959,9 @@ describe("mergePullRequest — the one irreversible action", () => {
     expect(init?.method).toBe("POST");
     if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
     expect(JSON.parse(init.body)).toEqual({
+      action: "merge",
+      pin: "pin-1",
+      clientToken: "tok-1",
       method: "SQUASH",
       // The head pin, unaltered — the action never recomputes it (§3.3).
       expectedHeadOid: "a".repeat(40),
@@ -8076,7 +8130,7 @@ describe("mergePullRequest — the one irreversible action", () => {
                   Promise.resolve(
                     mergedResult({
                       checks: makeChecksPayload({ prState: "OPEN" }),
-                      async: { status: "pending", uuid: "u-1" },
+                      operation: makeMergeOperation({ state: "pending", result: {} }),
                     }),
                   ),
               }),
@@ -8096,7 +8150,10 @@ describe("mergePullRequest — the one irreversible action", () => {
         vi.fn(() =>
           Promise.resolve({
             ok: true,
-            json: () => Promise.resolve(mergedResult({ async: { status: "pending" } })),
+            json: () =>
+              Promise.resolve(
+                mergedResult({ operation: makeMergeOperation({ state: "pending", result: {} }) }),
+              ),
           }),
         ),
       );
@@ -8106,14 +8163,26 @@ describe("mergePullRequest — the one irreversible action", () => {
       spy.mockRestore();
     });
 
-    it("reuses the box's own merge-queue copy for 'enqueued'", async () => {
-      queryClient.setQueryData(mergeBoxKey(fixtureRef), makeMergeBox({ baseRefName: "master" }));
+    it("reuses the box's merge-queue copy for 'enqueued', naming the op's own target", async () => {
+      queryClient.setQueryData(
+        mergeBoxKey(fixtureRef),
+        mergeRead(makeMergeBox({ baseRefName: "release" })),
+      );
       vi.stubGlobal(
         "fetch",
         vi.fn(() =>
           Promise.resolve({
             ok: true,
-            json: () => Promise.resolve(mergedResult({ async: { status: "enqueued" } })),
+            json: () =>
+              Promise.resolve(
+                mergedResult({
+                  operation: makeMergeOperation({
+                    state: "enqueued",
+                    result: {},
+                    target: "master",
+                  }),
+                }),
+              ),
           }),
         ),
       );
@@ -8133,7 +8202,7 @@ describe("mergePullRequest — the one irreversible action", () => {
               Promise.resolve(
                 url.endsWith("/review")
                   ? emptyReview
-                  : mergedResult({ async: { status: "merged", uuid: "u-2" } }),
+                  : mergedResult({ operation: makeMergeOperation({ state: "merged" }) }),
               ),
           }),
         ),
@@ -8227,6 +8296,8 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     );
     vi.stubGlobal("fetch", spy);
     const body = {
+      action: "enable_auto_merge" as const,
+      pin: "pin-1",
       method: "SQUASH" as const,
       expectedHeadOid: "a".repeat(40),
       commitHeadline: "feat: add widgets",

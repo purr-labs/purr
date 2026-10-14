@@ -75,6 +75,9 @@ const MUTATIONS: Array<{ name: string; call: () => unknown; keys?: number }> = [
     name: "mergePullRequest",
     call: () =>
       actions.mergePullRequest({
+        action: "merge",
+        pin: "pin-1",
+        clientToken: "tok-1",
         method: "SQUASH",
         expectedHeadOid: "a".repeat(40),
         commitHeadline: "x",
@@ -86,6 +89,8 @@ const MUTATIONS: Array<{ name: string; call: () => unknown; keys?: number }> = [
     name: "enableAutoMerge",
     call: () =>
       actions.enableAutoMerge({
+        action: "enable_auto_merge",
+        pin: "pin-1",
         method: "SQUASH",
         expectedHeadOid: "a".repeat(40),
         commitHeadline: "x",

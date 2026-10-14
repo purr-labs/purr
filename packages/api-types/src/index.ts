@@ -2265,7 +2265,7 @@ export type PrActivityEvent =
   | { type: "review"; at: string; login: string; state: ReviewerState }
   | { type: "review_requested"; at: string; login: string }
   | { type: "checks"; at: string; from: ChecksOverallState; to: ChecksOverallState }
-  | { type: "state"; at: string; from: string; to: string } // "OPEN"→"MERGED", "draft"→"ready"
+  | { type: "state"; at: string; from: string; to: string; observedAt?: string } // "OPEN"→"MERGED", "draft"→"ready"; observedAt: first observation of a held transition
   | { type: "retarget"; at: string; from: string; to: string } // baseRefName changed — a cascade rebase after a lower stack layer merged
   | { type: "activity"; at: string };
 
@@ -2631,6 +2631,13 @@ export interface MergeStackInfo {
   baseRefName: string;
   merging: number[];
   blockedBy: MergeStackBlocker[];
+  /**
+   * Whether GitHub returned every layer (no hidden entry, entries === size). An
+   * incomplete picture offers no stack merge at all (async-merge spec §3.1).
+   */
+  complete: boolean;
+  /** The layers one merge would land: lower unmerged layers ascending, this PR last. */
+  mergeSet: { number: number; nodeId: string; headOid: string }[];
 }
 
 /**
@@ -2729,42 +2736,179 @@ export interface MergeBoxPayload {
   /** Displayed only; "Update branch" is the deferred follow-up (§1.5). */
   viewerCanUpdateBranch: boolean;
   baseRefName: string;
+  /**
+   * Where a merge of this PR lands, resolved by the server (async-merge spec
+   * §3.1): a stack's trunk, else the base. Every surface that names the target
+   * reads this, never its own reconstruction.
+   */
+  effectiveTarget: string;
   headRefName: string | null;
   branchDeletion: MergeBranchDeletion;
   autoMerge: MergeAutoMergeInfo | null;
   autoMergeAllowed: boolean;
-  viewerCanEnableAutoMerge: boolean;
-  viewerCanDisableAutoMerge: boolean;
   queue: MergeQueueInfo | null;
   /** `PURR_NO_MERGE=1` — the box renders read-only and `POST .../merge` answers 403 (§3.9). */
   mergeDisabled: boolean;
   /** This PR's stack membership, or `null` when it is not in a stack — see
    * `MergeStackInfo` (§5.4). */
   stack: MergeStackInfo | null;
+  /**
+   * The start actions the server offers right now, each with the confirmation
+   * pin the gate recomputes before acting (async-merge spec §3.2–§3.3). The
+   * client renders only these; the server refuses anything else.
+   */
+  startActions: MergeStartOffer[];
+  /** Immediate cancellations the server offers (no pin, never blocked by a merge in flight). */
+  cancelActions: MergeCancelAction[];
+  /** This PR's own merge-queue entry; `queue` only says the TARGET has a queue. */
+  inQueue: MergeQueueInfo | null;
 }
 
-/** The POST /api/pr/.../merge request body. */
+/**
+ * A start action: something that begins a merge (or arms one) and therefore
+ * goes through the two-step confirm with a pin (async-merge spec §3.2).
+ */
+export type MergeStartAction =
+  | "merge"
+  | "bypass_merge"
+  | "enqueue"
+  | "merge_when_ready"
+  | "enable_auto_merge";
+
+/** An immediate cancellation: no confirm step, no pin (async-merge spec §3.2). */
+export type MergeCancelAction = "disable_auto_merge" | "dequeue";
+
+/** One offered start action and the pin that confirms it (async-merge spec §3.3). */
+export interface MergeStartOffer {
+  action: MergeStartAction;
+  pin: string;
+}
+
+/** A merge operation's derived state (async-merge spec §3.6). */
+export type MergeOperationState =
+  | "submitting"
+  | "pending"
+  | "merged"
+  | "enqueued"
+  | "failed"
+  | "outcome_unknown";
+
+/**
+ * Whose operation it is: `ours` (GitHub accepted this request), `adopted` (a
+ * merge already running that GitHub pointed us at with a 409), `observed`
+ * (GitHub said it was already merged or queued). Async-merge spec §3.6.
+ */
+export type MergeOperationOrigin = "ours" | "adopted" | "observed";
+
+/** One stack layer's outcome after a stack merge settled (async-merge spec §3.7). */
+export interface MergeLayerOutcome {
+  number: number;
+  outcome: "merged" | "failed" | "open";
+  message?: string;
+}
+
+/**
+ * A durable merge operation as the client sees it — derived on the server
+ * from the op's write-once files, the same object `GET merge` returns and the
+ * `merge-operation` SSE event carries (async-merge spec §3.6, §5).
+ */
+export interface MergeOperationView {
+  opId: string;
+  /** `owner/repo#n`. */
+  prKey: string;
+  /** Changes whenever the derived view changes, clock-only transitions included. */
+  revision: string;
+  /** The submitting window's token; identifies "my" merge, never a permission. */
+  clientToken: string;
+  state: MergeOperationState;
+  origin: MergeOperationOrigin;
+  startedAt: string;
+  /** For an adopted op: when purr detected it (GitHub gives no start time). */
+  detectedAt?: string;
+  requested: { action: MergeStartAction; method?: MergeMethod; bypass: boolean };
+  /** The branch this op merges into, as the server resolved it at submission. */
+  target: string;
+  /** GitHub's own options for an adopted op, which may differ from `requested`. */
+  adopted?: { method: MergeMethod | null; action: string; bypass: boolean };
+  result?: {
+    mergeCommitOid?: string;
+    message?: string;
+    code?: MergeErrorCode;
+    httpStatus?: number;
+  };
+  /** Per-layer outcomes for a stack, once refreshed; `null` until then. */
+  layers: MergeLayerOutcome[] | null;
+  layersUnavailable?: true;
+  /** The last attempt to observe a pending op could not reach GitHub. */
+  observation?: "unavailable";
+  acked: boolean;
+}
+
+/**
+ * The GET /api/pr/.../merge response: the fresh box (or why there is none) and
+ * every operation the client must still see, read from local records even when
+ * GitHub is unreachable (async-merge spec §3.6).
+ */
+export interface MergeReadPayload {
+  box: MergeBoxPayload | null;
+  boxError: MergeErrorPayload | null;
+  operations: MergeOperationView[];
+}
+
+/** The GET /api/pr/.../merge/operations response: persisted merge operations only (no GitHub call). */
+export interface MergeOperationsPayload {
+  operations: MergeOperationView[];
+}
+
+/** The POST /api/pr/.../merge/ack request body (async-merge spec §3.6). */
+export interface MergeAckRequestBody {
+  opId: string;
+  revision: string;
+}
+
+/** Payload of the `merge-operation` SSE event: the full derived op. */
+export type MergeOperationEvent = MergeOperationView;
+
+/** The POST /api/pr/.../merge request body (async-merge spec §5). */
 export interface MergeRequestBody {
-  method: MergeMethod;
+  /** The offered start action this confirms; `bypass_merge` needs `bypass: true`. */
+  action: "merge" | "bypass_merge" | "enqueue";
+  /** The pin of that offer, captured when the user opened it (§3.3). */
+  pin: string;
+  /** The submitting window's token, returned on the operation (§4.5). */
+  clientToken: string;
+  /** Absent for `enqueue` (the queue picks the method). */
+  method?: MergeMethod;
   /**
    * The head the user was shown — enforced by purr's own pre-check AND handed
-   * to GitHub's atomic `expectedHeadOid`. Required, never derived server-side:
-   * there is no code path that merges "whatever is at head now" (§3.3).
+   * to GitHub as `sha`. Required, never derived server-side: there is no code
+   * path that merges "whatever is at head now" (§3.3).
    */
   expectedHeadOid: string;
   /** Sent for `MERGE`/`SQUASH` (always, even unedited — WYSIWYG); omitted for `REBASE`. */
   commitHeadline?: string;
   commitBody?: string;
   deleteBranch: boolean;
+  /** Explicit consent to bypass rules; present exactly for `bypass_merge`. */
+  bypass?: true;
 }
 
 /** The POST /api/pr/.../merge/enable-auto request body. */
-export interface EnableAutoMergeRequestBody {
-  method: MergeMethod;
-  expectedHeadOid: string;
-  commitHeadline?: string;
-  commitBody?: string;
-}
+/**
+ * The POST /api/pr/.../merge/enable-auto request body, discriminated by the
+ * offered action it confirms (async-merge spec §5): ordinary auto-merge with a
+ * method and commit text, or merge-when-ready on a queued target with neither.
+ */
+export type EnableAutoMergeRequestBody =
+  | {
+      action: "enable_auto_merge";
+      pin: string;
+      expectedHeadOid: string;
+      method: MergeMethod;
+      commitHeadline?: string;
+      commitBody?: string;
+    }
+  | { action: "merge_when_ready"; pin: string; expectedHeadOid: string };
 
 /** The POST /api/pr/.../merge/enable-auto response. */
 export interface EnableAutoMergeResultPayload {
@@ -2783,7 +2927,6 @@ export type MergeErrorCode =
   | "not_mergeable"
   | "blocked"
   | "method_not_allowed"
-  | "merge_queue"
   | "rebase_conflict"
   | "forbidden"
   | "offline"
@@ -2798,6 +2941,14 @@ export type MergeErrorCode =
    * classification for whatever slips past it (§5.4).
    */
   | "stack_requires_async"
+  /** The confirmation pin no longer matches the fresh read (async-merge spec §3.3). */
+  | "confirm_changed"
+  /** The requested action is not one the server offers right now (§3.2). */
+  | "action_not_offered"
+  /** An earlier merge's outcome is unknown and has not been dismissed (§3.6). */
+  | "outcome_unknown"
+  /** purr's own merge records could not be read; merging fails closed (§3.6). */
+  | "merge_records_unreadable"
   | "unknown";
 
 /**
@@ -2810,6 +2961,10 @@ export interface MergeErrorPayload {
   code: MergeErrorCode;
   /** The gate's own observation, for the codes that come from purr's pre-check. */
   gate?: { status: MergeStateStatus | null; isDraft: boolean; state: PrGithubState };
+  /** The blocking or resulting operation, for `in_flight`, `outcome_unknown` and failed merges. */
+  operation?: MergeOperationView;
+  /** The fresh box, for `confirm_changed`. */
+  box?: MergeBoxPayload;
 }
 
 /**
@@ -2821,25 +2976,10 @@ export interface MergeErrorPayload {
  */
 export interface MergeResultPayload {
   checks: PrChecksPayload;
-  mergeCommitOid: string | null;
+  /** The merge operation this request created or adopted (async-merge spec §3.6). */
+  operation: MergeOperationView;
   branchDeleted: boolean;
   branchDeleteError?: string;
-  /**
-   * Present only for a stacked PR (§5.4), which merges through GitHub's
-   * asynchronous endpoint rather than the `mergePullRequest` mutation.
-   * `"pending"` here means the 90s poll budget ran out before a terminal
-   * status — NOT an error: the box's own polling and the lifecycle poller
-   * still observe the eventual outcome. `"enqueued"` is terminal success
-   * (the merge queue owns it now, matching `github/gh-stack`'s own
-   * treatment). `uuid` is the async request id, for a client that wants to
-   * poll it directly.
-   *
-   * `"failed"` is part of the union for symmetry with GitHub's own wire
-   * status, but the SERVER never emits it here: a `failed` outcome becomes a
-   * `MergeErrorPayload` (via `classifyMergeError`) instead of a 200 carrying
-   * this field.
-   */
-  async?: { status: "merged" | "enqueued" | "pending" | "failed"; uuid?: string };
 }
 
 /** The POST /api/pr/.../merge/delete-branch response — the post-merge retry button. */
@@ -2896,6 +3036,7 @@ export interface CodeMove {
  * See docs/superpowers/specs/2026-09-18-progressive-move-detection-design.md.
  */
 export type PurrEventName =
+  | "merge-operation"
   | "move-index-updated"
   | "check-annotations-updated"
   | "review-records-updated"

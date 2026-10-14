@@ -1,19 +1,22 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, waitFor } from "@testing-library/react";
 import { expect } from "vitest";
-import type { BootPayload } from "@purr/api-types";
+import type { BootPayload, MergeBoxPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 import { App } from "../App.tsx";
 import { queryClient } from "../queryClient.ts";
-import { reviewKey, sessionKey } from "../queries.ts";
+import { mergeBoxKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
-import { emptyReview, fixtureRef, makeFile, makeSession, resetUi } from "./fixtures.tsx";
+import { emptyReview, fixtureRef, makeFile, makeSession, mergeRead, resetUi } from "./fixtures.tsx";
+
+const defaultSession = () =>
+  makeSession({
+    headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
+  });
 
 export const renderApp = (
   boot: Omit<BootPayload, "currentRepo" | "viewer" | "historyPolicy"> & Partial<BootPayload>,
-  session = makeSession({
-    headFiles: [makeFile("a.ts"), makeFile("b.ts", { reviewed: true })],
-  }),
-  seed?: (client: QueryClient) => void,
+  sessionOrReview: SessionPayload | ReviewPayload = defaultSession(),
+  seed?: ((client: QueryClient) => void) | MergeBoxPayload,
 ): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
@@ -25,12 +28,23 @@ export const renderApp = (
     ...boot,
   } satisfies BootPayload);
   client.setQueryData(["recent-prs"], { prs: [] });
+
+  const isReview = "reviews" in sessionOrReview;
+  const session = isReview ? defaultSession() : sessionOrReview;
+  const review = isReview ? sessionOrReview : emptyReview;
+
   client.setQueryData(sessionKey(fixtureRef), session);
-  client.setQueryData(reviewKey(fixtureRef), emptyReview);
+  client.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(sessionKey(fixtureRef), session);
-  queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  seed?.(client);
-  seed?.(queryClient);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+
+  if (typeof seed === "function") {
+    seed(client);
+    seed(queryClient);
+  } else if (seed) {
+    client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(seed));
+    queryClient.setQueryData(mergeBoxKey(fixtureRef), mergeRead(seed));
+  }
   render(
     <QueryClientProvider client={client}>
       <App />

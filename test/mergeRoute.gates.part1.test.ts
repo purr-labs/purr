@@ -12,17 +12,44 @@
 //
 // See §4.5 of `docs/superpowers/specs/2026-09-02-merge-design.md`.
 //
-// This file: the read half, the poll's merge fields, and steps 1–5 of POST. The
-// shared fixture is in test/helpers/mergeRouteFixture.ts.
+// This file: the read half and the poll's merge fields. The shared
+// fixture is in test/helpers/mergeRouteFixture.ts.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
-import { pollObservationFrom } from "../src/server.ts";
+import { pollObservationFrom, pollerOf } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { reportGhFailure } from "../src/connectivity.ts";
-import type { MergeBoxPayload, PrChecksPayload } from "@purr/api-types";
-import { boxJson, json, openFixture, noMergeMutation } from "./helpers/mergeRouteFixture.ts";
+import type { MergeReadPayload, PrChecksPayload } from "@purr/api-types";
+import {
+  boxJson,
+  json,
+  openFixture,
+  noSubmission,
+  mergedStatus,
+} from "./helpers/mergeRouteFixture.ts";
+
+const closedStatus = (headOid: string): string =>
+  JSON.stringify({
+    headRefOid: headOid,
+    updatedAt: "2026-09-01T00:10:00Z",
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    state: "CLOSED",
+    isDraft: false,
+    assignees: [],
+    reviewDecision: null,
+    baseRefName: "main",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: "2026-09-01T00:10:00Z",
+    mergeStateStatus: null,
+    mergeable: null,
+  });
 
 /* -------------------------------------------------------------- the read half */
 
@@ -31,7 +58,7 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
   const res = await fetch(`${pr}/merge`);
   assert.equal(res.status, 200);
-  const box = await json<MergeBoxPayload>(res);
+  const box = (await json<MergeReadPayload>(res)).box!;
   assert.equal(box.gate, "clean");
   assert.equal(box.canMerge, true);
   assert.equal(box.headRefOid, headOid, "the box pins the head it was computed for");
@@ -43,8 +70,58 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   assert.equal(box.mergeDisabled, false);
   // Exactly one gh call, and it was a read.
   assert.equal(gh.calls().length, 1);
-  noMergeMutation(gh);
+  noSubmission(gh);
   assert.equal(box.stack, null, "a non-stacked PR carries no stack");
+});
+
+void test("mergeService routes all mergeBox reads through a single readBox seam", () => {
+  const source = readFileSync(new URL("../src/mergeService.ts", import.meta.url).pathname, "utf-8");
+  const matches = [...source.matchAll(/deps\.github\.mergeBoxFor/g)];
+  assert.equal(
+    matches.length,
+    1,
+    `deps.github.mergeBoxFor must only be called once in mergeService.ts (inside readBox), found ${matches.length}`,
+  );
+  assert.match(
+    source,
+    /const readBox = async \(\s*ref: PrRef,\s*repo: string,\s*number: number,\s*base: string,/,
+  );
+});
+
+// Comment: the client shows the old "Squash and merge" for one box refetch after its own merge;
+// Confirm is disabled by `refetching` and the server refuses — cosmetic.
+void test("GET .../merge applies server-side lifecycle override when poller status refetch answers MERGED", async (t) => {
+  const { pr, headOid, gh, server } = await openFixture(t);
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  gh.respondWhen("pr view 1", mergedStatus(headOid));
+  await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  const res = await fetch(`${pr}/merge`);
+  assert.equal(res.status, 200);
+  const box = (await json<MergeReadPayload>(res)).box!;
+  assert.equal(box.prState, "MERGED");
+  assert.equal(box.gate, "merged");
+  assert.equal(box.canMerge, false);
+  assert.deepEqual(box.startActions, []);
+});
+
+void test("GET .../merge applies server-side lifecycle override when poller status refetch answers CLOSED", async (t) => {
+  const { pr, headOid, gh, server } = await openFixture(t);
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  gh.respondWhen("pr view 1", closedStatus(headOid));
+  await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  const res = await fetch(`${pr}/merge`);
+  assert.equal(res.status, 200);
+  const box = (await json<MergeReadPayload>(res)).box!;
+  assert.equal(box.prState, "CLOSED");
+  assert.equal(box.gate, "closed");
+  assert.equal(box.canMerge, false);
+  assert.deepEqual(box.startActions, []);
 });
 
 void test("GET .../merge round-trips a stacked PR's gate through the route", async (t) => {
@@ -66,6 +143,8 @@ void test("GET .../merge round-trips a stacked PR's gate through the route", asy
               {
                 position: 1,
                 pullRequest: {
+                  id: "PR_101",
+                  headRefOid: "101".padEnd(40, "0"),
                   number: 101,
                   state: "MERGED",
                   isDraft: false,
@@ -75,6 +154,8 @@ void test("GET .../merge round-trips a stacked PR's gate through the route", asy
               {
                 position: 2,
                 pullRequest: {
+                  id: "PR_102",
+                  headRefOid: "102".padEnd(40, "0"),
                   number: 102,
                   state: "OPEN",
                   isDraft: false,
@@ -84,6 +165,8 @@ void test("GET .../merge round-trips a stacked PR's gate through the route", asy
               {
                 position: 3,
                 pullRequest: {
+                  id: "PR_smoke1",
+                  headRefOid: headOid,
                   number: 1,
                   state: "OPEN",
                   isDraft: false,
@@ -98,7 +181,7 @@ void test("GET .../merge round-trips a stacked PR's gate through the route", asy
   );
   const res = await fetch(`${pr}/merge`);
   assert.equal(res.status, 200);
-  const box = await json<MergeBoxPayload>(res);
+  const box = (await json<MergeReadPayload>(res)).box!;
   assert.equal(box.gate, "blocked");
   assert.equal(box.canMerge, false);
   assert.deepEqual(box.blocked, { kind: "stack_layer_blocked" });
@@ -109,8 +192,13 @@ void test("GET .../merge round-trips a stacked PR's gate through the route", asy
     baseRefName: "main",
     merging: [102, 1],
     blockedBy: [{ number: 102, position: 2, reason: "blocked" }],
+    complete: true,
+    mergeSet: [
+      { number: 102, nodeId: "PR_102", headOid: "102".padEnd(40, "0") },
+      { number: 1, nodeId: "PR_smoke1", headOid },
+    ],
   });
-  noMergeMutation(gh);
+  noSubmission(gh);
 });
 
 void test("GET .../merge asks for the base branch's merge queue by name", async (t) => {
@@ -130,18 +218,23 @@ void test("GET .../merge reports a READ viewer as having no write access", async
     "viewerMergeHeadlineText",
     boxJson(headOid, { repository: { viewerPermission: "READ" } }),
   );
-  const box = await json<MergeBoxPayload>(await fetch(`${pr}/merge`));
+  const box = (await json<MergeReadPayload>(await fetch(`${pr}/merge`))).box!;
   assert.equal(box.writeAccess, false);
   // The gate is still reported — the box shows the strip, just no button (§2).
   assert.equal(box.gate, "clean");
 });
 
-void test("GET .../merge 503s offline without touching gh", async (t) => {
+void test("GET .../merge offline answers the persisted operations without touching gh", async (t) => {
+  // Offline, a merge read still shows what purr recorded (async-merge spec §3.6);
+  // it just has no fresh box to offer.
   const { pr, gh } = await openFixture(t);
   const before = gh.calls().length;
   reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
   const res = await fetch(`${pr}/merge`);
-  assert.equal(res.status, 503);
+  assert.equal(res.status, 200);
+  const read = await json<MergeReadPayload>(res);
+  assert.equal(read.box, null);
+  assert.equal(read.boxError?.code, "offline");
   assert.equal(gh.calls().length, before, "no gh call happened");
 });
 
@@ -149,7 +242,7 @@ void test("GET .../merge reports the kill switch in the payload", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   process.env.PURR_NO_MERGE = "1";
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
-  const box = await json<MergeBoxPayload>(await fetch(`${pr}/merge`));
+  const box = (await json<MergeReadPayload>(await fetch(`${pr}/merge`))).box!;
   assert.equal(box.mergeDisabled, true, "the box renders read-only from this one flag");
 });
 
@@ -166,10 +259,10 @@ void test("GET .../merge surfaces every refusing gate the route will enforce", a
   ] as const) {
     const { pr, headOid, gh } = await openFixture(t);
     gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, over));
-    const box = await json<MergeBoxPayload>(await fetch(`${pr}/merge`));
+    const box = (await json<MergeReadPayload>(await fetch(`${pr}/merge`))).box!;
     assert.equal(box.gate, gate);
     assert.equal(box.canMerge, false);
-    noMergeMutation(gh);
+    noSubmission(gh);
   }
 });
 
@@ -256,5 +349,5 @@ void test("the poll's mergeability reaches a mutation's checks response", async 
   const checks = await json<PrChecksPayload>(mutated);
   assert.equal(checks.mergeStateStatus, "UNSTABLE");
   assert.equal(checks.mergeable, "MERGEABLE");
-  noMergeMutation(gh);
+  noSubmission(gh);
 });

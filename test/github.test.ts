@@ -15,7 +15,7 @@ import {
   describeGhFailure,
   firstJsonObject,
   isGhError,
-  mergePullRequest,
+  mergeAsync,
   pullRequestFor,
   pullRequestIdentities,
   pullRequestStatusFor,
@@ -521,7 +521,7 @@ void test("pullRequestStatusFor leaves every nullable field alone when gh's resp
 });
 
 /**
- * §3.3's floor: there is no code path through `mergePullRequest` that merges
+ * §3.3's floor: there is no code path through `mergeAsync` that merges
  * "whatever is at head now". The check is asserted here at its DEEPEST point —
  * before any process is spawned — so it holds even for a caller that bypassed the
  * route's own 40-hex validation. `installFakeGh` with `defaultDeny` would refuse
@@ -538,15 +538,16 @@ const NO_HEAD_PIN: string[] = [
 ];
 
 for (const expectedHeadOid of NO_HEAD_PIN) {
-  void test(`mergePullRequest with ${JSON.stringify(expectedHeadOid) ?? "an absent"} expectedHeadOid throws before spawning gh`, async (t) => {
+  void test(`mergeAsync with ${JSON.stringify(expectedHeadOid) ?? "an absent"} sha throws before spawning gh`, async (t) => {
     const gh = installRecordingGh(t, { defaultDeny: true });
     await assert.rejects(
-      mergePullRequest({
-        pullRequestId: "PR_1",
-        mergeMethod: "SQUASH",
-        expectedHeadOid,
+      mergeAsync("octo/smoke", 1, {
+        action: "direct_merge",
+        method: "SQUASH",
+        sha: expectedHeadOid,
+        bypass: false,
       }),
-      /non-empty expectedHeadOid/,
+      /non-empty sha/,
     );
     assert.equal(gh.calls().length, 0, "gh was spawned for a merge with no head pin");
   });

@@ -15,6 +15,7 @@ import assert from "node:assert/strict";
 import {
   allowedMethodsFor,
   blockedReasonFor,
+  canEnableAutoMerge,
   canMergeGate,
   defaultMethodFor,
   deriveMergeBox,
@@ -25,7 +26,12 @@ import {
 } from "../src/mergeBox.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { MergeBoxStackLayerWire, MergeBoxWire } from "../src/github.ts";
-import type { CheckStatusPayload, MergeStateStatus, PrChecksPayload } from "@purr/api-types";
+import type {
+  CheckStatusPayload,
+  MergeBoxPayload,
+  MergeStateStatus,
+  PrChecksPayload,
+} from "@purr/api-types";
 
 const check = (over: Partial<CheckStatusPayload>): CheckStatusPayload => {
   const name = over.name ?? "build";
@@ -486,11 +492,16 @@ void test("auto-merge is reported when enabled", () => {
   });
   // A manual merge is still allowed alongside it (§1.3).
   assert.equal(box.canMerge, true);
-  assert.equal(box.viewerCanDisableAutoMerge, true);
+  assert.deepEqual(box.cancelActions, ["disable_auto_merge"]);
   assert.equal(derive({}).autoMerge, null);
 });
 
-void test("viewerCanEnableAutoMerge is true when PR is blocked and auto-merge is allowed", () => {
+// The capability facts stay server-side (async-merge spec §3.2): what the
+// client sees is the offer, or its absence.
+const autoOffered = (box: MergeBoxPayload): boolean =>
+  box.startActions.some((offer) => offer.action === "enable_auto_merge");
+
+void test("auto-merge is offered when PR is blocked and auto-merge is allowed", () => {
   const box = derive({
     pr: {
       mergeStateStatus: "BLOCKED",
@@ -498,35 +509,44 @@ void test("viewerCanEnableAutoMerge is true when PR is blocked and auto-merge is
   });
   assert.equal(box.canMerge, false);
   assert.equal(box.autoMergeAllowed, true);
-  assert.equal(box.viewerCanEnableAutoMerge, true);
-  assert.equal(box.viewerCanDisableAutoMerge, false);
+  assert.equal(autoOffered(box), true);
+  assert.deepEqual(box.cancelActions, []);
 });
 
-void test("viewerCanEnableAutoMerge is false when repo disallows auto-merge", () => {
+void test("auto-merge is not offered when repo disallows auto-merge even if viewerCanEnableAutoMerge is true", () => {
   const box = derive({
     repository: { autoMergeAllowed: false },
-    pr: { mergeStateStatus: "BLOCKED" },
+    pr: { mergeStateStatus: "BLOCKED", viewerCanEnableAutoMerge: true },
   });
   assert.equal(box.autoMergeAllowed, false);
-  assert.equal(box.viewerCanEnableAutoMerge, false);
+  assert.equal(autoOffered(box), false);
+  assert.equal(
+    canEnableAutoMerge(box, {
+      viewerCanMergeAsAdmin: false,
+      viewerCanEnableAutoMerge: true,
+      viewerCanDisableAutoMerge: false,
+      effectiveTarget: "main",
+    }),
+    false,
+  );
 });
 
-void test("viewerCanEnableAutoMerge is false when PR is in conflict", () => {
+void test("auto-merge is not offered when PR is in conflict", () => {
   const box = derive({
     pr: { mergeStateStatus: "DIRTY" },
   });
-  assert.equal(box.viewerCanEnableAutoMerge, false);
+  assert.equal(autoOffered(box), false);
 });
 
-void test("viewerCanEnableAutoMerge is false when kill switch is active", () => {
+void test("nothing is offered or cancellable when kill switch is active", () => {
   const box = deriveMergeBox(wireFor({ pr: { mergeStateStatus: "BLOCKED" } }), checksPayload({}), {
     mergeDisabled: true,
   });
-  assert.equal(box.viewerCanEnableAutoMerge, false);
-  assert.equal(box.viewerCanDisableAutoMerge, false);
+  assert.equal(autoOffered(box), false);
+  assert.deepEqual(box.cancelActions, []);
 });
 
-void test("viewerCanEnableAutoMerge is false for stacked PRs even if wire reported true", () => {
+void test("auto-merge is not offered for stacked PRs even if wire reported true", () => {
   const box = derive({
     pr: {
       mergeStateStatus: "BLOCKED",
@@ -535,7 +555,7 @@ void test("viewerCanEnableAutoMerge is false for stacked PRs even if wire report
       stackEntry: { position: 1 },
     },
   });
-  assert.equal(box.viewerCanEnableAutoMerge, false);
+  assert.equal(autoOffered(box), false);
 });
 
 /* ---------------------------------------------- misc contract */
@@ -566,12 +586,29 @@ type MergeBoxStackWire = NonNullable<
 
 const layer = (
   position: number,
-  pullRequest: MergeBoxStackLayerWire["pullRequest"],
-): MergeBoxStackLayerWire => ({ position, pullRequest });
+  pullRequest: Omit<NonNullable<MergeBoxStackLayerWire["pullRequest"]>, "id" | "headRefOid"> | null,
+): MergeBoxStackLayerWire => ({
+  position,
+  pullRequest:
+    pullRequest === null
+      ? null
+      : {
+          id: `PR_${pullRequest.number}`,
+          headRefOid: `${pullRequest.number}`.padEnd(40, "0"),
+          ...pullRequest,
+        },
+});
 
 /** A three-layer stack (#101 → #102 → #103) at `position`, with `layer(2)` — the
  * middle one — overridable per test. Layer 1 defaults MERGED (out of the way),
  * layer 3 is always this PR (#103, position 3). */
+/** This PR's own identity for `deriveMergeStack`, matching `layer()`'s ids. */
+const me = (number: number) => ({
+  number,
+  id: `PR_${number}`,
+  headRefOid: `${number}`.padEnd(40, "0"),
+});
+
 const stackWire = (
   position: number,
   layer2: MergeBoxStackLayerWire["pullRequest"] = {
@@ -597,7 +634,7 @@ const stackWire = (
 });
 
 void test("deriveMergeStack: a merged lower layer drops out of merging/blockedBy", () => {
-  const stack = deriveMergeStack({ number: 103 }, stackWire(3));
+  const stack = deriveMergeStack(me(103), stackWire(3));
   assert.deepEqual(stack, {
     number: 5,
     size: 3,
@@ -605,12 +642,17 @@ void test("deriveMergeStack: a merged lower layer drops out of merging/blockedBy
     baseRefName: "main",
     merging: [102, 103],
     blockedBy: [],
+    complete: true,
+    mergeSet: [
+      { number: 102, nodeId: "PR_102", headOid: "102".padEnd(40, "0") },
+      { number: 103, nodeId: "PR_103", headOid: "103".padEnd(40, "0") },
+    ],
   });
 });
 
 void test("deriveMergeStack: a BLOCKED lower layer blocks with its own gate as the reason", () => {
   const stack = deriveMergeStack(
-    { number: 103 },
+    me(103),
     stackWire(3, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "BLOCKED" }),
   );
   assert.deepEqual(stack?.merging, [102, 103]);
@@ -619,7 +661,7 @@ void test("deriveMergeStack: a BLOCKED lower layer blocks with its own gate as t
 
 void test("deriveMergeStack: a closed lower layer blocks with reason closed", () => {
   const stack = deriveMergeStack(
-    { number: 103 },
+    me(103),
     stackWire(3, { number: 102, state: "CLOSED", isDraft: false, mergeStateStatus: "CLEAN" }),
   );
   assert.deepEqual(stack?.blockedBy, [{ number: 102, position: 2, reason: "closed" }]);
@@ -627,30 +669,27 @@ void test("deriveMergeStack: a closed lower layer blocks with reason closed", ()
 
 void test("deriveMergeStack: a draft lower layer blocks with reason draft", () => {
   const stack = deriveMergeStack(
-    { number: 103 },
+    me(103),
     stackWire(3, { number: 102, state: "OPEN", isDraft: true, mergeStateStatus: "CLEAN" }),
   );
   assert.deepEqual(stack?.blockedBy, [{ number: 102, position: 2, reason: "draft" }]);
 });
 
 void test("deriveMergeStack: position 1 has nothing below it — merging is just this PR", () => {
-  const stack = deriveMergeStack(
-    { number: 101 },
-    {
-      stackEntry: { position: 1 },
-      stack: {
-        number: 5,
-        size: 3,
-        baseRefName: "main",
-        entries: {
-          nodes: [
-            layer(1, { number: 101, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
-            layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
-          ],
-        },
+  const stack = deriveMergeStack(me(101), {
+    stackEntry: { position: 1 },
+    stack: {
+      number: 5,
+      size: 3,
+      baseRefName: "main",
+      entries: {
+        nodes: [
+          layer(1, { number: 101, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+          layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+        ],
       },
     },
-  );
+  });
   assert.deepEqual(stack, {
     number: 5,
     size: 3,
@@ -658,32 +697,32 @@ void test("deriveMergeStack: position 1 has nothing below it — merging is just
     baseRefName: "main",
     merging: [101],
     blockedBy: [],
+    // Two entries against a size of three: GitHub did not return the whole stack.
+    complete: false,
+    mergeSet: [{ number: 101, nodeId: "PR_101", headOid: "101".padEnd(40, "0") }],
   });
 });
 
 void test("deriveMergeStack: null/absent stack or stackEntry both mean not stacked", () => {
-  assert.equal(deriveMergeStack({ number: 1 }, { stackEntry: null, stack: null }), null);
+  assert.equal(deriveMergeStack(me(1), { stackEntry: null, stack: null }), null);
 });
 
 void test("deriveMergeStack: a layer with pullRequest: null (invisible to viewer) is skipped, not fatal", () => {
-  const stack = deriveMergeStack(
-    { number: 103 },
-    {
-      stackEntry: { position: 3 },
-      stack: {
-        number: 5,
-        size: 3,
-        baseRefName: "main",
-        entries: {
-          nodes: [
-            layer(1, null),
-            layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
-            layer(3, { number: 103, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
-          ],
-        },
+  const stack = deriveMergeStack(me(103), {
+    stackEntry: { position: 3 },
+    stack: {
+      number: 5,
+      size: 3,
+      baseRefName: "main",
+      entries: {
+        nodes: [
+          layer(1, null),
+          layer(2, { number: 102, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+          layer(3, { number: 103, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+        ],
       },
     },
-  );
+  });
   assert.deepEqual(stack?.merging, [102, 103]);
 });
 
@@ -738,7 +777,8 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
   // additive, not a behaviour change for a non-stacked PR (§5.4's Global
   // Constraint: "Non-stacked PRs: no behaviour change").
   const box = derive({});
-  const { stack, ...rest } = box;
+  // The async-merge fields are additive too, and have their own tests.
+  const { stack, startActions: _s, cancelActions: _c, inQueue: _q, ...rest } = box;
   assert.equal(stack, null);
   assert.deepEqual(rest, {
     headRefOid: "a".repeat(40),
@@ -760,6 +800,7 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     viewerCanMergeAsAdmin: false,
     viewerCanUpdateBranch: false,
     baseRefName: "main",
+    effectiveTarget: "main",
     headRefName: "feature",
     branchDeletion: {
       automatic: false,
@@ -770,9 +811,207 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     },
     autoMerge: null,
     autoMergeAllowed: true,
-    viewerCanEnableAutoMerge: false,
-    viewerCanDisableAutoMerge: false,
     queue: null,
     mergeDisabled: false,
   });
+});
+
+const self3 = { number: 3, id: "PR_3", headRefOid: "3".padEnd(40, "0") };
+const plain = (number: number, state = "OPEN") => ({
+  number,
+  state,
+  isDraft: false,
+  mergeStateStatus: "CLEAN" as const,
+});
+
+void test("deriveMergeStack: all entries visible and equal to size is complete, with an ordered merge set", () => {
+  const info = deriveMergeStack(self3, {
+    stackEntry: { position: 3 },
+    stack: {
+      number: 9,
+      size: 3,
+      baseRefName: "main",
+      entries: { nodes: [layer(2, plain(2)), layer(1, plain(1, "MERGED")), layer(3, plain(3))] },
+    },
+  });
+  assert.equal(info?.complete, true);
+  assert.deepEqual(info?.mergeSet, [
+    { number: 2, nodeId: "PR_2", headOid: "2".padEnd(40, "0") },
+    { number: 3, nodeId: "PR_3", headOid: self3.headRefOid },
+  ]);
+});
+
+for (const [name, nodes] of [
+  ["a null node", [layer(1, plain(1)), null, layer(3, plain(3))]],
+  ["a null pullRequest", [layer(1, plain(1)), layer(2, null), layer(3, plain(3))]],
+  ["fewer entries than size", [layer(1, plain(1)), layer(3, plain(3))]],
+] as const) {
+  void test(`deriveMergeStack: ${name} makes the stack picture incomplete`, () => {
+    const info = deriveMergeStack(self3, {
+      stackEntry: { position: 3 },
+      stack: { number: 9, size: 3, baseRefName: "main", entries: { nodes: [...nodes] } },
+    });
+    assert.equal(info?.complete, false);
+  });
+}
+
+/* --------------------------------------- offered actions and pins (async-merge §3.2–§3.3) */
+
+const actionsOf = (box: MergeBoxPayload): string[] =>
+  box.startActions.map((a) => a.action).toSorted();
+type PrOver = NonNullable<Parameters<typeof wireFor>[0]["pr"]>;
+const deriveWith = (
+  pr: PrOver,
+  repository: Parameters<typeof wireFor>[0]["repository"] = {},
+  checks = checksPayload({}),
+) => derive({ pr, ...(repository !== undefined && { repository }) }, checks);
+
+/** A stack around this PR (#7) with `lowerUnmerged` open layers below it. */
+const deriveStack = (o: {
+  complete: boolean;
+  lowerUnmerged: number;
+  admin: boolean;
+  status: "CLEAN" | "BLOCKED";
+}) => {
+  const lower = Array.from({ length: o.lowerUnmerged }, (_, i) =>
+    layer(i + 1, { number: 100 + i, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+  );
+  const position = o.lowerUnmerged + 1;
+  const nodes = [
+    ...lower,
+    layer(position, { number: 7, state: "OPEN", isDraft: false, mergeStateStatus: o.status }),
+  ];
+  return deriveWith({
+    mergeStateStatus: o.status,
+    viewerCanMergeAsAdmin: o.admin,
+    headRefOid: "7".padEnd(40, "0"),
+    stackEntry: { position },
+    stack: {
+      number: 5,
+      size: o.complete ? nodes.length : nodes.length + 1,
+      baseRefName: "main",
+      entries: { nodes },
+    },
+  });
+};
+
+const bypassPinOf = (box: MergeBoxPayload): string | undefined =>
+  box.startActions.find((a) => a.action === "bypass_merge")?.pin;
+
+void test("pins come from the production derivation and change on a blocker-only change", () => {
+  const pending = deriveWith(
+    { mergeStateStatus: "BLOCKED", viewerCanMergeAsAdmin: true },
+    {},
+    checksPayload({ overall: "running" }),
+  );
+  const requested = deriveWith(
+    {
+      mergeStateStatus: "BLOCKED",
+      viewerCanMergeAsAdmin: true,
+      reviewDecision: "CHANGES_REQUESTED",
+    },
+    {},
+    checksPayload({ overall: "running" }),
+  );
+  assert.ok(bypassPinOf(pending));
+  assert.notEqual(bypassPinOf(pending), bypassPinOf(requested));
+});
+
+void test("PR 1 offer table", () => {
+  assert.deepEqual(actionsOf(deriveWith({ mergeStateStatus: "CLEAN" })), ["merge"]);
+  assert.deepEqual(
+    actionsOf(deriveWith({ mergeStateStatus: "BLOCKED", viewerCanEnableAutoMerge: true })),
+    ["enable_auto_merge"],
+  );
+  assert.deepEqual(
+    actionsOf(
+      deriveWith({
+        mergeStateStatus: "BLOCKED",
+        viewerCanMergeAsAdmin: true,
+        viewerCanEnableAutoMerge: true,
+      }),
+    ),
+    ["bypass_merge", "enable_auto_merge"],
+  );
+  assert.deepEqual(
+    actionsOf(
+      deriveWith({
+        mergeStateStatus: "BEHIND",
+        viewerCanMergeAsAdmin: true,
+        viewerCanEnableAutoMerge: false,
+      }),
+    ),
+    ["bypass_merge"],
+  );
+  // Overlapping rows combine (§3.2): GitHub's auto-merge capability adds its own offer.
+  assert.deepEqual(
+    actionsOf(
+      deriveWith({
+        mergeStateStatus: "BEHIND",
+        viewerCanMergeAsAdmin: true,
+        viewerCanEnableAutoMerge: true,
+      }),
+    ),
+    ["bypass_merge", "enable_auto_merge"],
+  );
+  assert.deepEqual(
+    actionsOf(deriveWith({ mergeStateStatus: "CLEAN" }, { mergeQueue: { id: "MQ" } })),
+    [],
+  );
+  assert.deepEqual(
+    actionsOf(
+      deriveWith(
+        { mergeStateStatus: "CLEAN", viewerCanMergeAsAdmin: true },
+        { mergeQueue: { id: "MQ" } },
+      ),
+    ),
+    ["bypass_merge"],
+  );
+  assert.deepEqual(
+    actionsOf(deriveWith({ mergeStateStatus: "DIRTY", viewerCanMergeAsAdmin: true })),
+    [],
+  );
+  assert.deepEqual(
+    actionsOf(
+      deriveWith({ mergeStateStatus: "CLEAN", isDraft: true, viewerCanMergeAsAdmin: true }),
+    ),
+    [],
+  );
+});
+
+void test("cancellations are computed before start eligibility", () => {
+  const auto = {
+    autoMergeRequest: { enabledAt: "x", mergeMethod: "SQUASH" as const, enabledBy: null },
+    viewerCanDisableAutoMerge: true,
+  };
+  assert.deepEqual(deriveWith({ mergeStateStatus: "CLEAN", ...auto }).cancelActions, [
+    "disable_auto_merge",
+  ]);
+  assert.deepEqual(
+    deriveWith({ mergeStateStatus: "DIRTY", isDraft: true, ...auto }).cancelActions,
+    ["disable_auto_merge"],
+  );
+  assert.deepEqual(
+    deriveWith({ mergeStateStatus: "CLEAN", ...auto }, { viewerPermission: "READ" }).cancelActions,
+    [],
+  );
+});
+
+void test("bypass never on an incomplete stack nor with unmerged layers below; no stack starts when incomplete", () => {
+  assert.deepEqual(
+    actionsOf(deriveStack({ complete: false, lowerUnmerged: 0, admin: true, status: "BLOCKED" })),
+    [],
+  );
+  assert.deepEqual(
+    actionsOf(deriveStack({ complete: true, lowerUnmerged: 1, admin: true, status: "BLOCKED" })),
+    [],
+  );
+  assert.deepEqual(
+    actionsOf(deriveStack({ complete: true, lowerUnmerged: 0, admin: true, status: "BLOCKED" })),
+    ["bypass_merge"],
+  );
+  assert.deepEqual(
+    actionsOf(deriveStack({ complete: false, lowerUnmerged: 0, admin: false, status: "CLEAN" })),
+    [],
+  );
 });

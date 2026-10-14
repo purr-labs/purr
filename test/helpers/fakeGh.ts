@@ -22,12 +22,17 @@ import { tmpdir } from "node:os";
 import { spawn } from "node:child_process";
 import {
   createFakeGhEngine,
-  type FakeGh,
+  type FakeGh as FakeGhBase,
   type FakeGhOptions,
   type RecordedCall,
 } from "./fakeGhEngine.ts";
 
-export type { RecordedCall, FakeGh, FakeGhOptions };
+export interface FakeSubprocessGh extends FakeGhBase {
+  dir: string;
+}
+
+export type FakeGh = FakeGhBase;
+export type { RecordedCall, FakeGhOptions };
 
 const renderShScript = (dir: string, sock: string, fallbackPath?: string): string => `#!/bin/sh
 ${
@@ -38,7 +43,8 @@ fi
 `
     : ""
 }call_dir="$(mktemp -d ${JSON.stringify(dir)}/c.XXXXXX)" || exit 1
-trap 'rc=$?; : > "$call_dir/done" 2>/dev/null || :; exit $rc' EXIT
+curl_pid=""
+trap 'rc=$?; [ -n "$curl_pid" ] && kill $curl_pid 2>/dev/null; : > "$call_dir/done" 2>/dev/null || :; exit $rc' EXIT HUP INT QUIT TERM
 
 req="$call_dir/req"
 status_file="$call_dir/status"
@@ -58,8 +64,11 @@ if [ "$has_input_dash" -eq 1 ]; then
 fi
 
 call_name="\${call_dir##*/}"
+curl -q -sS --fail --max-time 120 --unix-socket ${JSON.stringify(sock)} --data-binary "@$req" -o "$status_file" "http://fake-gh/call/$call_name" &
+curl_pid=$!
 curl_exit=0
-curl -q -sS --fail --max-time 120 --unix-socket ${JSON.stringify(sock)} --data-binary "@$req" -o "$status_file" "http://fake-gh/call/$call_name" || curl_exit=$?
+wait $curl_pid || curl_exit=$?
+curl_pid=""
 
 if [ "$curl_exit" -ne 0 ] || [ ! -f "$status_file" ]; then
   printf 'fake gh: transport failure\\n' >&2
@@ -119,6 +128,12 @@ const doneFile = path.join(callDir, "done");
 process.on("exit", () => {
   try { fs.writeFileSync(doneFile, ""); } catch {}
 });
+for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) {
+  process.on(sig, () => {
+    try { fs.writeFileSync(doneFile, ""); } catch {}
+    process.exit(1);
+  });
+}
 
 const reqFile = path.join(callDir, "req");
 const statusFile = path.join(callDir, "status");
@@ -351,7 +366,7 @@ export const fakeGhTransport: "sh" | "script" = await probeTransport();
 export const installFakeGh = (
   t: TestContext,
   { defaultDeny = false }: FakeGhOptions = {},
-): FakeGh => {
+): FakeSubprocessGh => {
   const makeTemp = mkdtempSync;
   const baseDir = existsSync("/tmp") ? "/tmp" : tmpdir();
   const dir = makeTemp(join(baseDir, "p-gh-"));
@@ -497,6 +512,7 @@ export const installFakeGh = (
   });
 
   return {
+    dir,
     recorded: engine.recorded,
     calls: engine.calls,
     respond: engine.respond,
