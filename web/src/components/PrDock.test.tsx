@@ -381,9 +381,9 @@ describe("PrDock panel titles across scope changes (bug #10)", () => {
     expect(useUi.getState().path).toBe("src/other.ts");
     expect(titles(api)).toEqual(["other.ts"]);
 
-    // Back to head: the file it was left on.
+    // Back to head, which has src/other.ts too: the panel stays on it.
     act(() => switchScope("head"));
-    expect(titles(api)).toEqual(["widget.ts"]);
+    expect(titles(api)).toEqual(["other.ts"]);
 
     // c1oid holds only src/widget.ts.
     act(() => switchScope("c1oid"));

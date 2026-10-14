@@ -33,14 +33,12 @@ export interface ScopeLocation {
  * Which candidate wins when both a remembered location and the panel's current
  * one are valid in the scope being entered:
  *
- * - `"remembered"` (the default) restores where the scope was left — what makes
- *   returning to a commit come back to the file you were reading in it;
- * - `"current"` keeps the file the user is on now, for a gesture that named it
- *   ("blame this line at that commit" — see `jumpToBlameCommit`).
- *
- * A first visit to a scope has nothing remembered, so both behave the same:
- * keep the current file if it exists there, which is what makes "follow this
- * file across commits" work.
+ * - `"current"` (the default) keeps the file the user is on now: switching
+ *   from a commit to All changes (or another commit) keeps you on the file
+ *   you were reading, and the remembered location only applies when the new
+ *   scope doesn't have that file;
+ * - `"remembered"` restores where the scope was left even over a file the new
+ *   scope has.
  */
 export type ScopePreference = "remembered" | "current";
 
@@ -124,19 +122,20 @@ const applicable = (location: PanelLocation, files: readonly FileView[]): PanelL
  *
  *   1. an explicit jump target — NOT handled here: the caller applies it to the
  *      active panel AFTER the switch, overriding whatever this resolved;
- *   2. remembered — where this panel was when the scope was last left, if that
+ *   2. keep current — the panel's current file, if it exists in the new scope;
+ *   3. remembered — where this panel was when the scope was last left, if that
  *      location still applies;
- *   3. keep current — the panel's current file, if it exists in the new scope;
  *   4. fallback — the first unreviewed visible file, else the first, else null.
  *
- * `prefer: "current"` swaps 2 and 3. The active panel is restored from the
- * remembered location too, when that panel still exists.
+ * `prefer: "remembered"` swaps 2 and 3, and restores the active panel from the
+ * remembered location too, when that panel still exists; by default the active
+ * panel stays the one the user is in.
  */
 export const resolvePanels = (
   remembered: ScopeLocation | undefined,
   layout: PanelLayout,
   files: readonly FileView[],
-  prefer: ScopePreference = "remembered",
+  prefer: ScopePreference = "current",
 ): PanelLayout => {
   const fallback: PanelLocation = { path: firstPick(files), dir: null };
   const panels = layout.panels.map((panel) => {
@@ -152,7 +151,7 @@ export const resolvePanels = (
     return { ...panel, path: resolved.path, dir: resolved.dir };
   });
   const active =
-    remembered && panels.some((panel) => panel.id === remembered.active)
+    prefer === "remembered" && remembered && panels.some((panel) => panel.id === remembered.active)
       ? remembered.active
       : layout.active;
   return { panels, active };

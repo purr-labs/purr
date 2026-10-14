@@ -419,7 +419,7 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     : state.panels.active;
   navMutate(() => {
     if (useUi.getState().panels.active !== panelId) setActivePanel(panelId);
-    if (useUi.getState().scope !== place.scope) switchScope(place.scope, { prefer: "current" });
+    if (useUi.getState().scope !== place.scope) switchScope(place.scope);
     if (place.dir !== null) setActivePanelLocation(place.path, place.dir);
     else setActivePanelPath(place.path);
   });

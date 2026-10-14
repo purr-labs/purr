@@ -517,7 +517,7 @@ export const leaveDroppedCommitScope = (session: SessionPayload): boolean => {
   if (scope === "head" || isFetchedScope(scope)) return false;
   if (session.commits.some((commit) => commit.oid === scope)) return false;
   toast(`Commit ${scope.slice(0, 7)} is no longer in this PR — showing All changes`);
-  switchScope("head", { prefer: "current" });
+  switchScope("head");
   return true;
 };
 
@@ -899,13 +899,12 @@ const takePendingResolve = (prKey: string, scope: string): ScopePreference | nul
  *    — an explicit jump target is applied by the CALLER afterwards, and wins);
  * 4. a fetched scope whose view isn't loaded defers step 3 to `adoptRangeView`.
  *
- * `prefer: "current"` keeps the file the user is on ahead of what the target
- * scope remembers — for a gesture that named the file ("blame this line at that
- * commit").
+ * By default the file the user is on is kept ahead of what the target scope
+ * remembers (see `ScopePreference`).
  */
 export const switchScope = (
   scope: string,
-  { prefer = "remembered" }: { prefer?: ScopePreference } = {},
+  { prefer = "current" }: { prefer?: ScopePreference } = {},
 ): void => {
   const state = useUi.getState();
   // Selecting the scope you are already in is a no-op, not a re-pick: it must
@@ -3838,13 +3837,11 @@ export const flashLine = (side: Side, line: number): void => {
  * The server already resolved the place as the PR stands now — All changes
  * once the action's own scope no longer holds the file, the line re-mapped
  * and left out once it is gone — so this only goes there, through the same
- * helpers as every other jump. `prefer: "current"` because the undo names
- * the file: a scope whose view is still loading must not swap it for the
- * file that scope remembers. Only for the PR on screen.
+ * helpers as every other jump. Only for the PR on screen.
  */
 const jumpToUndoLocation = recordedJump((pr: PrRefPayload, location: UndoLocation): void => {
   if (!isActive(pr)) return;
-  switchScope(location.scope, { prefer: "current" });
+  switchScope(location.scope);
   selectFile(location.path);
   // Same as every jump: a collapsed large/generated diff must load to flash.
   loadLargeDiff(location.path);
@@ -3862,7 +3859,7 @@ type SinceGroup = ChangedSinceReviewEntry["groups"][number];
  */
 export const openChangedSince = (group: SinceGroup, path: string = group.path): void => {
   closeSinceNotice();
-  switchScope(group.since, { prefer: "current" });
+  switchScope(group.since);
   selectFile(path);
   // Same as every jump: a collapsed large/generated diff must load to flash.
   loadLargeDiff(path);
@@ -3888,7 +3885,7 @@ export const openSinceSource = async (witness: MovedSinceReview): Promise<void> 
   const pr = useUi.getState().pr;
   const session = getSession();
   const scope = `since:${witness.reviewedAt}`;
-  switchScope(scope, { prefer: "current" });
+  switchScope(scope);
   selectFile(witness.source.path);
   loadLargeDiff(witness.source.path);
 
@@ -4104,15 +4101,14 @@ export const toggleFileHistory = (path: string): void => {
  * no-op if `oid` isn't one of the PR's own commits (defensive only; the panel
  * already only wires this up for in-PR commits).
  *
- * `prefer: "current"` because the gesture named a FILE: the user asked to see
- * this line's file at that commit, so keeping the file they are on wins over
- * whatever that commit's own memory holds (when the file isn't in that commit
- * at all, the memory still applies — see `resolvePanels`).
+ * The switch keeps the file the user is on, so they see this line's file at
+ * that commit (when the file isn't in that commit at all, the commit's memory
+ * applies — see `resolvePanels`).
  */
 export const jumpToBlameCommit = (oid: string): void => {
   const session = getSession();
   if (!session?.commits.some((commit) => commit.oid === oid)) return;
-  switchScope(oid, { prefer: "current" });
+  switchScope(oid);
 };
 
 /**
@@ -4211,8 +4207,8 @@ const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 /**
  * Jumps to a search result. The search searched `scope`; when that isn't the
  * view's scope the reader chose it, so the view switches to it, keeping the
- * hit's file over what the scope remembers (`prefer: "current"`), also when
- * its range view lands later. Routing is by result kind and the server's
+ * hit's file over what the scope remembers, also when its range view lands
+ * later. Routing is by result kind and the server's
  * answers only: add/del/context rows are rows of the scope's diff; a `repo`
  * hit opens in the diff when the server says its file is in it, and
  * otherwise as the file at the revision searched (`revs.right`), where git
@@ -4231,7 +4227,7 @@ export const jumpToSearchResult = recordedJump(
     }: { scope: string; revs: { left: string; right: string }; split?: boolean },
   ): void => {
     useUi.setState({ searchPanelOpen: false });
-    if (useUi.getState().scope !== scope) switchScope(scope, { prefer: "current" });
+    if (useUi.getState().scope !== scope) switchScope(scope);
     if (result.kind === "repo" && result.inDiff !== true) {
       openBlobPanel(result.path, revs.right, result.line);
       return;

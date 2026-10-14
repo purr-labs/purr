@@ -7076,6 +7076,9 @@ describe("switchScope location memory", () => {
         makeFile("src/two.ts"),
         makeFile("src/three.ts"),
         makeFile("src/four.ts"),
+        // In All changes only, so landing on it at head leaves the commits
+        // without the current file and their memory applies.
+        makeFile("src/five.ts"),
       ],
       commits: [rangeCommit("aaaa11", "src/one.ts"), rangeCommit("bbbb22", "src/two.ts")].map(
         (commit) => ({
@@ -7097,46 +7100,47 @@ describe("switchScope location memory", () => {
 
   afterEach(() => queryClient.clear());
 
-  // Written to fail if the SAVE is removed, which the first version of this
-  // test did not: every scope here shows the same files, so "keep the current
-  // file" (precedence rule 3) answered identically unless the user moves in the
-  // other scope first. So this one moves — a different file AND a different
-  // active panel — before coming back.
-  it("returns to the file a commit was left on, and to the panel that was active", () => {
+  // The regression: All changes remembered src/one.ts (the beforeEach left it
+  // there), and switching to it from a commit snapped back to that file.
+  it("keeps the file the user is on over what the scope being entered remembers", () => {
     switchScope("aaaa11");
-    // Two panels: the first on four.ts, the second on two.ts, with the FIRST
-    // active when the scope is left.
+    selectFile("src/four.ts");
+    switchScope("head");
+    expect(useUi.getState().path).toBe("src/four.ts");
+    switchScope("bbbb22");
+    expect(useUi.getState().path).toBe("src/four.ts");
+  });
+
+  // Written to fail if the SAVE is removed: the user moves to a file the commit
+  // doesn't have — a different file AND a different active panel — before
+  // coming back, so only the commit's memory can answer.
+  it("falls back to the file a commit was left on when it lacks the current one", () => {
+    switchScope("aaaa11");
     const first = useUi.getState().panels.active;
     selectFile("src/four.ts");
     // `openSplitPanel` (the store action `openInSplit` wraps) hands back the
     // new panel's id, which this test needs to name it later.
     const second = openSplitPanel("src/two.ts");
     setActivePanel(first);
-    expect(useUi.getState().path).toBe("src/four.ts");
 
-    // At head, move BOTH the active panel and its file somewhere else, so
-    // "keep current" and "restore what was remembered" give different answers.
+    // At head both panels keep their files…
     switchScope("head");
-    setActivePanel(second);
-    selectFile("src/one.ts");
-    // Head has its own memory (the beforeEach left it on one.ts with a single
-    // panel), so the first panel restores to one.ts too — both panels are now
-    // on a file that is NOT what the commit scope remembers.
-    expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
-      "src/one.ts",
-      "src/one.ts",
-    ]);
-
-    switchScope("aaaa11");
-    // Remembered: the first panel active again (not `second`)…
-    expect(useUi.getState().panels.active).toBe(first);
-    // …on the file that scope was left on (not head's src/one.ts)…
-    expect(useUi.getState().path).toBe("src/four.ts");
-    // …and the split panel back on ITS file (not the one head left it on).
     expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
       "src/four.ts",
       "src/two.ts",
     ]);
+    // …then both move to a file only head has.
+    selectFile("src/five.ts");
+    setActivePanel(second);
+    selectFile("src/five.ts");
+
+    switchScope("aaaa11");
+    // Each panel back on ITS remembered file, and the active panel unchanged.
+    expect(useUi.getState().panels.panels.map((entry) => entry.path)).toEqual([
+      "src/four.ts",
+      "src/two.ts",
+    ]);
+    expect(useUi.getState().panels.active).toBe(second);
   });
 
   it("keeps the current file on a FIRST visit — follow a file across commits", () => {
@@ -7147,13 +7151,11 @@ describe("switchScope location memory", () => {
     expect(useUi.getState().path).toBe("src/three.ts");
   });
 
-  it("restores a folder view a scope was left in", () => {
+  it("keeps a folder view across a scope switch", () => {
     switchScope("aaaa11");
     openFolderView("src");
     expect(useUi.getState().dir).toBe("src");
     switchScope("head");
-    expect(useUi.getState().dir).toBeNull();
-    switchScope("aaaa11");
     expect(useUi.getState().dir).toBe("src");
   });
 
@@ -7169,10 +7171,10 @@ describe("switchScope location memory", () => {
   it("an inbox jump remembers the commit it left, and lands on the thread's file", () => {
     switchScope("aaaa11");
     selectFile("src/four.ts");
-    jumpToThread(makeThread({ path: "src/two.ts", line: 3, originalLine: 3 }));
+    jumpToThread(makeThread({ path: "src/five.ts", line: 3, originalLine: 3 }));
     // The explicit target wins over anything the head scope remembered.
     expect(useUi.getState().scope).toBe("head");
-    expect(useUi.getState().path).toBe("src/two.ts");
+    expect(useUi.getState().path).toBe("src/five.ts");
     // And the commit it left is still remembered.
     switchScope("aaaa11");
     expect(useUi.getState().path).toBe("src/four.ts");
@@ -7181,12 +7183,12 @@ describe("switchScope location memory", () => {
   it("a search jump does the same", () => {
     switchScope("bbbb22");
     selectFile("src/three.ts");
-    jumpToSearchResult(makeSearchResult({ path: "src/one.ts", line: 1 }), {
+    jumpToSearchResult(makeSearchResult({ path: "src/five.ts", line: 1 }), {
       scope: "head",
       revs: { left: "L", right: "R" },
     });
     expect(useUi.getState().scope).toBe("head");
-    expect(useUi.getState().path).toBe("src/one.ts");
+    expect(useUi.getState().path).toBe("src/five.ts");
     switchScope("bbbb22");
     expect(useUi.getState().path).toBe("src/three.ts");
   });
@@ -7225,6 +7227,7 @@ describe("switchScope location memory", () => {
     await refresh();
 
     expect(Object.keys(useUi.getState().locations).toSorted()).toEqual(["aaaa11", "head"]);
+    selectFile("src/five.ts");
     switchScope("aaaa11");
     expect(useUi.getState().path).toBe("src/four.ts");
   });
@@ -7564,7 +7567,12 @@ describe("switchScope memory across a deferred fetched scope", () => {
         rangeCommit("bbbb22", "src/b.ts"),
         rangeCommit("cccc33", "src/c.ts"),
       ],
-      headFiles: [makeFile("src/a.ts"), makeFile("src/b.ts"), makeFile("src/c.ts")],
+      headFiles: [
+        makeFile("src/a.ts"),
+        makeFile("src/b.ts"),
+        makeFile("src/c.ts"),
+        makeFile("src/d.ts"),
+      ],
     });
 
   const dropRangeView = (): void => {
@@ -7598,14 +7606,14 @@ describe("switchScope memory across a deferred fetched scope", () => {
 
     // The view is gone (never fetched in this tab, or its fetch failed).
     dropRangeView();
-    // Move somewhere else at head, so the panels hold src/c.ts…
-    selectFile("src/c.ts");
+    // Move to a file only head has, so the panels hold src/d.ts…
+    selectFile("src/d.ts");
     // …then re-enter the range: no view, so this defers, and the panels still
     // show head's file.
     switchScope(RANGE);
-    expect(useUi.getState().path).toBe("src/c.ts");
+    expect(useUi.getState().path).toBe("src/d.ts");
 
-    // Leaving again must NOT record src/c.ts as the range's place.
+    // Leaving again must NOT record src/d.ts as the range's place.
     switchScope("head");
     expect(useUi.getState().locations[RANGE]?.panels[useUi.getState().panels.active]?.path).toBe(
       "src/b.ts",
@@ -7736,16 +7744,17 @@ describe("switchScope and open composers", () => {
   // in a real browser before the composer started carrying its file.
   it("keeps the composer across a scope whose file is different", () => {
     openWithDraft("half-written thought");
-    // Head remembers a different file, so landing there moves the panel — the
-    // way a scope switch does, without touching the composer (`selectFile` and
-    // friends close it on purpose: a composer belongs to its file).
+    // Head remembers a different file and the switch restores it, so landing
+    // there moves the panel — the way a scope switch does, without touching the
+    // composer (`selectFile` and friends close it on purpose: a composer
+    // belongs to its file).
     const panel = useUi.getState().panels.active;
     useUi.setState({
       locations: {
         head: { active: panel, panels: { [panel]: { path: "README.md", dir: null } } },
       },
     });
-    switchScope("head");
+    switchScope("head", { prefer: "remembered" });
     expect(useUi.getState().path).toBe("README.md");
     expect(useUi.getState().composer).not.toBeNull();
     // …and on out of THAT scope, where the active path is no longer the

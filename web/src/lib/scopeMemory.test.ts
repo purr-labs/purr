@@ -112,15 +112,17 @@ interface Case {
 
 const CASES: Case[] = [
   {
-    name: "2. remembered wins over the current file when both are visible",
+    name: "prefer remembered: remembered wins over the current file when both are visible",
     remembered: { path: "docs/four.md" },
     current: { path: "src/one.ts" },
+    prefer: "remembered",
     expect: { path: "docs/four.md", dir: null },
   },
   {
-    name: "2. a remembered folder view is restored as a folder view",
+    name: "prefer remembered: a remembered folder view is restored as a folder view",
     remembered: { path: "docs/four.md", dir: "docs" },
     current: { path: "src/one.ts" },
+    prefer: "remembered",
     expect: { path: "docs/four.md", dir: "docs" },
   },
   {
@@ -136,16 +138,18 @@ const CASES: Case[] = [
     expect: { path: "src/two.ts", dir: null },
   },
   {
-    name: "2. a remembered folder root that survives keeps the document, re-picking its section",
+    name: "prefer remembered: a remembered folder root that survives keeps the document, re-picking its section",
     remembered: { path: "docs/gone.md", dir: "docs" },
     current: { path: "src/one.ts" },
     // First UNREVIEWED under docs/ — docs/three.md is reviewed.
+    prefer: "remembered",
     expect: { path: "docs/four.md", dir: "docs" },
   },
   {
-    name: "2. a remembered file outside its own remembered root re-picks inside the root",
+    name: "prefer remembered: a remembered file outside its own remembered root re-picks inside the root",
     remembered: { path: "src/one.ts", dir: "docs" },
     current: { path: "src/two.ts" },
+    prefer: "remembered",
     expect: { path: "docs/four.md", dir: "docs" },
   },
   {
@@ -184,17 +188,15 @@ const CASES: Case[] = [
     expect: { path: null, dir: null },
   },
   {
-    name: "prefer current: the file the user is on wins over what the scope remembers",
+    name: "by default the file the user is on wins over what the scope remembers",
     remembered: { path: "docs/four.md" },
     current: { path: "src/one.ts" },
-    prefer: "current",
     expect: { path: "src/one.ts", dir: null },
   },
   {
-    name: "prefer current: memory still applies when the current file isn't in the new scope",
+    name: "memory still applies when the current file isn't in the new scope",
     remembered: { path: "docs/four.md" },
     current: { path: "gone.ts" },
-    prefer: "current",
     expect: { path: "docs/four.md", dir: null },
   },
 ];
@@ -214,7 +216,26 @@ describe("resolvePanels precedence", () => {
 });
 
 describe("resolvePanels across a split", () => {
-  it("resolves each panel independently, and restores the remembered active panel", () => {
+  it("by default keeps each panel's file and the active panel", () => {
+    const resolved = resolvePanels(
+      location({ p1: { path: "docs/four.md" }, p2: { path: "src/two.ts" } }, "p2"),
+      layout(
+        [
+          { id: "p1", path: "src/one.ts" },
+          { id: "p2", path: "gone.ts" },
+        ],
+        "p1",
+      ),
+      FILES,
+    );
+    expect(resolved.panels).toEqual([
+      { id: "p1", path: "src/one.ts", dir: null },
+      { id: "p2", path: "src/two.ts", dir: null },
+    ]);
+    expect(resolved.active).toBe("p1");
+  });
+
+  it("prefer remembered: resolves each panel independently, and restores the remembered active panel", () => {
     const resolved = resolvePanels(
       location({ p1: { path: "docs/four.md" }, p2: { path: "src/two.ts" } }, "p2"),
       layout(
@@ -225,6 +246,7 @@ describe("resolvePanels across a split", () => {
         "p1",
       ),
       FILES,
+      "remembered",
     );
     expect(resolved.panels).toEqual([
       { id: "p1", path: "docs/four.md", dir: null },
@@ -253,6 +275,7 @@ describe("resolvePanels across a split", () => {
         "p1",
       ),
       FILES,
+      "remembered",
     );
     expect(resolved.panels.map((panel) => panel.path)).toEqual(["docs/four.md", "src/two.ts"]);
   });
@@ -275,6 +298,7 @@ describe("resolvePanels across a split", () => {
       location({ p1: { path: "docs/four.md" }, p2: { path: "src/two.ts" } }, "p1"),
       inputLayout,
       FILES,
+      "remembered",
     );
     expect(resolved.panels[0]?.path).toBe("docs/four.md");
     expect(resolved.panels[1]).toEqual(blobPanel);
