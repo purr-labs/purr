@@ -16,7 +16,7 @@ import {
   ACTIVITY_EVENT_TTL_MS,
   type OwnMergeState,
 } from "../src/poller.ts";
-import type { PrStatus } from "../src/poller.ts";
+import type { PrStatus, QueueObservation } from "../src/poller.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import type { PrRef } from "../src/sessions.ts";
 import type {
@@ -1645,4 +1645,515 @@ void test("an op that settles while the hook is reading is released at once, not
   t.mock.timers.tick(120_000);
   await flush();
   assert.deepEqual(stateEvents(poller), [], "and not re-released by the timer");
+});
+
+/* ---------------------------------- queue observation (async-merge §3.10, PR 2) */
+
+const REF2: PrRef = { owner: "o", repo: "r", number: 2 };
+const STEADY: PrStatus = { headOid: "aaa", updatedAt: "t0", prState: "OPEN" };
+
+/** A queue-status double: answers each batch from `next()`, recording every call. */
+const queueDeps = (
+  next: () => Map<string, QueueObservation>,
+  queued: (branch: string) => boolean = () => false,
+) => {
+  const batches: string[][] = [];
+  const lookups: string[] = [];
+  return {
+    batches,
+    lookups,
+    fetchQueueStatus: async (refs: PrRef[]) => {
+      batches.push(refs.map((ref) => `${ref.owner}/${ref.repo}#${ref.number}`));
+      return next();
+    },
+    queueExists: async (ref: PrRef, branch: string) => {
+      lookups.push(`#${ref.number}:${branch}`);
+      return queued(branch);
+    },
+  };
+};
+
+const observation = (over: Partial<QueueObservation> = {}): QueueObservation => ({
+  baseRefName: "main",
+  stackBaseRefName: null,
+  queue: null,
+  autoMerge: null,
+  ...over,
+});
+
+const queuePoller = (t: TestContext, deps: ReturnType<typeof queueDeps>) => {
+  enableTimers(t);
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    fetchQueueStatus: deps.fetchQueueStatus,
+    queueExists: deps.queueExists,
+  });
+  t.after(() => poller.stop());
+  return poller;
+};
+
+void test("one queue-status batch per tick covers every watched PR", async (t) => {
+  const deps = queueDeps(
+    () =>
+      new Map([
+        ["o/r#1", observation()],
+        ["o/r#2", observation({ baseRefName: "release" })],
+      ]),
+  );
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  poller.touch(REF2, STEADY);
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(deps.batches, [
+    ["o/r#1", "o/r#2"],
+    ["o/r#1", "o/r#2"],
+  ]);
+});
+
+void test("recordQueueTarget sets queueTarget and queueTargetFor", (t) => {
+  const deps = queueDeps(() => new Map([["o/r#1", observation()]]));
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  poller.recordQueueTarget(REF, "main", true);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|true"));
+  poller.recordQueueTarget(REF, "trunk", false);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|false"));
+});
+
+void test("queueTarget is known after the first batch with no box read", async (t) => {
+  const deps = queueDeps(
+    () => new Map([["o/r#1", observation()]]),
+    (branch) => branch === "main",
+  );
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  assert.equal(poller.queueTarget(REF), null, "unknown until read");
+  await flush();
+  assert.equal(poller.queueTarget(REF), true);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|true"));
+  assert.deepEqual(deps.lookups, ["#1:main"]);
+});
+
+void test("a stack retargeted onto a queued trunk re-reads and flips queueTarget with this layer's base unchanged", async (t) => {
+  let trunk = "main";
+  const deps = queueDeps(
+    () => new Map([["o/r#1", observation({ baseRefName: "layer-1", stackBaseRefName: trunk })]]),
+    (branch) => branch === "trunk",
+  );
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  await flush();
+  assert.equal(poller.queueTarget(REF), false);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|false"));
+  trunk = "trunk";
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.queueTarget(REF), true);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|true"));
+  assert.deepEqual(deps.lookups, ["#1:main", "#1:trunk"]);
+});
+
+void test("a queue-target lookup that never answers does not stall later queue batches", async (t) => {
+  enableTimers(t);
+  let answer = observation({ queue: queueEntry(1) });
+  let batches = 0;
+  let lookups = 0;
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    fetchQueueStatus: async () => {
+      batches += 1;
+      return new Map([["o/r#1", answer]]);
+    },
+    queueExists: () => {
+      lookups += 1;
+      return new Promise<boolean>(() => {});
+    },
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, STEADY);
+  await flush();
+  assert.equal(batches, 1);
+  assert.equal(lookups, 1);
+  answer = observation({ queue: null });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(batches, 2);
+  assert.equal(poller.status(REF).queueEstimateSeconds, null, "the ejection is seen");
+  assert.equal(lookups, 1, "one lookup per target at a time");
+});
+
+void test("box read answering for target T prevents batch from looking up T again", async (t) => {
+  const deps = queueDeps(
+    () => new Map([["o/r#1", observation({ baseRefName: "main" })]]),
+    () => true,
+  );
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  poller.recordQueueTarget(REF, "main", true);
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.deepEqual(
+    deps.lookups,
+    [],
+    "no lookup triggered because box read already answered for main",
+  );
+  assert.equal(poller.queueTarget(REF), true);
+  assert.ok(poller.status(REF).queueRevision?.endsWith("|true"));
+});
+
+const queueEntry = (position: number) => ({
+  entryId: "MQE_1",
+  position,
+  state: "QUEUED",
+  enqueuedAt: "2026-10-05T12:00:00Z",
+  estimatedTimeToMerge: 600,
+});
+
+void test("a queue position change, an ejection and an auto-merge cancellation reach status and the ring", async (t) => {
+  const auto = { enabledAt: "2026-10-05T11:00:00Z", method: "SQUASH" as const, login: "alice" };
+  const answers = [
+    observation({ queue: queueEntry(3), autoMerge: auto }),
+    observation({ queue: queueEntry(2), autoMerge: auto }),
+    observation({ queue: null, autoMerge: auto }),
+    observation({ queue: null, autoMerge: null }),
+  ];
+  const deps = queueDeps(() => new Map([["o/r#1", answers.shift()!]]));
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.status(REF).queueEstimateSeconds, 600);
+  assert.equal(poller.status(REF).updatedAt, "t0");
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.status(REF).queueEstimateSeconds, 600);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.status(REF).queueEstimateSeconds, null);
+  t.mock.timers.tick(1000);
+  await flush();
+  const queueEvents = poller.activity(REF).events.filter((event) => event.type === "queue");
+  // The first sighting seeds; the three changes after it are events.
+  assert.equal(queueEvents.length, 3);
+  assert.equal(poller.status(REF).changed, false, "queue churn is not a refresh-worthy change");
+});
+
+void test("purr's own enqueue, landed between two queue ticks, is not announced as activity", async (t) => {
+  let answer = observation();
+  const deps = queueDeps(() => new Map([["o/r#1", answer]]));
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  t.mock.timers.tick(1000);
+  await flush();
+  poller.beginOwnMutation(REF);
+  answer = observation({ queue: queueEntry(1) });
+  poller.acknowledgeOwnUpdate(REF, "t1");
+  poller.endOwnMutation(REF);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.ok(poller.status(REF).queueRevision);
+  assert.deepEqual(
+    poller.activity(REF).events.filter((event) => event.type === "queue"),
+    [],
+  );
+});
+
+void test("a queue state change or a replaced entry is a queue event", async (t) => {
+  let answer = observation({ queue: queueEntry(1) });
+  const deps = queueDeps(() => new Map([["o/r#1", answer]]));
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  t.mock.timers.tick(1000);
+  await flush();
+  answer = observation({ queue: { ...queueEntry(1), state: "MERGEABLE" } });
+  t.mock.timers.tick(1000);
+  await flush();
+  answer = observation({ queue: { ...queueEntry(1), entryId: "MQE_2", state: "MERGEABLE" } });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.activity(REF).events.filter((event) => event.type === "queue").length, 2);
+});
+
+void test("one queue identity: auto-merge details count, the estimate never does", async (t) => {
+  const auto = { enabledAt: "2026-10-05T11:00:00Z", method: "SQUASH" as const, login: "alice" };
+  let answer = observation({ queue: queueEntry(1), autoMerge: auto });
+  const deps = queueDeps(() => new Map([["o/r#1", answer]]));
+  const poller = queuePoller(t, deps);
+  poller.touch(REF, STEADY);
+  t.mock.timers.tick(1000);
+  await flush();
+  const first = poller.status(REF).queueRevision;
+  assert.ok(first);
+  answer = observation({ queue: { ...queueEntry(1), estimatedTimeToMerge: 5 }, autoMerge: auto });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(poller.status(REF).queueRevision, first, "the estimate alone is not a change");
+  answer = observation({
+    queue: { ...queueEntry(1), estimatedTimeToMerge: 5 },
+    autoMerge: { ...auto, method: "MERGE" },
+  });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.notEqual(poller.status(REF).queueRevision, first);
+  assert.equal(poller.activity(REF).events.filter((event) => event.type === "queue").length, 1);
+});
+
+void test("a queue batch that never answers is abandoned at its deadline; the next tick reads again", async (t) => {
+  enableTimers(t);
+  let calls = 0;
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    queueBatchTimeoutMs: 1500,
+    fetchQueueStatus: async () => {
+      calls += 1;
+      if (calls === 1) return new Promise<Map<string, QueueObservation>>(() => {});
+      return new Map([["o/r#1", observation({ queue: queueEntry(4) })]]);
+    },
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, STEADY);
+  await flush();
+  assert.equal(calls, 1, "prompt batch runs promptly on touch");
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(calls, 1, "still within the first batch's deadline");
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.ok(calls >= 2);
+  assert.ok(poller.status(REF).queueRevision);
+});
+
+void test("a batch hung across purr's own dequeue does not produce a queue event or toast on the next batch", async (t) => {
+  enableTimers(t);
+  const hungBatch = Promise.withResolvers<Map<string, QueueObservation>>();
+  let batches = 0;
+  const inQueue = observation({ queue: queueEntry(1) });
+  const outOfQueue = observation({ queue: null });
+
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    fetchQueueStatus: async () => {
+      batches += 1;
+      if (batches === 2) {
+        return hungBatch.promise;
+      }
+      return new Map([["o/r#1", batches === 1 ? inQueue : outOfQueue]]);
+    },
+  });
+  t.after(() => poller.stop());
+
+  poller.touch(REF, STEADY);
+  await flush();
+  const status1 = poller.status(REF);
+  assert.ok(status1.queueRevision);
+  assert.equal(poller.activity(REF).events.length, 0);
+
+  // Tick 1: starts batch 2 (which hangs)
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(batches, 2);
+
+  // While batch 2 is hung, purr's own dequeue mutation runs
+  poller.beginOwnMutation(REF);
+  poller.acknowledgeOwnUpdate(REF, "t1");
+  poller.endOwnMutation(REF);
+
+  // Batch 2 now lands with its stale answer (predates the mutation)
+  hungBatch.resolve(new Map([["o/r#1", inQueue]]));
+  await flush();
+
+  // Tick 2: batch 3 runs and sees the PR is out of queue
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(batches, 3);
+  assert.notEqual(poller.status(REF).queueRevision, status1.queueRevision);
+  assert.equal(poller.status(REF).queueEstimateSeconds, null);
+
+  // Under the overlap rule, batch 2 was dropped, so no queue event was emitted
+  const queueEvents = poller.activity(REF).events.filter((e) => e.type === "queue");
+  assert.deepEqual(queueEvents, []);
+});
+
+void test("an abandoned queue batch is aborted, so hung reads never pile up", async (t) => {
+  enableTimers(t);
+  let outstanding = 0;
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    queueBatchTimeoutMs: 1000,
+    log: () => {},
+    fetchQueueStatus: (_refs, signal) => {
+      outstanding += 1;
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => {
+          outstanding -= 1;
+          reject(new Error("aborted"));
+        });
+      });
+    },
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, STEADY);
+  for (let i = 0; i < 6; i += 1) {
+    t.mock.timers.tick(1000);
+    // oxlint-disable-next-line no-await-in-loop -- each tick settles before the next
+    await flush();
+  }
+  assert.equal(outstanding, 1, "only the live batch is still reading");
+});
+
+void test("touch() on a first-seen PR reads queue status promptly without waiting for interval; batches multiple touched PRs together", async (t) => {
+  const deps = queueDeps(
+    () =>
+      new Map([
+        ["o/r#1", observation()],
+        ["o/r#2", observation()],
+      ]),
+  );
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 60_000,
+    fetchQueueStatus: deps.fetchQueueStatus,
+  });
+  t.after(() => poller.stop());
+
+  poller.touch(REF, STEADY);
+  poller.touch(REF2, STEADY);
+
+  assert.equal(deps.batches.length, 0, "not read synchronously before the prompt microtask runs");
+
+  await flush();
+
+  assert.equal(
+    deps.batches.length,
+    1,
+    "prompt batch read queue status without waiting for the 60s interval",
+  );
+  assert.deepEqual(
+    deps.batches[0]?.toSorted(),
+    ["o/r#1", "o/r#2"],
+    "both PRs touched together are covered in one batch",
+  );
+});
+
+void test("merge-queue status log sanitizes error messages with terminalSafe in default sink", async (t) => {
+  enableTimers(t);
+  const original = console.error;
+  const logs: string[] = [];
+  console.error = (msg: unknown) => {
+    logs.push(String(msg));
+  };
+  t.after(() => {
+    console.error = original;
+  });
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    fetchQueueStatus: async () => {
+      throw new Error("bad \x1b[31mevil\x1b[0m queue error");
+    },
+  });
+  t.after(() => poller.stop());
+
+  poller.touch(REF, STEADY);
+  t.mock.timers.tick(1000);
+  await flush();
+
+  assert.equal(logs.length, 1);
+  assert.equal(logs[0]?.includes("\x1b"), false, "must not contain escape sequences");
+  assert.ok(logs[0]?.includes("evil"), "must contain message text");
+});
+
+void test("a queue batch failure streak logs only once until a batch succeeds", async (t) => {
+  enableTimers(t);
+  const logs: string[] = [];
+  let shouldFail = true;
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 1000,
+    fetchQueueStatus: async () => {
+      if (shouldFail) throw new Error("gh: rate limited");
+      return new Map();
+    },
+    log: (m) => logs.push(m),
+  });
+  t.after(() => poller.stop());
+  poller.touch(REF, STEADY);
+
+  // Two ticks that fail:
+  t.mock.timers.tick(1000);
+  await flush();
+  t.mock.timers.tick(1000);
+  await flush();
+
+  const queueLogs = logs.filter((l) => l.includes("merge-queue status failed"));
+  assert.equal(queueLogs.length, 1, "failure logged only once during the streak");
+
+  // A succeeding batch clears the latch:
+  shouldFail = false;
+  t.mock.timers.tick(1000);
+  await flush();
+
+  // A subsequent failure logs again:
+  shouldFail = true;
+  t.mock.timers.tick(1000);
+  await flush();
+
+  const queueLogsAfter = logs.filter((l) => l.includes("merge-queue status failed"));
+  assert.equal(queueLogsAfter.length, 2, "failure logs again after recovery");
+});
+
+void test("prompt first-seen read during in-flight batch runs follow-up batch right after it settles", async (t) => {
+  enableTimers(t);
+  const firstBatchGate = Promise.withResolvers<Map<string, QueueObservation>>();
+  let batches = 0;
+  const inQueue = observation({ queue: queueEntry(1) });
+  const inQueue2 = observation({ queue: queueEntry(2) });
+
+  const poller = createPoller({
+    fetchStatus: async () => STEADY,
+    intervalMs: 10000,
+    fetchQueueStatus: async () => {
+      batches += 1;
+      if (batches === 1) {
+        return firstBatchGate.promise;
+      }
+      return new Map([
+        ["o/r#1", inQueue],
+        ["o/r#2", inQueue2],
+      ]);
+    },
+    log: () => {},
+  });
+  t.after(() => poller.stop());
+
+  // First PR touched: triggers first prompt queue batch
+  poller.touch(REF, STEADY);
+  await flush();
+  assert.equal(batches, 1, "first prompt batch is in flight");
+
+  // While batch 1 is in flight, second PR is touched:
+  poller.touch(REF2, STEADY);
+  await flush();
+  assert.equal(batches, 1, "second batch has not started yet because batch 1 is in flight");
+  assert.equal(poller.status(REF2).queueRevision, undefined, "REF2 has no queue facts yet");
+
+  // Batch 1 settles:
+  firstBatchGate.resolve(new Map([["o/r#1", inQueue]]));
+  await flush();
+  await flush();
+
+  // The follow-up batch ran immediately without ticking the 10000ms timer!
+  assert.equal(batches, 2, "follow-up batch ran immediately after batch 1 settled");
+  assert.ok(
+    poller.status(REF2).queueRevision,
+    "REF2 queue facts arrived right after batch 1 settled",
+  );
 });

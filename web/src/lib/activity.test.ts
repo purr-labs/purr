@@ -271,3 +271,22 @@ describe("tabTooltip", () => {
     expect(more).toBe(0);
   });
 });
+
+describe("queue events (async-merge §3.10)", () => {
+  const at = "2026-10-05T12:00:00Z";
+  const now = Date.parse(at);
+  const base = { queued: false, position: null, autoMerge: false, state: null, entryId: null };
+  it("names entering, leaving, position and auto-merge changes", () => {
+    const line = (from: typeof base | object, to: object): string =>
+      eventLine({ type: "queue", at, from: { ...base, ...from }, to: { ...base, ...to } }, now);
+    expect(line({}, { queued: true, position: 3 })).toMatch(/^⇢ added to the merge queue/);
+    expect(line({ queued: true, position: 1 }, {})).toMatch(/^⇠ left the merge queue/);
+    expect(line({ queued: true, position: 3 }, { queued: true, position: 2 })).toMatch(
+      /^⇢ merge queue position 2/,
+    );
+    expect(line({ autoMerge: true }, {})).toMatch(/^auto-merge disabled/);
+    const queued = { queued: true, position: 1, state: "QUEUED", entryId: "E1" };
+    expect(line(queued, { ...queued, state: "MERGEABLE" })).toMatch(/^⇢ merge queue: mergeable/);
+    expect(line(queued, { ...queued, entryId: "E2" })).toMatch(/^⇢ re-added to the merge queue/);
+  });
+});

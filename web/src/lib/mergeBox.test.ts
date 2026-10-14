@@ -25,6 +25,13 @@ import {
 import {
   BYPASS_BUTTON,
   BYPASS_CONFIRM,
+  CONFIRM_MERGE_WHEN_READY,
+  ENQUEUE_EXPLAINER,
+  MERGE_WHEN_READY,
+  QUEUED_HEADLINE,
+  QUEUE_WRITES_MESSAGES,
+  WHEN_READY_EXPLAINER,
+  WILL_QUEUE_WHEN_READY,
   MERGE_DISABLED_HERE,
   MERGE_METHOD_COPY,
   NO_WRITE_ACCESS,
@@ -34,7 +41,10 @@ import {
   mergeFailed,
   mergeStripCopy,
   outcomeUnknown,
+  queueBehindDetail,
+  queuedDetail,
   stackTopLayerNote,
+  stackWhenReady,
 } from "./mergeCopy.ts";
 import { makeMergeBox, mergePrContext, restingMergeUi } from "../test/fixtures.tsx";
 import type {
@@ -67,7 +77,7 @@ const makeStack = (overrides: Partial<MergeStackInfo> = {}): MergeStackInfo => (
 const view = (
   payload = makeMergeBox(),
   ui: Partial<MergeBoxUi> = {},
-  pr = mergePrContext,
+  pr: Parameters<typeof mergeBoxView>[2] = mergePrContext,
   operations: MergeOperationView[] = [],
 ): ReturnType<typeof mergeBoxView> => mergeBoxView(payload, restingMergeUi(ui), pr, operations);
 
@@ -462,7 +472,7 @@ describe("the branch affordance (§1.7)", () => {
 
 describe("queue and auto-merge", () => {
   it("replaces the split button with the queue banner", () => {
-    const box = view(makeMergeBox({ queue: { position: null, state: null } }));
+    const box = view(makeMergeBox({ queueTarget: true }));
     expect(box.kind).toBe("queue");
     expect(box.queueNotice).toBe("This repository merges main through a merge queue");
     expect(box.canStart).toBe(false);
@@ -470,8 +480,10 @@ describe("queue and auto-merge", () => {
   });
 
   it("adds the position when the PR is already queued", () => {
-    const box = view(makeMergeBox({ queue: { position: 3, state: "QUEUED" } }));
-    expect(box.queueNotice).toContain("Queued — position 3");
+    const box = view(
+      makeMergeBox({ queueTarget: true, inQueue: { position: 3, state: "QUEUED" } }),
+    );
+    expect(box.strip.detail).toContain("Position 3 in the main merge queue");
   });
 
   it("reports auto-merge without blocking a manual merge", () => {
@@ -868,7 +880,7 @@ describe("bypass (§4.3)", () => {
   });
   it("on a mergeable PR whose target has a queue, the scope line says it skips the queue", () => {
     const payload = makeMergeBox({
-      queue: { position: null, state: null },
+      queueTarget: true,
       startActions: [offer("bypass_merge", "pin-q")],
     });
     expect(view(payload, { bypassConsentPin: "pin-q" }).bypass.scopeLine).toBe(
@@ -927,7 +939,7 @@ describe("presentation per action (§4.2)", () => {
       merging: [7],
       mergeSet: [{ number: 7, nodeId: "PR_7", headOid: "7".padEnd(40, "0") }],
     });
-    const payload = blockedBox({ stack, queue: { position: null, state: null } });
+    const payload = blockedBox({ stack, queueTarget: true });
     const v = view(payload, { expanded: true, method: "MERGE", bypassConsentPin: "pin-a" });
     expect(v.editor).not.toBeNull();
   });
@@ -1070,11 +1082,140 @@ describe("the queue banner's target (async-merge §3.1)", () => {
     const v = view(
       makeMergeBox({
         baseRefName: "feature-1",
-        queue: { position: null, state: null },
+        queueTarget: true,
         stack: makeStack({ baseRefName: "main" }),
         startActions: [],
       }),
     );
     expect(v.queueNotice).toBe("This repository merges main through a merge queue");
+  });
+});
+
+/* --------------------------------------------- the merge queue (async-merge §4.7, PR 2) */
+
+describe("merge queue presentation", () => {
+  const queued = { queueTarget: true };
+  it("a mergeable PR on a queued target merges when ready by enqueueing: no caret, editor or branch box", () => {
+    const v = view(makeMergeBox({ ...queued, startActions: [offer("enqueue")] }), {
+      expanded: true,
+      deleteBranch: true,
+    });
+    expect(v.selectedAction).toBe("enqueue");
+    expect(v.kind).toBe("merge");
+    expect(v.presentation?.buttonLabel).toBe(MERGE_WHEN_READY);
+    expect(v.presentation?.confirmLabel).toBe(CONFIRM_MERGE_WHEN_READY);
+    expect(v.explainer).toBe(ENQUEUE_EXPLAINER);
+    expect(v.presentation?.caret).toBe(false);
+    expect(v.editor).toBeNull();
+    expect(v.branch).toBeNull();
+    expect(v.queueNotice).toBeNull();
+  });
+  it("a blocked or behind PR arms merge when ready", () => {
+    const v = view(
+      makeMergeBox({
+        ...queued,
+        gate: "behind",
+        canMerge: false,
+        startActions: [offer("merge_when_ready")],
+      }),
+    );
+    expect(v.selectedAction).toBe("merge_when_ready");
+    expect(v.explainer).toBe(WHEN_READY_EXPLAINER);
+    expect(v.strip.detail).toBe(queueBehindDetail("main"));
+  });
+  it("a stack enqueue names the layers and says the queue writes the messages", () => {
+    const v = view(
+      makeMergeBox({ ...queued, stack: makeStack(), startActions: [offer("enqueue")] }),
+      { expanded: true },
+    );
+    expect(v.presentation?.buttonLabel).toBe(stackWhenReady(3));
+    expect(v.editorNote).toBe(QUEUE_WRITES_MESSAGES);
+  });
+  it("in the queue: a neutral queued strip with position and estimate, and Remove from queue", () => {
+    const v = view(
+      makeMergeBox({
+        ...queued,
+        inQueue: { position: 2, state: "QUEUED" },
+        startActions: [],
+        cancelActions: ["dequeue"],
+      }),
+      {},
+      { ...mergePrContext, queueEstimateSeconds: 610 },
+    );
+    expect(v.strip).toEqual({
+      headline: QUEUED_HEADLINE,
+      detail: queuedDetail(2, "main", 610),
+      tone: "neutral",
+    });
+    expect(v.canDequeue).toBe(true);
+    expect(v.canStart).toBe(false);
+  });
+  it("merge when ready armed: says it will queue when ready, and cancels with Cancel", () => {
+    const v = view(
+      makeMergeBox({
+        ...queued,
+        gate: "blocked",
+        canMerge: false,
+        autoMerge: { enabledAt: "x", mergeMethod: null, login: "alice" },
+        cancelActions: ["disable_auto_merge"],
+        startActions: [],
+      }),
+    );
+    expect(v.autoMergeNotice).toBe(WILL_QUEUE_WHEN_READY);
+    expect(v.disableAutoMergeLabel).toBe("Cancel");
+  });
+  it("what a queue confirm sends: no method, no text, no deletion", () => {
+    const enqueue = mergeRequestFor(
+      makeMergeBox({ ...queued, startActions: [offer("enqueue", "pin-q")] }),
+      restingMergeUi({ deleteBranch: true, snapshot: captured("enqueue", "pin-q") }),
+      "t",
+    );
+    expect(enqueue).toEqual({
+      action: "enqueue",
+      pin: "pin-q",
+      clientToken: "t",
+      expectedHeadOid: "a".repeat(40),
+      deleteBranch: false,
+    });
+    const ready = autoMergeRequestFor(
+      makeMergeBox({
+        ...queued,
+        canMerge: false,
+        startActions: [offer("merge_when_ready", "pin-r")],
+      }),
+      restingMergeUi({ snapshot: captured("merge_when_ready", "pin-r") }),
+    );
+    expect(ready).toEqual({
+      action: "merge_when_ready",
+      pin: "pin-r",
+      expectedHeadOid: "a".repeat(40),
+    });
+  });
+});
+
+describe("queue copy", () => {
+  it("omits the parts GitHub didn't give", () => {
+    expect(queuedDetail(3, "main", null)).toBe("Position 3 in the main merge queue");
+    expect(queuedDetail(null, "main", null)).toBe("In the main merge queue");
+    expect(queuedDetail(1, "main", 61)).toBe("Position 1 in the main merge queue · about 2 min");
+  });
+});
+
+describe("queue confirms carry no text (async-merge §4.7)", () => {
+  it("a blank title left from an earlier edit never blocks an editorless confirm", () => {
+    const v = view(
+      makeMergeBox({
+        queueTarget: true,
+        startActions: [offer("enqueue", "pin-q")],
+      }),
+      {
+        expanded: true,
+        armed: true,
+        edits: { SQUASH: { headline: "" } },
+        snapshot: captured("enqueue", "pin-q"),
+      },
+    );
+    expect(v.canConfirm).toBe(true);
+    expect(v.disabledReason).toBeNull();
   });
 });

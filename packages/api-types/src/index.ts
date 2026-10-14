@@ -2197,6 +2197,42 @@ export interface PrStatusPayload {
    */
   baseMoved: boolean;
   updatedAt: string;
+  /**
+   * Opaque: changes exactly when the queue state worth a refetch changes (the
+   * entry, its place and state, auto-merge, the target's queue) — never on the
+   * estimate alone. The server owns what counts; the client only compares.
+   */
+  queueRevision?: string;
+  /** Seconds, GitHub's estimate; `null` when it has none. */
+  queueEstimateSeconds?: number | null;
+}
+
+/** A PR's place in its target's merge queue (async-merge spec §3.10). */
+export interface PrQueueEntryPayload {
+  entryId: string;
+  position: number | null;
+  state: string;
+  enqueuedAt: string;
+  /** Seconds, GitHub's estimate; `null` when it has none. */
+  estimatedTimeToMerge: number | null;
+}
+
+/** A PR's auto-merge request as the poller observed it. */
+export interface PrAutoMergePayload {
+  enabledAt: string;
+  method: MergeMethod | null;
+  login: string | null;
+}
+
+/** What a `queue` activity event compares: in the queue, where, and auto-merge armed. */
+export interface PrQueueSummary {
+  queued: boolean;
+  position: number | null;
+  autoMerge: boolean;
+  /** GitHub's entry state (`QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, …); null when not queued. */
+  state: string | null;
+  /** The entry; a new one means the PR left the queue and came back. */
+  entryId: string | null;
 }
 
 /**
@@ -2267,6 +2303,7 @@ export type PrActivityEvent =
   | { type: "checks"; at: string; from: ChecksOverallState; to: ChecksOverallState }
   | { type: "state"; at: string; from: string; to: string; observedAt?: string } // "OPEN"→"MERGED", "draft"→"ready"; observedAt: first observation of a held transition
   | { type: "retarget"; at: string; from: string; to: string } // baseRefName changed — a cascade rebase after a lower stack layer merged
+  | { type: "queue"; at: string; from: PrQueueSummary; to: PrQueueSummary } // merge-queue entry or auto-merge changed (async-merge §3.10)
   | { type: "activity"; at: string };
 
 /**
@@ -2746,7 +2783,8 @@ export interface MergeBoxPayload {
   branchDeletion: MergeBranchDeletion;
   autoMerge: MergeAutoMergeInfo | null;
   autoMergeAllowed: boolean;
-  queue: MergeQueueInfo | null;
+  /** Whether the PR's effective merge target merges through a queue. */
+  queueTarget: boolean;
   /** `PURR_NO_MERGE=1` — the box renders read-only and `POST .../merge` answers 403 (§3.9). */
   mergeDisabled: boolean;
   /** This PR's stack membership, or `null` when it is not in a stack — see
@@ -2760,7 +2798,7 @@ export interface MergeBoxPayload {
   startActions: MergeStartOffer[];
   /** Immediate cancellations the server offers (no pin, never blocked by a merge in flight). */
   cancelActions: MergeCancelAction[];
-  /** This PR's own merge-queue entry; `queue` only says the TARGET has a queue. */
+  /** This PR's own merge-queue entry, or null when not in the queue. */
   inQueue: MergeQueueInfo | null;
 }
 
@@ -2918,6 +2956,11 @@ export interface EnableAutoMergeResultPayload {
 /** The POST /api/pr/.../merge/disable-auto response. */
 export interface DisableAutoMergeResultPayload {
   disabled: boolean;
+}
+
+/** The POST /api/pr/.../merge/dequeue response (async-merge spec §3.2). */
+export interface DequeueResultPayload {
+  dequeued: boolean;
 }
 
 /** purr's own codes for a refused or failed merge — see `src/mergeErrors.ts`. */

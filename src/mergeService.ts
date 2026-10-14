@@ -5,6 +5,7 @@
 
 import type {
   DeleteBranchResultPayload,
+  DequeueResultPayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeRequestBody,
   EnableAutoMergeResultPayload,
@@ -314,6 +315,7 @@ export const MERGE_ACK_TIMEOUT_MS = 10_000;
 export interface CancelResultMap {
   "delete-branch": DeleteBranchResultPayload;
   "disable-auto": DisableAutoMergeResultPayload;
+  dequeue: DequeueResultPayload;
 }
 
 export type CancelKind = keyof CancelResultMap;
@@ -377,7 +379,10 @@ export interface CancelContext {
   gate: MergeErrorPayload["gate"];
 }
 
-export type CancelResult = DeleteBranchResultPayload | DisableAutoMergeResultPayload;
+export type CancelResult =
+  | DeleteBranchResultPayload
+  | DisableAutoMergeResultPayload
+  | DequeueResultPayload;
 
 export interface CancelHandler<T extends CancelResult = CancelResult> {
   refuse: (ctx: CancelContext) => MergeRefused | null;
@@ -460,6 +465,31 @@ export const CANCELS: { [K in CancelKind]: CancelHandler<CancelResultOf<K>> } = 
       return { disabled: true };
     },
   },
+  dequeue: {
+    refuse: (ctx) => {
+      if (!ctx.box.writeAccess) {
+        return new MergeRefused(
+          "forbidden",
+          "you do not have permission to remove this pull request from the merge queue",
+          ctx.gate,
+          {},
+          403,
+        );
+      }
+      return null;
+    },
+    done: (ctx) => {
+      if (ctx.box.inQueue === null || ctx.box.prState !== "OPEN") {
+        return { dequeued: true };
+      }
+      return null;
+    },
+    act: async (ctx, deps) => {
+      const id = pullRequestIdOf(ctx.wire) ?? ctx.session.pr.id;
+      await deps.github.dequeuePullRequest({ id }).catch(rethrowAsMergeRefusal);
+      return { dequeued: true };
+    },
+  },
 };
 
 export const createMergeService = (deps: MergeServiceDeps): MergeService => {
@@ -517,7 +547,13 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
     number: number,
     base: string,
   ): Promise<githubModule.MergeBoxWire> => {
-    return await deps.github.mergeBoxFor(repo, number, base);
+    const wire = await deps.github.mergeBoxFor(repo, number, base);
+    if (wire.repository !== null && wire.repository !== undefined) {
+      const target = wire.effectiveTarget ?? wire.repository.pullRequest?.baseRefName ?? base;
+      const exists = wire.repository.mergeQueue !== null;
+      deps.poller.recordQueueTarget(ref, target, exists);
+    }
+    return wire;
   };
 
   const readStartGate = async (
@@ -761,6 +797,7 @@ export const createMergeService = (deps: MergeServiceDeps): MergeService => {
             gate: observedPrState === "MERGED" ? "merged" : "closed",
             canMerge: false,
             startActions: [],
+            cancelActions: [],
           };
         }
       } catch (error) {

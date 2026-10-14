@@ -19,6 +19,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import type { MergeReadPayload, MergeResultPayload, PrActivityPayload } from "@purr/api-types";
+import { http } from "./helpers/asyncMergeHttp.ts";
 import {
   boxJson,
   json,
@@ -36,6 +37,7 @@ import {
   stackedPrOverride,
   unrelatedGitHubErrorBody,
   MERGE_PUT,
+  MERGE_UUID,
 } from "./helpers/mergeRouteFixture.ts";
 
 /* ------------------------------------------------------ step 6: the mutation */
@@ -351,21 +353,101 @@ void test("POST .../merge reuses the uuid from a 409 (an already-pending request
   assert.deepEqual([body.operation.state, body.operation.origin], ["merged", "adopted"]);
 });
 
-void test("POST .../merge does not offer a stack on a queued target in the async-merge PR", async (t) => {
-  // Queue admission arrives with the merge-queue work; until then the stack's
-  // queued target shows the banner and refuses (async-merge spec §3.2, §8).
+void test("POST .../merge does not offer enqueue on a queued target when stack picture is incomplete", async (t) => {
   const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
-  gh.respondWhen(
+  gh.respondAlways(
     "viewerMergeHeadlineText",
     boxJson(headOid, {
       repository: { mergeQueue: { id: "MQ_1" } },
-      pr: stackedPrOverride,
+      pr: {
+        ...stackedPrOverride,
+        stack: { ...stackedPrOverride.stack, size: 2 },
+      },
     }),
   );
-  const res = await postJson(`${pr}/merge`, mergeBody(headOid));
+  const getRes = await fetch(`${pr}/merge`);
+  const box = (await json<MergeReadPayload>(getRes)).box!;
+  assert.deepEqual(box.startActions, [], "an incomplete stack offers no start actions");
+  const res = await postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, {
+      action: "enqueue",
+      method: undefined,
+      commitHeadline: undefined,
+      commitBody: undefined,
+    }),
+  );
   assert.equal(res.status, 409);
   assert.equal((await json<{ code: string }>(res)).code, "action_not_offered");
   noSubmission(gh);
+});
+
+void test("POST .../merge offers and submits enqueue for a complete all-mergeable stack on a queued target", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t, { sleep: async () => {} });
+  const completeStackOverride = {
+    stackEntry: { position: 1 },
+    stack: {
+      number: 9,
+      size: 1,
+      baseRefName: "main",
+      entries: {
+        nodes: [
+          {
+            position: 1,
+            pullRequest: {
+              id: "PR_smoke1",
+              number: 1,
+              state: "OPEN",
+              isDraft: false,
+              mergeStateStatus: "CLEAN",
+              headRefOid: headOid,
+            },
+          },
+        ],
+      },
+    },
+  };
+  gh.respondAlways(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      repository: { mergeQueue: { id: "MQ_1" } },
+      pr: completeStackOverride,
+    }),
+  );
+  gh.respondWhen(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen(
+      `merge-async/${MERGE_UUID}`,
+      http("200 OK", { status: "enqueued", details: {} }),
+    );
+  }
+  respondStatusRefetches(gh, headOid);
+
+  const getRes = await fetch(`${pr}/merge`);
+  const box = (await json<MergeReadPayload>(getRes)).box!;
+  assert.equal(box.queueTarget, true);
+  assert.equal(box.stack?.complete, true);
+  const enqueueOffer = box.startActions.find((a) => a.action === "enqueue");
+  assert.ok(enqueueOffer, "complete stack on queued target offers enqueue");
+
+  const res = await postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, {
+      action: "enqueue",
+      pin: enqueueOffer.pin,
+      method: undefined,
+      commitHeadline: undefined,
+      commitBody: undefined,
+      deleteBranch: false,
+    }),
+  );
+  assert.equal(res.status, 200);
+  const submit = asyncSubmitBody(gh);
+  assert.equal(submit?.merge_action, "merge_queue");
+  assert.equal(submit?.sha, headOid);
 });
 
 void test("an upper stack layer's gate reads the queue of the stack's trunk, not its own base", async (t) => {
@@ -415,7 +497,7 @@ void test("an upper stack layer's gate reads the queue of the stack's trunk, not
     JSON.stringify({ data: { repository: { mergeQueue: { id: "MQ_trunk" } } } }),
   );
   const payload = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
-  assert.notEqual(payload.box?.queue, null);
+  assert.equal(payload.box?.queueTarget, true);
   assert.equal(payload.box?.stack?.complete, true);
   const queueCall = gh.recorded().find((c) => c.args.join(" ").includes("MergeBoxQueue"));
   assert.ok(queueCall, "the trunk's queue was read");

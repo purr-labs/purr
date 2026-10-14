@@ -48,6 +48,8 @@ import {
   mergedStatus,
   MERGE_PUT,
   MERGE_UUID,
+  pinFor,
+  lastBox,
 } from "./helpers/mergeRouteFixture.ts";
 
 /* ----------------------------- finding 3: the kill switch's value parsing */
@@ -909,4 +911,159 @@ void test("auto-merge mutations are classified by GitHub's error type", async (t
   const res = await postJson(`${pr}/merge/enable-auto`, autoMergeBody(headOid));
   assert.equal(res.status, 409);
   assert.equal((await json<{ code: string }>(res)).code, "forbidden");
+});
+
+/* ------------------------------------- PR 2: enqueue, merge when ready, dequeue (§3.2) */
+
+const QUEUED_REPO = { repository: { mergeQueue: { id: "MQ_main" } } };
+const QUEUE_ENTRY = { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } };
+
+void test("enqueue submits merge_queue with the sha and no text, and never deletes the branch", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, QUEUED_REPO));
+  gh.respondWhen(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen(
+      `merge-async/${MERGE_UUID}`,
+      http("200 OK", { status: "enqueued", details: {} }),
+    );
+  }
+  respondStatusRefetches(gh, headOid);
+  const res = await postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, {
+      action: "enqueue",
+      method: undefined,
+      commitHeadline: undefined,
+      commitBody: undefined,
+      deleteBranch: true,
+    }),
+  );
+  assert.equal(res.status, 200);
+  const submit = asyncSubmitBody(gh);
+  assert.equal(submit?.merge_action, "merge_queue");
+  assert.equal(submit?.sha, headOid);
+  for (const key of ["merge_method", "commit_title", "commit_message"]) {
+    assert.equal(key in (submit ?? {}), false, `${key} must not be sent to the queue`);
+  }
+  assert.equal(
+    gh.recorded().some((call) => (call.stdin ?? "").includes("deleteRef")),
+    false,
+    "an enqueue never deletes the head branch",
+  );
+});
+
+void test("merge when ready enables auto-merge with no method and no text", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, { ...QUEUED_REPO, pr: { mergeStateStatus: "BLOCKED" } }),
+  );
+  gh.respondWhen(
+    "enablePullRequestAutoMerge",
+    JSON.stringify({
+      data: {
+        enablePullRequestAutoMerge: {
+          pullRequest: {
+            autoMergeRequest: { enabledAt: "x", mergeMethod: null, enabledBy: { login: "smoke" } },
+          },
+        },
+      },
+    }),
+  );
+  respondStatusRefetches(gh, headOid);
+  const res = await postJson(`${pr}/merge/enable-auto`, {
+    action: "merge_when_ready",
+    pin: pinFor(lastBox, "merge_when_ready"),
+    expectedHeadOid: headOid,
+  });
+  assert.equal(res.status, 200);
+  const input = mutationInput(gh, "enablePullRequestAutoMerge");
+  assert.equal(input?.expectedHeadOid, headOid);
+  for (const key of ["mergeMethod", "commitHeadline", "commitBody"]) {
+    assert.equal(key in (input ?? {}), false, `${key} must not be sent for merge when ready`);
+  }
+});
+
+void test("dequeue removes a queued PR; an absent entry is already success", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { ...QUEUED_REPO, pr: QUEUE_ENTRY }));
+  gh.respondWhen(
+    "dequeuePullRequest",
+    JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
+  );
+  respondStatusRefetches(gh, headOid);
+  const res = await postJson(`${pr}/merge/dequeue`, {});
+  assert.equal(res.status, 200);
+  assert.deepEqual(await json(res), { dequeued: true });
+  assert.equal(mutationInput(gh, "dequeuePullRequest")?.id, "PR_smoke1");
+
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, QUEUED_REPO));
+  const absent = await postJson(`${pr}/merge/dequeue`, {});
+  assert.equal(absent.status, 200);
+  assert.equal(
+    gh.recorded().filter((call) => (call.stdin ?? "").includes("dequeuePullRequest")).length,
+    1,
+    "nothing to dequeue: no second mutation",
+  );
+});
+
+void test("dequeue succeeds while a merge request is still in flight; read-only is 403", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, QUEUED_REPO));
+  const put = gh.respondWhenGated(
+    MERGE_PUT,
+    http("202 Accepted", { status: "pending", details: { uuid: MERGE_UUID } }),
+  );
+  for (let i = 0; i < 3; i++) {
+    gh.respondWhen(
+      `merge-async/${MERGE_UUID}`,
+      http("200 OK", { status: "enqueued", details: {} }),
+    );
+  }
+  respondStatusRefetches(gh, headOid, 8);
+  const enqueuing = postJson(
+    `${pr}/merge`,
+    mergeBody(headOid, {
+      action: "enqueue",
+      method: undefined,
+      commitHeadline: undefined,
+      commitBody: undefined,
+    }),
+  );
+  await put.reached();
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { ...QUEUED_REPO, pr: QUEUE_ENTRY }));
+  gh.respondWhen(
+    "dequeuePullRequest",
+    JSON.stringify({ data: { dequeuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } }),
+  );
+  assert.equal((await postJson(`${pr}/merge/dequeue`, {})).status, 200);
+  put.release();
+  assert.equal((await enqueuing).status, 200);
+
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      repository: { ...QUEUED_REPO.repository, viewerPermission: "READ" },
+      pr: QUEUE_ENTRY,
+    }),
+  );
+  assert.equal((await postJson(`${pr}/merge/dequeue`, {})).status, 403);
+});
+
+void test("POST .../merge/dequeue refusal shows GitHub's own sentence", async (t) => {
+  const { pr, headOid, gh } = await openFixture(t);
+  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { ...QUEUED_REPO, pr: QUEUE_ENTRY }));
+  gh.respondWhen("dequeuePullRequest", "!error:gh: GraphQL: Pull Request is not mergeable");
+  const res = await postJson(`${pr}/merge/dequeue`, {});
+  assert.equal(res.status, 409);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response
+  const body = (await json(res)) as { error: string; code: string };
+  assert.equal(body.error, "Pull Request is not mergeable");
+  assert.equal(body.code, "not_mergeable");
+  assert.ok(!body.error.includes("GraphQL:"));
+  assert.ok(!body.error.includes("gh:"));
 });

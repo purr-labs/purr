@@ -537,7 +537,7 @@ describe("the refusing states offer no button at all", () => {
   });
 
   it("replaces the split button with the queue banner", () => {
-    renderBox(makeMergeBox({ queue: { position: 3, state: "QUEUED" } }));
+    renderBox(makeMergeBox({ queueTarget: true }));
     expect(screen.getByText(/merges main through a merge queue/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Squash and merge/ })).toBeNull();
   });
@@ -1043,7 +1043,7 @@ describe("offers, bypass consent and operation notices", () => {
   it("on a queued target, checking bypass reveals the danger button and sends bypass_merge", async () => {
     renderBox(
       makeMergeBox({
-        queue: { position: null, state: null },
+        queueTarget: true,
         startActions: [{ action: "bypass_merge", pin: "pin-q" }],
       }),
     );
@@ -1125,5 +1125,160 @@ describe("a box GitHub couldn't be asked for (async-merge §5)", () => {
     expect(screen.getByText(/Couldn't load the merge box — GitHub is unreachable/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.getByRole("alert").textContent).toContain("Merge failed: nope");
+  });
+});
+
+describe("queue observation refetches the box (async-merge §3.10)", () => {
+  /** A client whose status refetches answer with whatever status the test last set. */
+  const statusEchoingClient = (): QueryClient => {
+    const client = freshClient();
+    fetchSpy.mockImplementation((url) =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve(
+            url.endsWith("/status") ? client.getQueryData(statusKey(fixtureRef)) : mergedResponse,
+          ),
+      }),
+    );
+    return client;
+  };
+
+  it("invalidates the box when the queue entry or auto-merge changes with updatedAt unchanged", async () => {
+    const client = statusEchoingClient();
+    renderBox(makeMergeBox(), {
+      client,
+      status: {
+        ...unchangedStatus,
+        queueRevision: "r1",
+      },
+    });
+    expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(false);
+    // The server decides what counts: an estimate-only move keeps the revision,
+    // whatever the payload's other fields say.
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), {
+        ...unchangedStatus,
+        queueEstimateSeconds: 300,
+        queueRevision: "r1",
+      });
+    });
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+    expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(false);
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), {
+        ...unchangedStatus,
+        queueRevision: "r2",
+      });
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(true),
+    );
+  });
+
+  it("invalidates an already-open box when the first queue revision arrives", async () => {
+    const client = statusEchoingClient();
+    renderBox(makeMergeBox(), { client, status: { ...unchangedStatus } });
+    expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(false);
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), {
+        ...unchangedStatus,
+        queueRevision: "first",
+      });
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(true),
+    );
+  });
+
+  it("follows the revision alone, whatever the other fields say", async () => {
+    const client = statusEchoingClient();
+    const status = { ...unchangedStatus, queueRevision: "a" };
+    renderBox(makeMergeBox(), { client, status });
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), { ...status, queueRevision: "b" });
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(true),
+    );
+  });
+
+  it("invalidates the box when auto-merge is cancelled elsewhere", async () => {
+    const client = statusEchoingClient();
+    renderBox(makeMergeBox(), {
+      client,
+      status: {
+        ...unchangedStatus,
+        queueRevision: "with-auto",
+      },
+    });
+    act(() => {
+      client.setQueryData(statusKey(fixtureRef), {
+        ...unchangedStatus,
+        queueRevision: "without-auto",
+      });
+    });
+    await waitFor(() =>
+      expect(client.getQueryState(mergeBoxKey(fixtureRef))?.isInvalidated).toBe(true),
+    );
+  });
+});
+
+describe("the merge queue in the box (async-merge §4.7)", () => {
+  const queuedTarget = { queueTarget: true };
+
+  it("merge when ready: no caret, two-step, armed double click sends one enqueue", async () => {
+    renderBox(
+      makeMergeBox({ ...queuedTarget, startActions: [{ action: "enqueue", pin: "pin-q" }] }),
+    );
+    expect(screen.queryByRole("button", { name: /merge method/i })).toBeNull();
+    const start = screen.getByRole("button", { name: "Merge when ready" });
+    expect(start.className).toBe("btn btn-primary");
+    expect(start.classList.contains("merge-start")).toBe(false);
+    expect(start.classList.contains("merge-start-solo")).toBe(false);
+    fireEvent.click(start);
+    fireEvent.click(confirmButton()!);
+    expect(mergeCalls()).toHaveLength(0);
+    await armConfirm();
+    fireEvent.click(confirmButton()!);
+    fireEvent.click(confirmButton()!);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+    expect(mergeRequestBody()).toMatchObject({
+      action: "enqueue",
+      pin: "pin-q",
+      deleteBranch: false,
+    });
+    expect(mergeRequestBody()).not.toHaveProperty("method");
+  });
+
+  it("in the queue: the queued strip and Remove from queue, which sends at once", async () => {
+    renderBox(
+      makeMergeBox({
+        ...queuedTarget,
+        inQueue: { position: 2, state: "QUEUED" },
+        startActions: [],
+        cancelActions: ["dequeue"],
+      }),
+    );
+    expect(screen.getByText("Queued to merge")).toBeTruthy();
+    expect(screen.getByText("Position 2 in the main merge queue")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Remove from queue" }));
+    await waitFor(() =>
+      expect(fetchSpy.mock.calls.some(([url]) => url.endsWith("/merge/dequeue"))).toBe(true),
+    );
+  });
+
+  it("a queued PR reported MERGED shows no Remove from queue", () => {
+    renderBox(
+      makeMergeBox({
+        ...queuedTarget,
+        prState: "MERGED",
+        gate: "merged",
+        inQueue: { position: 2, state: "QUEUED" },
+        startActions: [],
+        cancelActions: [],
+      }),
+    );
+    expect(screen.queryByRole("button", { name: "Remove from queue" })).toBeNull();
   });
 });

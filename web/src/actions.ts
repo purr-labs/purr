@@ -13,6 +13,7 @@ import type {
   FileView,
   FileViewUpdate,
   DeleteBranchResultPayload,
+  DequeueResultPayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeRequestBody,
   EnableAutoMergeResultPayload,
@@ -70,6 +71,7 @@ import { inboxItems, nextUnresolvedAfter } from "./lib/inbox.ts";
 import {
   assigneeKey,
   autoMergeKey,
+  dequeueKey,
   deleteBranchKey,
   commentKey,
   conversationCommentKey,
@@ -96,7 +98,9 @@ import { mapLine } from "./lib/lineMap.ts";
 import {
   MERGING_IN_BACKGROUND,
   autoMergeDisabledToast,
+  removedFromQueueToast,
   autoMergeEnabledToast,
+  mergeWhenReadyToast,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import {
@@ -3128,13 +3132,12 @@ const enableAutoMergeOn = async (
     const result = await post<EnableAutoMergeResultPayload>(prUrl(pr, "/merge/enable-auto"), input);
     void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     toast(
-      autoMergeEnabledToast({
-        number: pr.number,
-        method:
-          input.action === "enable_auto_merge"
-            ? input.method
-            : (result.autoMerge.mergeMethod ?? "MERGE"),
-      }),
+      input.action === "enable_auto_merge"
+        ? autoMergeEnabledToast({
+            number: pr.number,
+            method: input.method,
+          })
+        : mergeWhenReadyToast({ number: pr.number }),
     );
     return result;
   } catch (error) {
@@ -3170,6 +3173,25 @@ const disableAutoMergeOn = async (pr: PrRefPayload): Promise<DisableAutoMergeRes
 export const disableAutoMerge = (): Promise<DisableAutoMergeResultPayload> => {
   const pr = activePr();
   return runExclusive(autoMergeKey(pr), () => disableAutoMergeOn(pr));
+};
+
+const dequeueOn = async (pr: PrRefPayload): Promise<DequeueResultPayload> => {
+  try {
+    const result = await post<DequeueResultPayload>(prUrl(pr, "/merge/dequeue"), {});
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    toast(removedFromQueueToast({ number: pr.number }));
+    return result;
+  } catch (error) {
+    void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    failureToast("Failed to remove from the merge queue", error);
+    throw error;
+  }
+};
+
+/** Takes the active PR out of its merge queue — immediate, as on GitHub (§4.7). */
+export const dequeueFromMergeQueue = (): Promise<DequeueResultPayload> => {
+  const pr = activePr();
+  return runExclusive(dequeueKey(pr), () => dequeueOn(pr));
 };
 
 /**

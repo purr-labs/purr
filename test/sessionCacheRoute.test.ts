@@ -126,6 +126,25 @@ const mockGhReviewResponses = (
     "statusCheckRollup",
     JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }),
   );
+  fakeGh.respondAlways(
+    "mergeQueueEntry",
+    JSON.stringify({
+      data: {
+        q0: {
+          pullRequest: {
+            isInMergeQueue: false,
+            mergeQueueEntry: null,
+            autoMergeRequest: null,
+            baseRefName: "main",
+          },
+        },
+      },
+    }),
+  );
+  fakeGh.respondAlways(
+    "MergeBoxQueue",
+    JSON.stringify({ data: { repository: { mergeQueue: null } } }),
+  );
 };
 
 const startTestServer = async (
@@ -265,25 +284,32 @@ void test("disk session cache restores session and review instantly on reopen, r
     // Wait for the background refresh to complete via review-changed SSE
     await waitForEvent(sse.events, "review-changed");
     const callsDuringRun2 = fakeGh.calls().slice(callsBeforeRun2);
+    const statusCalls = callsDuringRun2.filter((c) => c.some((a) => a.includes(PR_STATUS_FIELDS)));
+    assert.equal(statusCalls.length, 1, "1 status check");
+    const reviewCalls = callsDuringRun2.filter((c) =>
+      c.some(
+        (a) =>
+          a.includes("reviews(states:[PENDING]") ||
+          a.includes("reviewThreads(first:50") ||
+          a.includes("comments(first:100") ||
+          a.includes("timelineItems(first:100"),
+      ),
+    );
+    assert.equal(reviewCalls.length, 4, "4 review refresh queries");
+    const recordedDuringRun2 = fakeGh.recorded().slice(callsBeforeRun2);
+    const queueCalls = recordedDuringRun2.filter((c) =>
+      (c.stdin ?? "").includes("mergeQueueEntry"),
+    );
+    assert.equal(queueCalls.length, 1, "1 queue batch");
+    const queueTargetCalls = callsDuringRun2.filter((c) =>
+      c.some((a) => a.includes("MergeBoxQueue")),
+    );
+    assert.equal(queueTargetCalls.length, 1, "1 queue target lookup");
     assert.equal(
       callsDuringRun2.length,
-      5,
-      "exact 5 gh calls: 1 status check + 4 review refresh queries",
+      7,
+      "exact total 7 gh calls: 1 status + 4 review + 1 queue batch + 1 queue target lookup",
     );
-    assert.deepEqual(callsDuringRun2[0], [
-      "pr",
-      "view",
-      "1",
-      "--repo",
-      "octo/diskcacheroute",
-      "--json",
-      PR_STATUS_FIELDS,
-    ]);
-    const reviewCalls = callsDuringRun2.slice(1);
-    assert.ok(reviewCalls.some((c) => c.some((a) => a.includes("reviews(states:[PENDING]"))));
-    assert.ok(reviewCalls.some((c) => c.some((a) => a.includes("reviewThreads(first:50"))));
-    assert.ok(reviewCalls.some((c) => c.some((a) => a.includes("comments(first:100"))));
-    assert.ok(reviewCalls.some((c) => c.some((a) => a.includes("timelineItems(first:100"))));
     const callsAfterRun2 = fakeGh.calls().length;
 
     // Now test POST /refresh on run2: user explicitly asks for refresh
@@ -309,8 +335,12 @@ void test("disk session cache restores session and review instantly on reopen, r
   // Run 3: test offline restore from disk cache. Offline, the poller's
   // first-seen status check fails the way gh fails without a network.
   reportGhFailure(new Error("check your internet connection"));
-  fakeGh.respondWhen(
+  fakeGh.respondAlways(
     PR_STATUS_FIELDS,
+    "!error:error connecting to api.github.com\ncheck your internet connection",
+  );
+  fakeGh.respondWhen(
+    "mergeQueueEntry",
     "!error:error connecting to api.github.com\ncheck your internet connection",
   );
   const run3 = await startTestServer();

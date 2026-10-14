@@ -188,6 +188,7 @@ import type {
   ConnectivityPayload,
   DeleteBranchResultPayload,
   DiffResponse,
+  DequeueResultPayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeResultPayload,
   GcResult,
@@ -3248,6 +3249,11 @@ export const startServer = async ({
         }
       }
     },
+    // The merge queue's state, for every watched PR in one batch per tick, and
+    // whether each PR's effective target has a queue (async-merge spec §3.10).
+    fetchQueueStatus: (refs, signal) =>
+      github.mergeQueueStatusFor(refs, signal === undefined ? {} : { signal }),
+    queueExists: (ref, branch) => github.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
     onDiff: (ref) => {
       const entry = sessions.peekEntry(ref);
       if (entry) {
@@ -5112,6 +5118,14 @@ export const startServer = async ({
      */
     "POST merge/disable-auto": async ({ session }, ref): Promise<DisableAutoMergeResultPayload> =>
       mergeService.cancel(session, ref, "disable-auto"),
+
+    /**
+     * Takes the PR out of its merge queue. A cancellation, like disable-auto:
+     * authorisation only, never blocked by a merge in flight or by the PR's
+     * start eligibility, and already-out is success (async-merge spec §3.2).
+     */
+    "POST merge/dequeue": async ({ session }, ref): Promise<DequeueResultPayload> =>
+      mergeService.cancel(session, ref, "dequeue"),
 
     /**
      * Re-requests a review from one login — the one mutation this layer

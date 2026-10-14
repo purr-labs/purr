@@ -607,7 +607,7 @@ export const makeMergeBox = (overrides: Partial<MergeBoxPayload> = {}): MergeBox
     },
     autoMerge: null,
     autoMergeAllowed: true,
-    queue: null,
+    queueTarget: false,
     mergeDisabled: false,
     stack: null,
     startActions: [],
@@ -636,7 +636,7 @@ const fixtureStartActions = (box: MergeBoxPayload): MergeBoxPayload["startAction
   box.writeAccess &&
   box.prState === "OPEN" &&
   !box.isDraft &&
-  box.queue === null &&
+  !box.queueTarget &&
   box.canMerge
     ? [{ action: "merge", pin: "pin-merge" }]
     : [];

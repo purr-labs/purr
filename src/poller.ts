@@ -10,6 +10,7 @@
 // PRs it has ever opened.
 
 import { refKey, type PrRef } from "./sessions.ts";
+import { terminalSafe } from "./terminalText.ts";
 import type {
   AssigneePayload,
   ChecksOverallState,
@@ -20,7 +21,10 @@ import type {
   PrActivityPayload,
   PrChecksPayload,
   PrGithubState,
+  PrAutoMergePayload,
   PrLifecyclePayload,
+  PrQueueEntryPayload,
+  PrQueueSummary,
   PrStatusPayload,
   ReviewerState,
   ReviewStatePayload,
@@ -272,6 +276,20 @@ export interface PollerDeps {
    */
   ownMergeState?: (ref: PrRef) => Promise<OwnMergeState | null>;
   /**
+   * ONE batched read per tick of every watched PR's queue entry, auto-merge and
+   * targets, keyed by `refKey` (async-merge spec §3.10). A PR missing from the
+   * answer keeps its last observation.
+   */
+  fetchQueueStatus?: (
+    refs: PrRef[],
+    /** Aborted when the batch outlives its deadline: the read must stop, not linger. */
+    signal?: AbortSignal,
+  ) => Promise<Map<string, QueueObservation>>;
+  /** How long a queue batch may take before the next tick abandons it. Defaults to 30s. */
+  queueBatchTimeoutMs?: number;
+  /** Whether `branch` merges through a queue; asked only when a PR's effective target is new or changed. */
+  queueExists?: (ref: PrRef, branch: string) => Promise<boolean>;
+  /**
    * Called when the PR's `updatedAt` moves upstream.
    * Runs after overlapped checks, so purr's own mutations are excluded.
    */
@@ -279,6 +297,48 @@ export interface PollerDeps {
   /** The longest `settled` waits for a first-seen check. Defaults to 5s. */
   settleTimeoutMs?: number;
 }
+
+/**
+ * One PR's answer from the poller's queue batch (async-merge spec §3.10):
+ * its base, its stack's trunk (the effective target when present), its queue
+ * entry and its auto-merge request.
+ */
+export interface QueueObservation {
+  baseRefName: string;
+  stackBaseRefName: string | null;
+  queue: PrQueueEntryPayload | null;
+  autoMerge: PrAutoMergePayload | null;
+}
+
+/** What a `queue` event compares. Not the estimate, which moves on its own. */
+const queueSummary = (observed: QueueObservation): PrQueueSummary => ({
+  queued: observed.queue !== null,
+  position: observed.queue?.position ?? null,
+  autoMerge: observed.autoMerge !== null,
+  state: observed.queue?.state ?? null,
+  entryId: observed.queue?.entryId ?? null,
+});
+
+/**
+ * THE identity of a PR's queue state (async-merge spec §3.10): its entry, place
+ * and state, and its auto-merge request in full — never GitHub's estimate, which
+ * moves on its own every tick. A change here is a `queue` event, and the status
+ * payload's `queueRevision` is built from it, so the client's refetch and the
+ * activity feed can never disagree about what counts as a change.
+ */
+const queueIdentity = (observed: QueueObservation | null): string =>
+  observed === null
+    ? "none"
+    : JSON.stringify([
+        observed.queue === null
+          ? null
+          : [observed.queue.entryId, observed.queue.position, observed.queue.state],
+        observed.autoMerge === null
+          ? null
+          : [observed.autoMerge.enabledAt, observed.autoMerge.method, observed.autoMerge.login],
+      ]);
+
+const DEFAULT_QUEUE_BATCH_TIMEOUT_MS = 30_000;
 
 /** How long a held MERGED transition waits for its own merge to settle. */
 export const HELD_MERGE_RELEASE_MS = 2 * 60 * 1000;
@@ -406,6 +466,10 @@ export interface Poller {
    * `at` = now and `observedAt` = when the poller first saw it.
    */
   releaseMerged: (ref: PrRef, opId: string, mergeCommitOid: string | null) => void;
+  /** A box read's own answer to "does the effective target have a queue" (async-merge spec §3.10). */
+  recordQueueTarget: (ref: PrRef, target: string, exists: boolean) => void;
+  /** The effective target's queue status; null until read. */
+  queueTarget: (ref: PrRef) => boolean | null;
   /** Clears every interval. Call on server shutdown to avoid leaking timers. */
   stop: () => void;
 }
@@ -484,6 +548,13 @@ interface TrackedPr {
    * a change here even after `mutating` is back to 0.
    */
   mutationsBegun: number;
+  /** The queue batch's last answer for this PR; null until the first one (§3.10). */
+  queue: QueueObservation | null;
+  /** The effective target `queueTarget` was read for; null until read. */
+  queueTargetFor: string | null;
+  queueTarget: boolean | null;
+  /** `mutationsBegun` when the queue was last observed: an own mutation since then owns the change. */
+  queueMutationsSeen: number;
   /** Resolves on the first status fetch to finish after a first-seen `touch`; already resolved for a `track` seed. */
   fetched: Promise<void>;
   markFetched: () => void;
@@ -497,7 +568,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const intervalMs = deps.intervalMs ?? defaultIntervalMs();
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
   const settleTimeoutMs = deps.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
-  const log = deps.log ?? ((message: string) => console.error(message));
+  const log = deps.log ?? ((message: string) => console.error(terminalSafe(message)));
   const tracked = new Map<string, TrackedPr>();
   /** In-flight direct fetches for `currentHeadOid`, single-flighted per PR key. */
   const headFetches = new Map<string, Promise<PrStatus>>();
@@ -511,6 +582,157 @@ export const createPoller = (deps: PollerDeps): Poller => {
   // `gh` calls it's saving.
   /** Ops that settled recently, so a hook read that raced the settlement is not held. */
   const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
+
+  /** The queue batch's recurring interval (§3.10): one per poller, armed with the first PR. */
+  let queueTimer: ReturnType<typeof setInterval> | null = null;
+  /** When the in-flight queue batch started; null when none is in flight. */
+  let queueBatchStartedAt: number | null = null;
+  /** Bumped per batch, so an abandoned batch's late answer is discarded. */
+  let queueBatchGeneration = 0;
+  /** Latch: log a queue batch failure once until a batch succeeds (like pollOnce's errored). */
+  let queueBatchErrored = false;
+  /** Aborts the in-flight batch's read when it is abandoned or the poller stops. */
+  let queueBatchAbort: AbortController | null = null;
+  const queueBatchTimeoutMs = deps.queueBatchTimeoutMs ?? DEFAULT_QUEUE_BATCH_TIMEOUT_MS;
+
+  const inFlightQueueLookups = new Set<string>();
+
+  const watchedStates = (): TrackedPr[] =>
+    [...tracked.values()].filter((state) => Date.now() - state.lastAccess < idleMs);
+
+  const recordQueueTarget = (ref: PrRef, target: string, exists: boolean): void => {
+    const state = tracked.get(refKey(ref));
+    if (!state) return;
+    state.queueTarget = exists;
+    state.queueTargetFor = target;
+  };
+
+  const triggerQueueTargetLookup = (state: TrackedPr, target: string): void => {
+    if (deps.queueExists === undefined) return;
+    if (state.queueTargetFor === target) return;
+    const key = refKey(state.ref);
+    if (inFlightQueueLookups.has(key)) return;
+    inFlightQueueLookups.add(key);
+    void (async () => {
+      try {
+        const exists = await deps.queueExists!(state.ref, target);
+        recordQueueTarget(state.ref, target, exists);
+      } catch {
+        // Left unread: later batches ask again when target still differs
+      } finally {
+        inFlightQueueLookups.delete(key);
+      }
+    })();
+  };
+
+  const applyQueueObservation = async (
+    state: TrackedPr,
+    observed: QueueObservation,
+  ): Promise<void> => {
+    const previous = state.queue;
+    state.queue = observed;
+    const effectiveTarget = observed.stackBaseRefName ?? observed.baseRefName;
+    if (effectiveTarget !== state.queueTargetFor) {
+      triggerQueueTargetLookup(state, effectiveTarget);
+    }
+    // The two-part own-mutation rule for the queue channel (mirroring pollOnce/acknowledgeOwnUpdate):
+    // Part 2: the first answer after an own mutation reseeds instead of diffing. A change caused by
+    // purr's own mutation (an enqueue, a dequeue) is folded in silently without appending a spurious
+    // "queue" event — whether the mutation is still running or landed between two queue ticks.
+    const ownChange = state.mutating > 0 || state.mutationsBegun !== state.queueMutationsSeen;
+    state.queueMutationsSeen = state.mutationsBegun;
+    if (previous !== null && !ownChange) {
+      const from = queueSummary(previous);
+      const to = queueSummary(observed);
+      if (queueIdentity(previous) !== queueIdentity(observed)) {
+        const now = Date.now();
+        state.events = pruneEvents(
+          [{ type: "queue", at: new Date(now).toISOString(), from, to }, ...state.events],
+          now,
+        );
+      }
+    }
+  };
+
+  let promptQueuePending = false;
+  let promptQueueFollowup = false;
+  const triggerPromptQueue = (): void => {
+    if (deps.fetchQueueStatus === undefined) return;
+    if (queueBatchStartedAt !== null) {
+      promptQueueFollowup = true;
+      return;
+    }
+    if (promptQueuePending) return;
+    promptQueuePending = true;
+    queueMicrotask(() => {
+      promptQueuePending = false;
+      void queueTick();
+    });
+  };
+
+  const queueTick = async (): Promise<void> => {
+    if (deps.fetchQueueStatus === undefined) return;
+    // A batch older than its deadline is abandoned, never waited on forever: a
+    // read that hangs must not stop queue observation for every PR (§3.10).
+    if (queueBatchStartedAt !== null) {
+      if (Date.now() - queueBatchStartedAt < queueBatchTimeoutMs) return;
+      log("purr: merge-queue status read timed out; reading again");
+      queueBatchAbort?.abort();
+    }
+    const states = watchedStates();
+    if (states.length === 0) return;
+    const snapshots = new Map<TrackedPr, { busyAtStart: boolean; begunAtStart: number }>();
+    for (const state of states) {
+      snapshots.set(state, {
+        busyAtStart: state.mutating > 0,
+        begunAtStart: state.mutationsBegun,
+      });
+    }
+    const generation = ++queueBatchGeneration;
+    queueBatchStartedAt = Date.now();
+    const abort = new AbortController();
+    queueBatchAbort = abort;
+    try {
+      const answers = await deps.fetchQueueStatus(
+        states.map((state) => state.ref),
+        abort.signal,
+      );
+      if (generation !== queueBatchGeneration) return; // abandoned: a newer batch owns state
+      await Promise.all(
+        states.map(async (state) => {
+          // Part 1 of the queue channel's own-mutation rule: drop an overlapped answer. If an own
+          // mutation was in flight when the batch started, began while the fetch was out, or is in flight
+          // now, this batch's answer may be pre-mutation or racing the mutation — discard it.
+          const snapshot = snapshots.get(state);
+          const overlapped =
+            snapshot !== undefined &&
+            (snapshot.busyAtStart ||
+              state.mutating > 0 ||
+              state.mutationsBegun !== snapshot.begunAtStart);
+          if (overlapped) return;
+          const observed = answers.get(refKey(state.ref));
+          if (observed !== undefined) await applyQueueObservation(state, observed);
+        }),
+      );
+      queueBatchErrored = false;
+    } catch (error) {
+      if (generation === queueBatchGeneration) {
+        if (!queueBatchErrored) {
+          queueBatchErrored = true;
+          const message = error instanceof Error ? error.message : String(error);
+          log(`purr: merge-queue status failed: ${message}`);
+        }
+      }
+    } finally {
+      if (generation === queueBatchGeneration) {
+        queueBatchStartedAt = null;
+        if (promptQueueFollowup) {
+          promptQueueFollowup = false;
+          triggerPromptQueue();
+        }
+      }
+    }
+  };
 
   const publishHeld = (state: TrackedPr, held: HeldTransition): void => {
     if (held.event.type !== "state") return;
@@ -646,6 +868,11 @@ export const createPoller = (deps: PollerDeps): Poller => {
     const timer = setInterval(() => {
       void pollOnce(ref, key);
     }, intervalMs);
+    if (queueTimer === null && deps.fetchQueueStatus !== undefined) {
+      queueTimer = setInterval(() => {
+        void queueTick();
+      }, intervalMs);
+    }
     const { promise: fetched, resolve: markFetched } = Promise.withResolvers<void>();
     tracked.set(key, {
       ref,
@@ -660,6 +887,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
       mutating: 0,
       mutationStartedAt: null,
       mutationsBegun: 0,
+      queue: existing?.queue ?? null,
+      queueTargetFor: existing?.queueTargetFor ?? null,
+      queueTarget: existing?.queueTarget ?? null,
+      queueMutationsSeen: existing?.queueMutationsSeen ?? 0,
       fetched,
       markFetched,
     });
@@ -691,6 +922,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       }
       seed(ref, key, baseline, undefined);
       void pollOnce(ref, key);
+      triggerPromptQueue();
     },
 
     settled: (ref) => {
@@ -769,7 +1001,16 @@ export const createPoller = (deps: PollerDeps): Poller => {
         state.baseline.baseRefName !== undefined &&
         state.latest.baseRefName !== state.baseline.baseRefName;
       const changed = headMoved || baseMoved || state.latest.updatedAt !== state.baseline.updatedAt;
-      return { changed, headMoved, baseMoved, updatedAt: state.latest.updatedAt };
+      return {
+        changed,
+        headMoved,
+        baseMoved,
+        updatedAt: state.latest.updatedAt,
+        ...((state.queue !== null || state.queueTarget !== null) && {
+          queueRevision: `${queueIdentity(state.queue)}|${String(state.queueTarget)}`,
+          queueEstimateSeconds: state.queue?.queue?.estimatedTimeToMerge ?? null,
+        }),
+      };
     },
 
     checks: (ref) => {
@@ -813,10 +1054,11 @@ export const createPoller = (deps: PollerDeps): Poller => {
       if (state) settleHeld(state, opId, mergeCommitOid);
     },
 
-    watched: () =>
-      [...tracked.values()]
-        .filter((state) => Date.now() - state.lastAccess < idleMs)
-        .map((state) => state.ref),
+    recordQueueTarget,
+
+    queueTarget: (ref) => tracked.get(refKey(ref))?.queueTarget ?? null,
+
+    watched: () => watchedStates().map((state) => state.ref),
 
     activity: (ref) => {
       const state = tracked.get(refKey(ref));
@@ -847,6 +1089,11 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     stop: () => {
+      promptQueueFollowup = false;
+      if (queueTimer !== null) clearInterval(queueTimer);
+      queueBatchAbort?.abort();
+      queueTimer = null;
+      inFlightQueueLookups.clear();
       for (const state of tracked.values()) {
         clearInterval(state.timer);
         for (const held of state.held) clearTimeout(held.timer);

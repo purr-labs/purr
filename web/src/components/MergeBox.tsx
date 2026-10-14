@@ -20,12 +20,14 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { Menu } from "@base-ui/react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import type { MergeOperationView } from "@purr/api-types";
 
 import {
   acknowledgeMergeOperation,
   deleteHeadBranch,
+  dequeueFromMergeQueue,
   disableAutoMerge,
   enableAutoMerge,
   mergePullRequest,
@@ -33,7 +35,13 @@ import {
 import { ApiError } from "../api.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { newClientToken } from "../lib/mergeOperations.ts";
-import { autoMergeKey, deleteBranchKey, mergeKey, useInflight } from "../lib/inflight.ts";
+import {
+  autoMergeKey,
+  deleteBranchKey,
+  dequeueKey,
+  mergeKey,
+  useInflight,
+} from "../lib/inflight.ts";
 import {
   autoMergeRequestFor,
   headMovedUnderEditor,
@@ -49,12 +57,11 @@ import {
   type MergeOperationNotice,
 } from "../lib/mergeBox.ts";
 import {
-  AUTO_MERGE_REQUIREMENTS_NOTE,
   CANCEL,
   COMMIT_MESSAGE_LABEL,
   COMMIT_TITLE_LABEL,
   DELETE_BRANCH_BUTTON,
-  DISABLE_AUTO_MERGE_BUTTON,
+  REMOVE_FROM_QUEUE,
   DISMISS,
   MERGE_METHOD_COPY,
   RESET_TO_DEFAULT,
@@ -350,6 +357,7 @@ export const MergeBox = (): ReactNode => {
   const status = useStatus().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
+  const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
 
   // `m`'s destination. A nonce, not a boolean: switching to a tab whose pane is
   // already open must not steal the keyboard (see `mergeFocusNonce` in store.ts).
@@ -378,6 +386,25 @@ export const MergeBox = (): ReactNode => {
     }
     lastSeen.current = updatedAt;
   }, [updatedAt, pr]);
+
+  // The merge queue and auto-merge move without touching `updatedAt` (a position
+  // change, an ejection, auto-merge cancelled elsewhere): the poller reports
+  // them as an opaque `queueRevision` on the status payload, and a change
+  // refetches the box (async-merge §3.10). What counts as a change is the
+  // server's decision, made once, alongside its `queue` activity events.
+  // `null` = a status with no revision yet; the first revision after it is a
+  // change too (the box may have been read before the first queue batch).
+  const queueKey = status === undefined ? undefined : (status.queueRevision ?? null);
+  const boxClient = useQueryClient();
+  /** `undefined` until the first status is seen: that one is the baseline. */
+  const lastQueueKey = useRef<string | null | undefined>(undefined);
+  useEffect(() => {
+    if (queueKey === undefined || pr === null) return;
+    if (lastQueueKey.current !== undefined && lastQueueKey.current !== queueKey) {
+      void boxClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+    }
+    lastQueueKey.current = queueKey;
+  }, [queueKey, pr, boxClient]);
 
   // §3.4: a head that moved under an open editor collapses it back to step 1,
   // keeping the edited text. Three separate ways that can happen, and the middle
@@ -453,6 +480,7 @@ export const MergeBox = (): ReactNode => {
               repo: pr.repo,
               number: pr.number,
               commitCount: session.commits.length,
+              queueEstimateSeconds: status?.queueEstimateSeconds ?? null,
             },
             operations,
           ),
@@ -539,7 +567,9 @@ export const MergeBox = (): ReactNode => {
       {view.autoMergeNotice !== null && (
         <div className="merge-note merge-auto-merge">
           <span>{view.autoMergeNotice}</span>
-          <span className="merge-auto-merge-sub">{AUTO_MERGE_REQUIREMENTS_NOTE}</span>
+          {view.autoMergeDetail !== null && (
+            <span className="merge-auto-merge-sub">{view.autoMergeDetail}</span>
+          )}
         </div>
       )}
       {view.staleNotice !== null && (
@@ -588,8 +618,25 @@ export const MergeBox = (): ReactNode => {
           >
             <ButtonProgress
               busy={autoMergeBusy}
-              idleLabel={DISABLE_AUTO_MERGE_BUTTON}
+              idleLabel={view.disableAutoMergeLabel}
               busyLabel="Disabling…"
+            />
+          </button>
+        </div>
+      )}
+      {view.canDequeue && (
+        <div className="merge-actions">
+          {/* Immediate, no confirm step — GitHub's own Remove from queue (§4.7). */}
+          <button
+            type="button"
+            className="btn merge-dequeue"
+            disabled={dequeueBusy}
+            onClick={() => void dequeueFromMergeQueue()}
+          >
+            <ButtonProgress
+              busy={dequeueBusy}
+              idleLabel={REMOVE_FROM_QUEUE}
+              busyLabel="Removing…"
             />
           </button>
         </div>
@@ -619,7 +666,9 @@ export const MergeBox = (): ReactNode => {
             <Tooltip content={view.disabledReason ?? view.explainer}>
               <button
                 type="button"
-                className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"} merge-start`}
+                className={`btn ${presentation?.danger ? "btn-danger" : "btn-primary"}${
+                  presentation?.caret ? " merge-start" : ""
+                }`}
                 ref={startRef}
                 disabled={!view.canStart}
                 onClick={() => {

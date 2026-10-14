@@ -459,7 +459,8 @@ void test("a merge queue on the base branch is reported even when this PR is not
   // in it — so the banner keys off the base's queue, and the entry only adds
   // position (§1.8).
   const box = derive({ repository: { mergeQueue: { id: "MQ_1" } } });
-  assert.deepEqual(box.queue, { position: null, state: null });
+  assert.equal(box.queueTarget, true);
+  assert.equal(box.inQueue, null);
 });
 
 void test("a queued PR carries its position", () => {
@@ -467,12 +468,13 @@ void test("a queued PR carries its position", () => {
     repository: { mergeQueue: { id: "MQ_1" } },
     pr: { mergeQueueEntry: { id: "MQE_1", position: 3, state: "QUEUED" } },
   });
-  assert.deepEqual(box.queue, { position: 3, state: "QUEUED" });
+  assert.equal(box.queueTarget, true);
+  assert.deepEqual(box.inQueue, { position: 3, state: "QUEUED" });
 });
 
 void test("no queue on the base means no banner, even with a stale entry", () => {
   const box = derive({ pr: { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } } });
-  assert.equal(box.queue, null);
+  assert.equal(box.queueTarget, false);
 });
 
 void test("auto-merge is reported when enabled", () => {
@@ -527,6 +529,23 @@ void test("auto-merge is not offered when repo disallows auto-merge even if view
       viewerCanDisableAutoMerge: false,
       effectiveTarget: "main",
     }),
+    false,
+  );
+
+  const queuedBox = derive({
+    repository: { autoMergeAllowed: false, mergeQueue: { id: "MQ_1" } },
+    pr: { mergeStateStatus: "BLOCKED", viewerCanEnableAutoMerge: true },
+  });
+  assert.equal(queuedBox.autoMergeAllowed, false);
+  assert.equal(queuedBox.queueTarget, true);
+  assert.equal(autoOffered(queuedBox), false);
+  assert.equal(
+    queuedBox.startActions.some((a) => a.action === "merge_when_ready"),
+    false,
+    "neither enable_auto_merge nor merge_when_ready offered on queued target",
+  );
+  assert.equal(
+    queuedBox.startActions.some((a) => a.action === "enable_auto_merge"),
     false,
   );
 });
@@ -811,7 +830,7 @@ void test("deriveMergeBox: a non-stacked PR gets stack: null and is otherwise id
     },
     autoMerge: null,
     autoMergeAllowed: true,
-    queue: null,
+    queueTarget: false,
     mergeDisabled: false,
   });
 });
@@ -872,27 +891,37 @@ const deriveStack = (o: {
   lowerUnmerged: number;
   admin: boolean;
   status: "CLEAN" | "BLOCKED";
+  queue?: boolean;
+  lowerStatus?: "CLEAN" | "BLOCKED";
 }) => {
   const lower = Array.from({ length: o.lowerUnmerged }, (_, i) =>
-    layer(i + 1, { number: 100 + i, state: "OPEN", isDraft: false, mergeStateStatus: "CLEAN" }),
+    layer(i + 1, {
+      number: 100 + i,
+      state: "OPEN",
+      isDraft: false,
+      mergeStateStatus: o.lowerStatus ?? "CLEAN",
+    }),
   );
   const position = o.lowerUnmerged + 1;
   const nodes = [
     ...lower,
     layer(position, { number: 7, state: "OPEN", isDraft: false, mergeStateStatus: o.status }),
   ];
-  return deriveWith({
-    mergeStateStatus: o.status,
-    viewerCanMergeAsAdmin: o.admin,
-    headRefOid: "7".padEnd(40, "0"),
-    stackEntry: { position },
-    stack: {
-      number: 5,
-      size: o.complete ? nodes.length : nodes.length + 1,
-      baseRefName: "main",
-      entries: { nodes },
+  return deriveWith(
+    {
+      mergeStateStatus: o.status,
+      viewerCanMergeAsAdmin: o.admin,
+      headRefOid: "7".padEnd(40, "0"),
+      stackEntry: { position },
+      stack: {
+        number: 5,
+        size: o.complete ? nodes.length : nodes.length + 1,
+        baseRefName: "main",
+        entries: { nodes },
+      },
     },
-  });
+    o.queue === true ? { mergeQueue: { id: "MQ" } } : {},
+  );
 };
 
 const bypassPinOf = (box: MergeBoxPayload): string | undefined =>
@@ -954,9 +983,10 @@ void test("PR 1 offer table", () => {
     ),
     ["bypass_merge", "enable_auto_merge"],
   );
+  // A queued target offers no direct merge; the queue's own offers are PR 2's table.
   assert.deepEqual(
     actionsOf(deriveWith({ mergeStateStatus: "CLEAN" }, { mergeQueue: { id: "MQ" } })),
-    [],
+    ["enqueue"],
   );
   assert.deepEqual(
     actionsOf(
@@ -965,7 +995,7 @@ void test("PR 1 offer table", () => {
         { mergeQueue: { id: "MQ" } },
       ),
     ),
-    ["bypass_merge"],
+    ["bypass_merge", "enqueue"],
   );
   assert.deepEqual(
     actionsOf(deriveWith({ mergeStateStatus: "DIRTY", viewerCanMergeAsAdmin: true })),
@@ -1014,4 +1044,85 @@ void test("bypass never on an incomplete stack nor with unmerged layers below; n
     actionsOf(deriveStack({ complete: false, lowerUnmerged: 0, admin: false, status: "CLEAN" })),
     [],
   );
+});
+
+/* ------------------------------------------------- PR 2 offer table (async-merge §3.2) */
+
+const QUEUED = { mergeQueue: { id: "MQ" } };
+const ENTRY = {
+  mergeQueueEntry: { id: "MQE_1", position: 2, state: "QUEUED" },
+};
+
+void test("PR 2: a regular PR on a queued target enqueues when mergeable, merges when ready when blocked or behind", () => {
+  assert.deepEqual(actionsOf(deriveWith({ mergeStateStatus: "CLEAN" }, QUEUED)), ["enqueue"]);
+  for (const status of ["BLOCKED", "BEHIND"] as const) {
+    assert.deepEqual(
+      actionsOf(deriveWith({ mergeStateStatus: status, viewerCanEnableAutoMerge: true }, QUEUED)),
+      ["merge_when_ready"],
+      status,
+    );
+  }
+  // Not when auto-merge (merge when ready) is already armed, nor when the repo disallows it.
+  assert.deepEqual(
+    actionsOf(
+      deriveWith(
+        {
+          mergeStateStatus: "BLOCKED",
+          viewerCanEnableAutoMerge: true,
+          autoMergeRequest: { enabledAt: "x", mergeMethod: null, enabledBy: null },
+        },
+        QUEUED,
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    actionsOf(
+      deriveWith(
+        { mergeStateStatus: "BLOCKED", viewerCanEnableAutoMerge: true },
+        { ...QUEUED, autoMergeAllowed: false },
+      ),
+    ),
+    [],
+  );
+});
+
+void test("PR 2: a PR already in the queue offers dequeue and no start; an unqueued one offers no dequeue", () => {
+  const queued = deriveWith({ mergeStateStatus: "CLEAN", ...ENTRY }, QUEUED);
+  assert.deepEqual(actionsOf(queued), []);
+  assert.deepEqual(queued.cancelActions, ["dequeue"]);
+  assert.deepEqual(deriveWith({ mergeStateStatus: "CLEAN" }, QUEUED).cancelActions, []);
+});
+
+void test("PR 2: a queued PR whose start eligibility is gone (draft, dirty) still offers dequeue", () => {
+  assert.deepEqual(
+    deriveWith({ mergeStateStatus: "CLEAN", isDraft: true, ...ENTRY }, QUEUED).cancelActions,
+    ["dequeue"],
+  );
+  assert.deepEqual(deriveWith({ mergeStateStatus: "DIRTY", ...ENTRY }, QUEUED).cancelActions, [
+    "dequeue",
+  ]);
+  assert.deepEqual(
+    deriveWith({ mergeStateStatus: "CLEAN", ...ENTRY }, { ...QUEUED, viewerPermission: "READ" })
+      .cancelActions,
+    [],
+  );
+});
+
+void test("PR 2: a stacked PR enqueues only with a complete picture and every layer mergeable; never merge when ready", () => {
+  const stack = (o: Partial<Parameters<typeof deriveStack>[0]>) =>
+    actionsOf(
+      deriveStack({
+        complete: true,
+        lowerUnmerged: 1,
+        admin: false,
+        status: "CLEAN",
+        queue: true,
+        ...o,
+      }),
+    );
+  assert.deepEqual(stack({}), ["enqueue"]);
+  assert.deepEqual(stack({ complete: false }), []);
+  assert.deepEqual(stack({ lowerStatus: "BLOCKED" }), []);
+  assert.deepEqual(stack({ status: "BLOCKED" }), []);
 });

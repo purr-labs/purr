@@ -1509,7 +1509,11 @@ export const useStackIdentityRefresh = (): void => {
         const stack = identities[key]?.stack;
         if (stack) {
           const relevant = payload.events.some(
-            (event) => (event.type === "state" || event.type === "commits") && event.at > seen,
+            // A lower layer entering or leaving the queue moves the layers
+            // above it too (async-merge §3.10).
+            (event) =>
+              (event.type === "state" || event.type === "commits" || event.type === "queue") &&
+              event.at > seen,
           );
           if (relevant) groupsToRefresh.add(stackGroupKey(tab, stack.number));
         }

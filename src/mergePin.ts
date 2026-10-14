@@ -39,13 +39,13 @@ export const mergeActionPin = (input: PinInput): string =>
 
 export const pinInputFor = (
   action: MergeStartAction,
-  box: Pick<MergeBoxPayload, "headRefOid" | "queue" | "stack" | "gate" | "blocked">,
+  box: Pick<MergeBoxPayload, "headRefOid" | "queueTarget" | "stack" | "gate" | "blocked">,
   effectiveTarget: string,
 ): PinInput => ({
   action,
   headOid: box.headRefOid,
   effectiveTarget,
-  queuePresent: box.queue !== null,
+  queuePresent: box.queueTarget,
   mergeSet: (box.stack?.mergeSet ?? []).map((layer) => [layer.number, layer.headOid]),
   gate: box.gate,
   blockedKind: box.blocked?.kind ?? null,

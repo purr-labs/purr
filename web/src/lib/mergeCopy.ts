@@ -347,6 +347,33 @@ export const INCOMPLETE_STACK = "GitHub didn't return the whole stack — merge 
 /** In place of the editor for a queue action: the queue, not purr, writes the messages (§4.2). */
 export const QUEUE_WRITES_MESSAGES = "The merge queue writes the commit messages.";
 
+/** The merge queue's own actions and states (async-merge spec §4.7). */
+export const MERGE_WHEN_READY = "Merge when ready";
+export const CONFIRM_MERGE_WHEN_READY = "Confirm merge when ready";
+export const ENQUEUE_EXPLAINER = "This pull request will be added to the merge queue.";
+export const WHEN_READY_EXPLAINER =
+  "This pull request will be added to the merge queue once all requirements are met.";
+export const WILL_QUEUE_WHEN_READY = "Will be added to the merge queue when ready";
+export const QUEUED_HEADLINE = "Queued to merge";
+export const REMOVE_FROM_QUEUE = "Remove from queue";
+/** "Position N in the <base> merge queue · about M min", leaving out what GitHub didn't give. */
+export const queuedDetail = (
+  position: number | null,
+  base: string,
+  seconds: number | null,
+): string =>
+  [
+    position === null
+      ? `In the ${base} merge queue`
+      : `Position ${position} in the ${base} merge queue`,
+    seconds === null ? null : `about ${Math.ceil(seconds / 60)} min`,
+  ]
+    .filter((part) => part !== null)
+    .join(" · ");
+export const stackWhenReady = (k: number): string => `Merge ${k} pull requests when ready`;
+export const queueBehindDetail = (base: string): string =>
+  `The merge queue tests it against the latest ${base}.`;
+
 /** The bypass consent checkbox, its two buttons and its scope line (async-merge spec §4.3). */
 export const BYPASS_CHECKBOX = "Merge without waiting for requirements to be met (bypass rules)";
 export const BYPASS_BUTTON = "Bypass rules and merge";
@@ -418,8 +445,14 @@ export const autoMergeNotice = (login: string | null, method: MergeMethod | null
 export const autoMergeEnabledToast = (input: { number: number; method: MergeMethod }): string =>
   `Auto-merge enabled for #${input.number} (${input.method.toLowerCase()})`;
 
+export const mergeWhenReadyToast = (input: { number: number }): string =>
+  `#${input.number} will be added to the merge queue when ready`;
+
 export const autoMergeDisabledToast = (input: { number: number }): string =>
   `Auto-merge disabled for #${input.number}`;
+
+export const removedFromQueueToast = (input: { number: number }): string =>
+  `Removed #${input.number} from the merge queue`;
 
 /** §3.6: the confirm step names its target, because purr's tab strip shows many PRs. */
 export const mergeTargetLine = (input: {

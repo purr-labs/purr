@@ -16,6 +16,7 @@ import {
   firstJsonObject,
   isGhError,
   mergeAsync,
+  mergeQueueStatusFor,
   pullRequestFor,
   pullRequestIdentities,
   pullRequestStatusFor,
@@ -927,3 +928,116 @@ void test("mergedHeadOf answers with the PR merged from that branch at or before
   // Retargeted before the lower layer merged: the first merge after it.
   assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-02-01T00:00:00Z"), "older-head");
 });
+
+void test("mergeQueueStatusFor reads every ref in one aliased call and keys by refKey", async (t) => {
+  const gh = installRecordingGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "isInMergeQueue",
+    JSON.stringify({
+      data: {
+        q0: {
+          pullRequest: {
+            baseRefName: "layer-1",
+            stack: { baseRefName: "main" },
+            isInMergeQueue: true,
+            mergeQueueEntry: {
+              id: "MQE_1",
+              position: 2,
+              state: "QUEUED",
+              enqueuedAt: "2026-10-05T12:00:00Z",
+              estimatedTimeToMerge: 600,
+            },
+            autoMergeRequest: null,
+          },
+        },
+        q1: {
+          pullRequest: {
+            baseRefName: "main",
+            stack: null,
+            isInMergeQueue: false,
+            mergeQueueEntry: null,
+            autoMergeRequest: {
+              enabledAt: "2026-10-05T11:00:00Z",
+              mergeMethod: "SQUASH",
+              enabledBy: { login: "alice" },
+            },
+          },
+        },
+        q2: null,
+      },
+    }),
+  );
+  const statuses = await mergeQueueStatusFor([
+    { owner: "Octo", repo: "purr", number: 1 },
+    { owner: "octo", repo: "purr", number: 2 },
+    { owner: "octo", repo: "gone", number: 3 },
+  ]);
+  assert.equal(gh.calls().length, 1);
+  assert.deepEqual(statuses.get("octo/purr#1"), {
+    baseRefName: "layer-1",
+    stackBaseRefName: "main",
+    queue: {
+      entryId: "MQE_1",
+      position: 2,
+      state: "QUEUED",
+      enqueuedAt: "2026-10-05T12:00:00Z",
+      estimatedTimeToMerge: 600,
+    },
+    autoMerge: null,
+  });
+  assert.deepEqual(statuses.get("octo/purr#2")?.autoMerge, {
+    enabledAt: "2026-10-05T11:00:00Z",
+    method: "SQUASH",
+    login: "alice",
+  });
+  assert.equal(
+    statuses.has("octo/gone#3"),
+    false,
+    "an unanswered alias keeps its last observation",
+  );
+});
+
+void test("mergeQueueStatusFor keeps the answers it got when one alias is inaccessible", async (t) => {
+  const gh = installRecordingGh(t, { defaultDeny: true });
+  gh.respondWhen(
+    "isInMergeQueue",
+    `!partial:${JSON.stringify({
+      data: {
+        q0: {
+          pullRequest: {
+            baseRefName: "main",
+            stack: null,
+            isInMergeQueue: false,
+            mergeQueueEntry: null,
+            autoMergeRequest: null,
+          },
+        },
+        q1: null,
+      },
+      errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository", path: ["q1"] }],
+    })}`,
+  );
+  const statuses = await mergeQueueStatusFor([
+    { owner: "o", repo: "r", number: 1 },
+    { owner: "o", repo: "gone", number: 2 },
+  ]);
+  assert.equal(statuses.get("o/r#1")?.baseRefName, "main");
+  assert.equal(statuses.has("o/gone#2"), false);
+});
+
+void test(
+  "mergeQueueStatusFor stops the gh read when its signal aborts",
+  { timeout: 10_000 },
+  async (t) => {
+    const gh = installRecordingGh(t, { defaultDeny: true });
+    // Never released: the abort is what must end the read.
+    const gate = gh.respondWhenGated("isInMergeQueue", JSON.stringify({ data: {} }));
+    const abort = new AbortController();
+    const read = mergeQueueStatusFor([{ owner: "o", repo: "r", number: 1 }], {
+      signal: abort.signal,
+    });
+    await gate.reached();
+    abort.abort();
+    await assert.rejects(read);
+  },
+);

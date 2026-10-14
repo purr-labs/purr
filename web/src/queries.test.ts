@@ -214,6 +214,41 @@ describe("useStackIdentityRefresh", () => {
     );
   });
 
+  it("a lower layer's queue event re-arms the whole group (async-merge §3.10)", async () => {
+    const quiet: PrActivityPayload = {
+      updatedAt: "2026-09-15T00:00:00Z",
+      headOid: "aaa",
+      checksOverall: "none",
+      events: [],
+    };
+    const { client } = renderStackRefresh((seeded) =>
+      seeded.setQueryData(activityKey([prA, prB]), {
+        [prTabKey(prA)]: quiet,
+        [prTabKey(prB)]: quiet,
+      }),
+    );
+    const summary = { queued: true, position: 1, autoMerge: false };
+    act(() => {
+      client.setQueryData(activityKey([prA, prB]), {
+        [prTabKey(prA)]: {
+          ...quiet,
+          events: [
+            {
+              type: "queue",
+              at: "2026-09-15T00:05:00Z",
+              from: summary,
+              to: { ...summary, queued: false, position: null },
+            },
+          ],
+        },
+        [prTabKey(prB)]: quiet,
+      });
+    });
+    await waitFor(() =>
+      expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(0),
+    );
+  });
+
   it("a non-stack tab's activity events never trigger a refresh", async () => {
     const quiet: PrActivityPayload = {
       updatedAt: "2026-09-15T00:00:00Z",

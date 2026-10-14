@@ -436,15 +436,7 @@ export const deriveMergeBox = (
             login: pr.autoMergeRequest.enabledBy?.login ?? null,
           },
     autoMergeAllowed,
-    // A queue on the BASE branch is what refuses the direct merge API, whether
-    // or not this PR is already queued; `mergeQueueEntry` only adds position.
-    queue:
-      repository.mergeQueue === null
-        ? null
-        : {
-            position: pr.mergeQueueEntry?.position ?? null,
-            state: pr.mergeQueueEntry?.state ?? null,
-          },
+    queueTarget: repository.mergeQueue !== null,
     mergeDisabled: options.mergeDisabled,
     stack,
     inQueue:
@@ -494,12 +486,15 @@ export const offeredActions = (
   if (authorised && box.autoMerge !== null && facts.viewerCanDisableAutoMerge) {
     cancelActions.push("disable_auto_merge");
   }
+  if (authorised && box.inQueue !== null) {
+    cancelActions.push("dequeue");
+  }
 
   const none = { startActions: [], cancelActions };
   if (!authorised || box.prState !== "OPEN" || box.isDraft || box.gate === "dirty") return none;
   const stack = box.stack;
   if (stack !== null && !stack.complete) return none;
-  const queued = box.queue !== null;
+  const queued = box.queueTarget;
   const actions: MergeStartAction[] = [];
   if (!queued && box.canMerge) actions.push("merge");
   if (!queued && stack === null && !box.canMerge && canEnableAutoMerge(box, facts)) {
@@ -509,6 +504,7 @@ export const offeredActions = (
   const bypassGate = box.gate === "blocked" || box.gate === "behind" || (queued && box.canMerge);
   if (facts.viewerCanMergeAsAdmin && bypassGate && lowerUnmerged === 0)
     actions.push("bypass_merge");
+  actions.push(...queueStartActions(box, facts));
   return {
     startActions: actions.map((action) => ({
       action,
@@ -516,6 +512,29 @@ export const offeredActions = (
     })),
     cancelActions,
   };
+};
+
+/**
+ * The queue's start actions (async-merge spec §3.2, PR 2): on a queued target
+ * and not already in the queue, a mergeable PR enqueues; a regular PR that is
+ * blocked or behind arms merge-when-ready (never for a stack, which GitHub's
+ * auto-merge does not support); a stack enqueues only with a complete picture
+ * and every merge-set layer mergeable.
+ */
+const queueStartActions = (
+  box: Omit<MergeBoxPayload, "startActions" | "cancelActions">,
+  facts: MergeCapabilityFacts,
+): MergeStartAction[] => {
+  if (!box.queueTarget || box.inQueue !== null) return [];
+  const stack = box.stack;
+  if (stack === null) {
+    if (box.canMerge) return ["enqueue"];
+    if ((box.gate === "blocked" || box.gate === "behind") && canEnableAutoMerge(box, facts)) {
+      return ["merge_when_ready"];
+    }
+    return [];
+  }
+  return stack.complete && stack.blockedBy.length === 0 && box.canMerge ? ["enqueue"] : [];
 };
 
 /** The head ref's node id, for the post-merge `deleteRef` — never sent by the client. */

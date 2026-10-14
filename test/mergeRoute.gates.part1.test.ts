@@ -107,6 +107,32 @@ void test("GET .../merge applies server-side lifecycle override when poller stat
   assert.deepEqual(box.startActions, []);
 });
 
+void test("GET .../merge clears cancelActions when a queued PR is reported MERGED by the poller", async (t) => {
+  const { pr, headOid, gh, server } = await openFixture(t);
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  gh.respondWhen("pr view 1", mergedStatus(headOid));
+  await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+
+  gh.respondWhen(
+    "viewerMergeHeadlineText",
+    boxJson(headOid, {
+      repository: { mergeQueue: { id: "MQ_1" } },
+      pr: { mergeQueueEntry: { id: "MQE_1", position: 1, state: "QUEUED" } },
+    }),
+  );
+  const res = await fetch(`${pr}/merge`);
+  assert.equal(res.status, 200);
+  const box = (await json<MergeReadPayload>(res)).box!;
+  assert.equal(box.prState, "MERGED");
+  assert.deepEqual(box.startActions, []);
+  assert.deepEqual(
+    box.cancelActions,
+    [],
+    "a queued PR reported MERGED by the poller has no cancel actions",
+  );
+});
+
 void test("GET .../merge applies server-side lifecycle override when poller status refetch answers CLOSED", async (t) => {
   const { pr, headOid, gh, server } = await openFixture(t);
   const poller = pollerOf(server);

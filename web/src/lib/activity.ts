@@ -5,7 +5,7 @@
 // watermark (`lastSeen`, see `store.ts`). Nothing here touches the DOM or
 // the store directly, so it's unit-testable without React.
 
-import type { PrActivityEvent, PrActivityPayload } from "@purr/api-types";
+import type { PrActivityEvent, PrActivityPayload, PrQueueSummary } from "@purr/api-types";
 
 import { relativeTime } from "./time.ts";
 
@@ -151,6 +151,19 @@ const stateLine = (from: string, to: string): string => {
   return `${from} → ${to}`;
 };
 
+/** What changed in the merge queue or auto-merge, in the order a reader cares (§3.10). */
+const queueLine = (from: PrQueueSummary, to: PrQueueSummary): string => {
+  if (!from.queued && to.queued) return "⇢ added to the merge queue";
+  if (from.queued && !to.queued) return "⇠ left the merge queue";
+  if (from.autoMerge !== to.autoMerge)
+    return to.autoMerge ? "auto-merge enabled" : "auto-merge disabled";
+  if (from.entryId !== to.entryId) return "⇢ re-added to the merge queue";
+  if (from.state !== to.state && to.state !== null) {
+    return `⇢ merge queue: ${to.state.toLowerCase().replaceAll("_", " ")}`;
+  }
+  return to.position === null ? "merge queue updated" : `⇢ merge queue position ${to.position}`;
+};
+
 /** One tooltip line for a single event, GitHub-glyph-prefixed per the design's mock. */
 export const eventLine = (event: PrActivityEvent, now: number = Date.now()): string => {
   const time = relativeTime(event.at, now);
@@ -173,6 +186,8 @@ export const eventLine = (event: PrActivityEvent, now: number = Date.now()): str
       return `${stateLine(event.from, event.to)} · ${time}`;
     case "retarget":
       return `retargeted ${event.from} → ${event.to} · ${time}`;
+    case "queue":
+      return `${queueLine(event.from, event.to)} · ${time}`;
     case "activity":
       return `· updated (comments or edits) · ${time}`;
     default:

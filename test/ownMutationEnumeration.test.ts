@@ -33,6 +33,7 @@ const MUST_WRAP: readonly string[] = [
   "POST merge/delete-branch",
   "POST merge/enable-auto",
   "POST merge/disable-auto",
+  "POST merge/dequeue",
   "POST review/comments",
   "PATCH review/comments",
   "DELETE review/comments",
@@ -93,8 +94,8 @@ const DELEGATES: ReadonlyMap<string, Delegate> = new Map([
   ["POST merge/enable-auto", { helper: "mergeService.startAutoMerge" }],
   ["POST merge/delete-branch", { helper: "mergeService.cancel" }],
   ["POST merge/disable-auto", { helper: "mergeService.cancel" }],
+  ["POST merge/dequeue", { helper: "mergeService.cancel" }],
 ]);
-
 /** Every route key in `server.ts`, with the source between it and the next key. */
 const routeBodies = (): Map<string, string> => {
   const source = readFileSync(SERVER, "utf-8");
@@ -264,6 +265,10 @@ void test("every GitHub-mutating call in mergeService.ts is wrapped in withOwnMu
     {
       name: "disablePullRequestAutoMerge",
       node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("disablePullRequestAutoMerge")),
+    },
+    {
+      name: "dequeuePullRequest",
+      node: callNodes.find((n) => getCalleeSrc(n, source).endsWith("dequeuePullRequest")),
     },
     {
       name: "the cancel row's deleteHeadRef",

@@ -6,6 +6,7 @@ import { createConnectivity, defaultConnectivity, type Connectivity } from "./co
 import { createGhBudget, type RateLimitReport } from "./ghBudget.ts";
 import { type GhTransport, processGhTransport } from "./ghTransport.ts";
 import { stderrOf } from "./connectivity.ts";
+import type { QueueObservation } from "./poller.ts";
 import { splitRepoName } from "@purr/github-refs";
 
 import type {
@@ -1388,6 +1389,88 @@ export interface MergeBoxStackLayerWire {
   } | null;
 }
 
+/** One alias's selection in the poller's queue batch (async-merge spec §3.10). */
+const QUEUE_STATUS_FIELDS =
+  "baseRefName stack{baseRefName} isInMergeQueue mergeQueueEntry{id position state enqueuedAt estimatedTimeToMerge} autoMergeRequest{enabledAt mergeMethod enabledBy{login}}";
+
+/**
+ * The poller's queue batch document: one alias per watched PR. Owner, name and
+ * number are inlined as literals for the reason `prIdentitiesQuery` gives —
+ * every ref has passed `makePrRef`'s validation, so none can escape a literal.
+ */
+export const mergeQueueStatusQuery = (refs: readonly PrRefPayload[]): string => {
+  const aliases = refs
+    .map(
+      (ref, index) =>
+        `  q${index}: repository(owner:"${ref.owner}",name:"${ref.repo}"){ pullRequest(number:${ref.number}){ ${QUEUE_STATUS_FIELDS} } }`,
+    )
+    .join("\n");
+  return `query {\n${aliases}\n}`;
+};
+
+interface WireQueueStatus {
+  baseRefName: string;
+  stack: { baseRefName: string } | null;
+  isInMergeQueue: boolean;
+  mergeQueueEntry: {
+    id: string;
+    position: number | null;
+    state: string;
+    enqueuedAt: string;
+    estimatedTimeToMerge: number | null;
+  } | null;
+  autoMergeRequest: {
+    enabledAt: string;
+    mergeMethod: string | null;
+    enabledBy: { login: string } | null;
+  } | null;
+}
+
+/** The shape every GraphQL response shares: `errors[]` and (maybe) `data`. */
+interface WireGraphqlBody {
+  errors?: { message?: string; type?: string; path?: (string | number)[] }[];
+}
+
+interface WireQueueResponse extends WireGraphqlBody {
+  data?: Record<string, { pullRequest: WireQueueStatus | null } | null>;
+}
+
+/** An answer when no rate limit hit and at least one alias resolved. */
+const queueBodyIsUsable = (parsed: WireQueueResponse): boolean => {
+  if (!parsed.data) return false;
+  const errors = parsed.errors ?? [];
+  if (errors.some((error) => (error.type ?? "").toUpperCase() === "RATE_LIMITED")) return false;
+  return (
+    errors.length === 0 ||
+    Object.values(parsed.data).some((alias) => alias?.pullRequest !== null && alias !== null)
+  );
+};
+
+/** What the poller keeps from one PR's queue answer. */
+export type QueueStatus = QueueObservation;
+
+const queueStatusOf = (pr: WireQueueStatus): QueueStatus => ({
+  baseRefName: pr.baseRefName,
+  stackBaseRefName: pr.stack?.baseRefName ?? null,
+  queue:
+    pr.isInMergeQueue && pr.mergeQueueEntry !== null
+      ? {
+          entryId: pr.mergeQueueEntry.id,
+          position: pr.mergeQueueEntry.position,
+          state: pr.mergeQueueEntry.state,
+          enqueuedAt: pr.mergeQueueEntry.enqueuedAt,
+          estimatedTimeToMerge: pr.mergeQueueEntry.estimatedTimeToMerge,
+        }
+      : null,
+  autoMerge:
+    pr.autoMergeRequest === null
+      ? null
+      : {
+          enabledAt: pr.autoMergeRequest.enabledAt,
+          method: asMergeMethodOrNull(pr.autoMergeRequest.mergeMethod),
+          login: pr.autoMergeRequest.enabledBy?.login ?? null,
+        },
+});
 /* ------------------------------------------------------------ async merge
  *
  * Every purr merge goes through GitHub's asynchronous merge API (async-merge
@@ -1984,11 +2067,6 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
    * "purr's graphql calls", not a thing each caller has to remember.
    */
 
-  /** The shape every response here shares: `errors[]` and (maybe) `data`. */
-  interface WireGraphqlBody {
-    errors?: { message?: string; type?: string; path?: (string | number)[] }[];
-  }
-
   /** Turns a not-an-answer into the caller's error, having first told the budget
    * about it (with the response's OWN `resetAt` when it carried one, so a rate
    * limit closes the bucket until the real reopening time). */
@@ -2023,10 +2101,12 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     body: string,
     usable: (parsed: T) => boolean,
     emptyMessage: string,
+    signal?: AbortSignal,
   ): Promise<{ parsed: T; rateLimit: RateLimitReport | undefined }> => {
     const pending = transport(["api", "graphql", "--input", "-"], {
       input: body,
       maxBuffer: MAX_BUFFER,
+      ...(signal !== undefined && { signal }),
     });
     // One trust boundary for the body's shape, same convention as `ghJson`'s:
     // asserted here, and every field read through it is individually optional, so
@@ -4496,6 +4576,55 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     );
   };
 
+  /** Takes a pull request out of its merge queue (async-merge spec §3.2). */
+  const dequeuePullRequest = async (input: { id: string }): Promise<void> => {
+    await ghGraphqlStdinAsync(
+      `mutation($input: DequeuePullRequestInput!){
+      dequeuePullRequest(input:$input){ mergeQueueEntry{ id } }
+    }`,
+      { input },
+    );
+  };
+
+  /** Whether `branch` merges through a merge queue (async-merge spec §3.10). */
+  const mergeQueueExists = async (repo: string, branch: string): Promise<boolean> => {
+    const { owner, name } = splitRepo(repo);
+    const response = await ghGraphqlAsync<{
+      data?: { repository?: { mergeQueue: { id: string } | null } | null };
+    }>(MERGE_BOX_QUEUE_QUERY, { owner, name, branch });
+    if (response.data?.repository === undefined || response.data.repository === null) {
+      throw new Error(`gh api graphql returned no repository for ${repo}`);
+    }
+    return response.data.repository.mergeQueue !== null;
+  };
+
+  /**
+   * Every ref's queue status from ONE `gh api graphql` call, keyed by
+   * `owner/repo#number` lowercased (the poller's `refKey`). A PR GitHub could not
+   * answer is absent; the poller keeps its last observation for it.
+   */
+  const mergeQueueStatusFor = async (
+    refs: readonly PrRefPayload[],
+    options: { signal?: AbortSignal } = {},
+  ): Promise<Map<string, QueueStatus>> => {
+    const statuses = new Map<string, QueueStatus>();
+    if (refs.length === 0) return statuses;
+    // Per-alias failure is per-alias (a deleted repo, a PR gone private): the
+    // aliases GitHub did answer are kept, as the identity batch does.
+    const { parsed } = await runGhGraphql<WireQueueResponse>(
+      JSON.stringify({ query: mergeQueueStatusQuery(refs), variables: {} }),
+      queueBodyIsUsable,
+      "gh api graphql returned no merge-queue status",
+      options.signal,
+    );
+    refs.forEach((ref, index) => {
+      const pr = parsed.data?.[`q${index}`]?.pullRequest;
+      if (pr)
+        statuses.set(`${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase(), queueStatusOf(pr));
+    });
+    return statuses;
+  };
+
   /**
    * `gh` with an optional wall-clock timeout. `undefined` means none; a
    * non-positive value is a caller bug (it would otherwise read as "no timeout").
@@ -4767,6 +4896,9 @@ export const createGitHub = ({ transport, connectivity }: CreateGitHubOptions) =
     mergeAsyncResult,
     mergeLayersFor,
     mergedHeadOf,
+    dequeuePullRequest,
+    mergeQueueExists,
+    mergeQueueStatusFor,
   };
 };
 
@@ -4980,3 +5112,12 @@ export const mergeLayersFor = (...args: Parameters<GitHub["mergeLayersFor"]>) =>
 
 export const mergedHeadOf = (...args: Parameters<GitHub["mergedHeadOf"]>) =>
   defaultContext.github.mergedHeadOf(...args);
+
+export const dequeuePullRequest = (...args: Parameters<GitHub["dequeuePullRequest"]>) =>
+  defaultContext.github.dequeuePullRequest(...args);
+
+export const mergeQueueExists = (...args: Parameters<GitHub["mergeQueueExists"]>) =>
+  defaultContext.github.mergeQueueExists(...args);
+
+export const mergeQueueStatusFor = (...args: Parameters<GitHub["mergeQueueStatusFor"]>) =>
+  defaultContext.github.mergeQueueStatusFor(...args);

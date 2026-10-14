@@ -8275,6 +8275,8 @@ describe("deleteHeadBranch", () => {
 });
 
 describe("enableAutoMerge and disableAutoMerge", () => {
+  beforeEach(() => resetUi({ pr: fixtureRef, booted: true }));
+
   it("enableAutoMerge single-flights under autoMergeKey, posts to /merge/enable-auto, and toasts", async () => {
     let release!: () => void;
     const spy = vi.fn<FakeFetch>(
@@ -8311,6 +8313,33 @@ describe("enableAutoMerge and disableAutoMerge", () => {
     expect(spy).toHaveBeenCalledTimes(1);
     expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/enable-auto");
     expect(useUi.getState().toast?.message).toContain("Auto-merge enabled for #7 (squash)");
+  });
+
+  it("merge_when_ready with mergeMethod: null toasts that it will be added to the queue when ready, never fabricating MERGE", async () => {
+    const spy = vi.fn<FakeFetch>(() =>
+      Promise.resolve({
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            autoMerge: {
+              enabledAt: "2026-09-01T00:00:00Z",
+              mergeMethod: null,
+              login: "octocat",
+            },
+          }),
+      }),
+    );
+    vi.stubGlobal("fetch", spy);
+    const body = {
+      action: "merge_when_ready" as const,
+      pin: "pin-queue",
+      expectedHeadOid: "a".repeat(40),
+    };
+    await enableAutoMerge(body);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(useUi.getState().toast?.message).toBe("#7 will be added to the merge queue when ready");
+    expect(useUi.getState().toast?.message).not.toContain("MERGE");
+    expect(useUi.getState().toast?.message).not.toContain("(merge)");
   });
 
   it("disableAutoMerge posts to /merge/disable-auto and toasts", async () => {
