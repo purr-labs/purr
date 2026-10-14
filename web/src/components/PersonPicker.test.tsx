@@ -147,4 +147,86 @@ describe("PersonPicker", () => {
     escape();
     expect(closePopover).toHaveBeenCalledOnce();
   });
+
+  it("Enter keeps the list open and clears the query, so another person can be picked", () => {
+    queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+      users: [
+        { login: "dana", name: "Dana" },
+        { login: "eli", name: "Eli" },
+      ],
+    });
+    const onPick = vi.fn();
+    const { container, rerender } = render(
+      <PersonPicker
+        placeholder="Add reviewer…"
+        exclude={new Set()}
+        pending={false}
+        onPick={onPick}
+      />,
+    );
+    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    fireEvent.focus(input);
+    fireEvent.change(input, { target: { value: "da" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(onPick).toHaveBeenCalledWith("dana");
+    expect(input.value).toBe("");
+    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+
+    rerender(
+      <PersonPicker
+        placeholder="Add reviewer…"
+        exclude={new Set(["dana"])}
+        pending={false}
+        onPick={onPick}
+      />,
+    );
+    const logins = Array.from(document.body.querySelectorAll(".person-picker-login")).map(
+      (el) => el.textContent,
+    );
+    expect(logins).toEqual(["@eli"]);
+  });
+
+  it("a mouse pick keeps the list open", () => {
+    queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+      users: [
+        { login: "dana", name: "Dana" },
+        { login: "eli", name: "Eli" },
+      ],
+    });
+    const onPick = vi.fn();
+    const { container } = render(
+      <PersonPicker
+        placeholder="Add reviewer…"
+        exclude={new Set()}
+        pending={false}
+        onPick={onPick}
+      />,
+    );
+    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    fireEvent.focus(input);
+    const option = document.body.querySelector<HTMLButtonElement>(".person-picker-option")!;
+    fireEvent.mouseDown(option);
+    expect(onPick).toHaveBeenCalledWith("dana");
+    expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
+  });
+
+  it("the input stays enabled while a pick is pending", () => {
+    queryClient.setQueryData(mentionableKey(fixtureRef, ""), {
+      users: [
+        { login: "dana", name: "Dana" },
+        { login: "eli", name: "Eli" },
+      ],
+    });
+    const { container } = render(
+      <PersonPicker
+        placeholder="Add reviewer…"
+        exclude={new Set()}
+        pending={true}
+        onPick={() => {}}
+      />,
+    );
+    const input = container.querySelector<HTMLInputElement>(".person-picker-input")!;
+    expect(input.disabled).toBe(false);
+    expect(input.getAttribute("aria-busy")).toBe("true");
+  });
 });

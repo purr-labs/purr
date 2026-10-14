@@ -863,9 +863,9 @@ describe("ReviewStatusPill", () => {
         pressKey(input, "Enter");
 
         await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
-        // The pick closed the CANDIDATE LIST (its own job done) but not the
-        // popover it lives inside — a real request was just sent from it.
-        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        // The pick left both the candidate list (so another reviewer can be
+        // picked) and the popover it lives inside open.
+        expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
         expect(container.querySelector(".reviewer-popover")).toBeTruthy();
       });
 

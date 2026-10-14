@@ -68,9 +68,12 @@ export const PersonPicker = ({
   const [activeIndex, setActiveIndex] = useState(0);
   const activeIndexClamped = Math.min(activeIndex, Math.max(candidates.length - 1, 0));
 
+  // The list stays open after a pick so several people can be added in a
+  // row; the picked login drops out on its own once the caller's optimistic
+  // patch lands in `exclude`.
   const pick = (user: MentionableUser): void => {
     setQuery("");
-    setOpen(false);
+    setActiveIndex(0);
     onPick(user.login);
   };
 
@@ -135,7 +138,6 @@ export const PersonPicker = ({
           className={styles["person-picker-input"]}
           placeholder={placeholder}
           value={query}
-          disabled={pending}
           aria-busy={pending || undefined}
           onFocus={() => setOpen(true)}
           onChange={(event) => {

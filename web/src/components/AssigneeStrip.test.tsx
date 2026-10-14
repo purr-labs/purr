@@ -404,7 +404,8 @@ describe("AssigneeStrip", () => {
         });
 
         await waitFor(() => expect(spy).toHaveBeenCalledWith(secondLogin));
-        expect(document.body.querySelector(".person-picker-list")).toBeNull();
+        // The candidate list stays open so another assignee can be picked.
+        expect(document.body.querySelector(".person-picker-list")).toBeTruthy();
         expect(container.querySelector(".assignee-popover")).toBeTruthy();
       });
 
