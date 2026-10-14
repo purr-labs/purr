@@ -5,14 +5,14 @@
 // login shell's PATH, and reporting to the shell instead of a terminal.
 //
 // The shell reads `desktopMessageLine`s off stdout: `ready` with the port the
-// OS picked, or `fatal` with the text of the native dialog it shows before
+// OS picked (then `gh`, where gh is, for its updater), or `fatal` with the text of the native dialog it shows before
 // quitting. Stdin is a pipe the shell never writes to; its EOF means the shell
 // is gone (quit, crash or SIGKILL alike), so the server shuts down instead of
 // living on as an orphan. Windows has no SIGTERM, so the EOF is also how the
 // shell asks it to stop there.
 
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { accessSync, constants, existsSync, statSync } from "node:fs";
 import { userInfo } from "node:os";
 import { delimiter, parse } from "node:path";
 import { promisify } from "node:util";
@@ -21,6 +21,7 @@ import {
   type DesktopMessage,
   desktopMessageLine,
   ghMissingMessage,
+  ghReport,
   knownBinDirs,
 } from "./desktopEnv.ts";
 import { createGitHubContext } from "./github.ts";
@@ -153,4 +154,20 @@ if (address === null || typeof address === "string") {
   await fatal(`purr could not start its server:\n\nunexpected address ${String(address)}`);
 } else {
   await send({ kind: "ready", port: address.port });
+  // For the shell's updater, which runs `gh auth token` itself (see
+  // `desktop/src/update.rs`): the one place `gh` is looked for is above.
+  const gh = ghReport({
+    path: process.env.PATH ?? "",
+    platform: process.platform,
+    isExecutable: (file) => {
+      try {
+        if (!statSync(file).isFile()) return false;
+        if (process.platform !== "win32") accessSync(file, constants.X_OK);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  });
+  if (gh) await send(gh);
 }

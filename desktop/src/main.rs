@@ -7,7 +7,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod menu;
+mod redact;
 mod sidecar;
+mod update;
 #[cfg(windows)]
 mod windows_job;
 
@@ -17,12 +19,41 @@ use tauri_plugin_log::{RotationStrategy, Target, TargetKind, TimezoneStrategy};
 use tauri_plugin_opener::OpenerExt;
 
 use sidecar::Server;
+use update::Updates;
 
 /// The log is `purr.log`; at this size it rotates and the oldest of the
 /// kept files is dropped, so the server's chatter stays under ~25 MB in total
 /// yet one file still spans a long session.
 const LOG_FILE_SIZE: u128 = 5 * 1024 * 1024;
 const LOG_FILES_KEPT: usize = 4;
+
+/// One log line, in tauri-plugin-log's own layout. Every message passes
+/// through `redact::redact` here, the single place both the file and stdout
+/// targets are written from, so a secret registered anywhere never reaches
+/// either.
+fn log_line(timestamp: &str, level: log::Level, target: &str, message: &str) -> String {
+    format!("{timestamp}[{level}][{target}] {}", redact::redact(message))
+}
+
+/// The formatter the log plugin is configured with: stamps the record and
+/// writes `log_line`.
+fn format_record(out: fern::FormatCallback, message: &std::fmt::Arguments, record: &log::Record) {
+    let format =
+        time::macros::format_description!("[[[year]-[month]-[day]][[[hour]:[minute]:[second]]");
+    let timestamp = TimezoneStrategy::UseLocal
+        .get_now()
+        .format(&format)
+        .unwrap_or_default();
+    out.finish(format_args!(
+        "{}",
+        log_line(
+            &timestamp,
+            record.level(),
+            record.target(),
+            &message.to_string()
+        )
+    ));
+}
 
 fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     use log::LevelFilter::{Info, Warn};
@@ -37,6 +68,9 @@ fn log_plugin<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .max_file_size(LOG_FILE_SIZE)
         .rotation_strategy(RotationStrategy::KeepSome(LOG_FILES_KEPT))
         .timezone_strategy(TimezoneStrategy::UseLocal)
+        // After the timezone strategy, which would replace it: same layout as
+        // the plugin's, with the redaction.
+        .format(format_record)
         // The window toolkit's own crates are chatty below Warn; the shell and
         // the server's output (target `server`) are what the log is for.
         .level(Warn)
@@ -134,9 +168,13 @@ fn main() {
         }))
         .plugin(log_plugin())
         .plugin(tauri_plugin_dialog::init())
+        // Registered with no capability: the shell calls the updater from Rust
+        // (`update.rs`) and no page can reach it.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(window_state_plugin())
         .manage(Server::default())
+        .manage(Updates::default())
         .setup(|app| {
             let handle = app.handle().clone();
             let on_navigation = handle.clone();
@@ -206,6 +244,67 @@ mod tests {
 
     fn nav(url: &str, port: u16) -> Navigation {
         navigation(&Url::parse(url).unwrap(), port)
+    }
+
+    #[test]
+    fn the_log_line_keeps_the_plugins_layout() {
+        assert_eq!(
+            log_line("[2026-10-14][12:00:00]", log::Level::Info, "purr", "hello"),
+            "[2026-10-14][12:00:00][INFO][purr] hello"
+        );
+    }
+
+    #[test]
+    fn the_log_line_redacts_registered_secrets() {
+        redact::register("gho_log_line_test_secret");
+        assert_eq!(
+            log_line(
+                "",
+                log::Level::Warn,
+                "purr",
+                "Bearer gho_log_line_test_secret"
+            ),
+            "[WARN][purr] Bearer [redacted]"
+        );
+    }
+
+    /// Writes into a buffer the test can read back.
+    #[derive(Clone, Default)]
+    struct Sink(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Sink {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_formatter_the_log_plugin_uses_redacts_registered_secrets() {
+        redact::register("gho_formatter_test_secret");
+        let sink = Sink::default();
+        let (_, logger) = fern::Dispatch::new()
+            .format(format_record)
+            .chain(Box::new(sink.clone()) as Box<dyn std::io::Write + Send>)
+            .into_log();
+        logger.log(
+            &log::Record::builder()
+                .level(log::Level::Info)
+                .target("purr")
+                .args(format_args!(
+                    "Authorization: Bearer gho_formatter_test_secret"
+                ))
+                .build(),
+        );
+        let written = String::from_utf8(sink.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            written.ends_with("[INFO][purr] Authorization: Bearer [redacted]\n"),
+            "{written}"
+        );
+        assert!(!written.contains("gho_formatter_test_secret"));
     }
 
     #[test]

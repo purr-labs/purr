@@ -1,8 +1,14 @@
-# Installs the purr desktop app (Windows) and the `purr` CLI shim.
+# Installs the purr desktop app (Windows) and the `purr` CLI shim. The app comes
+# from the release's NSIS installer, run silently and per user (no admin); the
+# installer also creates the Start-menu and desktop shortcuts and the uninstall
+# entry, and uninstalling runs its uninstaller.
 #   irm <url>/install.ps1 | iex
 #   & ([scriptblock]::Create((irm <url>/install.ps1))) -Uninstall
 #   powershell -File install.ps1 -Uninstall      ($env:PURR_UNINSTALL = '1' also works with iex)
 # Env: PURR_VERSION (1.2.3 or v1.2.3; default latest), PURR_DOWNLOAD_BASE.
+#      PURR_TEST_ALLOWED_SIGNERS=<file>: TEST ONLY. An allowed_signers file that
+#      replaces the embedded release key below, so a local test can sign with a
+#      throwaway key. Never set it for a real install (docs/releasing.md).
 # Runs on Windows PowerShell 5.1 and PowerShell 7. Everything is a function and
 # Main runs last, so a truncated download executes nothing (it does not even
 # parse: the body is one scriptblock). The body runs in its own scope, so under
@@ -43,6 +49,15 @@ function Get-Asset([string]$tag, [string]$asset, [string]$dir) {
 }
 # ----------------------------------------------------------------------------
 
+# --- Release trust root ------------------------------------------------------
+# The ONE allowed_signers line for the release key: the release workflow signs
+# SHA256SUMS with the matching private key, and Confirm-Release below checks
+# that signature against this line. install.sh carries the identical line; the
+# workflow refuses to release if they differ or if this is still the
+# placeholder. To rotate the key, see docs/releasing.md.
+$AllowedSigners = 'purr-release namespaces="purr-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO/9v9t7IylJez5e8VSM12QwESPmUT/xi1o/q6vDalTk'
+# ----------------------------------------------------------------------------
+
 $Marker = 'purr CLI launcher, written by purr''s install.ps1'
 
 function Say([string]$msg) { Write-Host "purr: $msg" }
@@ -60,8 +75,20 @@ function Invoke-Native([scriptblock]$cmd) {
   return $out
 }
 
-function Get-InstallDir { Join-Path $env:LOCALAPPDATA 'Programs\purr' }
-function Get-ShortcutPath { Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\purr.lnk' }
+# The NSIS installer is per user (installMode currentUser) and installs to
+# %LOCALAPPDATA%\purr; on a reinstall or update it reuses the location it
+# recorded in its uninstall key, so this follows that record when there is one.
+function Get-InstallDir {
+  $dir = Join-Path $env:LOCALAPPDATA 'purr'
+  $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\purr'
+  $item = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+  if ($item -and $item.PSObject.Properties['InstallLocation']) {
+    # Stored quoted: "C:\...\purr".
+    $loc = ([string]$item.InstallLocation).Trim().Trim('"')
+    if ($loc) { $dir = $loc }
+  }
+  return $dir
+}
 
 function Test-Gh {
   if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -128,10 +155,70 @@ function Resolve-Tag {
   return $tag
 }
 
+# The Windows OpenSSH client's ssh-keygen, which must support -Y (OpenSSH 8.1+).
+function Get-SshKeygen {
+  $cmd = Get-Command ssh-keygen.exe -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($cmd) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try { $help = (& $cmd.Source -Y 2>&1 | Out-String) } finally { $ErrorActionPreference = $prev }
+    # An old ssh-keygen prints its usage without the -Y operations.
+    if ($help -match 'verify') { return $cmd.Source }
+  }
+  Fail ("ssh-keygen with signature support (OpenSSH 8.1 or newer) is required to verify the release signature.`n" +
+    "Add the 'OpenSSH Client' optional feature (Settings > System > Optional features, or, in an admin PowerShell:`n" +
+    "  Add-WindowsCapability -Online -Name OpenSSH.Client~~~~0.0.1.0`n" +
+    "), or install a newer Win32-OpenSSH, then re-run this script.")
+}
+
 # Fail closed: nothing unverified is ever installed.
-# The checksum catches a corrupt or truncated download, not a hostile host:
-# SHA256SUMS comes from the same host as the asset, so TLS plus that host's
-# access control are the trust root. There is no signing.
+# Trust root: the signature over SHA256SUMS (SHA256SUMS.sig, made by the release
+# workflow's key), checked against the public key embedded in this script, so a
+# compromised release host cannot swap the assets. The sha256 comparison that
+# follows (Confirm-Sha256) is then only an integrity check of the authentic listing.
+function Confirm-Signature([string]$dir) {
+  $keygen = Get-SshKeygen
+  $sums = Join-Path $dir 'SHA256SUMS'
+  $sig = Join-Path $dir 'SHA256SUMS.sig'
+  if (-not (Test-Path -LiteralPath $sig)) { Fail 'the release has no SHA256SUMS.sig; refusing to install an unsigned release' }
+  if ($env:PURR_TEST_ALLOWED_SIGNERS) {
+    # Test only; see the header.
+    if (-not (Test-Path -LiteralPath $env:PURR_TEST_ALLOWED_SIGNERS)) { Fail "PURR_TEST_ALLOWED_SIGNERS is not a file: $env:PURR_TEST_ALLOWED_SIGNERS" }
+    $allowed = $env:PURR_TEST_ALLOWED_SIGNERS
+    Warn "TEST ONLY: verifying against $allowed instead of the embedded release key"
+  } else {
+    # An ed25519 public key always starts with this; the placeholder does not.
+    if ($AllowedSigners -notlike '* ssh-ed25519 AAAAC3NzaC1lZDI1NTE5*') {
+      Fail 'this copy of install.ps1 has no release public key (an unsigned development build), so it cannot verify or install a release; use install.ps1 from a published release'
+    }
+    $allowed = Join-Path $dir 'allowed_signers'
+    # ASCII without a BOM or CRLF, which ssh-keygen would choke on.
+    [IO.File]::WriteAllText($allowed, "$AllowedSigners`n", [Text.Encoding]::ASCII)
+  }
+  # ssh-keygen reads the signed data on stdin. PowerShell 5.1 has no native
+  # stdin redirect, so start the process directly and feed it the file's bytes.
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $psi.FileName = $keygen
+  $psi.Arguments = "-Y verify -f `"$allowed`" -I purr-release -n purr-release -s `"$sig`""
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $proc = [Diagnostics.Process]::Start($psi)
+  try {
+    $bytes = [IO.File]::ReadAllBytes($sums)
+    $proc.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+    $proc.StandardInput.Close()
+    [void]$proc.StandardOutput.ReadToEnd()
+    [void]$proc.StandardError.ReadToEnd()
+    $proc.WaitForExit()
+    $code = $proc.ExitCode
+  } finally { $proc.Dispose() }
+  if ($code -ne 0) { Fail 'the signature on SHA256SUMS does not verify; nothing was installed' }
+  Say 'verified the release signature'
+}
+
 function Confirm-Sha256([string]$dir, [string]$asset) {
   $want = $null
   foreach ($line in ((Get-Content -Raw (Join-Path $dir 'SHA256SUMS')) -split "\r?\n")) {
@@ -224,60 +311,59 @@ function Write-Shim([string]$dir) {
   return $true
 }
 
+# Runs an NSIS installer or uninstaller and waits for it. /S is NSIS's silent
+# switch; the installer needs no elevation (per-user install).
+function Invoke-Nsis([string]$exe, [string[]]$arguments) {
+  $p = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
+  if ($p.ExitCode -ne 0) {
+    $name = [IO.Path]::GetFileName($exe)
+    if ($name -like '*setup.exe') {
+      Fail "$name failed (exit code $($p.ExitCode)); downgrades (PURR_VERSION older than the installed version) are refused by the installer"
+    } else {
+      Fail "$name failed (exit code $($p.ExitCode))"
+    }
+  }
+}
+
 function Install-Purr {
   Test-Gh
   $Ctx.Base = Get-DownloadBase
   $arch = Get-Arch
   $tag = Resolve-Tag
   $ver = $tag.Substring(1)
-  $asset = "purr-$ver-windows-$arch.zip"
+  $asset = "purr-$ver-windows-$arch-setup.exe"
   $dir = Get-InstallDir
   $prev = Get-InstalledVersion $dir
 
   $work = Join-Path ([IO.Path]::GetTempPath()) ("purr-install-" + [Guid]::NewGuid().ToString('N'))
-  # Staged beside the install dir so the final swap is a same-volume rename.
-  $parent = Split-Path $dir
-  $stage = Join-Path $parent (".purr-stage-" + [Guid]::NewGuid().ToString('N'))
-  $old = "$dir.old"
-  New-Item -ItemType Directory -Force -Path $work, $parent | Out-Null
+  New-Item -ItemType Directory -Force -Path $work | Out-Null
   try {
     Say "downloading $asset ($tag)"
     Get-Asset $tag $asset $work
     Get-Asset $tag 'SHA256SUMS' $work
+    Get-Asset $tag 'SHA256SUMS.sig' $work
+    Confirm-Signature $work
     Confirm-Sha256 $work $asset
 
-    Expand-Archive -LiteralPath (Join-Path $work $asset) -DestinationPath $stage -Force
-    if (-not (Test-Path -LiteralPath (Join-Path $stage 'purr.exe'))) { Fail 'the archive does not contain purr.exe' }
+    $setup = Join-Path $work $asset
     # Downloads made by this script carry no Mark-of-the-Web; clear it anyway.
-    Get-ChildItem -LiteralPath $stage -Recurse -File | Unblock-File
+    Unblock-File -LiteralPath $setup
 
     if (-not $prev) { Say "installing $ver" }
     elseif ($prev -eq $ver) { Say "reinstalling $ver" }
     else { Say "upgrading $prev -> $ver" }
 
+    # The installer would also close a running purr, but quitting it ourselves
+    # is gentler (and purr-bun, which holds files open, goes with it).
     Stop-Purr $dir
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force }
-    if (Test-Path -LiteralPath $dir) { Move-Item -LiteralPath $dir -Destination $old }
-    try {
-      Move-Item -LiteralPath $stage -Destination $dir
-    } catch {
-      if (Test-Path -LiteralPath $old) { Move-Item -LiteralPath $old -Destination $dir }
-      throw
-    }
-    if (Test-Path -LiteralPath $old) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue }
+    Invoke-Nsis $setup @('/S')
   } finally {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue }
   }
 
-  $lnk = Get-ShortcutPath
-  New-Item -ItemType Directory -Force -Path (Split-Path $lnk) | Out-Null
-  $sh = New-Object -ComObject WScript.Shell
-  $s = $sh.CreateShortcut($lnk)
-  $s.TargetPath = Join-Path $dir 'purr.exe'
-  $s.WorkingDirectory = $dir
-  $s.Description = 'Commit-by-commit GitHub PR review'
-  $s.Save()
+  # The installer may have picked the location itself.
+  $dir = Get-InstallDir
+  if (-not (Test-Path -LiteralPath (Join-Path $dir 'purr.exe'))) { Fail "the installer finished but $dir has no purr.exe" }
 
   $shimOk = Write-Shim $dir
   $pathChanged = $false
@@ -285,7 +371,7 @@ function Install-Purr {
 
   Say "installed purr $ver"
   Say "  app:     $(Join-Path $dir 'purr.exe')"
-  Say '  start:   from the Start menu (purr), or run the app above'
+  Say '  start:   from the Start menu or desktop (purr), or run the app above'
   if ($shimOk) {
     Say "  command: $(Join-Path $dir 'bin\purr.cmd') (try: purr --help)"
     if ($pathChanged) { Say '  open a new terminal so `purr` is on your PATH' }
@@ -296,17 +382,24 @@ function Install-Purr {
 function Uninstall-Purr {
   $dir = Get-InstallDir
   Stop-Purr $dir
-  if (Test-Path -LiteralPath $dir) {
+  # The shim and its PATH entry first: the uninstaller removes only what the
+  # installer wrote, and bin\ is ours.
+  $bin = Join-Path $dir 'bin'
+  if (Set-UserPath $bin $false) { Say "removed $bin from your user PATH" }
+  $uninstaller = Join-Path $dir 'uninstall.exe'
+  if (Test-Path -LiteralPath $uninstaller) {
+    # `_?=<dir>` (it must be last, unquoted) makes NSIS run in place and so
+    # wait for the uninstall instead of copying itself to %TEMP% and returning
+    # at once; the price is that it leaves uninstall.exe behind.
+    Invoke-Nsis $uninstaller @('/S', "_?=$dir")
+    Say "ran the uninstaller in $dir"
+  }
+  # What is left is uninstall.exe and our bin\ (and anything a failed uninstall
+  # kept). Only a folder named purr is swept, whatever the registry said.
+  if ((Test-Path -LiteralPath $dir) -and (Split-Path $dir -Leaf) -ieq 'purr') {
     Remove-Item -LiteralPath $dir -Recurse -Force
     Say "removed $dir"
   }
-  $lnk = Get-ShortcutPath
-  if (Test-Path -LiteralPath $lnk) {
-    Remove-Item -LiteralPath $lnk -Force
-    Say "removed $lnk"
-  }
-  $bin = Join-Path $dir 'bin'
-  if (Set-UserPath $bin $false) { Say "removed $bin from your user PATH" }
 
   # Same locations as src/state.ts and src/sessions.ts (XDG everywhere).
   $home_ = $env:USERPROFILE

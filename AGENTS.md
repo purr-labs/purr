@@ -164,3 +164,30 @@ Each of these shipped because two sides computed the same thing separately:
 - Checks matched by bare name on the client while the server kept suites apart, so one workflow's pass hid another workflow's failure.
 
 The exception is **syntax, not identity**: a symbolic revision such as `<oid>^` passed straight to local git as an argument is fine; the same string compared or transmitted as an identity is not (see `@purr/scope`).
+
+---
+
+## 6. The GitHub Token Goes Only Where We Chose to Send It
+
+The token from `gh auth token` (`ghTokenAsync` in `src/github.ts`) grants access to every repository the user can reach. Several security fixes have closed the same hole: the token attached to a request whose destination came from somewhere we do not control. Treat every new use of the token as security-sensitive.
+
+### 6.1 Rules
+
+- **Prefer `gh` itself.** Calls through the `gh` transport let `gh` pick the host and attach credentials. Read the token directly only when `gh` cannot make the request.
+- **Fixed destination, checked before sending.** The token goes only to a destination fixed in code: `https`, an exact host (`githubHost()` or the API host derived from it) and, where it matters, port and path prefix. Compare parsed `URL` parts exactly. Never use substring, suffix or wildcard matches (`*.github.com`, `endsWith("github.com")`, `includes(...)`).
+- **Untrusted URLs never carry the token.** A URL from PR content, comments, markdown, attachments, a manifest, a config file, an environment override, the client's request, or a response body is untrusted. Fetch it without the token, or refuse it. Unsigned data does not become trusted because it was downloaded from a trusted host.
+- **Redirects:** use `redirect: "manual"`. Re-check each hop, and send the token only on the first hop to the fixed destination (see `walkAssetRedirects` in `src/server.ts`). Never let `fetch` follow redirects automatically with an `Authorization` header set.
+- **Overrides are not trust.** Test or debug overrides of a token-bearing endpoint must not exist in release builds, or must be limited to loopback.
+- **The token never leaves the server.** It does not go to the web client, logs, errors, URLs or query strings, or into subprocess arguments.
+
+### 6.2 Red Flags
+
+- `Authorization` or `token` set in a `fetch` whose URL is a variable that is not checked in the same function.
+- A host allowlist with a wildcard, suffix or substring match.
+- `redirect: "follow"` (the default) on a request that carries the token.
+- A new caller of `ghTokenAsync`. Explain in the PR where its URL comes from.
+
+### 6.3 Past Incidents
+
+- The asset proxy attached the token to any `*.github.com` URL the page asked for, which made it an authenticated GitHub API reader for any script running in purr's page. It also followed redirects without re-checking them.
+- The desktop updater (`desktop/src/update.rs`) sent `Authorization` to whatever download URL the unsigned `latest.json` manifest named. A swapped manifest could have collected every user's token.

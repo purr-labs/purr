@@ -73,6 +73,22 @@ enum ServerMessage {
     Ready { port: u16 },
     /// Could not start; `message` is the dialog text. The server exits 1 next.
     Fatal { message: String },
+    /// Where the server found `gh`, sent once after `ready`: the absolute path,
+    /// and the PATH it runs with where that differs from the app's own (a
+    /// Finder launch has a bare one). The updater runs `gh auth token` itself;
+    /// the shell never looks for `gh`, and never sends a token to the server.
+    Gh {
+        path: String,
+        #[serde(default, rename = "envPath")]
+        env_path: Option<String>,
+    },
+}
+
+/// The `gh` the server resolved; see `ServerMessage::Gh`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GhCommand {
+    pub path: String,
+    pub env_path: Option<String>,
 }
 
 /// One line of the server's stdout.
@@ -162,6 +178,8 @@ pub struct Server {
     stderr_tail: Mutex<LineTail>,
     /// The window's first page, which a restart shows again until the new server is ready.
     splash: OnceLock<Url>,
+    /// The server's `gh`, once it has said where it is; kept across restarts.
+    gh: Mutex<Option<GhCommand>>,
 }
 
 impl Default for Server {
@@ -173,6 +191,7 @@ impl Default for Server {
             stopping: AtomicBool::new(false),
             stderr_tail: Mutex::new(LineTail::new(STDERR_TAIL_LINES, STDERR_TAIL_BYTES)),
             splash: OnceLock::new(),
+            gh: Mutex::new(None),
         }
     }
 }
@@ -181,6 +200,11 @@ impl Server {
     /// The server's port, or 0 before it reports ready.
     pub fn port(&self) -> u16 {
         self.port.load(Ordering::SeqCst)
+    }
+
+    /// The `gh` the server reported, if it has.
+    pub fn gh(&self) -> Option<GhCommand> {
+        self.gh.lock().unwrap().clone()
     }
 
     /// Remembers the window's splash page; only the first call counts.
@@ -347,6 +371,7 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
             StdoutLine::Message(ServerMessage::Ready { port }) => {
                 log::info!("server ready on port {port}");
                 app.state::<Server>().port.store(port, Ordering::SeqCst);
+                crate::update::on_server_ready(app);
                 let url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("valid URL");
                 if let Some(window) = app.get_webview_window("main") {
                     if let Err(err) = window.navigate(url) {
@@ -358,6 +383,10 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
                         thread::spawn(move || fail(&handle, &message));
                     }
                 }
+            }
+            StdoutLine::Message(ServerMessage::Gh { path, env_path }) => {
+                log::info!("server reported gh at {path}");
+                *app.state::<Server>().gh.lock().unwrap() = Some(GhCommand { path, env_path });
             }
             StdoutLine::Message(ServerMessage::Fatal { message }) => {
                 app.state::<Server>().stopping.store(true, Ordering::SeqCst);
@@ -407,6 +436,15 @@ fn watch(app: &AppHandle, stdout: ChildStdout, stderr: &thread::JoinHandle<()>) 
         server.stopping.store(true, Ordering::SeqCst);
         app.exit(0);
     }
+}
+
+/// Starts the server again after `stop` stopped it without the app quitting
+/// (an update that could not be installed): the splash page shows until it is ready.
+pub fn resume(app: &AppHandle) {
+    app.state::<Server>()
+        .stopping
+        .store(false, Ordering::SeqCst);
+    restart_server(app);
 }
 
 /// Starts a new server in the same window: the splash page shows until it is ready.
@@ -621,6 +659,34 @@ mod tests {
                 message: "no gh".into()
             })
         );
+    }
+
+    #[test]
+    fn the_gh_message_carries_the_path_and_optionally_the_env_path() {
+        assert_eq!(
+            classify_stdout_line(
+                r#"purr-desktop {"kind":"gh","path":"/opt/homebrew/bin/gh","envPath":"/opt/homebrew/bin:/usr/bin"}"#
+            ),
+            StdoutLine::Message(ServerMessage::Gh {
+                path: "/opt/homebrew/bin/gh".into(),
+                env_path: Some("/opt/homebrew/bin:/usr/bin".into())
+            })
+        );
+        assert_eq!(
+            classify_stdout_line(r#"purr-desktop {"kind":"gh","path":"C:\\gh.exe"}"#),
+            StdoutLine::Message(ServerMessage::Gh {
+                path: "C:\\gh.exe".into(),
+                env_path: None
+            })
+        );
+    }
+
+    #[test]
+    fn a_gh_message_without_a_path_is_unreadable() {
+        assert!(matches!(
+            classify_stdout_line(r#"purr-desktop {"kind":"gh"}"#),
+            StdoutLine::Unreadable { .. }
+        ));
     }
 
     #[test]

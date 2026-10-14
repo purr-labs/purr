@@ -1,27 +1,39 @@
 #!/usr/bin/env bun
 // Turns a finished `tauri build` into the release assets the install scripts
-// expect (names and layouts are that contract; change them together):
+// and the in-app updater expect (names and layouts are that contract; change
+// them together):
 //
 //   bun scripts/package-desktop-release.ts [--target <triple>] [--profile dist] [--out dist/release]
-//     purr-X.Y.Z-darwin-arm64.app.tar.gz         purr.app/ as the only top-level entry
-//     purr-X.Y.Z-linux-x64.AppImage              the Tauri AppImage, renamed
-//     purr-X.Y.Z-windows-x64.zip                 no top-level folder: purr.exe, purr-bun.exe,
-//                                                server/, web/dist/ (what resource_dir is on Windows)
+//     purr-X.Y.Z-darwin-arm64.app.tar.gz   Tauri's own updater archive, renamed: purr.app/ is its
+//                                          only top-level entry, which is what install.sh unpacks
+//     purr-X.Y.Z-linux-x64.AppImage        the Tauri AppImage, renamed
+//     purr-X.Y.Z-windows-x64-setup.exe     the Tauri NSIS installer (per user), renamed
+//     <each of the three>.sig              Tauri's minisign signature, copied verbatim. The macOS
+//                                          archive is NOT re-made here: a new tar would no longer
+//                                          match the signature
 //   bun scripts/package-desktop-release.ts sums <dir>
 //     <dir>/SHA256SUMS (sha256sum format) and <dir>/latest.txt (`vX.Y.Z`)
+//   bun scripts/package-desktop-release.ts latest-json <dir> --assets <assets.json> --repo <owner/repo>
+//     <dir>/latest.json, the updater manifest (scripts/latestJson.ts). <assets.json> is the
+//     release's asset list (`gh api repos/<repo>/releases/<id>/assets`); <dir> holds the .sig files
+//
+// Order in the release job: `sums` (covers every asset, the .sig files
+// included), sign SHA256SUMS, upload, then `latest-json` and upload that.
+// latest.json needs the asset ids, which exist only after the upload, so it is
+// deliberately not in SHA256SUMS: the install scripts never fetch it, and the
+// updater verifies each artifact's own minisign signature against the public
+// key baked into the installed app.
 //
 // Only `node:` builtins: the release job runs `sums` without `bun install`.
 // `--root` points at another checkout (default: the cwd).
 
-import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { copyFile, cp, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { copyFile, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { parseArgs, promisify } from "node:util";
+import { parseArgs } from "node:util";
 
-const run = promisify(execFile);
+import { buildLatestJson, type ReleaseAsset } from "./latestJson.ts";
+import { createHash } from "node:crypto";
 
 /** Rust target triple → the os-arch part of the asset name. */
 const PLATFORMS: Record<string, string> = {
@@ -53,11 +65,10 @@ const version = async (root: string): Promise<string> => {
   return pkg.version;
 };
 
-/** Windows' own tar (bsdtar) writes zip; elsewhere `zip` stands in so this can be tried anywhere. */
-const zipDir = async (dir: string, zip: string): Promise<void> => {
-  const entries = await readdir(dir);
-  if (process.platform === "win32") await run("tar", ["-a", "-cf", zip, "-C", dir, ...entries]);
-  else await run("zip", ["-qr", zip, ...entries], { cwd: dir });
+/** Copies Tauri's artifact and its `.sig`; both must exist (the build ran with the signing key). */
+const copySigned = async (from: string, what: string, to: string): Promise<void> => {
+  await copyFile(need(from, what), to);
+  await copyFile(need(`${from}.sig`, `${what} signature`), `${to}.sig`);
 };
 
 const packageBuild = async (
@@ -77,32 +88,17 @@ const packageBuild = async (
   await mkdir(out, { recursive: true });
 
   if (platform.startsWith("darwin-")) {
-    const bundle = need(join(target, "bundle", "macos"), "macOS bundle dir");
-    need(join(bundle, "purr.app"), "purr.app");
-    // COPYFILE_DISABLE keeps macOS tar from adding AppleDouble `._*` files.
-    await run("tar", ["-czf", `${asset}.app.tar.gz`, "-C", bundle, "purr.app"], {
-      env: { ...process.env, COPYFILE_DISABLE: "1" },
-    });
+    // With createUpdaterArtifacts, `tauri build` tars the (ad-hoc signed)
+    // purr.app next to it as `purr.app.tar.gz` (entry `purr.app/...`, no
+    // AppleDouble files) and signs the archive.
+    const archive = join(target, "bundle", "macos", "purr.app.tar.gz");
+    await copySigned(archive, "macOS updater archive", `${asset}.app.tar.gz`);
   } else if (platform === "linux-x64") {
     const image = join(target, "bundle", "appimage", `purr_${ver}_amd64.AppImage`);
-    await copyFile(need(image, "AppImage"), `${asset}.AppImage`);
+    await copySigned(image, "AppImage", `${asset}.AppImage`);
   } else {
-    // Assembled from the sources, not from Tauri's target-dir copies.
-    const stage = await mkdtemp(join(tmpdir(), "purr-windows-"));
-    try {
-      await copyFile(need(join(target, "purr.exe"), "purr.exe"), join(stage, "purr.exe"));
-      const bun = join(root, "dist", "desktop", "sidecar", `purr-bun-${triple}.exe`);
-      await copyFile(need(bun, "Bun sidecar"), join(stage, "purr-bun.exe"));
-      const server = need(join(root, "dist", "desktop", "server"), "server bundle");
-      await cp(server, join(stage, "server"), { recursive: true });
-      await cp(need(join(root, "web", "dist"), "web build"), join(stage, "web", "dist"), {
-        recursive: true,
-      });
-      await rm(`${asset}.zip`, { force: true });
-      await zipDir(stage, `${asset}.zip`);
-    } finally {
-      await rm(stage, { recursive: true, force: true });
-    }
+    const setup = join(target, "bundle", "nsis", `purr_${ver}_x64-setup.exe`);
+    await copySigned(setup, "NSIS installer", `${asset}-setup.exe`);
   }
 };
 
@@ -124,12 +120,48 @@ const writeSums = async (root: string, dir: string): Promise<void> => {
   await writeFile(join(dir, "latest.txt"), `v${await version(root)}\n`);
 };
 
+/** Writes `<dir>/latest.json` from the release's asset list and the `.sig` files in `<dir>`. */
+const writeLatestJson = async (
+  root: string,
+  dir: string,
+  assetsFile: string,
+  repo: string,
+): Promise<void> => {
+  const listed: unknown = JSON.parse(await readFile(assetsFile, "utf8"));
+  if (!Array.isArray(listed)) throw new Error(`${assetsFile} is not a JSON array of assets`);
+  const assets: ReleaseAsset[] = listed.flatMap((a: unknown) =>
+    typeof a === "object" &&
+    a !== null &&
+    "name" in a &&
+    typeof a.name === "string" &&
+    "id" in a &&
+    typeof a.id === "number"
+      ? [{ name: a.name, id: a.id }]
+      : [],
+  );
+  const signatures: Record<string, string> = {};
+  for (const name of await readdir(dir)) {
+    if (name.endsWith(".sig") && name !== "SHA256SUMS.sig")
+      signatures[name.slice(0, -".sig".length)] = await readFile(join(dir, name), "utf8");
+  }
+  const json = buildLatestJson({
+    version: await version(root),
+    repo,
+    assets,
+    signatures,
+    now: new Date(),
+  });
+  await writeFile(join(dir, "latest.json"), `${JSON.stringify(json, null, 2)}\n`);
+};
+
 const { values, positionals } = parseArgs({
   options: {
     target: { type: "string" },
     profile: { type: "string", default: "dist" },
     out: { type: "string", default: "dist/release" },
     root: { type: "string", default: "." },
+    assets: { type: "string" },
+    repo: { type: "string" },
   },
   allowPositionals: true,
 });
@@ -137,6 +169,12 @@ const root = resolve(values.root);
 if (positionals[0] === "sums") {
   if (positionals[1] === undefined) throw new Error("usage: package-desktop-release.ts sums <dir>");
   await writeSums(root, resolve(positionals[1]));
+} else if (positionals[0] === "latest-json") {
+  if (positionals[1] === undefined || values.assets === undefined || values.repo === undefined)
+    throw new Error(
+      "usage: package-desktop-release.ts latest-json <dir> --assets <assets.json> --repo <owner/repo>",
+    );
+  await writeLatestJson(root, resolve(positionals[1]), resolve(values.assets), values.repo);
 } else {
   const triple = values.target ?? HOST_TRIPLES[`${process.platform}-${process.arch}`];
   if (triple === undefined)

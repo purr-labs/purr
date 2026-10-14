@@ -1,7 +1,12 @@
+// The desktop server entry, run for real with a fake `gh` on PATH; no
+// network, no GitHub. It leaves its launch directory before it starts, and
+// after `ready` it tells the shell where `gh` is (the shell's updater runs
+// `gh auth token` itself).
+
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { delimiter, join, parse } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
@@ -114,3 +119,48 @@ exit 1
     assert.equal(line, expectedRoot, "no gh call runs in the launch directory");
   }
 });
+
+void test(
+  "desktopMain reports ready, then where gh is and the PATH it runs with",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const bin = tmpDir(t, "purr-desktop-main-bin-");
+    const fakeGh = join(bin, "gh");
+    writeFileSync(fakeGh, "#!/bin/sh\necho 'gh version 0.0.0'\n");
+    chmodSync(fakeGh, 0o755);
+    const path = `${bin}${delimiter}${process.env.PATH ?? ""}`;
+
+    const child = spawn(process.execPath, ["src/desktopMain.ts"], {
+      env: {
+        ...process.env,
+        PATH: path,
+        PURR_STATE_DIR: tmpDir(t, "purr-desktop-main-state-"),
+        PURR_CACHE_DIR: tmpDir(t, "purr-desktop-main-cache-"),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+
+    const messages: unknown[] = [];
+    const seen = new Promise<void>((resolve, reject) => {
+      createInterface({ input: child.stdout }).on("line", (line) => {
+        if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
+        messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
+        if (messages.length === 2) resolve();
+      });
+      child.on("error", reject);
+      child.on("exit", () => reject(new Error(`exited after ${messages.length} message(s)`)));
+    });
+    await seen;
+    // The shell going away (stdin EOF) is how the server is asked to stop.
+    child.stdin.end();
+
+    assert.equal(messages.length, 2);
+    const ready = messages[0];
+    assert.ok(typeof ready === "object" && ready !== null);
+    assert.equal(Reflect.get(ready, "kind"), "ready");
+    const port: unknown = Reflect.get(ready, "port");
+    assert.ok(typeof port === "number" && port > 0);
+    assert.deepEqual(messages[1], { kind: "gh", path: fakeGh, envPath: path });
+  },
+);

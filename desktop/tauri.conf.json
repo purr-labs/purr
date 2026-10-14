@@ -31,10 +31,19 @@
       "../dist/desktop/server/": "server/",
       "../web/dist/": "web/dist/"
     },
+    "windows": {
+      "nsis": { "installMode": "currentUser" }
+    },
     "macOS": {
       "minimumSystemVersion": "12.0",
       "signingIdentity": "-",
       "entitlements": "entitlements.plist"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDc2NkMxQzZFRUQ2QTBFMTUKUldRVkRtcnRiaHhzZGlYenp1cGFvcGNmM3lFVGVEWC9ZcDdwcjZQSTNrV1lLZUo2b2FFTHJ1MjEK",
+      "windows": { "installMode": "passive" }
     }
   }
 }

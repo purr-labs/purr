@@ -22,7 +22,7 @@
     "fmt:check": "oxfmt --check",
     "build:web": "tsc -p web --noEmit && vite build --config web/vite.config.ts",
     "build:desktop": "cd desktop && tauri build",
-    "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
+    "build:desktop:release": "cd desktop && tauri build --config '{\"bundle\":{\"createUpdaterArtifacts\":true,\"targets\":[\"app\",\"dmg\",\"deb\",\"appimage\",\"nsis\"]}}' -- --profile dist",
     "build:desktop:server": "bun scripts/build-desktop-sidecar.ts",
     "package:desktop": "bun scripts/package-desktop-release.ts",
     "dev:desktop": "cd desktop && tauri dev",

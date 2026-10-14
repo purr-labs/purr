@@ -4,6 +4,9 @@
 #   sh install.sh --uninstall
 # Env: PURR_VERSION (1.2.3 or v1.2.3; default latest), PURR_DOWNLOAD_BASE,
 #      PURR_BIN_DIR (default ~/.local/bin).
+#      PURR_TEST_ALLOWED_SIGNERS=<file>: TEST ONLY. An allowed_signers file that
+#      replaces the embedded release key below, so a local test can sign with a
+#      throwaway key. Never set it for a real install (docs/releasing.md).
 # Everything is a function and `main` runs last, so a truncated pipe-download
 # executes nothing.
 set -eu
@@ -34,8 +37,21 @@ fetch() {
 }
 # ----------------------------------------------------------------------------
 
+# --- Release trust root ------------------------------------------------------
+# The ONE allowed_signers line for the release key: the release workflow signs
+# SHA256SUMS with the matching private key, and verify() below checks that
+# signature against this line. install.ps1 carries the identical line; the
+# workflow refuses to release if they differ or if this is still the
+# placeholder. To rotate the key, see docs/releasing.md.
+ALLOWED_SIGNERS='purr-release namespaces="purr-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIO/9v9t7IylJez5e8VSM12QwESPmUT/xi1o/q6vDalTk'
+# ----------------------------------------------------------------------------
+
 MARKER="purr CLI launcher, written by purr's install.sh"
 BUNDLE_ID=to.acme.purr
+# Identity of the AppImage file, as `stat -c` prints it: size, mtime, inode.
+# Replacing the file (as the app's self-updater does) changes at least the
+# inode and mtime; hashing a ~100 MB file on every `purr` run would not be cheap.
+STAMP_FMT='%s %Y %i'
 
 say() { printf 'purr: %s\n' "$*"; }
 warn() { printf 'purr: warning: %s\n' "$*" >&2; }
@@ -51,6 +67,9 @@ Environment:
   PURR_VERSION         version to install, e.g. 1.2.3 or v1.2.3 (default: latest)
   PURR_DOWNLOAD_BASE   plain-HTTPS release host instead of GitHub (via gh)
   PURR_BIN_DIR         where the `purr` command goes (default: ~/.local/bin)
+
+Downloads are verified against a signed SHA256SUMS; that needs ssh-keygen
+(OpenSSH 8.1 or newer).
 USAGE
 }
 
@@ -145,10 +164,34 @@ sha256_of() {
 }
 
 # verify <dir> <asset>: fail closed, so nothing unverified is ever installed.
-# The checksum catches a corrupt or truncated download, not a hostile host:
-# SHA256SUMS comes from the same host as the asset, so TLS plus that host's
-# access control are the trust root. There is no signing.
+# Trust root: the signature over SHA256SUMS (SHA256SUMS.sig, made by the release
+# workflow's key), checked here against the public key embedded in this script,
+# so a compromised release host cannot swap the assets. The sha256 comparison
+# that follows is then only an integrity check of the (authentic) listing.
 verify() {
+  command -v ssh-keygen >/dev/null 2>&1 ||
+    die "ssh-keygen (OpenSSH 8.1 or newer) is required to verify the release signature; install your distro's openssh-client package and re-run"
+  ssh-keygen -Y 2>&1 | grep -q 'verify' ||
+    die "ssh-keygen is too old to verify release signatures (needs OpenSSH 8.1 or newer)"
+  [ -f "$1/SHA256SUMS.sig" ] || die "the release has no SHA256SUMS.sig; refusing to install an unsigned release"
+  if [ -n "${PURR_TEST_ALLOWED_SIGNERS:-}" ]; then
+    # Test only; see the header.
+    [ -f "$PURR_TEST_ALLOWED_SIGNERS" ] || die "PURR_TEST_ALLOWED_SIGNERS is not a file: $PURR_TEST_ALLOWED_SIGNERS"
+    allowed=$PURR_TEST_ALLOWED_SIGNERS
+    warn "TEST ONLY: verifying against $allowed instead of the embedded release key"
+  else
+    # An ed25519 public key always starts with this; the placeholder does not.
+    case "$ALLOWED_SIGNERS" in
+      *' ssh-ed25519 AAAAC3NzaC1lZDI1NTE5'*) ;;
+      *) die "this copy of install.sh has no release public key (an unsigned development build), so it cannot verify or install a release; use install.sh from a published release" ;;
+    esac
+    allowed=$1/allowed_signers
+    printf '%s\n' "$ALLOWED_SIGNERS" >"$allowed"
+  fi
+  ssh-keygen -Y verify -f "$allowed" -I purr-release -n purr-release -s "$1/SHA256SUMS.sig" \
+    <"$1/SHA256SUMS" >/dev/null 2>&1 ||
+    die "the signature on SHA256SUMS does not verify; nothing was installed"
+  say "verified the release signature"
   want=$(awk -v n="$2" '$2 == n { print $1; exit }' "$1/SHA256SUMS")
   [ -n "$want" ] || die "SHA256SUMS has no entry for $2"
   got=$(sha256_of "$1/$2")
@@ -266,6 +309,8 @@ install_linux() { # install_linux <tmp> <appimage>
   rm -rf "$DATA/runtime"
   mv "$1/rt/squashfs-root" "$DATA/runtime"
   printf '%s\n' "$TAG" >"$DATA/version"
+  # What the launcher compares against; see write_launcher.
+  stat -c "$STAMP_FMT" "$APPIMAGE" >"$DATA/runtime/.stamp"
 
   icon=$DATA/runtime/usr/share/icons/hicolor/128x128/apps/purr.png
   if [ -f "$icon" ]; then cp "$icon" "$XDG_DATA/icons/hicolor/128x128/apps/purr.png"; fi
@@ -305,6 +350,62 @@ write_launcher() {
   {
     printf '#!/bin/sh\n'
     printf '# %s; runs the CLI on the app'"'"'s own Bun.\n' "$MARKER"
+    case "$OS" in
+      Linux)
+        # The CLI runtime is extracted from the AppImage. The app updates itself
+        # by replacing the AppImage, so the launcher re-extracts whenever the
+        # AppImage no longer matches the stamp stored in the runtime.
+        printf 'd=%s\nfmt=%s\n' "$(sh_quote "$DATA")" "$(sh_quote "$STAMP_FMT")"
+        cat <<'BODY'
+app=$d/purr.AppImage
+rt=$d/runtime
+lock=$d/.runtime.lock
+want=$(stat -c "$fmt" "$app" 2>/dev/null) || want=
+have() { cat "$rt/.stamp" 2>/dev/null || :; }
+
+# Extract into a scratch dir beside the runtime, then swap it in. Called with
+# the lock held.
+refresh() {
+  tmp=$d/.runtime.new.$$
+  rm -rf "$tmp"
+  mkdir "$tmp" || return 1
+  if ! { (cd "$tmp" && "$app" --appimage-extract 'usr/bin/purr-bun' >/dev/null &&
+    "$app" --appimage-extract 'usr/lib/purr/*' >/dev/null) &&
+    [ -x "$tmp/squashfs-root/usr/bin/purr-bun" ]; }; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  printf '%s\n' "$want" >"$tmp/squashfs-root/.stamp"
+  rm -rf "$rt.old"
+  if [ -e "$rt" ]; then mv "$rt" "$rt.old"; fi
+  mv "$tmp/squashfs-root" "$rt"
+  rm -rf "$tmp" "$rt.old"
+}
+
+if [ -n "$want" ] && [ "$(have)" != "$want" ]; then
+  n=0
+  while [ "$(have)" != "$want" ] && [ "$n" -lt 300 ]; do
+    if mkdir "$lock" 2>/dev/null; then
+      printf '%s\n' "$$" >"$lock/pid"
+      trap 'rm -rf "$lock" "$tmp"; exit 1' HUP INT TERM
+      # Another launcher may have finished the same swap while we were waiting.
+      if [ "$(have)" != "$want" ] && ! refresh; then
+        echo "purr: could not refresh the CLI runtime from the updated app; using the existing one" >&2
+      fi
+      rm -rf "$lock"
+      trap - HUP INT TERM
+      break
+    fi
+    # Someone else is refreshing: wait for them, unless they died.
+    pid=$(cat "$lock/pid" 2>/dev/null || :)
+    if [ -n "$pid" ] && ! kill -0 "$pid" 2>/dev/null; then rm -rf "$lock"; continue; fi
+    sleep 0.2
+    n=$((n + 1))
+  done
+fi
+BODY
+        ;;
+    esac
     printf 'exec %s --no-env-file --config=%s %s "$@"\n' \
       "$(sh_quote "$RUNTIME_BIN")" "$(sh_quote "$SERVER_DIR/bunfig.toml")" "$(sh_quote "$SERVER_DIR/cli.mjs")"
   } >"$tmp"
@@ -342,6 +443,8 @@ uninstall() {
     Linux)
       rm_path "$APPIMAGE"
       rm_path "$DATA/runtime"
+      # Leftovers of an interrupted launcher refresh.
+      for p in "$DATA"/.runtime.new.* "$DATA"/runtime.old "$DATA"/.runtime.lock; do rm_path "$p"; done
       rm_path "$DATA/version"
       if rmdir "$DATA" 2>/dev/null; then say "removed $DATA"; fi
       rm_path "$XDG_DATA/applications/purr.desktop"
@@ -378,6 +481,7 @@ install() {
   say "downloading $asset ($TAG)"
   fetch "$TAG" "$asset" "$work" || die "could not download $asset"
   fetch "$TAG" SHA256SUMS "$work" || die "could not download SHA256SUMS"
+  fetch "$TAG" SHA256SUMS.sig "$work" || die "could not download SHA256SUMS.sig (is the release signed?)"
   verify "$work" "$asset"
 
   if [ -z "$prev" ]; then

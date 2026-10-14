@@ -28,11 +28,15 @@ of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
 ## Install
 
 The installers put the desktop app and a `purr` command in place, with no
-admin rights. They need an authenticated `gh` (`gh auth login`), check the
-download against the release's `SHA256SUMS`, and install nothing if it does
-not match. That catches a corrupt download, not a hostile host: `SHA256SUMS`
-comes from the same host as the app, so TLS plus that host's access control are
-what you are trusting (there is no signing).
+admin rights. They need an authenticated `gh` (`gh auth login`) and an OpenSSH
+client with `ssh-keygen` 8.1 or newer (built in on macOS and most Linux; on
+Windows, the optional "OpenSSH Client" feature). Every release carries a
+signature over `SHA256SUMS` (`SHA256SUMS.sig`, made with a key only the release
+workflow holds). The installer checks that signature against the public key
+embedded in the install script itself, then checks the download against the
+now-trusted `SHA256SUMS`, and installs nothing if either fails. The signature
+is the trust root, so a compromised release host cannot hand you a different
+app; the checksum is what catches a corrupt download.
 
 macOS and Linux, from the private repo through `gh` (`curl` cannot fetch a
 private release asset):
@@ -64,18 +68,28 @@ What lands where:
 | --------------------- | ---------------------------------------------------------------------------------------------- | -------------------------------------------------------- |
 | macOS (Apple silicon) | `~/Applications/purr.app`                                                                      | `~/.local/bin/purr` (override with `PURR_BIN_DIR`)       |
 | Linux                 | `~/.local/share/purr/purr.AppImage`, plus a menu entry and icon; needs FUSE (`fuse3`) to start | `~/.local/bin/purr`                                      |
-| Windows               | `%LOCALAPPDATA%\Programs\purr`, plus a Start-menu shortcut                                     | `bin\purr.cmd` in that folder, added to your user `PATH` |
+| Windows               | `%LOCALAPPDATA%\purr` via the NSIS installer, with Start-menu and desktop shortcuts            | `bin\purr.cmd` in that folder, added to your user `PATH` |
 
 The command runs the CLI on the app's own bundled Bun, so nothing else needs
-installing.
+installing. On Linux the launcher keeps the CLI in step with the app: when the
+AppImage file has been replaced (for example by an update), the next `purr`
+run unpacks the new runtime first.
 The script says so if the bin dir is not on your `PATH`, and it never
 overwrites a `purr` it did not write. `PURR_VERSION=1.2.3` installs a specific
 version instead of the latest; running the installer again upgrades.
 
+On Windows the script verifies the signed checksums, then runs the release's
+`purr-X.Y.Z-windows-x64-setup.exe` silently (`/S`). It is a per-user NSIS
+installer, so no admin prompt: it installs under `%LOCALAPPDATA%\purr`, adds the
+shortcuts and an "Apps & features" entry, and the same installer is what the
+in-app updater re-runs. The script only adds the `purr` command on top.
+
 Uninstall by adding `-s -- --uninstall` to the `sh` in the macOS/Linux
 one-liner (or `sh install.sh --uninstall` from a saved copy). On Windows, set
 `$env:PURR_UNINSTALL='1'` before the `iex` line, or run
-`powershell -File install.ps1 -Uninstall`. Review state and caches are kept
+`powershell -File install.ps1 -Uninstall` (it runs the app's own uninstaller
+and removes the command; uninstalling from "Apps & features" leaves the
+command behind). Review state and caches are kept
 (`~/.local/state/purr`, `~/.cache/purr`).
 
 There is no Gatekeeper or SmartScreen prompt because the app is not signed with
@@ -91,9 +105,14 @@ downloaded in a browser is marked: on macOS, right-click → Open, or run
 Bump `version` in `package.json`, commit, then `git tag vX.Y.Z && git push
 origin vX.Y.Z`. The Release workflow builds macOS (Apple silicon only; Intel
 Macs are not supported yet), Linux x64 and Windows x64, and creates a draft
-release holding the assets, `SHA256SUMS` and both install scripts; review it
-and publish. For a dry run, use Actions → Release → Run workflow with
-`dry_run`.
+release holding the assets (the macOS archive, the AppImage and the Windows
+installer, each with its updater `.sig`), a signed `SHA256SUMS`
+(`SHA256SUMS.sig`), both install scripts and `latest.json`, the manifest the
+in-app updater reads; review it and publish. For a dry run, use Actions →
+Release → Run workflow with `dry_run`. The release is refused until both
+signing keys are set up (the SSH release key and the updater key, including
+its public half in `desktop/tauri.conf.json`); see
+[docs/releasing.md](docs/releasing.md) for the keys and the steps.
 
 ## Running from a fresh clone
 

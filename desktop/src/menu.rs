@@ -74,8 +74,14 @@ const SHOW_LOGS: Item = Item {
     accelerator: None,
 };
 
+const CHECK_UPDATES: Item = Item {
+    id: "check-updates",
+    label: "Check for Updates\u{2026}",
+    accelerator: None,
+};
+
 #[cfg(test)]
-const ALL: [&Item; 9] = [
+const ALL: [&Item; 10] = [
     &QUIT,
     &RELOAD,
     &ACTUAL_SIZE,
@@ -85,6 +91,7 @@ const ALL: [&Item; 9] = [
     &MINIMIZE,
     &MAXIMIZE,
     &SHOW_LOGS,
+    &CHECK_UPDATES,
 ];
 
 /// The chords the page handles; see the header.
@@ -160,7 +167,7 @@ fn about<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<PredefinedMenuItem<R>>
 /// Installs the menu bar and its event handler. The menu differs by OS only
 /// in which items it holds: macOS has the app menu and an Edit menu, the
 /// rest a File menu with Quit and About under Help.
-pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+pub fn install(app: &AppHandle) -> tauri::Result<()> {
     app.manage(ZoomFactor(Mutex::new(1.0)));
 
     let quit = custom(app, &QUIT)?;
@@ -168,6 +175,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let minimize = custom(app, &MINIMIZE)?;
     let maximize = custom(app, &MAXIMIZE)?;
     let show_logs = custom(app, &SHOW_LOGS)?;
+    let check_updates = custom(app, &CHECK_UPDATES)?;
     let view = submenu(
         app,
         "View",
@@ -188,6 +196,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             "purr",
             &[
                 &about,
+                &check_updates,
                 &separator(app)?,
                 &PredefinedMenuItem::services(app, None)?,
                 &separator(app)?,
@@ -231,7 +240,11 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         // and Z themselves, which an accelerator would intercept first.
         let file = submenu(app, "File", &[&quit])?;
         let window = submenu(app, "Window", &[&minimize, &maximize])?;
-        let help = submenu(app, "Help", &[&show_logs, &separator(app)?, &about])?;
+        let help = submenu(
+            app,
+            "Help",
+            &[&show_logs, &check_updates, &separator(app)?, &about],
+        )?;
         Menu::with_items(app, &[&file, &view, &window, &help])?
     };
     app.set_menu(menu)?;
@@ -239,7 +252,7 @@ pub fn install<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
-fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
+fn on_event(app: &AppHandle, event: MenuEvent) {
     let id = event.id().as_ref();
     if id == QUIT.id {
         // Raises ExitRequested then Exit, where the server is stopped, the
@@ -247,6 +260,8 @@ fn on_event<R: Runtime>(app: &AppHandle<R>, event: MenuEvent) {
         app.exit(0);
     } else if id == SHOW_LOGS.id {
         show_logs(app);
+    } else if id == CHECK_UPDATES.id {
+        crate::update::check_now(app);
     } else if let Some(window) = app.get_webview_window("main") {
         if let Err(error) = on_window_item(app, &window, id) {
             log::warn!("menu item {id} failed: {error}");

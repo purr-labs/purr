@@ -1,6 +1,9 @@
 # Builds the desktop app on every platform and, for a tag push, drafts a GitHub
-# release with the assets the install scripts expect (see
-# scripts/package-desktop-release.ts for names and layouts).
+# release with the assets the install scripts and the in-app updater expect (see
+# scripts/package-desktop-release.ts for names and layouts). Every platform's
+# update artifact is signed with the updater key (TAURI_SIGNING_PRIVATE_KEY),
+# and the release job ends by uploading latest.json, the manifest the updater
+# reads. docs/releasing.md has the keys and what the workflow refuses.
 #
 # Billed minutes per release (an ESTIMATE; uncached Rust builds with the `dist`
 # profile's LTO dominate, a warm cache is faster): macOS is billed 10x, Windows 2x.
@@ -53,11 +56,11 @@ jobs:
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bundle: --bundles appimage
-          # Windows ships as a zip assembled by the packaging script from the
-          # bare exe, so Tauri does not bundle (no NSIS/MSI).
+          # Windows ships the NSIS installer (per user, no admin), which is
+          # also what the updater re-runs. No MSI.
           - os: windows-latest
             target: x86_64-pc-windows-msvc
-            bundle: --no-bundle
+            bundle: --bundles nsis
     defaults:
       run:
         shell: bash
@@ -101,6 +104,23 @@ jobs:
       # resolves its platform package without one).
       - run: bun install --frozen-lockfile --ignore-scripts
 
+      # Refuse before paying for a build that cannot ship: with the updater
+      # artifacts on, a missing signing key fails the build, and a placeholder
+      # pubkey would produce an app that can never update.
+      - name: Check the updater key is in place
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          marker=PURR_UPDATER_PUBLIC_KEY_PLACEHOLDER
+          if grep -q "$marker" desktop/tauri.conf.json; then
+            echo "::error::desktop/tauri.conf.json still has the placeholder updater public key (see docs/releasing.md)"
+            exit 1
+          fi
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::the TAURI_SIGNING_PRIVATE_KEY secret is empty or missing (see docs/releasing.md)"
+            exit 1
+          fi
+
       # `bun run build:desktop:release` with the bundle list narrowed to what
       # ships on this platform (and an explicit --target). `bun run` would
       # append extra arguments after the script's `-- --profile dist`, i.e. to
@@ -109,10 +129,17 @@ jobs:
       # directory, so the root one's `[run] bun = true` does not reach desktop/.
       # The beforeBuildCommand builds the web UI and the server bundle; Tauri
       # hands it TAURI_ENV_TARGET_TRIPLE so the sidecar script fetches the
-      # right Bun for a cross build.
+      # right Bun for a cross build. The --config overlay turns the updater
+      # artifacts (the signed archives and their .sig files) on for releases
+      # only, so a local `tauri build` works without the private key.
       - name: Build the desktop app
         working-directory: desktop
-        run: bunx --bun tauri build --target ${{ matrix.target }} ${{ matrix.bundle }} -- --profile dist
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: >-
+          bunx --bun tauri build --target ${{ matrix.target }} ${{ matrix.bundle }}
+          --config '{"bundle":{"createUpdaterArtifacts":true}}' -- --profile dist
 
       - name: Package the release assets
         run: bun scripts/package-desktop-release.ts --target ${{ matrix.target }} --profile dist --out dist/release
@@ -145,12 +172,49 @@ jobs:
           merge-multiple: true
 
       # The install scripts ship as release assets too, and so are covered by
-      # SHA256SUMS. `sums` needs only Bun, no `bun install`.
+      # SHA256SUMS, as are the updater .sig files. `sums` needs only Bun, no
+      # `bun install`. latest.json is not in SHA256SUMS: it is generated after
+      # the upload (see "Upload latest.json").
       - name: Add install scripts, checksums and latest.txt
         run: |
           cp install/install.sh install/install.ps1 release/
           bun scripts/package-desktop-release.ts sums release
           ls -l release
+
+      # SHA256SUMS is signed with an SSH key kept only in the repo secrets; the
+      # install scripts embed the matching public key (one allowed_signers line
+      # each), which is what makes the checksums trustworthy even if the release
+      # host is not. Fails loudly on a missing secret or a placeholder key.
+      - name: Sign SHA256SUMS
+        env:
+          PURR_RELEASE_SSH_KEY: ${{ secrets.PURR_RELEASE_SSH_KEY }}
+        run: |
+          marker=PURR_RELEASE_PUBLIC_KEY_PLACEHOLDER
+          if [ -z "$PURR_RELEASE_SSH_KEY" ]; then
+            echo "::error::the PURR_RELEASE_SSH_KEY secret is empty or missing (see docs/releasing.md)"
+            exit 1
+          fi
+          if grep -q "$marker" install/install.sh install/install.ps1; then
+            echo "::error::install.sh or install.ps1 still has the placeholder release public key (see docs/releasing.md)"
+            exit 1
+          fi
+          # One committed line per script; they must be identical.
+          sh_line="$(sed -n "s/^ALLOWED_SIGNERS='\(.*\)'\$/\1/p" install/install.sh)"
+          ps_line="$(sed -n "s/^\\\$AllowedSigners = '\(.*\)'\$/\1/p" install/install.ps1)"
+          if [ -z "$sh_line" ] || [ "$sh_line" != "$ps_line" ]; then
+            echo "::error::install.sh and install.ps1 must embed the same allowed_signers line"
+            exit 1
+          fi
+          keydir="$(mktemp -d)"
+          trap 'rm -rf "$keydir"' EXIT
+          key="$keydir/key"
+          (umask 077 && printf '%s\n' "$PURR_RELEASE_SSH_KEY" > "$key")
+          printf '%s\n' "$sh_line" > "$keydir/allowed_signers"
+          (cd release && ssh-keygen -Y sign -f "$key" -n purr-release SHA256SUMS)
+          ssh-keygen -Y verify -f "$keydir/allowed_signers" -I purr-release -n purr-release \
+            -s release/SHA256SUMS.sig < release/SHA256SUMS ||
+            { echo "::error::SHA256SUMS.sig does not verify against the public key in the install scripts"; exit 1; }
+          ls -l release/SHA256SUMS release/SHA256SUMS.sig
 
       - name: Create the draft release
         env:
@@ -177,6 +241,35 @@ jobs:
           else
             gh release create "$tag" --draft --title "$tag" --generate-notes --target "$SHA" release/*
           fi
+          echo "PURR_TAG=$tag" >> "$GITHUB_ENV"
+
+      # latest.json is what the in-app updater reads (it finds the release's
+      # `latest.json` asset through releases/latest). Each platform entry points
+      # at the release-asset API URL, which needs the numeric asset id, so the
+      # file can only be built after the upload: it goes up last and is not in
+      # the signed SHA256SUMS. That is fine because the shell refuses any
+      # download URL outside the release's asset API, and the updater verifies
+      # every artifact's own minisign signature against the key baked into the
+      # app. The app hard-codes faux-org/demo; the URLs here use
+      # github.repository so a fork's run stays self-consistent. The lookup is
+      # `gh api .../releases`, which (unlike `.../releases/tags/<tag>`) lists
+      # drafts.
+      - name: Upload latest.json
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          id="$(gh api --paginate "repos/$REPO/releases?per_page=100" \
+            -q ".[] | select(.tag_name == \"$PURR_TAG\") | .id" | head -n 1)"
+          if [ -z "$id" ]; then
+            echo "::error::no release found for tag $PURR_TAG"
+            exit 1
+          fi
+          gh api --paginate --slurp "repos/$REPO/releases/$id/assets?per_page=100" \
+            | jq 'add | map({name, id})' > assets.json
+          bun scripts/package-desktop-release.ts latest-json release --assets assets.json --repo "$REPO"
+          cat release/latest.json
+          gh release upload "$PURR_TAG" release/latest.json --clobber
 
       # --- Publish to the public host (disabled until hosting is decided) ---
       # The release above is a draft in this (private) repo. To serve the
