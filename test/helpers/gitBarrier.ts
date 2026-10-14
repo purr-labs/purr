@@ -11,6 +11,15 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 import { tmpDir } from "./tmp.ts";
 
+/**
+ * The wrapper's waits are bounded: a test that hits its timeout never runs
+ * `t.after`, and a shell that waited on a release no one will give — or
+ * counted slots in a directory no one will recreate — would outlive the whole
+ * run. So each loop ends when the barrier directory is gone, and the release
+ * wait ends after this many 10 ms naps (five minutes) by delivering anyway.
+ */
+const MAX_RELEASE_NAPS = 30_000;
+
 export interface GitBarrier {
   /** Resolves once the held call's git has run and its answer is captured. */
   captured: () => Promise<void>;
@@ -23,6 +32,8 @@ export interface GitBarrier {
  * `case` pattern over `"$*"`), for the test's duration.
  */
 export const installGitBarrier = (t: TestContext, caseGlob: string, skip = 0): GitBarrier => {
+  // A call still held when the test ends is let go by the directory's removal:
+  // the release wait sees it gone and ends.
   const bin = tmpDir(t, "purr-fakegit-barrier-");
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
   const seen = join(bin, "seen");
@@ -38,15 +49,26 @@ export const installGitBarrier = (t: TestContext, caseGlob: string, skip = 0): G
       "#!/bin/sh",
       'case "$*" in',
       `  ${caseGlob})`,
+      // Orphaned once the test is over and its directory removed: just be git.
+      `    [ -d ${JSON.stringify(bin)} ] || exec "${realGit}" "$@"`,
       // Counted with mkdir, which is atomic: concurrent calls never share a slot.
       "    n=0",
-      `    while ! mkdir ${JSON.stringify(seen)}/$n 2>/dev/null; do n=$((n+1)); done`,
+      `    while ! mkdir ${JSON.stringify(seen)}/$n 2>/dev/null; do`,
+      `      [ -d ${JSON.stringify(seen)} ] || exec "${realGit}" "$@"`,
+      "      n=$((n+1))",
+      "    done",
       `    if [ "$n" -eq ${skip} ] && mkdir ${JSON.stringify(claim)} 2>/dev/null; then`,
       `      "${realGit}" "$@" > ${JSON.stringify(out)}`,
       "      status=$?",
       `      : > ${JSON.stringify(capturedFile)}`,
-      `      while [ ! -f ${JSON.stringify(releaseFile)} ]; do sleep 0.01; done`,
-      `      cat ${JSON.stringify(out)}`,
+      "      naps=0",
+      `      while [ ! -f ${JSON.stringify(releaseFile)} ]; do`,
+      `        [ -d ${JSON.stringify(bin)} ] || break`,
+      "        naps=$((naps+1))",
+      `        [ "$naps" -lt ${MAX_RELEASE_NAPS} ] || break`,
+      "        sleep 0.01",
+      "      done",
+      `      cat ${JSON.stringify(out)} 2>/dev/null`,
       "      exit $status",
       "    fi",
       "    ;;",
@@ -58,11 +80,11 @@ export const installGitBarrier = (t: TestContext, caseGlob: string, skip = 0): G
   chmodSync(script, 0o755);
   const prev = process.env.PATH;
   process.env.PATH = `${bin}${delimiter}${prev ?? ""}`;
-  const release = (): void => writeFileSync(releaseFile, "");
+  const release = (): void => {
+    if (existsSync(bin)) writeFileSync(releaseFile, "");
+  };
   t.after(() => {
     process.env.PATH = prev;
-    // A held call never outlives its test; the directory may already be gone.
-    if (existsSync(bin)) release();
   });
   return {
     captured: async () => {

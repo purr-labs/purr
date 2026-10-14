@@ -901,7 +901,7 @@ void test("regression 3: probe timeout kills process group and child process exi
   const stdoutStr = Buffer.concat(stdoutChunks).toString("utf8");
 
   assert.equal(code, 0);
-  assert.match(stdoutStr, /TRANSPORT:node/);
+  assert.match(stdoutStr, /TRANSPORT:script/);
   assert.ok(elapsed < 7, `child took ${elapsed.toFixed(1)}s, expected < 7s`);
   // The importer exiting is not enough: the probe's curl must be gone too.
   const curlPid = Number(readFileSync(shimPid, "utf8"));
@@ -1004,20 +1004,41 @@ void test("regression 5: fallback client enforces total deadline against trickli
     } catch {}
   });
 
-  const start = performance.now();
+  // The client reports how long it ran before giving up, measured from its
+  // own start: a spawn's cold start under a busy pool is not what is guarded.
+  const gaveUpFile = join(ghDir, "gave-up-after");
   const res = await runGh(["api", "user"], {
     env: {
       ...process.env,
       PURR_FAKE_GH_FORCE_FALLBACK: "1",
       FAKE_GH_FALLBACK_TIMEOUT_MS: "100",
+      FAKE_GH_GAVE_UP_AFTER_FILE: gaveUpFile,
     },
   }).done;
-  const elapsedMs = performance.now() - start;
 
   assert.equal(res.code, 1, "the trickled success got through: the deadline is not total");
   assert.match(res.stderr.toString("utf8"), /fake gh: transport failure/);
+  const elapsedMs = Number(readFileSync(gaveUpFile, "utf8"));
+  // The trickled answer would complete after ~2 s.
   assert.ok(
-    elapsedMs < 600,
-    `the call ended after ${elapsedMs.toFixed(0)} ms, not at its 100 ms deadline`,
+    elapsedMs >= 90 && elapsedMs < 1000,
+    `the client gave up after ${elapsedMs} ms, not at its 100 ms deadline`,
   );
 });
+
+// `scripts/test.ts` runs this whole file a second time, serially after the
+// parallel run, under PURR_FAKE_GH_FORCE_FALLBACK=1: the contract table then
+// runs against the script client, and this test asserts that client was the
+// one chosen (and the runner checks that nothing was skipped or lost).
+void test(
+  "new transport: forced probe failure selects the script fallback",
+  {
+    skip:
+      process.env.PURR_FAKE_GH_FORCE_FALLBACK !== "1" &&
+      "runs in scripts/test.ts's forced-fallback step",
+  },
+  async () => {
+    const { fakeGhTransport } = await import("./helpers/fakeGh.ts");
+    assert.equal(fakeGhTransport, "script");
+  },
+);

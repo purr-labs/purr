@@ -1,12 +1,12 @@
 // The async git runner's cancellation: a stopped run settles only once its
-// child has exited.
+// child has exited. And a run never loses its output silently.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, writeFileSync } from "node:fs";
 import { delimiter, join } from "node:path";
 
-import { gitRaw } from "../src/git.ts";
+import { gitRaw, setGitLauncherForTests } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 void test("an aborted git run rejects only after its git has exited", async (t) => {
@@ -36,4 +36,24 @@ void test("an aborted git run rejects only after its git has exited", async (t) 
   controller.abort(reason);
   await assert.rejects(running, (error) => error === reason);
   assert.ok(existsSync(exited), "the run settled while its git was still running");
+});
+
+void test("a git launched without output pipes fails the run instead of losing its output", async (t) => {
+  let killed = false;
+  t.after(
+    setGitLauncherForTests((base) => ({
+      ...base,
+      spawn: (args, options) => {
+        const child = base.spawn(args, { ...options, stdio: ["pipe", "ignore", "ignore"] });
+        const kill = child.kill.bind(child);
+        child.kill = (signal) => {
+          killed = true;
+          return kill(signal);
+        };
+        return child;
+      },
+    })),
+  );
+  await assert.rejects(gitRaw(["--version"]), /launched without stdout and stderr pipes/);
+  assert.ok(killed, "the pipeless child is stopped");
 });

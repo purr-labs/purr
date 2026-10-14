@@ -1,10 +1,13 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { writeFileSync, readFileSync, rmSync, mkdirSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { startServer } from "../src/server.ts";
-import { describeGitFailure } from "../src/git.ts";
+import { describeGitFailure, setGitLauncherForTests } from "../src/git.ts";
+import { createGitHubContext } from "../src/github.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { installFakeGh } from "./helpers/fakeGh.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
@@ -47,7 +50,7 @@ const setupTestRepo = (
 const installFakeGit = (t: TestContext): void => {
   const dir = tmpDir(t, "purr-fake-git-");
   const realGit = execFileSync("which", ["git"]).toString().trim();
-  const gitScript = `#!/usr/bin/env node
+  const gitScript = `#!${process.execPath}
 const { execFileSync } = require("node:child_process");
 const realGit = ${JSON.stringify(realGit)};
 const args = process.argv.slice(2);
@@ -461,4 +464,86 @@ void test("describeGitFailure maps all known stderr shapes to fixed messages", (
     "a commit or file purr needs is missing from the local clone",
   );
   assert.equal(describeGitFailure("fatal: some other error"), "command failed");
+});
+
+// A git or gh binary that exists but cannot execute makes the launch fail with
+// EACCES. The failure is injected, not set up with a real non-executable file:
+// Bun reports a non-executable binary found on PATH as ENOENT (it gives EACCES
+// only for an absolute path), so on Bun the real setup cannot produce it. Both
+// launchers reject the way Node's `execFile` and `spawn` do for EACCES.
+
+/** What Node reports when `command` exists but may not be executed. */
+const eaccesError = (command: string, args: string[]): Error =>
+  Object.assign(new Error(`spawn ${command} EACCES`), {
+    errno: -13,
+    code: "EACCES",
+    syscall: `spawn ${command}`,
+    path: command,
+    spawnargs: args,
+    cmd: [command, ...args].join(" "),
+    stdout: "",
+    stderr: "",
+  });
+
+void test("git process failure with string error code (spawn EACCES) reads git exited EACCES", async (t) => {
+  const { headOid } = setupTestRepo(t, "purr-git-eacces-test-");
+  t.after(
+    setGitLauncherForTests(() => ({
+      spawn: (args) => {
+        // `gitRaw` hears of a failed launch on the child's `error` event.
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        });
+        setImmediate(() => child.emit("error", eaccesError("git", args)));
+        // oxlint-disable-next-line no-unsafe-type-assertion -- a child that never started: only the events `gitRaw` listens to
+        return child as unknown as ChildProcess;
+      },
+      execFile: (args) => Promise.reject(eaccesError("git", args)),
+    })),
+  );
+  resetConnectivity();
+
+  const server = await startServer({ initial: null, port: 0, open: false });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/repos/octo/sec/commits/${headOid}`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+
+  assert.equal(body.error, "git exited EACCES");
+});
+
+void test("gh process failure with string error code (EACCES) reads gh exited EACCES", async (t) => {
+  const root = tmpDir(t, "purr-gh-eacces-test-");
+  const cacheDir = join(root, "cache");
+  mkdirSync(cacheDir);
+  const previousCacheDir = process.env.PURR_CACHE_DIR;
+  process.env.PURR_CACHE_DIR = cacheDir;
+  t.after(() => {
+    if (previousCacheDir === undefined) delete process.env.PURR_CACHE_DIR;
+    else process.env.PURR_CACHE_DIR = previousCacheDir;
+  });
+  const context = createGitHubContext({
+    transport: (args) => Promise.reject(eaccesError("gh", args)),
+  });
+
+  const server = await startServer({ initial: null, port: 0, open: false, context });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/ghleak/1/session`);
+  assert.equal(res.status, 500);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const body = (await res.json()) as { error?: string; detail?: string };
+
+  assert.equal(body.error, "gh exited EACCES");
 });

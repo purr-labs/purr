@@ -1,6 +1,6 @@
 // The desktop app is a `deno compile` binary: a worker the server loads by
 // URL at runtime is in it only when `deno.json` includes it, and a missing
-// one fails only in the packaged app, never under `node --test`.
+// one fails only in the packaged app, never under `bun test`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";

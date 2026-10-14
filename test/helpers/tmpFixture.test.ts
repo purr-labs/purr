@@ -1,6 +1,6 @@
-// Fixture for `../tmpCleanup.test.ts`, run as a CHILD `node --test` process.
+// Fixture for `../tmpCleanup.test.ts`, run as a CHILD `bun test` process.
 // Lives under `test/helpers/`, not `test/`, so the top-level `test/*.test.ts`
-// glob in `pnpm test` never picks it up as a suite of its own — it only runs
+// glob in `bun run test` never picks it up as a suite of its own — it only runs
 // when the parent test spawns it explicitly.
 //
 // Creates exactly one `tmpDir(t, ...)` scratch directory and records its path

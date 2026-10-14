@@ -18,7 +18,9 @@ const runFakeGh = async (
   ...args: string[]
 ): Promise<{ ok: boolean; stdout: string; stderr: string }> => {
   try {
-    const { stdout, stderr } = await execFileAsync("node", [FAKE_GH_PATH, ...args], { env });
+    const { stdout, stderr } = await execFileAsync(process.execPath, [FAKE_GH_PATH, ...args], {
+      env,
+    });
     return { ok: true, stdout, stderr };
   } catch (error) {
     const read = (key: "stdout" | "stderr"): string => {

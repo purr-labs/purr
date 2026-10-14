@@ -151,7 +151,12 @@ void test("a second concurrent merge of one PR is refused with in_flight", async
   // script) reach this route with nothing between them. Both would pass the same
   // gate against the same head and both would issue the mutation.
   const { pr, headOid, gh } = await openFixture(t);
-  gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
+  // The first merge's gate read is held, so the second request reaches the
+  // route while the first is certainly still running. Sent side by side
+  // instead, a loaded run could finish the first before the second arrives:
+  // nothing is in flight then, and the second is a fresh merge (it got a 500
+  // from the default-deny fake gh, having no box read left to answer it).
+  const boxRead = gh.respondWhenGated("viewerMergeHeadlineText", boxJson(headOid));
   gh.respondWhen(
     "mergePullRequest",
     JSON.stringify({
@@ -163,15 +168,15 @@ void test("a second concurrent merge of one PR is refused with in_flight", async
     }),
   );
   gh.respond("{}", "{}", mergedStatus(headOid));
-  const [first, second] = await Promise.all([
-    postJson(`${pr}/merge`, mergeBody(headOid)),
-    postJson(`${pr}/merge`, mergeBody(headOid)),
-  ]);
-  const codes = [first.status, second.status].toSorted((a, b) => a - b);
-  assert.deepEqual(codes, [200, 409], `got ${codes.join(",")}`);
-  const refused = first.status === 409 ? first : second;
-  assert.equal((await json<{ code: string }>(refused)).code, "in_flight");
-  // Exactly ONE merge mutation reached gh, whichever request won.
+  const firstMerge = postJson(`${pr}/merge`, mergeBody(headOid));
+  await boxRead.reached();
+  const second = await postJson(`${pr}/merge`, mergeBody(headOid));
+  boxRead.release();
+  const first = await firstMerge;
+  assert.equal(second.status, 409);
+  assert.equal((await json<{ code: string }>(second)).code, "in_flight");
+  assert.equal(first.status, 200);
+  // Exactly ONE merge mutation reached gh.
   const merges = gh.recorded().filter((call) => (call.stdin ?? "").includes("mergePullRequest"));
   assert.equal(merges.length, 1);
 });

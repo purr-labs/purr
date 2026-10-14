@@ -1,7 +1,5 @@
 import { Worker } from "node:worker_threads";
-import { execFile } from "node:child_process";
 import { basename } from "node:path";
-import { promisify } from "node:util";
 import * as git from "./git.ts";
 import {
   DETECTOR_VERSION,
@@ -19,7 +17,6 @@ import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.t
 import { MoveCache } from "./moveCache.ts";
 import { publishMoveIndexUpdated } from "./events.ts";
 
-const execFileAsync = promisify(execFile);
 export { DETECTOR_VERSION };
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -1600,16 +1597,12 @@ export class MoveService {
       throw new Error(`Invalid line range ${startLine}-${endLine} for ${path}`);
     }
 
-    const { stdout } = await execFileAsync(
-      "git",
-      ["-C", dir, "show", "--no-textconv", `${rev}:${path}`],
-      {
-        maxBuffer: 16 * 1024 * 1024,
-        timeout: 5000,
-        env: git.gitEnv(),
-        encoding: "utf8",
-      },
-    );
+    const { stdout } = await git.execGit(["-C", dir, "show", "--no-textconv", `${rev}:${path}`], {
+      maxBuffer: 16 * 1024 * 1024,
+      timeout: 5000,
+      env: git.gitEnv(),
+      encoding: "utf8",
+    });
 
     const allLines = git.blobLineArray(stdout);
     if (endLine > allLines.length) {

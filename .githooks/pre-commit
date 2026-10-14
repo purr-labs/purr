@@ -1,31 +1,35 @@
 #!/bin/sh
-# Pre-commit gate: type-check (node + web) and lint (type-aware).
+# Pre-commit gate: type-check (server + web) and lint (type-aware).
 set -e
 
-# GUI git clients often launch with a minimal PATH; fail with a clear message
-# rather than a cryptic "pnpm: not found". The gate stays fail-closed.
-if ! command -v pnpm >/dev/null 2>&1; then
-  echo "pre-commit: pnpm not found on PATH; commit from a shell with pnpm available" >&2
+# GUI git clients often launch with a minimal PATH: look where Bun's installer
+# puts it too, and otherwise fail with a clear message rather than a cryptic
+# "bun: not found". The gate stays fail-closed.
+if ! command -v bun >/dev/null 2>&1 && [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]; then
+  PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+fi
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-commit: bun not found on PATH or in ~/.bun/bin; commit from a shell with bun available" >&2
   exit 1
 fi
 
 # Note: everything checks the working tree. Formatting reads only the staged
-# paths (formatting all of docs/ alone took ~5 s); `pnpm run fmt:check` checks
+# paths (formatting all of docs/ alone took ~5 s); `bun run fmt:check` checks
 # every file. `--` keeps a path that starts with a dash from reading as a flag.
-# Tests are deliberately not run here (git-fixture tests are slow); run `pnpm test`
+# Tests are deliberately not run here (git-fixture tests are slow); run `bun run test`
 # before pushing.
 
-echo "pre-commit: tsc (node)"
-pnpm exec tsc --noEmit
+echo "pre-commit: tsc (server)"
+bun run tsc --noEmit
 
 echo "pre-commit: tsc (web)"
-pnpm exec tsc -p web --noEmit
+bun run tsc -p web --noEmit
 
 echo "pre-commit: oxlint (type-aware)"
-pnpm exec oxlint --type-aware
+bun run oxlint --type-aware
 
 echo "pre-commit: oxfmt (format check staged files)"
 staged=$(git diff --cached --name-only --diff-filter=ACMR)
 if [ -n "$staged" ]; then
-  git diff --cached --name-only --diff-filter=ACMR -z | xargs -0 pnpm exec oxfmt --check --no-error-on-unmatched-pattern --
+  git diff --cached --name-only --diff-filter=ACMR -z | xargs -0 bun run oxfmt --check --no-error-on-unmatched-pattern --
 fi

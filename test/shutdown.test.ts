@@ -1,5 +1,5 @@
-// What `kill <purr>` leaves behind (review finding C6). Node only
-// (`*.node.test.ts`): it runs the CLI through process.execPath, as Node runs it.
+// What `kill <purr>` leaves behind (review finding C6). It runs the CLI
+// (`bin/purr.ts`) through process.execPath, the runtime running the tests.
 //
 // `stopAll` was wired to `server.on("close")` and nothing ever closed the
 // server: `bin/purr.ts` had no signal handler, so `Ctrl-C` or `kill` took the
@@ -93,7 +93,7 @@ const installProcessFakeGh = (root: string, prPayload: string): string => {
   writeFileSync(payloadPath, prPayload);
   writeFileSync(
     join(dir, "gh"),
-    `#!/usr/bin/env node
+    `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args[0] === "pr" && args[1] === "view") {

@@ -1,5 +1,4 @@
-// The PR lock between processes, in Node and Deno. Node only
-// (`*.node.test.ts`): its "node" side is process.execPath, which must be Node.
+// The PR lock between processes, in Bun and Deno. The "bun" side is process.execPath.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync, type ChildProcess } from "node:child_process";
@@ -12,11 +11,11 @@ import { tryLock } from "../src/prLock.ts";
 const worker = new URL("./helpers/lockWorker.ts", import.meta.url).pathname;
 const deno = process.env.DENO_BIN ?? join(process.env.HOME ?? "", ".local/bin/deno");
 
-type Runtime = "node" | "deno";
+type Runtime = "bun" | "deno";
 
 const command = (runtime: Runtime, path: string, mode: string): [string, string[]] =>
-  runtime === "node"
-    ? [process.execPath, ["--no-warnings", worker, path, mode]]
+  runtime === "bun"
+    ? [process.execPath, [worker, path, mode]]
     : [deno, ["run", "-A", worker, path, mode]];
 
 const runOnce = (runtime: Runtime, path: string): boolean => {
@@ -45,7 +44,7 @@ void test("a second lock on the same file in the same process is refused", async
   again.close();
 });
 
-for (const runtime of ["node", "deno"] as const) {
+for (const runtime of ["bun", "deno"] as const) {
   void test(`another ${runtime} process is refused while this one holds the lock`, async (t) => {
     if (runtime === "deno" && !existsSync(deno)) return t.skip("no deno");
     const path = join(tmpDir(t, "purr-lock-"), "pr.lock");
@@ -72,7 +71,7 @@ for (const runtime of ["node", "deno"] as const) {
 
 void test("a holder that closes its handle lets another process take the lock while it keeps running", async (t) => {
   const path = join(tmpDir(t, "purr-lock-"), "pr.lock");
-  const child = await holder("node", path);
+  const child = await holder("bun", path);
   t.after(() => child.kill("SIGKILL"));
   const released = once(child.stdout!, "data");
   child.stdin!.write("release\n");

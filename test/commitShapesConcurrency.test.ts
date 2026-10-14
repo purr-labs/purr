@@ -1,54 +1,28 @@
 // Commit shapes build a few commits at once (one refresh pays for the PR's
 // commits in rounds, not one by one), in the PR's order, off one parent read.
-// `src/git.ts` captures `promisify(execFile)` on load, so the counting shim is
-// installed first and every `src/` import below is dynamic. Node only
-// (`*.node.test.ts`): Bun's built-ins do not reflect the patched exports,
-// so every count would pass for the wrong reason.
+// Launches are counted through the git launcher seam in `src/git.ts`.
 
 import assert from "node:assert/strict";
-import cp, { execFileSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { appendFileSync, writeFileSync } from "node:fs";
-import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
-import { promisify } from "node:util";
 
+import { advanceHistoryGeneration } from "../src/historyGeneration.ts";
+import { parentEntryOf, parentMapOf } from "../src/parentMap.ts";
+import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import { installGitBarrier } from "./helpers/gitBarrier.ts";
+import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-
-const spawned: string[] = [];
-const count = (cmd: unknown, args: unknown): void => {
-  if (cmd === "git") spawned.push(Array.isArray(args) ? args.join(" ") : "");
-};
-type Callable = ((...args: unknown[]) => unknown) & { [promisify.custom]?: Callable };
-for (const name of ["spawnSync", "execFileSync", "execFile", "spawn"] as const) {
-  // oxlint-disable-next-line no-unsafe-type-assertion -- counting shim over the builtin
-  const original = cp[name] as Callable;
-  const shim: Callable = function (this: unknown, cmd: unknown, ...rest: unknown[]) {
-    count(cmd, rest[0]);
-    return original.call(this, cmd, ...rest);
-  };
-  const custom = original[promisify.custom];
-  if (custom) {
-    shim[promisify.custom] = function (this: unknown, cmd: unknown, ...rest: unknown[]) {
-      count(cmd, rest[0]);
-      return custom.call(this, cmd, ...rest);
-    };
-  }
-  // oxlint-disable-next-line no-unsafe-type-assertion -- counting shim over the builtin
-  (cp as unknown as Record<string, unknown>)[name] = shim;
-}
-syncBuiltinESMExports();
 
 delete process.env.GIT_DIR;
 delete process.env.GIT_WORK_TREE;
 delete process.env.GIT_INDEX_FILE;
 
-const { commitShapes, warmMergeCommits } = await import("../src/review.ts");
-const { parentEntryOf, parentMapOf } = await import("../src/parentMap.ts");
-const { advanceHistoryGeneration } = await import("../src/historyGeneration.ts");
+/** The launches of the test running now; set by the test's setup. */
+let spawned: string[] = [];
 
 const PARENTS_READ = "rev-list --no-walk=unsorted --parents --stdin";
 
@@ -57,6 +31,7 @@ const nameStatusOf = (oid: string): string => `*"diff --name-status -z -M "*" ${
 
 /** A PR of `n` plain commits, each touching its own file. */
 const linearPr = (t: TestContext, n: number) => {
+  spawned = recordGitSpawns(t);
   const dir = tmpDir(t, "purr-shape-pool-");
   const sh = (c: string): string =>
     execFileSync("/bin/sh", ["-c", c], { cwd: dir, encoding: "utf8" }).trim();
@@ -84,6 +59,7 @@ const startedFor = (oid: string): boolean =>
   spawned.some((args) => args.includes("diff --name-status -z -M ") && args.endsWith(` ${oid}`));
 
 void test("a later commit's shape starts while an earlier commit's git is still out, and the PR's order holds", async (t) => {
+  spawned = recordGitSpawns(t);
   const dir = tmpDir(t, "purr-shape-pool-merge-");
   const p2 = buildShapes(dir).p2;
   const commits = [p2.change1, p2.change2, p2.merge, p2.change3];

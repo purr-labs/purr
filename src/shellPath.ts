@@ -14,7 +14,7 @@
 // shell runs in its own process group so a timeout, or an answer, kills
 // everything it started, not just the shell.
 //
-// Node APIs only, so `node --test` covers it; `desktop/main.ts` is the caller.
+// `node:` APIs only, so the server suite covers it; `desktop/main.ts` is the caller.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";

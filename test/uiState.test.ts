@@ -51,7 +51,7 @@ const denyGh = (t: TestContext): { calls: () => string[][] } => {
   const dir = tmpDir(t, "purr-deny-gh-");
   writeFileSync(
     join(dir, "gh"),
-    `#!/usr/bin/env node
+    `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 fs.writeFileSync(

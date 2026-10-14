@@ -44,7 +44,7 @@ git -C "$CLONE" checkout -qB main "$BASE_OID"
 
 # The fake gh's mutable state — which merge status to report, whether the merge
 # has happened yet. Per-run, so a screenshot pass can flip one field and reload.
-node -e "
+bun -e "
 const fs = require('node:fs');
 const base = {
   headOid: process.argv[1],
@@ -69,15 +69,15 @@ fs.writeFileSync(process.argv[3], JSON.stringify({ ...base, ...JSON.parse(proces
 # The shim, plus symlinks to exactly the tools purr needs. The server's PATH is
 # then ONLY this directory — so `gh` resolves to the fake and the real `gh` is not
 # on it at all, rather than merely shadowed by it.
-NODE_BIN="$(command -v node)"
+BUN_BIN="$(command -v bun)"
 GIT_BIN="$(command -v git)"
-ln -s "$NODE_BIN" "$SMOKE/bin/node"
+ln -s "$BUN_BIN" "$SMOKE/bin/bun"
 ln -s "$GIT_BIN" "$SMOKE/bin/git"
 # An absolute-path shebang (`/bin/sh`, not `#!/usr/bin/env bash`): the server's
 # PATH holds only this directory, so `env` would have no shell to find.
 cat > "$SMOKE/bin/gh" <<SHIM
 #!/bin/sh
-exec "$NODE_BIN" "$ROOT/.smoke/fake-gh.cjs" "\$@"
+exec "$BUN_BIN" "$ROOT/.smoke/fake-gh.cjs" "\$@"
 SHIM
 chmod +x "$SMOKE/bin/gh"
 if PATH="$SMOKE/bin" command -v gh | grep -qv "$SMOKE/bin/gh"; then
@@ -86,7 +86,7 @@ if PATH="$SMOKE/bin" command -v gh | grep -qv "$SMOKE/bin/gh"; then
 fi
 
 # The session's own state file, pointing purr at the scratch clone.
-node -e '
+bun -e '
 const fs = require("node:fs");
 const clone = process.argv[1];
 const overrides = JSON.parse(process.argv[2] || "{}");
@@ -106,4 +106,4 @@ PATH="$SMOKE/bin" \
 PURR_STATE_DIR="$SMOKE/state" \
 PURR_CACHE_DIR="$SMOKE/cache" \
 PURR_SMOKE_DIR="$SMOKE" \
-  exec node "$ROOT/bin/purr.ts" 42 --port "$PORT" --no-open
+  exec bun "$ROOT/bin/purr.ts" 42 --port "$PORT" --no-open

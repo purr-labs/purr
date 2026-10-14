@@ -102,7 +102,7 @@ const installSlowFakeGh = (
   headOid: string,
   mutationMs: number,
 ): void => {
-  const script = `#!/usr/bin/env node
+  const script = `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 
@@ -300,7 +300,7 @@ const installSlowMergeGh = (
       },
     },
   });
-  const script = `#!/usr/bin/env node
+  const script = `#!${process.execPath}
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 const marker = ${JSON.stringify(markerPath)};

@@ -1,15 +1,18 @@
 #!/bin/sh
 # Post-merge hook: rebuild the web UI after `git pull`.
 #
-# `prepare` (which runs `build:web`) only fires when `pnpm install` actually
+# `prepare` (which runs `build:web`) only fires when `bun install` actually
 # does work, so pulling in web/src/ changes without touching package.json
 # leaves web/dist/ stale. Re-running the build here keeps it in sync.
 #
-# A pull must never fail because of this, so if pnpm isn't on PATH we just
-# note it and exit 0 rather than blocking the merge.
-if ! command -v pnpm >/dev/null 2>&1; then
-  echo "post-merge: pnpm not found on PATH; run 'pnpm build:web' manually to refresh the web UI" >&2
+# A pull must never fail because of this, so if bun is in neither PATH nor
+# ~/.bun/bin we just note it and exit 0 rather than blocking the merge.
+if ! command -v bun >/dev/null 2>&1 && [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]; then
+  PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+fi
+if ! command -v bun >/dev/null 2>&1; then
+  echo "post-merge: bun not found on PATH; run 'bun run build:web' manually to refresh the web UI" >&2
   exit 0
 fi
 
-pnpm run build:web
+bun run build:web

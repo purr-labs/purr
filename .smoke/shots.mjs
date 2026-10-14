@@ -1,21 +1,21 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /**
  * .smoke/shots.mjs — Screenshot and behavior driver for purr.
  *
  * Drives headless Chrome over raw DevTools CDP with ZERO external dependencies
- * (Node 22 built-in WebSocket, child_process, fs, net, crypto).
+ * (built-in WebSocket, child_process, fs, net, crypto).
  * Compares PNGs using ImageMagick `compare` (-metric AE -fuzz 0%) and logs
  * behavior JSON (surfaces, activeElement, focusVisible, styles).
  *
  * USAGE:
  *   # Capture screenshots and behavior logs for all or matching scenarios:
- *   node .smoke/shots.mjs capture --out .smoke-shots/before [--only <glob>] [--matrix core|full]
+ *   bun .smoke/shots.mjs capture --out .smoke-shots/before [--only <glob>] [--matrix core|full]
  *
  *   # Compare two capture directories:
- *   node .smoke/shots.mjs compare .smoke-shots/before .smoke-shots/after [--out .smoke-shots/diff] [--fuzz 0%]
+ *   bun .smoke/shots.mjs compare .smoke-shots/before .smoke-shots/after [--out .smoke-shots/diff] [--fuzz 0%]
  *
  *   # Full A/B run: capture base git ref in a temporary worktree, capture HEAD, and compare:
- *   node .smoke/shots.mjs ab --base <sha-or-branch> [--out .smoke-shots] [--only <glob>] [--matrix core|full]
+ *   bun .smoke/shots.mjs ab --base <sha-or-branch> [--out .smoke-shots] [--only <glob>] [--matrix core|full]
  *
  * SELECTOR RULE (enforced by driver):
  *   Only `role`, `aria-*`, `data-*`, `id`, or HTML tag names are allowed in scenarios.
@@ -76,7 +76,7 @@ export function readJson(filePath, guard = () => true) {
 function checkStaleBuild(rootDir) {
   const distHtml = path.join(rootDir, "web", "dist", "index.html");
   if (!fs.existsSync(distHtml)) {
-    console.error("Error: web/dist/index.html does not exist. Run 'pnpm build:web' first.");
+    console.error("Error: web/dist/index.html does not exist. Run 'bun run build:web' first.");
     process.exit(1);
   }
   const distMtime = fs.statSync(distHtml).mtimeMs;
@@ -97,7 +97,7 @@ function checkStaleBuild(rootDir) {
   walk(path.join(rootDir, "web", "src"));
 
   if (distMtime < newestSrcMtime) {
-    console.error("Error: web/dist is stale (older than web/src). Run 'pnpm build:web' first.");
+    console.error("Error: web/dist is stale (older than web/src). Run 'bun run build:web' first.");
     process.exit(1);
   }
 }
@@ -1003,7 +1003,7 @@ async function runAb(options) {
   console.log(`Creating worktree at ${tmpWorktree} for base ${baseRef}...`);
   cp.execSync(`git worktree add "${tmpWorktree}" "${baseRef}"`, { cwd: ROOT_DIR });
 
-  // Symlink node_modules so vite build can run without pnpm reinstall
+  // Symlink node_modules so vite build can run without a reinstall
   try {
     fs.symlinkSync(path.join(ROOT_DIR, "node_modules"), path.join(tmpWorktree, "node_modules"));
     fs.symlinkSync(
@@ -1057,9 +1057,9 @@ async function main() {
   if (!command || ["-h", "--help", "help"].includes(command)) {
     console.log(`
 Usage:
-  node .smoke/shots.mjs capture --out <dir> [--only <glob>] [--matrix core|full]
-  node .smoke/shots.mjs compare <before-dir> <after-dir> [--out <diff-dir>] [--fuzz <pct>]
-  node .smoke/shots.mjs ab --base <sha> [--out <dir>] [--only <glob>] [--matrix core|full]
+  bun .smoke/shots.mjs capture --out <dir> [--only <glob>] [--matrix core|full]
+  bun .smoke/shots.mjs compare <before-dir> <after-dir> [--out <diff-dir>] [--fuzz <pct>]
+  bun .smoke/shots.mjs ab --base <sha> [--out <dir>] [--only <glob>] [--matrix core|full]
     `);
     process.exit(0);
   }
@@ -1092,7 +1092,7 @@ Usage:
     const [beforeDir, afterDir] = parsedArgs.positional ?? [];
     if (!beforeDir || !afterDir) {
       console.error(
-        "Usage: node .smoke/shots.mjs compare <before-dir> <after-dir> [--out <diff-dir>]",
+        "Usage: bun .smoke/shots.mjs compare <before-dir> <after-dir> [--out <diff-dir>]",
       );
       process.exit(1);
     }

@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 /*
  * A PATH-shimmed fake `gh` for the merge box's BROWSER pass — the only way a
  * real browser drives a merge without a real PR existing anywhere.

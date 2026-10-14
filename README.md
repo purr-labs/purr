@@ -27,26 +27,27 @@ of are cloned bare into `$XDG_CACHE_HOME/purr/repos/` (default
 
 ## Running from a fresh clone
 
-Prerequisites: Node >= 22.18, pnpm (`corepack enable` is the easiest way — the
-repo pins the version via `packageManager`), and an authenticated `gh` CLI.
+Prerequisites: Bun >= 1.4.3 (`curl -fsSL https://bun.sh/install | bash`) and
+an authenticated `gh` CLI. Node is not needed: Bun installs, runs, builds and
+tests everything.
 
 ```
 git clone https://github.com/purr-labs/purr && cd purr
-pnpm install
+bun install
 ln -s "$(pwd)/bin/purr.ts" ~/.local/bin/purr   # optional: puts `purr` on your PATH
 ```
 
-`pnpm install` does everything: it runs `prepare`, which wires up the
+`bun install` does everything: it runs `prepare`, which wires up the
 pre-commit hooks and builds the browser UI (a React + Vite app; `vite build`
 emits the static bundle into `web/dist/`, which the local server serves).
-There is no separate build or transpile step for the CLI — Node runs the
-TypeScript directly via type stripping.
+There is no separate build or transpile step for the CLI — Bun runs the
+TypeScript directly.
 
 After the initial clone, `git pull` triggers a web rebuild automatically via
 the post-merge hook; if hooks aren't set up yet (the hook path is wired up by
-`prepare`), just run `pnpm build:web` (or `pnpm install`) after pulling.
+`prepare`), just run `bun run build:web` (or `bun install`) after pulling.
 
-For hacking on the web UI, `pnpm dev` starts the Vite dev server with hot
+For hacking on the web UI, `bun run dev` starts the Vite dev server with hot
 reload; it proxies `/api` to a running purr server — start one on a fixed port
 (`purr <pr> --port 7777 --no-open`), or set `PURR_API` to its printed URL.
 
@@ -57,12 +58,13 @@ purr 1358               # with the symlink, or:
 /path/to/purr/bin/purr.ts 1358
 ```
 
-`pnpm test` runs the suite; `pnpm typecheck`, `pnpm lint`, and `pnpm fmt:check`
-are the same gates the pre-commit hook enforces.
+`bun run test` runs the suite (not `bun test`, which is Bun's bare test runner
+without the suite's preload); `bun run typecheck`, `bun run lint`, and
+`bun run fmt:check` are the same gates the pre-commit hook enforces.
 
 `.smoke/run.sh <port>` boots purr against a throwaway git repo and a fake `gh`,
 for driving the merge box in a real browser without a real pull request anywhere.
-The PATH it hands the server contains only that fake plus `node` and `git`, so the
+The PATH it hands the server contains only that fake plus `bun` and `git`, so the
 real `gh` is not reachable — which is how a browser click can exercise the merge
 path at all. Every automated test uses the default-deny fake `gh` in
 `test/helpers/fakeGh.ts` instead.
@@ -73,12 +75,12 @@ The browser UI also ships as a native macOS app, built with `deno desktop`
 (experimental in Deno; this was verified with `deno 2.9.6`, arm64):
 
 ```
-pnpm build:desktop        # → dist/desktop/purr.app
-pnpm build:desktop:dmg    # → dist/desktop/purr.dmg
+bun run build:desktop        # → dist/desktop/purr.app
+bun run build:desktop:dmg    # → dist/desktop/purr.dmg
 ```
 
 Prerequisites on the build machine: everything above plus `deno >= 2.9.6`.
-`pnpm typecheck` also needs it, since it now includes `deno check desktop/main.ts`.
+`bun run typecheck` also needs it, since it now includes `deno check desktop/main.ts`.
 On the machine that RUNS it: an authenticated `gh` (`brew install gh && gh auth
 login`); the app imports your login shell's `PATH` to find it and shows a
 dialog if it cannot.
@@ -802,7 +804,7 @@ unaffected.
 | `src/mergeBox.ts`                         | the pure merge-gate derivation, shared by the read route and the write route's fresh recheck            |
 | `src/mergeErrors.ts`                      | maps GitHub's merge refusal messages to purr's error codes                                              |
 | `src/tui.ts`, `src/viewers.ts`            | terminal UI and diff-viewer plugins                                                                     |
-| `web/`                                    | the browser UI (React + Vite; `pnpm install` or `pnpm build:web` builds it into `web/dist/`)            |
+| `web/`                                    | the browser UI (React + Vite; `bun install` or `bun run build:web` builds it into `web/dist/`)          |
 | `web/src/lib/mergeBox.ts`                 | the merge box's client view-model (states no opinion the server's own gate hasn't already stated)       |
 | `web/src/lib/mergeCopy.ts`                | GitHub's merge-box strings, transcribed, as pure functions of the server's copy keys                    |
 | `web/src/lib/tabCard.ts`                  | the tab-hover card's pure model, cache-only — no fetch on hover                                         |
@@ -826,7 +828,7 @@ unaffected.
 | `web/src/lib/browseColumns.ts`            | the dashboard table's one column list, the label chip width bounds, and the whole-chips-only fit        |
 | `web/src/lib/useMediaQuery.ts`            | a CSS breakpoint read from JS, for the two decisions that must change MARKUP and not just styling       |
 
-`pnpm test` runs the suite, including an end-to-end check of the reviewed-state
+`bun run test` runs the suite, including an end-to-end check of the reviewed-state
 rule against a throwaway git repo.
 
 ## Known gaps

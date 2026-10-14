@@ -42,8 +42,11 @@ if [ "$touches" = "0" ]; then
   exit 0
 fi
 
-if ! command -v pnpm >/dev/null 2>&1; then
-  echo "pre-push: pnpm not found on PATH; push from a shell with pnpm available" >&2
+if ! command -v bun >/dev/null 2>&1 && [ -x "${BUN_INSTALL:-$HOME/.bun}/bin/bun" ]; then
+  PATH="${BUN_INSTALL:-$HOME/.bun}/bin:$PATH"
+fi
+if ! command -v bun >/dev/null 2>&1; then
+  echo "pre-push: bun not found on PATH or in ~/.bun/bin; push from a shell with bun available" >&2
   exit 1
 fi
 
@@ -56,9 +59,9 @@ for var in $(git rev-parse --local-env-vars) GIT_NAMESPACE GIT_QUARANTINE_PATH \
   unset "$var"
 done
 
-echo "pre-push: performance gate (pnpm run perf:check)"
-pnpm run perf:check
+echo "pre-push: performance gate (bun run perf:check)"
+bun run perf:check
 
-# Server CPU budgets (test/*.perf.ts): too slow for every `pnpm test`.
-echo "pre-push: server performance budgets (pnpm run test:perf)"
-pnpm run test:perf
+# Server CPU budgets (test/*.perf.ts): too slow for every `bun run test`.
+echo "pre-push: server performance budgets (bun run test:perf)"
+bun run test:perf

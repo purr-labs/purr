@@ -608,25 +608,27 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
   assert.ok(rawSource, "gitRaw must exist");
   assert.match(rawSource, /env = gitEnv\(\)/, "gitRaw's default env must be built per call");
 
-  // Source scan: every git spawn in the module must reach a `gitEnv()` env,
-  // since one that builds its own inherits `process.env` and can block on a
-  // prompt. Checked by looking at the text FOLLOWING each spawn up to the next
-  // one, which is where its options object lives. This module spawns nothing
-  // but git, so every occurrence is one.
-  const spawnAt = [
-    ...source.matchAll(/(?:\bspawn|execFileAsync|execFile|execFileSync|spawnSync)\(/g),
-  ]
-    .map((match) => match.index)
-    .filter((at) => !source.slice(Math.max(0, at - 10), at).includes("promisify"));
-  assert.ok(spawnAt.length >= 2, `expected the module's git spawns, found ${spawnAt.length}`);
-  for (const [index, at] of spawnAt.entries()) {
-    const call = source.slice(at, spawnAt[index + 1] ?? at + 600).slice(0, 200);
+  // Source scan: every git launch in the module goes through the launcher
+  // (`spawnGit` / `execGit`), and each must reach a `gitEnv()` env, since one
+  // that builds its own inherits `process.env` and can block on a prompt.
+  // Checked by looking at the text FOLLOWING each call up to the next one,
+  // which is where its options object lives.
+  const launchAt = [...source.matchAll(/\b(?:spawnGit|execGit)\(/g)].map((match) => match.index);
+  assert.ok(launchAt.length >= 2, `expected the module's git launches, found ${launchAt.length}`);
+  for (const [index, at] of launchAt.entries()) {
+    const call = source.slice(at, launchAt[index + 1] ?? at + 600).slice(0, 200);
     assert.match(
       call,
-      /\{ env \}|env: gitEnv\(\)/,
-      `a git spawn that does not use the shared env can block on a prompt:\n${call}`,
+      /\{ env[ ,}]|env: gitEnv\(\)/,
+      `a git launch that does not use the shared env can block on a prompt:\n${call}`,
     );
   }
+  // …and nothing launches git around the launcher: the only direct builtin
+  // calls are the launcher's own two defaults.
+  const direct = [
+    ...source.matchAll(/\b(?:spawn|execFileAsync|execFile|execFileSync|spawnSync)\("git"/g),
+  ];
+  assert.equal(direct.length, 2, "git must be launched only through the launcher");
   // An env a caller passes in place of the default must still start from it.
   for (const match of source.matchAll(/(?:const env = |env: )(\{[^}]*)/g)) {
     assert.match(
@@ -636,7 +638,7 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
     );
   }
   const deepenSource = readFileSync(new URL("../src/deepen.ts", import.meta.url), "utf8");
-  assert.match(deepenSource, /spawn\("git", args, \{[^}]*env: gitEnv\(\)/s);
+  assert.match(deepenSource, /spawnGit\(args, \{[^}]*env: gitEnv\(\)/s);
 
   // And a fetch that cannot authenticate fails FAST rather than waiting for
   // input — classified `auth`, not left hanging.

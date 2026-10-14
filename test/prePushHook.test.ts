@@ -10,12 +10,12 @@ import { tmpDir } from "./helpers/tmp.ts";
 const HOOK_SOURCE = join(import.meta.dirname, "..", ".githooks", "pre-push");
 const ZERO_SHA = "0000000000000000000000000000000000000000";
 
-const noPnpmPath = (): string =>
+const noBunPath = (): string =>
   (process.env.PATH ?? "")
     .split(":")
     .filter((dir) => {
       try {
-        return !existsSync(join(dir, "pnpm"));
+        return !existsSync(join(dir, "bun"));
       } catch {
         return false;
       }
@@ -49,15 +49,15 @@ void test("pre-push hook fails closed on new branch touching web/ when no origin
     cwd: dir,
     input: stdin,
     encoding: "utf8",
-    env: { ...process.env, PATH: noPnpmPath() },
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent" },
   });
 
   assert.equal(
     result.status,
     1,
-    `expected hook to fail (status 1) when pnpm is missing; got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+    `expected hook to fail (status 1) when bun is missing; got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
   );
-  assert.match(result.stderr, /pnpm not found/);
+  assert.match(result.stderr, /bun not found/);
 });
 
 void test("pre-push hook exits 0 when PURR_SKIP_PERF=1 even when web/ is touched on a new branch", (t) => {
@@ -80,7 +80,7 @@ void test("pre-push hook exits 0 when PURR_SKIP_PERF=1 even when web/ is touched
     cwd: dir,
     input: stdin,
     encoding: "utf8",
-    env: { ...process.env, PATH: noPnpmPath(), PURR_SKIP_PERF: "1" },
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent", PURR_SKIP_PERF: "1" },
   });
 
   assert.equal(result.status, 0);
@@ -107,7 +107,7 @@ void test("pre-push hook exits 0 with not needed when only docs/ is touched on a
     cwd: dir,
     input: stdin,
     encoding: "utf8",
-    env: { ...process.env, PATH: noPnpmPath() },
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent" },
   });
 
   assert.equal(result.status, 0);
@@ -131,7 +131,7 @@ const runWithRemote = (t: TestContext, prefix: string, remoteSha: (dir: string) 
     cwd: dir,
     input: `refs/heads/main ${headSha} refs/heads/main ${remoteSha(dir)}\n`,
     encoding: "utf8",
-    env: { ...process.env, PATH: noPnpmPath() },
+    env: { ...process.env, PATH: noBunPath(), BUN_INSTALL: "/nonexistent" },
   });
 };
 
@@ -140,9 +140,9 @@ void test("pre-push hook fails closed when the remote's commit is not present lo
   assert.equal(
     result.status,
     1,
-    `expected the gate to run (and fail for want of pnpm); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+    `expected the gate to run (and fail for want of bun); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
   );
-  assert.match(result.stderr, /pnpm not found/);
+  assert.match(result.stderr, /bun not found/);
 });
 
 void test("pre-push hook fails closed when git cannot diff the pushed range", (t) => {
@@ -156,7 +156,7 @@ void test("pre-push hook fails closed when git cannot diff the pushed range", (t
   assert.equal(
     result.status,
     1,
-    `expected the gate to run (and fail for want of pnpm); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
+    `expected the gate to run (and fail for want of bun); got status ${result.status}, stdout: ${result.stdout}, stderr: ${result.stderr}`,
   );
-  assert.match(result.stderr, /pnpm not found/);
+  assert.match(result.stderr, /bun not found/);
 });

@@ -2,7 +2,7 @@
 // 10,000-line file, a 60-file folder of mixed sizes and a generated lockfile,
 // every file changed between base and head, served by purr against the fake
 // `gh` (.smoke/fake-gh.cjs). Nothing here can reach GitHub: the server's PATH
-// holds only the shim, node and git.
+// holds only the shim, bun and git.
 import cp from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -198,13 +198,13 @@ export async function bootFixture({ root, port, dir }) {
       changedFiles: fixture.files.length,
     }),
   );
-  const nodeBin = process.execPath;
+  const bunBin = process.execPath;
   const gitBin = cp.execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  fs.symlinkSync(nodeBin, path.join(bin, "node"));
+  fs.symlinkSync(bunBin, path.join(bin, "bun"));
   fs.symlinkSync(gitBin, path.join(bin, "git"));
   fs.writeFileSync(
     path.join(bin, "gh"),
-    `#!/bin/sh\nexec "${nodeBin}" "${path.join(here, ".smoke", "fake-gh.cjs")}" "$@"\n`,
+    `#!/bin/sh\nexec "${bunBin}" "${path.join(here, ".smoke", "fake-gh.cjs")}" "$@"\n`,
     { mode: 0o755 },
   );
   fs.writeFileSync(
@@ -212,7 +212,7 @@ export async function bootFixture({ root, port, dir }) {
     JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
   );
   const proc = cp.spawn(
-    nodeBin,
+    bunBin,
     [path.join(root, "bin", "purr.ts"), "42", "--port", String(port), "--no-open"],
     {
       cwd: fixture.clone,

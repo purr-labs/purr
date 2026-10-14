@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { execFileSync } from "node:child_process";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,7 +17,7 @@ process.env.PURR_STATE_DIR ||= mkdtempSync(join(tmpdir(), "purr-hidden-audit-"))
 
 const repoDir = process.argv[2];
 if (!repoDir) {
-  console.error("usage: node scripts/hidden-review-audit.ts <repoDir> [commits=400]");
+  console.error("usage: bun scripts/hidden-review-audit.ts <repoDir> [commits=400]");
   process.exit(2);
 }
 const maxCommits = Number.parseInt(process.argv[3] ?? "400", 10);

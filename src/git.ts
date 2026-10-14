@@ -1,5 +1,11 @@
 import { EMPTY_TREE_SHA } from "@purr/scope";
-import { execFile, spawn } from "node:child_process";
+import {
+  execFile,
+  spawn,
+  type ChildProcess,
+  type ExecFileOptionsWithStringEncoding,
+  type SpawnOptions,
+} from "node:child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,6 +22,49 @@ import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
 
 const execFileAsync = promisify(execFile);
+
+/**
+ * How purr starts `git`. Every launch in the server (`gitRaw`, `deepen`, the
+ * move service and worker, merge-tree) goes through ONE launcher, whose
+ * default is Node's `spawn` and `execFile` with `"git"` as the command, so
+ * what a caller gets back (a `ChildProcess`, or the rejection `execFile`
+ * produces with its `code`, `stderr`, `stdout`, `cmd`, `killed`) is exactly
+ * what the builtins give. The server never uses the sync variants.
+ */
+export interface GitLauncher {
+  spawn: (args: string[], options: SpawnOptions) => ChildProcess;
+  execFile: (
+    args: string[],
+    options: ExecFileOptionsWithStringEncoding,
+  ) => Promise<{ stdout: string; stderr: string }>;
+}
+
+const defaultGitLauncher: GitLauncher = {
+  spawn: (args, options) => spawn("git", args, options),
+  execFile: (args, options) => execFileAsync("git", args, options),
+};
+
+let gitLauncher: GitLauncher = defaultGitLauncher;
+
+/** Starts `git args` with the current launcher. */
+export const spawnGit: GitLauncher["spawn"] = (args, options) => gitLauncher.spawn(args, options);
+
+/** Runs `git args` to its end with the current launcher. */
+export const execGit: GitLauncher["execFile"] = (args, options) =>
+  gitLauncher.execFile(args, options);
+
+/**
+ * Test seam: replaces the launcher with `wrap(current)` (to count launches or
+ * to fail them) and returns the function that puts the previous one back.
+ */
+export const setGitLauncherForTests = (wrap: (base: GitLauncher) => GitLauncher): (() => void) => {
+  const previous = gitLauncher;
+  gitLauncher = wrap(previous);
+  return () => {
+    gitLauncher = previous;
+  };
+};
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
 
@@ -183,7 +232,15 @@ export const gitRaw = (
       reject(signal.reason);
       return;
     }
-    const child = spawn("git", args, { env });
+    const child = spawnGit(args, { env, stdio: "pipe" });
+    const { stdout, stderr } = child;
+    // `stdio: "pipe"` always gives both; a launcher that does not would lose
+    // the run's output without a word, so it fails the run instead.
+    if (!stdout || !stderr) {
+      child.kill();
+      reject(new Error(`git ${args.join(" ")}: launched without stdout and stderr pipes`));
+      return;
+    }
     const out: Buffer[] = [];
     const err: Buffer[] = [];
     let size = 0;
@@ -197,7 +254,7 @@ export const gitRaw = (
     };
     const onAbort = (): void => stop(signal?.reason);
     signal?.addEventListener("abort", onAbort, { once: true });
-    child.stdout.on("data", (chunk: Buffer) => {
+    stdout.on("data", (chunk: Buffer) => {
       size += chunk.length;
       if (size > MAX_BUFFER) {
         stop(new Error(`git ${args.join(" ")}: output exceeds ${MAX_BUFFER} bytes`));
@@ -206,7 +263,7 @@ export const gitRaw = (
       out.push(chunk);
     });
     let errSize = 0;
-    child.stderr.on("data", (chunk: Buffer) => {
+    stderr.on("data", (chunk: Buffer) => {
       errSize += chunk.length;
       if (errSize > MAX_BUFFER) {
         stop(new Error(`git ${args.join(" ")}: stderr exceeds ${MAX_BUFFER} bytes`));
@@ -446,7 +503,7 @@ export const mergeTreeWriteTree = async (
     theirs,
   ];
   try {
-    const { stdout } = await execFileAsync("git", inDir(dir, args), {
+    const { stdout } = await execGit(inDir(dir, args), {
       encoding: "utf8",
       maxBuffer: MAX_BUFFER,
       env: gitEnv(),

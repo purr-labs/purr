@@ -1,50 +1,21 @@
 // The git spawn budget per scope kind (design 2026-09-28 §1): exact scopes
 // cost nothing to repeat, replayed ones one batched object check per request.
-// `src/git.ts` captures `promisify(execFile)` on load, so the counting shim is
-// installed first and every `src/` import below is dynamic. Node only
-// (`*.node.test.ts`): Bun's built-ins do not reflect the patched exports,
-// so every count would pass for the wrong reason.
+// Launches are counted through the git launcher seam in `src/git.ts`.
 
 import assert from "node:assert/strict";
-import cp from "node:child_process";
-import { syncBuiltinESMExports } from "node:module";
 import test, { type TestContext } from "node:test";
-import { promisify } from "node:util";
 
+import { parentEntryOf } from "../src/parentMap.ts";
+import { commitShapes, warmMergeCommits } from "../src/review.ts";
+import { resolvedScope } from "../src/scopeResolver.ts";
+import { ALL_SCOPE_PARAMS, ensureScopesForRequest } from "../src/server.ts";
+import { recordGitSpawns } from "./helpers/gitSpawnLog.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
-const spawned: string[] = [];
-const count = (cmd: unknown, args: unknown): void => {
-  if (cmd === "git") spawned.push(Array.isArray(args) ? args.join(" ") : "");
-};
-type Callable = ((...args: unknown[]) => unknown) & { [promisify.custom]?: Callable };
-for (const name of ["spawnSync", "execFileSync", "execFile", "spawn"] as const) {
-  // oxlint-disable-next-line no-unsafe-type-assertion -- counting shim over the builtin
-  const original = cp[name] as Callable;
-  const shim: Callable = function (this: unknown, cmd: unknown, ...rest: unknown[]) {
-    count(cmd, rest[0]);
-    return original.call(this, cmd, ...rest);
-  };
-  // `promisify(execFile)` resolves `{ stdout, stderr }` only through the
-  // builtin's custom form; a bare wrapper would resolve stdout alone.
-  const custom = original[promisify.custom];
-  if (custom) {
-    shim[promisify.custom] = function (this: unknown, cmd: unknown, ...rest: unknown[]) {
-      count(cmd, rest[0]);
-      return custom.call(this, cmd, ...rest);
-    };
-  }
-  // oxlint-disable-next-line no-unsafe-type-assertion -- counting shim over the builtin
-  (cp as unknown as Record<string, unknown>)[name] = shim;
-}
-syncBuiltinESMExports();
-
-const { parentEntryOf } = await import("../src/parentMap.ts");
-const { commitShapes, warmMergeCommits } = await import("../src/review.ts");
-const { resolvedScope } = await import("../src/scopeResolver.ts");
-const { ALL_SCOPE_PARAMS, ensureScopesForRequest } = await import("../src/server.ts");
+/** The launches of the test running now; set by `p2Session`. */
+let spawned: string[] = [];
 
 /** The git commands `fn` spawns. */
 const spawnsOf = async (fn: () => unknown): Promise<string[]> => {
@@ -56,6 +27,7 @@ const spawnsOf = async (fn: () => unknown): Promise<string[]> => {
 const url = (query: string): URL => new URL(`http://purr.test/api/diff?${query}`);
 
 const p2Session = (t: TestContext) => {
+  spawned = recordGitSpawns(t);
   const dir = tmpDir(t, "purr-spawn-budget-");
   const p2 = buildShapes(dir).p2;
   const commits = [p2.change1, p2.change2, p2.merge, p2.change3];

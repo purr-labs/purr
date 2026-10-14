@@ -8,6 +8,6 @@ web/dist/
 .smoke/run/
 .smoke-shots/
 
-# deno desktop output (`pnpm build:desktop`)
+# deno desktop output (`bun run build:desktop`)
 dist/
 purr/

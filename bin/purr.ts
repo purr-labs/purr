@@ -1,4 +1,4 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 import { parseArgs } from "node:util";
 
 import * as review from "../src/review.ts";
@@ -83,7 +83,7 @@ const PARSE_OPTIONS = {
  * `-1` looks like a flag, not that option's value, so it's "ambiguous")
  * for malformed CLI input. This call sits at module top level, entirely
  * outside the `try { await main() } catch` at the bottom of this file, so
- * an un-caught throw here used to print node's own multi-line stack trace
+ * an un-caught throw here used to print the runtime's own multi-line stack trace
  * instead of the same one-line `purr: <message>` every other bad-input
  * path in this file reports. Caught and reformatted here so it doesn't.
  */
@@ -281,7 +281,7 @@ const main = async () => {
  * `closeAllConnections()` for the same reason from the other side: it destroys
  * those in-flight sockets so `close` fires promptly instead of at the timer.
  * Stopping the git children is the point; waiting for a browser is not. `once`
- * per signal, so a second Ctrl-C exits immediately through node's default
+ * per signal, so a second Ctrl-C exits immediately through the runtime's default
  * handling.
  */
 const SHUTDOWN_GRACE_MS = 2_000;

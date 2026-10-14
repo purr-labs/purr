@@ -1,6 +1,4 @@
 import { parentPort } from "node:worker_threads";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import * as git from "./git.ts";
 import { matchesBuiltinPattern } from "./generated.ts";
 import { detectMoves, MAX_SKIPPED_PATHS, PHASE_A_OPTIONS, PHASE_B_OPTIONS } from "./movedCode.ts";
@@ -14,7 +12,6 @@ export {
   PHASE_B_OPTIONS,
 } from "./movedCode.ts";
 
-const execFileAsync = promisify(execFile);
 const REPO_MISSING_PATTERN = /fatal: cannot change to ['"][^'"]*['"]: No such file or directory/;
 const MAX_BUFFER = 64 * 1024 * 1024;
 
@@ -87,7 +84,7 @@ const handleDetect = async (req: MoveWorkerDetectRequest): Promise<void> => {
     ];
 
     // 1. Checked Git diff collection in worker thread with timeout & bounded buffer
-    const { stdout } = await execFileAsync("git", args, {
+    const { stdout } = await git.execGit(args, {
       maxBuffer: MAX_BUFFER,
       timeout: timeoutMs,
       env: git.gitEnv(),

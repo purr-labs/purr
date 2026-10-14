@@ -13,19 +13,19 @@ Zero-dependency visual regression and behavior driver for purr.
 
 ```bash
 # 1. Build the client bundle first:
-pnpm build:web
+bun run build:web
 
 # 2. Capture baseline screenshots:
-node .smoke/shots.mjs capture --out .smoke-shots/before [--only <pattern>] [--matrix core|full]
+bun .smoke/shots.mjs capture --out .smoke-shots/before [--only <pattern>] [--matrix core|full]
 
 # 3. Capture after changes:
-node .smoke/shots.mjs capture --out .smoke-shots/after [--only <pattern>] [--matrix core|full]
+bun .smoke/shots.mjs capture --out .smoke-shots/after [--only <pattern>] [--matrix core|full]
 
 # 4. Compare before and after:
-node .smoke/shots.mjs compare .smoke-shots/before .smoke-shots/after [--out .smoke-shots/diff]
+bun .smoke/shots.mjs compare .smoke-shots/before .smoke-shots/after [--out .smoke-shots/diff]
 
 # Automated A/B comparison against a git ref (e.g. HEAD~1 or main):
-node .smoke/shots.mjs ab --base main
+bun .smoke/shots.mjs ab --base main
 ```
 
 ## Determinism & Acceptance Bar

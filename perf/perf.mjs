@@ -1,10 +1,10 @@
-#!/usr/bin/env node
+#!/usr/bin/env bun
 // perf/perf.mjs — purr's performance gate. Boots the fixture (perf/fixture.mjs),
 // drives headless Chrome over CDP, runs each scenario N times, and compares
 // the medians to perf/budgets.json (`check`) or to another ref (`--base`).
-//   node perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
-//   node perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
-//   node perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
+//   bun perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
+//   bun perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
+//   bun perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)
 import cp from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -185,11 +185,17 @@ const withBaseCheckout = async (ref, fn) => {
     stdio: "ignore",
   });
   try {
-    cp.execFileSync("pnpm", ["install", "--offline", "--frozen-lockfile"], {
+    // Bun has no offline flag: a warm install cache serves every tarball, and
+    // a base that predates bun.lock is migrated from its pnpm-lock.yaml (the
+    // frozen check holds for it too). Lifecycle scripts stay off, so the base's
+    // `prepare` neither rewrites the repo config nor builds twice. `--bun` runs
+    // the base's node-shebang tools (tsc, vite) under Bun even where the base
+    // has no bunfig.toml that says so.
+    cp.execFileSync(process.execPath, ["install", "--frozen-lockfile", "--ignore-scripts"], {
       cwd: dir,
       stdio: "ignore",
     });
-    cp.execFileSync("pnpm", ["run", "build:web"], { cwd: dir, stdio: "ignore" });
+    cp.execFileSync(process.execPath, ["--bun", "run", "build:web"], { cwd: dir, stdio: "ignore" });
     return await fn(dir);
   } finally {
     cp.execFileSync("git", ["-C", ROOT, "worktree", "remove", "--force", dir], { stdio: "ignore" });
@@ -272,7 +278,7 @@ const passKey = () => {
     const chrome = cp.execFileSync("google-chrome", ["--version"], { encoding: "utf8" }).trim();
     return crypto
       .createHash("sha256")
-      .update(`${tree}\n${process.version}\n${chrome}`)
+      .update(`${tree}\nbun ${process.versions.bun}\n${chrome}`)
       .digest("hex")
       .slice(0, 16);
   } catch {
@@ -361,7 +367,10 @@ const main = async () => {
   }
   await takeMachineLock();
   if (command === "check")
-    cp.execFileSync("pnpm", ["run", "build:web"], { cwd: ROOT, stdio: "inherit" });
+    cp.execFileSync(process.execPath, ["--bun", "run", "build:web"], {
+      cwd: ROOT,
+      stdio: "inherit",
+    });
   const budgets = JSON.parse(fs.readFileSync(path.join(HERE, "budgets.json"), "utf8"));
   // A comparison against a base or a JSON export wants every run's samples.
   const head = await measure({

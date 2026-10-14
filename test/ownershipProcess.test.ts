@@ -1,6 +1,5 @@
-// Two processes claiming one PR get exactly one owner, in Node and Deno
-// (review-revision spec §2.5, §5 item 5). Node only (`*.node.test.ts`): its
-// "node" side is process.execPath, which must be Node.
+// Two processes claiming one PR get exactly one owner, in Bun and Deno
+// (review-revision spec §2.5, §5 item 5). The "bun" side is process.execPath.
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -12,7 +11,7 @@ import { tmpDir } from "./helpers/tmp.ts";
 const worker = new URL("./helpers/ownerWorker.ts", import.meta.url).pathname;
 const deno = process.env.DENO_BIN ?? join(process.env.HOME ?? "", ".local/bin/deno");
 
-type Runtime = "node" | "deno";
+type Runtime = "bun" | "deno";
 
 interface Claim {
   child: ChildProcess;
@@ -22,8 +21,8 @@ interface Claim {
 
 const claim = async (t: TestContext, runtime: Runtime, dir: string, number = 1): Promise<Claim> => {
   const [bin, args] =
-    runtime === "node"
-      ? [process.execPath, ["--no-warnings", worker, dir, "octo/smoke", String(number)]]
+    runtime === "bun"
+      ? [process.execPath, [worker, dir, "octo/smoke", String(number)]]
       : [deno, ["run", "-A", worker, dir, "octo/smoke", String(number)]];
   const child = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"] });
   t.after(() => child.kill("SIGKILL"));
@@ -38,9 +37,9 @@ const claim = async (t: TestContext, runtime: Runtime, dir: string, number = 1):
 };
 
 const pairs: [Runtime, Runtime][] = [
-  ["node", "node"],
-  ["node", "deno"],
-  ["deno", "node"],
+  ["bun", "bun"],
+  ["bun", "deno"],
+  ["deno", "bun"],
   ["deno", "deno"],
 ];
 
@@ -62,14 +61,14 @@ for (const [first, second] of pairs) {
 
 void test("two processes on different PRs both own theirs", async (t) => {
   const dir = tmpDir(t, "purr-own-proc-");
-  const one = await claim(t, "node", dir, 1);
-  const two = await claim(t, existsSync(deno) ? "deno" : "node", dir, 2);
+  const one = await claim(t, "bun", dir, 1);
+  const two = await claim(t, existsSync(deno) ? "deno" : "bun", dir, 2);
   assert.equal(one.held, true);
   assert.equal(two.held, true);
 });
 
 void test("racing processes get exactly one owner", async (t) => {
   const dir = tmpDir(t, "purr-own-proc-");
-  const claims = await Promise.all([1, 2, 3, 4].map(() => claim(t, "node", dir)));
+  const claims = await Promise.all([1, 2, 3, 4].map(() => claim(t, "bun", dir)));
   assert.equal(claims.filter((c) => c.held).length, 1);
 });

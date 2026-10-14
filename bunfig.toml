@@ -1,0 +1,4 @@
+# Bun runs everything here, Node included: package binaries whose shebang
+# names `node` (tsc, vite, vitest, oxlint, oxfmt) run under Bun too.
+[run]
+bun = true

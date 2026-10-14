@@ -14,7 +14,7 @@ const PARTIAL_JSON = JSON.stringify({
   data: { message: "partial output" },
 });
 
-const SCRIPT_CONTENT = `#!/usr/bin/env node
+const SCRIPT_CONTENT = `#!${process.execPath}
 const fs = require("node:fs");
 const [cmd] = process.argv.slice(2);
 

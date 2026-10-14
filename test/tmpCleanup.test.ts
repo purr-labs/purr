@@ -1,11 +1,46 @@
-// Source scans that keep every test's scratch directory going through
-// `tmpDir()` (test/helpers/tmp.ts). That `tmpDir()` really removes it is
-// checked from outside a test run, in tmpCleanup.node.test.ts.
+// Proves that `tmpDir()` (test/helpers/tmp.ts) actually removes the directory
+// it hands out — not just that it compiles. A helper that restores some OTHER
+// piece of state (as `installFakeGh` already did for `PATH`) but forgets the
+// `rmSync` would pass every ordinary test silently; that exact shape, times
+// roughly 120k `purr-fake-gh-*` directories, is what filled `/tmp` with 271k
+// directories and 39 GB and drove the disk to 100% during a long session.
+//
+// The only way to observe "the directory is gone once its owning test
+// finished" is from OUTSIDE that test: by the time any assertion in the SAME
+// test runs, `t.after` has not fired yet, so nothing in-process can check the
+// post-cleanup state. Spawning the fixture as a separate `bun test` child
+// process sidesteps that: once the child exits, every one of its `t.after`
+// hooks — including the fixture's `tmpDir` cleanup — has already run.
+//
+// Also: source scans that keep every test's scratch directory going through
+// `tmpDir()`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, statSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join, relative } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
+
+const fixture = fileURLToPath(new URL("./helpers/tmpFixture.test.ts", import.meta.url));
+
+void test("a helper's tmpDir() scratch directory no longer exists after its test finishes", (t) => {
+  const scratch = tmpDir(t, "purr-tmp-cleanup-check-");
+  const outFile = join(scratch, "path.txt");
+
+  try {
+    execFileSync(process.execPath, ["test", fixture], {
+      env: { ...process.env, PURR_TMP_FIXTURE_OUT: outFile },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const stderr = error instanceof Error && "stderr" in error ? String(error.stderr) : "";
+    throw new Error(`fixture run failed: ${stderr}`, { cause: error });
+  }
+
+  const createdDir = readFileSync(outFile, "utf8");
+  assert.equal(existsSync(createdDir), false, `expected ${createdDir} to have been removed`);
+});
 
 /* --------------------------------------------------------------- source scan */
 //

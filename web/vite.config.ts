@@ -23,7 +23,8 @@ const NEEDS_FULL_WORKER = ["src/test/Scratch.test.tsx"];
 
 /**
  * How many workers this run will use, as far as the command line and
- * environment say: VITEST_MAX_WORKERS (which wins over the flag),
+ * environment say: VITEST_MAX_WORKERS (which wins over the flag, and which
+ * Vitest reads with parseInt, so `50%` there means 50 workers),
  * `--maxWorkers`/`--max-workers` (a count or a percentage, rounded as Vitest
  * rounds it), `--no-file-parallelism`/`--fileParallelism false`, or
  * Vitest's default for `run` (cores - 1). src/test/setup.ts fails any file
@@ -40,7 +41,9 @@ const workersThisRun = (): number => {
     flag(["--fileParallelism", "--file-parallelism"]) === "false"
   )
     return 1;
-  const raw = process.env.VITEST_MAX_WORKERS ?? flag(["--maxWorkers", "--max-workers"]);
+  const fromEnv = process.env.VITEST_MAX_WORKERS;
+  if (fromEnv) return Number.parseInt(fromEnv, 10);
+  const raw = flag(["--maxWorkers", "--max-workers"]);
   const cores = availableParallelism();
   if (raw === undefined) return Math.max(1, cores - 1);
   if (raw.endsWith("%")) return Math.max(1, Math.round((cores * Number(raw.slice(0, -1))) / 100));
@@ -88,8 +91,16 @@ export default defineConfig({
     proxy: { "/api": process.env.PURR_API ?? "http://127.0.0.1:7777" },
   },
   test: {
-    environment: "jsdom",
+    // The stock jsdom environment minus the Proxy JavaScriptCore refuses in a
+    // VM context's global prototype chain (see the file).
+    environment: "./src/test/jsdomVmEnvironment.ts",
     setupFiles: ["src/test/setup.ts"],
+    // Bun reports `"__esModule" in namespace` as true for every ES module
+    // namespace, so Vitest's default-export interop for externals takes the
+    // CommonJS branch and replaces e.g. zod's namespace with its `default`
+    // (which has no `z`). Node-style ESM/CJS semantics are native in Bun
+    // anyway, so the interop is switched off.
+    deps: { interopDefault: false },
     // css.include stays at its default ([]): module files hit Vitest's Proxy,
     // which returns the accessed key as the class name, unhashed.
     css: { modules: { classNameStrategy: "non-scoped" } },

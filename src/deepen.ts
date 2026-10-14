@@ -22,14 +22,13 @@
 // Nothing here is persisted. Progress lives in memory; the checkpoint is the
 // clone.
 
-import { spawn } from "node:child_process";
 import { existsSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import * as git from "./git.ts";
-import { gitEnv } from "./git.ts";
+import { gitEnv, spawnGit } from "./git.ts";
 import * as github from "./github.ts";
 import { sizeOfDir } from "./storage.ts";
 import type {
@@ -219,7 +218,7 @@ export type DeepenSpawn = (args: string[], onStderr: (chunk: string) => void) =>
  * attempts, to kill the third child) while still driving real git.
  */
 export const spawnDeepenStep: DeepenSpawn = (args, onStderr) => {
-  const child = spawn("git", args, {
+  const child = spawnGit(args, {
     stdio: ["ignore", "ignore", "pipe"],
     // Never let a step block on a credential prompt: it would hold this
     // clone's fetch-queue lane forever. See `git.gitEnv`.

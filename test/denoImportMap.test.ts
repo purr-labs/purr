@@ -1,7 +1,7 @@
 // The desktop build (Deno) resolves workspace packages only through the
-// explicit import map in deno.json; pnpm finds them through
-// pnpm-workspace.yaml. Two lists of the same packages drift: twice a new shared
-// package reached main without an import-map entry, and `pnpm build:desktop`
+// explicit import map in deno.json; Bun finds them through `workspaces` in
+// package.json. Two lists of the same packages drift: twice a new shared
+// package reached main without an import-map entry, and the desktop build
 // failed with "Could not find package.json with name '@purr/…' in workspace".
 // This keeps the second list honest against the first.
 

@@ -10,7 +10,7 @@
 Purr is a lightning-fast GitHub pull request review tool designed for **commit-by-commit review** with blob-keyed reviewed state that survives across commits when a file is untouched.
 
 - **Stack:**
-  - **Backend:** Node.js >= 22.18 running TypeScript directly via Node type stripping (`src/server.ts`, `bin/purr.ts`). No transpilation step.
+  - **Backend:** Bun >= 1.4.3 running TypeScript directly (`src/server.ts`, `bin/purr.ts`). No transpilation step. Bun is also the package manager, script runner and test runner; nothing in the dev loop, the gates or the hooks needs Node.
   - **Frontend:** React 19 + Vite (`web/src/`). Fast, standalone Single Page Application served by the local backend.
   - **State & Queries:** Zustand (`web/src/store.ts`) for UI state, TanStack React Query (`web/src/queries.ts`) for server queries.
   - **Desktop:** Deno desktop application (`desktop/main.ts`).
@@ -89,37 +89,35 @@ When fixing a bug:
 
 ### 4.2 Standard Quality Gates
 
-`pnpm test` runs the server suite on Bun (1.4.3 or newer, from PATH or
-`~/.bun/bin`), the few tests that need Node (`test/*.node.test.ts`) on
-Node beside it, then the web suite. Use it while working too. A test that
-only works on Node goes in a `*.node.test.ts` file, with the reason in its
-header. `pnpm run test:node` runs the whole server suite on Node, the
-CLI's runtime: run it before a release.
+`bun run test` runs the server suite on Bun (`bun test`, in parallel), then
+the web suite (Vitest, under Bun). Use it while working too. Note that
+`bun test` on its own is Bun's bare runner: it skips the suite's preload
+(`test/helpers/noRealGh.ts`), so always go through `bun run test`.
 
 Before committing or creating a PR, run the required project checks:
 
 ```bash
-# 1. Full test suite (server on Bun + Node-only tests, then web)
-pnpm test
+# 1. Full test suite (server, then web)
+bun run test
 
-# 2. Type checking (Node, Web, and Desktop)
-pnpm run typecheck
+# 2. Type checking (server, Web, and Desktop)
+bun run typecheck
 
 # 3. Linter (type-aware oxlint)
-pnpm run lint
+bun run lint
 
 # 4. Formatter check
-pnpm run fmt:check
+bun run fmt:check
 
 # 5. Performance gate (headless Chrome; also runs on pre-push)
-pnpm run perf:check
+bun run perf:check
 
 # 6. Server CPU budgets (test/*.perf.ts; also runs on pre-push)
-pnpm run test:perf
+bun run test:perf
 ```
 
-- To automatically format: `pnpm run fmt`
-- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `node perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
+- To automatically format: `bun run fmt`
+- The performance budgets live in perf/budgets.json. A change that exceeds one fails the gate; fix the regression, never raise the budget to pass. `bun perf/perf.mjs check --base main` also compares against main. A check stops each scenario once its median against the budgets is decided (3 of 5 runs on one side), and records a pass per working-tree content (in the clone's git dir), so the pre-push run after a passing check returns at once; `--fresh` measures again. Runs on one machine take turns (a lock in the temp dir), since two side by side push each other past the frame budgets.
 - If line numbers in `web/src/styleDiscipline.test.ts` shift due to legitimate DOM query changes, resync the allowlist using:
   ```bash
   python3 /tmp/resync_queries.py

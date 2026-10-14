@@ -422,7 +422,7 @@ void test("two re-reads of one session run one at a time, so an older lookup nev
   writeFileSync(
     join(bin, "gh"),
     [
-      "#!/usr/bin/env node",
+      `#!${process.execPath}`,
       'const fs = require("node:fs");',
       `const dir = ${JSON.stringify(bin)};`,
       "let first = false;",

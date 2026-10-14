@@ -1,6 +1,6 @@
 // Pure helpers for the desktop entrypoint (`desktop/main.ts`). They live here,
-// not in `desktop/`, so `node --test` covers them: `desktop/` is Deno-only glue
-// that the Node toolchain never type-checks or runs.
+// not in `desktop/`, so the server suite covers them: `desktop/` is Deno-only glue
+// that the Bun toolchain never type-checks or runs.
 
 import { delimiter as pathDelimiter } from "node:path";
 

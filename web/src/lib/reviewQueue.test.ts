@@ -274,6 +274,97 @@ describe("reviewQueue", () => {
     expect(outcome).toEqual({ kind: "committed", committed: 7, epoch: 1 });
   });
 
+  it("a lookup answer with an unrecognised status is retried with backoff, never in a tight loop", async () => {
+    let lookups = 0;
+    const write: QueuedWrite<unknown> = {
+      intent: fakeIntent,
+      send: () => Promise.reject(new Error("lost")),
+      landed: vi.fn(),
+    };
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/review/ops/")) {
+          lookups++;
+          // A runaway loop must fail the test rather than hang it.
+          if (lookups > 50) throw new Error("lookup retried without waiting");
+          const body = lookups === 1 ? { files: [] } : { status: "committed", committed: 3 };
+          return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+      }),
+    );
+
+    const outcomePromise = enqueue(pr, write);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(lookups).toBe(1);
+    expect(isWaitingForServer(pr)).toBe(true);
+
+    // The first backoff step is one second.
+    await vi.advanceTimersByTimeAsync(1050);
+    expect(lookups).toBe(2);
+    expect(await outcomePromise).toEqual({ kind: "committed", committed: 3, epoch: 1 });
+  });
+
+  it("a reset stops a running drain: a send answered after it lands nothing, and the dropped queue is not drained further", async () => {
+    const sent: { answer?: (value: unknown) => void } = {};
+    const first: QueuedWrite<unknown> = {
+      intent: fakeIntent,
+      send: () =>
+        new Promise((resolve) => {
+          sent.answer = resolve;
+        }),
+      landed: vi.fn(),
+    };
+    const second: QueuedWrite<unknown> = {
+      intent: fakeIntent,
+      send: vi.fn(() => Promise.resolve({})),
+      landed: vi.fn(),
+    };
+
+    void enqueue(pr, first);
+    void enqueue(pr, second);
+    await vi.advanceTimersByTimeAsync(10);
+
+    resetReviewQueue();
+    expect(sent.answer).toBeDefined();
+    sent.answer?.({});
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(first.landed).not.toHaveBeenCalled();
+    expect(second.send).not.toHaveBeenCalled();
+    expect(second.landed).not.toHaveBeenCalled();
+    expect(busy(pr)).toBe(false);
+  });
+
+  it("a reset stops a running lookup: no retry fires after it", async () => {
+    let lookups = 0;
+    const write: QueuedWrite<unknown> = {
+      intent: fakeIntent,
+      send: () => Promise.reject(new Error("lost")),
+      landed: vi.fn(),
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        if (url.includes("/review/ops/")) lookups++;
+        return Promise.reject(new TypeError("offline"));
+      }),
+    );
+
+    void enqueue(pr, write);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(lookups).toBe(1);
+
+    resetReviewQueue();
+    // Every backoff step there is: a lookup still running would ask again.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(lookups).toBe(1);
+    expect(isWaitingForServer(pr)).toBe(false);
+    expect(write.landed).not.toHaveBeenCalled();
+  });
+
   it("a non-JSON 2xx body is treated as an unknown outcome", async () => {
     const write: QueuedWrite<unknown> = {
       intent: fakeIntent,

@@ -82,7 +82,12 @@ esac
 
 if [ -n "$FAKE_GH_PAUSE_BEFORE_CAT" ]; then
   : > "$call_dir/status_received"
+  # Bounded, and gone with the call dir, so an orphaned client exits.
+  waited=0
   while [ ! -f "$call_dir/unpause" ]; do
+    [ -d "$call_dir" ] || exit 1
+    waited=$((waited+1))
+    [ "$waited" -lt 12000 ] || break
     sleep 0.005 2>/dev/null || sleep 1
   done
 fi
@@ -94,7 +99,8 @@ cat "$call_dir/stderr" >&2 || exit 1
 exit "$status"
 `;
 
-const renderNodeScript = (dir: string, sock: string): string => `#!/usr/bin/env node
+/** The fallback client: a JS script the current runtime runs when the sh client cannot reach the socket. */
+const renderScriptClient = (dir: string, sock: string): string => `#!${process.execPath}
 const fs = require("node:fs");
 const path = require("node:path");
 const http = require("node:http");
@@ -146,8 +152,19 @@ const clearDeadline = () => {
   if (totalTimer) clearTimeout(totalTimer);
 };
 
+// A test that guards the deadline names a file here; the client writes how
+// long it ran before giving up, so the test needs no wall clock of its own.
+const startedAt = performance.now();
 const failTransport = () => {
   clearDeadline();
+  if (process.env.FAKE_GH_GAVE_UP_AFTER_FILE) {
+    try {
+      fs.writeFileSync(
+        process.env.FAKE_GH_GAVE_UP_AFTER_FILE,
+        String(Math.round(performance.now() - startedAt)),
+      );
+    } catch {}
+  }
   process.stderr.write("fake gh: transport failure\\n");
   process.exit(1);
 };
@@ -193,7 +210,10 @@ const req = http.request(
       }
       if (process.env.FAKE_GH_PAUSE_BEFORE_CAT) {
         fs.writeFileSync(path.join(callDir, "status_received"), "");
-        while (!fs.existsSync(path.join(callDir, "unpause"))) {
+        // Bounded, and gone with the call dir: a test that never unpauses
+        // (or a run that was killed) must not leave this process spinning.
+        for (let i = 0; i < 12000 && !fs.existsSync(path.join(callDir, "unpause")); i++) {
+          if (!fs.existsSync(callDir)) process.exit(1);
           const pause = new Int32Array(new SharedArrayBuffer(4));
           Atomics.wait(pause, 0, 0, 5);
         }
@@ -232,9 +252,9 @@ req.on("error", failTransport);
 req.end(reqBody);
 `;
 
-const probeTransport = async (): Promise<"sh" | "node"> => {
+const probeTransport = async (): Promise<"sh" | "script"> => {
   if (process.env.PURR_FAKE_GH_FORCE_FALLBACK === "1") {
-    return "node";
+    return "script";
   }
   const makeTemp = mkdtempSync;
   let probeDir: string | undefined;
@@ -307,9 +327,9 @@ const probeTransport = async (): Promise<"sh" | "node"> => {
     if (code === 0 && stdout === "probe-ok\n") {
       return "sh";
     }
-    return "node";
+    return "script";
   } catch {
-    return "node";
+    return "script";
   } finally {
     if (server) {
       server.close();
@@ -322,7 +342,7 @@ const probeTransport = async (): Promise<"sh" | "node"> => {
   }
 };
 
-export const fakeGhTransport: "sh" | "node" = await probeTransport();
+export const fakeGhTransport: "sh" | "script" = await probeTransport();
 
 /**
  * Installs a fake `gh` first on PATH that forwards calls over a unix socket
@@ -419,8 +439,8 @@ export const installFakeGh = (
 
   server.listen(sock);
 
-  const fallbackScript = renderNodeScript(dir, sock);
-  const fallbackPath = join(dir, "gh_node");
+  const fallbackScript = renderScriptClient(dir, sock);
+  const fallbackPath = join(dir, "gh_script");
   writeFileSync(fallbackPath, fallbackScript, { mode: 0o755 });
 
   const script =

@@ -42,6 +42,15 @@ const prKeyStr = ({ owner, repo, number }: PrRefPayload): string =>
 const queues = new Map<string, QueueItem<unknown>[]>();
 const activeDrains = new Set<string>();
 const landedRunningPrs = new Set<string>();
+/**
+ * Bumped by `resetReviewQueue`. A drain or lookup started before a reset
+ * finds a different value after its next await and stops there, so no
+ * retry it had scheduled fires into whatever runs after the reset.
+ */
+let generation = 0;
+
+/** Thrown inside a lookup that outlived a reset; its drain stops quietly. */
+class QueueReset extends Error {}
 
 const useWaitingStore = create<{ waiting: ReadonlySet<string> }>(() => ({
   waiting: new Set(),
@@ -79,33 +88,46 @@ const lookupOperation = async (
   op: string,
   epoch: number,
 ): Promise<WriteOutcome<never>> => {
+  const started = generation;
+  const stillCurrent = (): void => {
+    if (started !== generation) throw new QueueReset();
+  };
   let failures = 0;
   for (;;) {
+    let res: LookupResponse | undefined;
     try {
       const url = `${prPath(pr)}/review/ops/${encodeURIComponent(op)}?epoch=${epoch}`;
-      const res = await api<LookupResponse>(url);
+      res = await api<LookupResponse>(url);
+    } catch {
+      res = undefined;
+    }
+    stillCurrent();
+    if (res?.status === "pending") {
       setWaitingForServer(pr, false);
       failures = 0;
-
-      if (res.status === "pending") {
-        await sleep(1000);
-        continue;
-      }
-      if (res.status === "committed") {
-        return { kind: "committed", committed: res.committed ?? 0, epoch };
-      }
-      if (res.status === "refused") {
-        return { kind: "refused", reason: "refused by server" };
-      }
-      if (res.status === "unknown-owner") {
-        return { kind: "owner", epoch: null };
-      }
-    } catch {
-      failures++;
-      setWaitingForServer(pr, true);
-      const delay = BACKOFF[Math.min(failures - 1, BACKOFF.length - 1)]!;
-      await sleep(delay);
+      await sleep(1000);
+      stillCurrent();
+      continue;
     }
+    if (res?.status === "committed") {
+      setWaitingForServer(pr, false);
+      return { kind: "committed", committed: res.committed ?? 0, epoch };
+    }
+    if (res?.status === "refused") {
+      setWaitingForServer(pr, false);
+      return { kind: "refused", reason: "refused by server" };
+    }
+    if (res?.status === "unknown-owner") {
+      setWaitingForServer(pr, false);
+      return { kind: "owner", epoch: null };
+    }
+    // A failed request, or an answer that names no known status, which is
+    // no answer: ask again after the backoff. Looping straight back would
+    // never yield to a timer, and would hammer the server.
+    failures++;
+    setWaitingForServer(pr, true);
+    await sleep(BACKOFF[Math.min(failures - 1, BACKOFF.length - 1)]!);
+    stillCurrent();
   }
 };
 
@@ -113,6 +135,10 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
   const key = prKeyStr(pr);
   if (activeDrains.has(key)) return;
   activeDrains.add(key);
+  const started = generation;
+  const stillCurrent = (): void => {
+    if (started !== generation) throw new QueueReset();
+  };
 
   try {
     const queue = queues.get(key);
@@ -127,6 +153,7 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
 
       try {
         const answer = await item.write.send(op, epoch);
+        stillCurrent();
         if (
           typeof answer === "object" &&
           answer !== null &&
@@ -141,6 +168,8 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
           outcome = { kind: "answered", answer };
         }
       } catch (err: unknown) {
+        if (err instanceof QueueReset) throw err;
+        stillCurrent();
         if (err instanceof ApiError) {
           if (err.status === 409 && err.code === "pending") {
             outcome = await lookupOperation(pr, op, epoch);
@@ -172,15 +201,20 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
       } catch (err: unknown) {
         console.error("Error in write landed callback:", err);
       } finally {
-        landedRunningPrs.delete(key);
+        if (started === generation) landedRunningPrs.delete(key);
       }
+      stillCurrent();
 
       item.resolve(outcome);
       queue.shift();
       queueActivity(pr, queue.length > 0);
     }
+  } catch (err: unknown) {
+    // A reset dropped this drain's queue: nothing is left to settle.
+    if (!(err instanceof QueueReset)) throw err;
   } finally {
-    activeDrains.delete(key);
+    // After a reset the key may belong to a newer drain.
+    if (started === generation) activeDrains.delete(key);
   }
 };
 
@@ -201,6 +235,7 @@ export const enqueue = <R>(pr: PrRefPayload, write: QueuedWrite<R>): Promise<Wri
 };
 
 export const resetReviewQueue = (): void => {
+  generation++;
   queues.clear();
   activeDrains.clear();
   landedRunningPrs.clear();
