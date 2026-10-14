@@ -1,4 +1,4 @@
-// A second process for the ownership tests (Node or Deno): acquires one PR
+// A second process for the ownership tests: acquires one PR
 // through an owner registry and reports on stdout, then holds it until
 // killed or told "release" on stdin. Argv: state dir, owner/repo, number.
 import { createPrOwners } from "../../src/prOwners.ts";

@@ -5883,7 +5883,10 @@ export const startServer = async ({
      * initialises, so the app never paints defaults and then snaps) and
      * patched by the two PUTs below. See src/uiState.ts.
      */
-    "GET /api/ui-state": (): UiStatePayload => uiStateStore.buckets(uiStateStore.load()),
+    "GET /api/ui-state": (): UiStatePayload => {
+      const instance = uiStateStore.instanceKey(shell);
+      return uiStateStore.buckets(uiStateStore.load(instance), instance);
+    },
 
     "GET /api/whitespace-mode": (): WhitespaceModePayload => ({ mode: currentWhitespaceMode() }),
 
@@ -5909,7 +5912,7 @@ export const startServer = async ({
     },
 
     "PUT /api/ui-state/global": (_url, body): UiStateGlobalResult => {
-      const state = uiStateStore.load();
+      const state = uiStateStore.load(uiStateStore.instanceKey(shell));
       const checked = asUiStatePatch(body);
       const result = uiStateStore.patchGlobal(state, checked.patch);
       uiStateStore.save(state);
@@ -5918,14 +5921,15 @@ export const startServer = async ({
 
     /**
      * THIS instance's session — the open-tab strip. Scoped server-side by working
-     * directory (see `instanceKey`), so two purr instances running at once keep
-     * their own strips instead of overwriting each other's, while still sharing
-     * the display prefs in `global`.
+     * directory, or one fixed key for the desktop app (see `instanceKey`), so
+     * two purr instances running at once keep their own strips instead of
+     * overwriting each other's, while still sharing the display prefs in `global`.
      */
     "PUT /api/ui-state/session": (_url, body): UiStateSessionResult => {
-      const state = uiStateStore.load();
+      const instance = uiStateStore.instanceKey(shell);
+      const state = uiStateStore.load(instance);
       const checked = asUiStatePatch(body);
-      const result = uiStateStore.patchSession(state, checked.patch);
+      const result = uiStateStore.patchSession(state, instance, checked.patch);
       uiStateStore.save(state);
       return { session: result.bucket, ...rejectedKeys(checked.rejected, result.rejected) };
     },
@@ -6344,7 +6348,7 @@ export const startServer = async ({
         if (!isValidRepoSegment(owner) || !isValidRepoSegment(repo)) {
           throw new BadRequest(`invalid repo: ${owner}/${repo}`);
         }
-        const state = uiStateStore.load();
+        const state = uiStateStore.load(uiStateStore.instanceKey(shell));
         const key = uiStateStore.prKey(owner, repo, Number(number));
         const checked = asUiStatePatch(body);
         const result = uiStateStore.patchPr(state, key, checked.patch);

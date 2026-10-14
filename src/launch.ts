@@ -1,7 +1,7 @@
 // The web-mode launch wiring, shared by the CLI (`bin/purr.ts`) and the desktop
-// entrypoint (`desktop/main.ts`). CLI flag parsing and the CLI's signal-based
-// shutdown stay in `bin/purr.ts`; the desktop has its own lifecycle (the window's
-// `close` event). Everything BOTH need to start a real server is here, once.
+// server entry (`src/desktopMain.ts`). CLI flag parsing and the CLI's signal-based
+// shutdown stay in `bin/purr.ts`; the desktop has its own lifecycle (the native
+// shell's stdin and signals). Everything BOTH need to start a real server is here, once.
 
 import type { Server } from "node:http";
 
@@ -16,7 +16,7 @@ import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
 export interface LaunchWebOptions {
   /** The PR to pre-open; `null` lands on the sessionless landing page. */
   initial: PrRef | null;
-  /** `0` lets the OS pick; the desktop passes the port `deno desktop` chose. */
+  /** `0` lets the OS pick, as the desktop app does. */
   port: number;
   /** Whether to `open` the address in the default browser. */
   open: boolean;
@@ -89,4 +89,61 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     setTimeout(() => void storage.sweep(), 30_000).unref();
   }
   return { server, stopBackground: () => deepen.stopAll() };
+};
+
+/** A keep-alive socket must not hold the process open past this. */
+export const SHUTDOWN_GRACE_MS = 2_000;
+
+export interface ShutdownEffects {
+  /** Defaults to `process.exit(0)`. */
+  exit?: () => void;
+  /** Defaults to `setTimeout`; the returned handle is `unref`'d. */
+  startTimer?: (fn: () => void, ms: number) => { unref(): unknown };
+}
+
+/**
+ * The one shutdown sequence of a purr server, shared by the CLI (signals) and
+ * the desktop entry (signals plus the shell's stdin EOF). Returns the function
+ * to wire to those triggers; calling it again is a no-op.
+ *
+ * Without it, `Ctrl-C` or `kill <purr>` left the background `git fetch` (and
+ * its `git-remote-https`/`curl` children) running, still writing a pack into a
+ * cache directory the NEXT purr instance's at-start sweep may rename out from
+ * under it: the cross-process race the storage design exists to avoid.
+ *
+ * `stopBackground` FIRST, synchronously, and again on the way out, not left to
+ * `server.on("close")`. `server.close()` only stops accepting new connections
+ * and fires `close` once the in-flight ones finish, so with ANY request still
+ * open (a `GET …/session` parked on the clone's fetch lane is exactly that, and
+ * a keep-alive socket does it too) `close` never fired inside the grace period
+ * and the backstop timer called `process.exit` with `stopAll` never having run.
+ * The children are `detached`, so the terminal's own SIGINT does not reach them
+ * either: they were re-parented to pid 1 and kept writing.
+ *
+ * `closeAllConnections()` for the same reason from the other side: it destroys
+ * those in-flight sockets so `close` fires promptly instead of at the timer.
+ * Stopping the children is the point; waiting for a browser is not.
+ */
+export const createShutdown = (
+  server: { close(onClosed: () => void): unknown; closeAllConnections(): void },
+  stopBackground: () => void,
+  effects: ShutdownEffects = {},
+): (() => void) => {
+  const exit = effects.exit ?? (() => process.exit(0));
+  const startTimer = effects.startTimer ?? ((fn, ms) => setTimeout(fn, ms));
+  let closing = false;
+  const exitCleanly = (): void => {
+    // Idempotent, and deliberately repeated: a job could have been started by a
+    // request that was already in flight when the shutdown began.
+    stopBackground();
+    exit();
+  };
+  return () => {
+    if (closing) return;
+    closing = true;
+    stopBackground();
+    startTimer(exitCleanly, SHUTDOWN_GRACE_MS).unref();
+    server.close(exitCleanly);
+    server.closeAllConnections();
+  };
 };

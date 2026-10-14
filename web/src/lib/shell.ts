@@ -1,5 +1,5 @@
 /**
- * Whether purr is running inside the macOS desktop .app (`deno desktop`, WebKit)
+ * Whether purr is running inside the desktop app (Tauri, the system webview)
  * rather than a standard browser tab.
  *
  * Scoped by `data-shell="desktop"` on `<html>`, stamped by the server when

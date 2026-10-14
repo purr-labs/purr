@@ -1,4 +1,4 @@
-// A second process for the lock tests (Node or Deno): takes the lock through
+// A second process for the lock tests: takes the lock through
 // src/prLock.ts and reports on stdout. Modes: "once" (take, report, exit),
 // "hold" (take, report, wait for "release" on stdin).
 import { tryLock } from "../../src/prLock.ts";

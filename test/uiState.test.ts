@@ -78,8 +78,8 @@ process.exit(1);
 };
 
 /** Starts a sessionless server (no PR pre-opened, browser-open disabled) on a random port. */
-const startTestServer = async (t: TestContext): Promise<string> => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+const startTestServer = async (t: TestContext, shell?: "desktop"): Promise<string> => {
+  const server = await startServer({ initial: null, port: 0, open: false, shell });
   t.after(() => server.close());
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -486,7 +486,7 @@ void test("a well-formed file with garbage buckets keeps only what is shaped rig
 
 void test("the least-recently-written PR buckets are evicted past the cap", (t) => {
   useTempStateDir(t);
-  const state = uiState.load();
+  const state = uiState.load("/work/repo");
   for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
     const result = uiState.patchPr(state, `o/r#${index}`, { scope: "head" });
     assert.deepEqual(result.rejected, {});
@@ -562,6 +562,91 @@ void test("two concurrent instances keep their own tab strips", async (t) => {
   });
 });
 
+void test("the desktop app keeps one strip, whatever directory its server runs in", async (t) => {
+  useTempStateDir(t);
+  const base = await startTestServer(t, "desktop");
+  const home = process.cwd();
+  t.after(() => process.chdir(home));
+
+  // The shell picks the server's directory (a build's bundle folder moves with
+  // every build); neither that nor the CLI's instance key may split the strip.
+  process.chdir(tmpDir(t, "purr-build-a-"));
+  await asInstance("/work/repo-a", async () => {
+    await putJson(base, "/api/ui-state/session", { tabs: [{ owner: "o", repo: "a", number: 1 }] });
+  });
+  process.chdir(tmpDir(t, "purr-build-b-"));
+  await asInstance("/work/repo-b", async () => {
+    assert.deepEqual((await getState(base)).session, {
+      tabs: [{ owner: "o", repo: "a", number: 1 }],
+    });
+  });
+  // On disk, the only strip is the desktop's, under its fixed key.
+  assert.deepEqual(Object.keys(uiState.load("/work/other").sessions), [uiState.DESKTOP_INSTANCE]);
+});
+
+void test("a tab strip saved by the earlier desktop app at / is adopted as the desktop app's own", async (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  writeFileSync(
+    join(dir, "ui", "ui-state.json"),
+    JSON.stringify({
+      version: 1,
+      global: {},
+      prs: {},
+      sessions: { "/": { tabs: [{ owner: "o", repo: "r", number: 1 }] } },
+      touched: {},
+    }),
+  );
+  const base = await startTestServer(t, "desktop");
+  const state = await getState(base);
+  assert.deepEqual(state.session, {
+    tabs: [{ owner: "o", repo: "r", number: 1 }],
+  });
+});
+
+void test("a tab strip saved at / is not adopted by a CLI server", async (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  writeFileSync(
+    join(dir, "ui", "ui-state.json"),
+    JSON.stringify({
+      version: 1,
+      global: {},
+      prs: {},
+      sessions: { "/": { tabs: [{ owner: "o", repo: "r", number: 1 }] } },
+      touched: {},
+    }),
+  );
+  const base = await startTestServer(t);
+  await asInstance("/work/repo", async () => {
+    const state = await getState(base);
+    assert.deepEqual(state.session, {});
+  });
+});
+
+void test("when both / and desktop exist, the desktop server returns the desktop bucket", async (t) => {
+  const dir = useTempStateDir(t);
+  mkdirSync(join(dir, "ui"), { recursive: true });
+  writeFileSync(
+    join(dir, "ui", "ui-state.json"),
+    JSON.stringify({
+      version: 1,
+      global: {},
+      prs: {},
+      sessions: {
+        "/": { tabs: [{ owner: "o", repo: "old", number: 1 }] },
+        desktop: { tabs: [{ owner: "o", repo: "current", number: 2 }] },
+      },
+      touched: {},
+    }),
+  );
+  const base = await startTestServer(t, "desktop");
+  const state = await getState(base);
+  assert.deepEqual(state.session, {
+    tabs: [{ owner: "o", repo: "current", number: 2 }],
+  });
+});
+
 void test("display prefs stay SHARED across instances — last writer wins, by design", async (t) => {
   useTempStateDir(t);
   const base = await startTestServer(t);
@@ -608,13 +693,13 @@ void test("a pre-per-instance file's global tabs are adopted as this instance's 
 
 void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
   useTempStateDir(t);
-  const state = uiState.load();
+  const state = uiState.load("/work/repo");
   // One PR is open in a tab but has NOT been written this session — exactly the
   // state a tab restored into the strip at boot and not yet clicked is in.
   const openKey = "o/r#1";
   uiState.patchPr(state, openKey, { path: "kept.ts" });
   state.touched[openKey] = 1; // the oldest thing in the store
-  uiState.patchSession(state, { tabs: [{ owner: "o", repo: "r", number: 1 }] });
+  uiState.patchSession(state, "/work/repo", { tabs: [{ owner: "o", repo: "r", number: 1 }] });
 
   for (let index = 0; index < uiState.MAX_PR_ENTRIES + 5; index++) {
     uiState.patchPr(state, `o/r#${1000 + index}`, { scope: "head" });
@@ -631,13 +716,11 @@ void test("eviction never drops a PR bucket belonging to an OPEN tab", (t) => {
 
 void test("session buckets are themselves capped", (t) => {
   useTempStateDir(t);
-  const state = uiState.load();
+  const state = uiState.load("/work/repo");
   for (let index = 0; index < uiState.MAX_SESSIONS + 3; index++) {
-    process.env.PURR_INSTANCE_KEY = `/work/repo-${index}`;
-    uiState.patchSession(state, { activeTab: `o/r#${index}` });
+    uiState.patchSession(state, `/work/repo-${index}`, { activeTab: `o/r#${index}` });
     state.sessionTouched[`/work/repo-${index}`] = 1000 + index;
   }
-  delete process.env.PURR_INSTANCE_KEY;
   assert.equal(Object.keys(state.sessions).length, uiState.MAX_SESSIONS);
   assert.ok(!("/work/repo-0" in state.sessions), "the least recently used instance is dropped");
 });

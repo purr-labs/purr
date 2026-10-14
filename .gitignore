@@ -8,6 +8,9 @@ web/dist/
 .smoke/run/
 .smoke-shots/
 
-# deno desktop output (`bun run build:desktop`)
+# Desktop build output: the bundled server, the Bun sidecar, Cargo and
+# Tauri artifacts (`bun run build:desktop`)
 dist/
 purr/
+desktop/target/
+desktop/gen/

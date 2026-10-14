@@ -1,22 +1,18 @@
-// The desktop app is a `deno compile` binary: a worker the server loads by
-// URL at runtime is in it only when `deno.json` includes it, and a missing
-// one fails only in the packaged app, never under `bun test`.
+// The desktop app's server is one Bun.build bundle (`scripts/build-desktop-sidecar.ts`):
+// a worker the server loads by URL at runtime is in the packaged app only when
+// it is an entry point there, and a missing one fails only in the packaged app,
+// never under `bun test`.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 
+import { SERVER_ENTRYPOINTS } from "../scripts/build-desktop-sidecar.ts";
+
 const src = new URL("../src/", import.meta.url);
 
-void test("every worker the server loads by URL is compiled into the desktop app", () => {
-  const config: unknown = JSON.parse(
-    readFileSync(new URL("../deno.json", import.meta.url), "utf8"),
-  );
-  const compile =
-    typeof config === "object" && config !== null && "compile" in config ? config.compile : null;
-  const listed =
-    typeof compile === "object" && compile !== null && "include" in compile ? compile.include : [];
-  const include = Array.isArray(listed) ? listed.filter((x) => typeof x === "string") : [];
+void test("every worker the server loads by URL is an entry point of the desktop bundle", () => {
+  const entries = new Set(SERVER_ENTRYPOINTS);
   const loaded = new Set<string>();
   for (const name of readdirSync(src)) {
     if (!name.endsWith(".ts")) continue;
@@ -27,5 +23,5 @@ void test("every worker the server loads by URL is compiled into the desktop app
   }
   assert.ok(loaded.size >= 3, `expected the server's workers, found ${[...loaded].join(", ")}`);
   for (const path of loaded)
-    assert.ok(include.includes(path), `${path} is missing from deno.json compile.include`);
+    assert.ok(entries.has(path), `${path} is missing from entrypoints in build-desktop-sidecar.ts`);
 });

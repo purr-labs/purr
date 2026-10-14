@@ -14,7 +14,7 @@
 // shell runs in its own process group so a timeout, or an answer, kills
 // everything it started, not just the shell.
 //
-// `node:` APIs only, so the server suite covers it; `desktop/main.ts` is the caller.
+// `node:` APIs only, so the server suite covers it; `src/desktopMain.ts` is the caller.
 
 import { type ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -161,13 +161,13 @@ export const resolveGhPath = async ({
   delimiter,
 }: {
   currentPath: string;
-  ghRuns: (path: string) => boolean;
+  ghRuns: (path: string) => boolean | Promise<boolean>;
   shells: string[];
   probe: (shell: string) => Promise<ShellProbe | null>;
   fallbackDirs: string[];
   delimiter: string;
 }): Promise<GhPathResolution> => {
-  if (ghRuns(currentPath)) return { found: true, path: currentPath, via: "inherited PATH" };
+  if (await ghRuns(currentPath)) return { found: true, path: currentPath, via: "inherited PATH" };
 
   let firstShellPath = "";
   for (const shell of shells) {
@@ -175,7 +175,7 @@ export const resolveGhPath = async ({
     if (!result) continue;
     firstShellPath ||= result.path;
     const path = mergePath(result.path, currentPath, delimiter);
-    if (ghRuns(path)) return { found: true, path, via: shell };
+    if (await ghRuns(path)) return { found: true, path, via: shell };
   }
 
   const path = mergePath(
@@ -183,7 +183,7 @@ export const resolveGhPath = async ({
     fallbackDirs.join(delimiter),
     delimiter,
   );
-  return ghRuns(path)
+  return (await ghRuns(path))
     ? { found: true, path, via: "well-known folders" }
     : { found: false, path, via: null };
 };

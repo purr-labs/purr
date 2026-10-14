@@ -1,25 +1,20 @@
-// Pure helpers for the desktop entrypoint (`desktop/main.ts`). They live here,
-// not in `desktop/`, so the server suite covers them: `desktop/` is Deno-only glue
-// that the Bun toolchain never type-checks or runs.
+// Pure helpers for the desktop server entry (`src/desktopMain.ts`), kept apart
+// from it so the server suite covers them without starting a server.
 
 import { delimiter as pathDelimiter } from "node:path";
 
-/**
- * The port `deno desktop` chose, from `DENO_SERVE_ADDRESS` (`tcp:127.0.0.1:<port>`).
- *
- * No fallback to a random port on purpose: outside `deno desktop` there is no
- * window to point at the server, and a silently random port is a server nobody
- * can reach. Fail loudly, naming the input.
- */
-export const parseServeAddress = (raw: string | undefined): number => {
-  // IPv4-shaped host on purpose: it matches exactly what deno desktop emits (tcp:127.0.0.1:<port>).
-  const match = raw === undefined ? null : /^tcp:[^:]+:(\d{1,5})$/.exec(raw);
-  const port = match?.[1] === undefined ? Number.NaN : Number(match[1]);
-  if (!Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error(`DENO_SERVE_ADDRESS is not tcp:<host>:<port>: ${raw ?? "(unset)"}`);
-  }
-  return port;
-};
+/** The prefix of every message line; matches `MESSAGE_PREFIX` in `desktop/src/main.rs`. */
+export const DESKTOP_MESSAGE_PREFIX = "purr-desktop ";
+
+/** What the server tells the native shell, which reads it off the server's stdout. */
+export type DesktopMessage =
+  | { kind: "ready"; port: number }
+  /** `message` is the dialog text; the server exits 1 right after. */
+  | { kind: "fatal"; message: string };
+
+/** One stdout line. JSON, so a multi-line dialog text stays on one line. */
+export const desktopMessageLine = (message: DesktopMessage): string =>
+  `${DESKTOP_MESSAGE_PREFIX}${JSON.stringify(message)}\n`;
 
 /**
  * `front` entries first, then whatever in `back` is not already present; empty

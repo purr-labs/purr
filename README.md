@@ -69,18 +69,33 @@ real `gh` is not reachable — which is how a browser click can exercise the mer
 path at all. Every automated test uses the default-deny fake `gh` in
 `test/helpers/fakeGh.ts` instead.
 
-### Desktop app (macOS)
+### Desktop app
 
-The browser UI also ships as a native macOS app, built with `deno desktop`
-(experimental in Deno; this was verified with `deno 2.9.6`, arm64):
+The browser UI also ships as a native app: a [Tauri v2](https://v2.tauri.app/)
+window (the system webview: WKWebView, WebView2, WebKitGTK) over purr's own
+server, which runs on a bundled [Bun](https://bun.sh/) as a sidecar process on
+a free loopback port. The UI talks HTTP to it exactly as it does in a browser.
 
 ```
-bun run build:desktop        # → dist/desktop/purr.app
-bun run build:desktop:dmg    # → dist/desktop/purr.dmg
+bun run build:desktop          # quick local build: .app (macOS), .deb (Linux), NSIS (Windows)
+bun run build:desktop:release  # what ships: full LTO, adds .dmg (macOS) / AppImage (Linux)
+bun run dev:desktop            # a debug build, run in place
 ```
 
-Prerequisites on the build machine: everything above plus `deno >= 2.9.6`.
-`bun run typecheck` also needs it, since it now includes `deno check desktop/main.ts`.
+Bundles land in `desktop/target/release/bundle/` (`desktop/target/dist/bundle/`
+for a release build). Prerequisites on the build
+machine: everything above, plus a Rust toolchain (`rustup`, stable) and the
+[Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) (Xcode
+command-line tools on macOS; `libwebkit2gtk-4.1-dev` and friends on Linux).
+The build bundles the server with `Bun.build` into `dist/desktop/server/` and
+downloads the pinned official Bun binary (checked against the SHA-256 pinned
+in the repo, which must also match the release's `SHASUMS256.txt`) into
+`dist/desktop/sidecar/` (`scripts/build-desktop-sidecar.ts`); for Bun
+security fixes, bump the `BUN` block there: the version and its six
+hashes. `cargo clippy` and `cargo test` in `desktop/` need that sidecar
+binary to exist (tauri-build validates `externalBin`), so on a fresh clone
+run `bun run build:desktop:server` once first.
+
 On the machine that RUNS it: an authenticated `gh` (`brew install gh && gh auth
 login`); the app imports your login shell's `PATH` to find it and shows a
 dialog if it cannot.
@@ -91,13 +106,13 @@ command-line arguments — and shares the CLI's state and cache
 (`~/.cache/purr`, `PURR_STATE_DIR`), so a desktop purr and a terminal purr are
 the same cross-process case described under "Storage lifecycle". GitHub links
 open in your default browser. Closing the window stops any background history
-download, exactly as `Ctrl-C` does for `purr`.
+download, exactly as `Ctrl-C` does for `purr`; if the app itself dies, the
+server notices its closed stdin and stops too.
 
-The version lives in both `package.json` and `deno.json`; bump both. The TUI
-and the other terminal commands are not part of the app. The bundle is about
-68 MB uncompressed, almost all of it the Deno runtime; the build excludes
-`node_modules`, which the server does not need (it uses only `node:` APIs and
-the built UI).
+The version lives in `package.json` only; the app reads it from there. The TUI
+and the other terminal commands are not part of the app. On linux-x64 the
+bundle is about 98 MB unpacked (46 MB as a .deb): 89 MB of it is Bun, 4.7 MB
+the native shell, 3.9 MB the server bundle and the built UI.
 
 ## The reviewed-state rule
 

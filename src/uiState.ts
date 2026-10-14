@@ -100,12 +100,21 @@ export const MAX_PR_ENTRIES = 200;
  * acceptable but desirable — change the theme in one window and the next launch
  * of the other picks it up.
  *
- * The cwd is the key because it is stable across relaunches of the same instance
- * (you cd to the repo and run purr) and distinct between instances. Two instances
- * in the SAME directory share a strip, which is the right answer: same project.
- * `PURR_INSTANCE_KEY` overrides it, for tests.
+ * For the CLI the cwd is the key because it is stable across relaunches of the
+ * same instance (you cd to the repo and run purr) and distinct between
+ * instances. Two instances in the SAME directory share a strip, which is the
+ * right answer: same project. `PURR_INSTANCE_KEY` overrides it, for tests.
+ *
+ * The desktop app is one instance wherever its server runs: the shell picks the
+ * server's working directory for its own reasons (the bundle's `server/`
+ * folder, which moves with every build location), so a cwd key would give each
+ * build an empty strip. It gets a fixed key instead. No absolute path is
+ * `desktop`, so it never collides with a CLI instance.
  */
-export const instanceKey = (): string => process.env.PURR_INSTANCE_KEY || process.cwd();
+export const DESKTOP_INSTANCE = "desktop";
+
+export const instanceKey = (shell: "desktop" | undefined): string =>
+  shell === "desktop" ? DESKTOP_INSTANCE : process.env.PURR_INSTANCE_KEY || process.cwd();
 
 /** Session buckets kept, evicted least-recently-written first (see `MAX_PR_ENTRIES`). */
 export const MAX_SESSIONS = 50;
@@ -184,7 +193,7 @@ const asClockMap = (value: unknown): Record<string, number> => {
 };
 
 /** Keeps only well-shaped buckets — a hand-edited or truncated file degrades to empty. */
-const asStored = (parsed: unknown): StoredUiState => {
+const asStored = (parsed: unknown, instance: string): StoredUiState => {
   if (!isRecord(parsed)) return EMPTY();
   const stored: StoredUiState = {
     version: VERSION,
@@ -201,24 +210,39 @@ const asStored = (parsed: unknown): StoredUiState => {
   const { tabs, activeTab, ...rest } = stored.global;
   if (tabs !== undefined || activeTab !== undefined) {
     stored.global = rest;
-    const key = instanceKey();
-    stored.sessions[key] = {
+    stored.sessions[instance] = {
       ...(tabs === undefined ? {} : { tabs }),
       ...(activeTab === undefined ? {} : { activeTab }),
-      ...stored.sessions[key],
+      ...stored.sessions[instance],
     };
+  }
+  // The earlier desktop shell ran its server at `/`, so its strip was saved
+  // under that cwd key. Adopt it as the desktop app's own, once.
+  if (
+    instance === DESKTOP_INSTANCE &&
+    stored.sessions[DESKTOP_INSTANCE] === undefined &&
+    stored.sessions["/"] !== undefined
+  ) {
+    stored.sessions[DESKTOP_INSTANCE] = stored.sessions["/"];
+    delete stored.sessions["/"];
+    const touched = stored.sessionTouched["/"];
+    delete stored.sessionTouched["/"];
+    if (touched !== undefined) stored.sessionTouched[DESKTOP_INSTANCE] = touched;
   }
   return stored;
 };
 
-/** The whole store, or empty when nothing is saved (or the file is unreadable). */
-export const load = (): StoredUiState => {
+/**
+ * The whole store, or empty when nothing is saved (or the file is unreadable).
+ * `instance` (see `instanceKey`) adopts a pre-per-instance file's strip.
+ */
+export const load = (instance: string): StoredUiState => {
   // The new location wins; the pre-move one is the fallback for one boot, until
   // the next `save` migrates and removes it.
   const path = existsSync(uiStateFile()) ? uiStateFile() : legacyUiStateFile();
   if (!existsSync(path)) return EMPTY();
   try {
-    return asStored(JSON.parse(readFileSync(path, "utf8")));
+    return asStored(JSON.parse(readFileSync(path, "utf8")), instance);
   } catch {
     // A corrupt file must not brick the UI — a fresh store is a better answer
     // than a 500 on every boot, and the next write repairs it.
@@ -268,10 +292,10 @@ export const save = (state: StoredUiState): void => {
  * a machine-local path on the wire for it to echo back — so the resolution
  * happens here.
  */
-export const buckets = (state: StoredUiState): UiStateBuckets => ({
+export const buckets = (state: StoredUiState, instance: string): UiStateBuckets => ({
   global: state.global,
   prs: state.prs,
-  session: state.sessions[instanceKey()] ?? {},
+  session: state.sessions[instance] ?? {},
 });
 
 const byteLength = (value: unknown): number => {
@@ -428,11 +452,14 @@ export const patchPr = (state: StoredUiState, key: string, patch: UiBucket): Mer
 };
 
 /** Applies a validated patch to THIS instance's session bucket. */
-export const patchSession = (state: StoredUiState, patch: UiBucket): MergeResult => {
-  const key = instanceKey();
-  const result = mergeWithinCaps(state.sessions[key] ?? {}, patch, "session");
-  state.sessions[key] = result.bucket;
-  state.sessionTouched[key] = Date.now();
+export const patchSession = (
+  state: StoredUiState,
+  instance: string,
+  patch: UiBucket,
+): MergeResult => {
+  const result = mergeWithinCaps(state.sessions[instance] ?? {}, patch, "session");
+  state.sessions[instance] = result.bucket;
+  state.sessionTouched[instance] = Date.now();
   evictSessions(state);
   return result;
 };

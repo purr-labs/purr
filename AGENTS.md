@@ -13,7 +13,7 @@ Purr is a lightning-fast GitHub pull request review tool designed for **commit-b
   - **Backend:** Bun >= 1.4.3 running TypeScript directly (`src/server.ts`, `bin/purr.ts`). No transpilation step. Bun is also the package manager, script runner and test runner; nothing in the dev loop, the gates or the hooks needs Node.
   - **Frontend:** React 19 + Vite (`web/src/`). Fast, standalone Single Page Application served by the local backend.
   - **State & Queries:** Zustand (`web/src/store.ts`) for UI state, TanStack React Query (`web/src/queries.ts`) for server queries.
-  - **Desktop:** Deno desktop application (`desktop/main.ts`).
+  - **Desktop:** Tauri v2 shell (`desktop/`, Rust) running the server as a Bun sidecar (`src/desktopMain.ts`), bundled by `scripts/build-desktop-sidecar.ts`.
   - **Git Cache:** Local bare clones cached in `$XDG_CACHE_HOME/purr/repos/` (`~/.cache/purr/repos/`).
 
 ---

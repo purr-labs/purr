@@ -5,7 +5,7 @@ import * as review from "../src/review.ts";
 import { createGitHubContext, type GitHubContext } from "../src/github.ts";
 import { insideRepo } from "../src/git.ts";
 import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
-import { launchWeb } from "../src/launch.ts";
+import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
 import { createPrOwners, type PrOwners } from "../src/prOwners.ts";
@@ -259,52 +259,11 @@ const main = async () => {
   }
 };
 
-/**
- * Stops the deepen job's git children, then closes the server, on the signals a
- * terminal actually sends.
- *
- * Without this, `Ctrl-C` or `kill <purr>` left the background `git fetch` — and
- * its `git-remote-https`/`curl` children — running, still writing a pack into a
- * cache directory the NEXT purr instance's at-start sweep may rename out from
- * under it. That is exactly the cross-process race the storage design exists to
- * avoid, and it was reachable by the most ordinary way to stop a program.
- *
- * `stopJobs` FIRST, synchronously, and again on the way out — not left to
- * `server.on("close")`. `server.close()` only stops accepting new connections
- * and fires `close` once the in-flight ones finish, so with ANY request still
- * open (a `GET …/session` parked on the clone's fetch lane is exactly that, and
- * a keep-alive socket does it too) `close` never fired inside the grace period
- * and the 2 s backstop called `process.exit` with `stopAll` never having run.
- * The children are `detached`, so the terminal's own SIGINT does not reach them
- * either: they were re-parented to pid 1 and kept writing.
- *
- * `closeAllConnections()` for the same reason from the other side: it destroys
- * those in-flight sockets so `close` fires promptly instead of at the timer.
- * Stopping the git children is the point; waiting for a browser is not. `once`
- * per signal, so a second Ctrl-C exits immediately through the runtime's default
- * handling.
- */
-const SHUTDOWN_GRACE_MS = 2_000;
-
+/** Stops the background jobs, then closes the server, on the signals a terminal sends. */
 const installShutdownHandlers = (server: Server, stopJobs: () => void): void => {
-  let closing = false;
-  const exitCleanly = (): never => {
-    // Idempotent, and deliberately repeated: a job could have been started by a
-    // request that was already in flight when the signal arrived.
-    stopJobs();
-    process.exit(0);
-  };
-  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) {
-    process.once(signal, () => {
-      if (closing) return;
-      closing = true;
-      stopJobs();
-      const timer = setTimeout(exitCleanly, SHUTDOWN_GRACE_MS);
-      timer.unref();
-      server.close(exitCleanly);
-      server.closeAllConnections();
-    });
-  }
+  const shutdown = createShutdown(server, stopJobs);
+  // `once` per signal, so a second Ctrl-C exits immediately through the runtime's default handling.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.once(signal, shutdown);
 };
 
 /** A failed child's error carries `stderr` as a string or Buffer; other shapes aren't stringified. */
