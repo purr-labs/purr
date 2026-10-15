@@ -188,3 +188,14 @@ describe("comment body constructs that could not previously render", () => {
     }
   });
 });
+
+describe("comment body selection", () => {
+  it("transforms every box holding a comment body, so WebKit paints only the selected text", () => {
+    expect(
+      decl(
+        ruleBody(".comment-card,\n.timeline-event,\n.overview-description-section"),
+        "transform",
+      ),
+    ).toBe("translate(0)");
+  });
+});

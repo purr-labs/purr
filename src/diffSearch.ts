@@ -19,8 +19,8 @@ export const MAX_RESULTS = 500;
 export const DEFAULT_CONTEXT = 3;
 export const MAX_CONTEXT = 50;
 
-/** A query wrapped like `/this/` is a regex; anything else is a substring. */
-const REGEX_WRAP = /^\/(.*)\/$/s;
+/** A query wrapped like `/this/` or `/this/i` is a regex; anything else is a substring. */
+const REGEX_WRAP = /^\/(.*)\/(i?)$/s;
 
 interface MatchSpan {
   start: number;
@@ -30,16 +30,18 @@ interface MatchSpan {
 /** A validated, ready-to-run query: a JS matcher plus the raw pattern for `git grep`. */
 export interface ParsedQuery {
   isRegex: boolean;
-  /** The pattern text as `git grep` should see it — unwrapped, no case flag (grep gets `-i` separately). */
+  ignoreCase: boolean;
+  /** The pattern text as `git grep` should see it — unwrapped, no case flag (grep gets `-i` separately when ignoreCase is true). */
   pattern: string;
-  /** First match span in `text`, case-insensitively, or `null` if it doesn't match. */
+  /** First match span in `text`, honoring `ignoreCase`, or `null` if it doesn't match. */
   match: (text: string) => MatchSpan | null;
 }
 
 /**
  * Validates and compiles the `q` param. Case-insensitive substring by default;
- * `/like this/` is treated as a regex, validated by attempting to construct it
- * (this is a local tool, so no ReDoS mitigation beyond the length cap).
+ * `/like this/` is treated as a case-sensitive regex, and `/like this/i` as
+ * case-insensitive, validated by attempting to construct it (this is a local
+ * tool, so no ReDoS mitigation beyond the length cap).
  */
 export const parseQuery = (raw: string | null): ParsedQuery => {
   if (raw === null || raw === "") throw new SearchQueryError("q is required");
@@ -49,9 +51,10 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
   const wrapped = REGEX_WRAP.exec(raw);
   if (wrapped) {
     const pattern = wrapped[1] ?? "";
+    const ignoreCase = wrapped[2] === "i";
     let compiled: RegExp;
     try {
-      compiled = new RegExp(pattern, "i");
+      compiled = new RegExp(pattern, ignoreCase ? "i" : "");
     } catch (error) {
       throw new SearchQueryError(
         `invalid regex: ${error instanceof Error ? error.message : String(error)}`,
@@ -59,6 +62,7 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
     }
     return {
       isRegex: true,
+      ignoreCase,
       pattern,
       match: (text) => {
         const found = compiled.exec(text);
@@ -69,6 +73,7 @@ export const parseQuery = (raw: string | null): ParsedQuery => {
   const needle = raw.toLowerCase();
   return {
     isRegex: false,
+    ignoreCase: true,
     pattern: raw,
     match: (text) => {
       const index = text.toLowerCase().indexOf(needle);
@@ -242,7 +247,12 @@ export const searchRepo = async (
   // in — never on `query.match`, which still highlights using the original
   // JS semantics.
   const pattern = query.isRegex ? toEreCompatible(query.pattern) : query.pattern;
-  const result = await git.grepAtRev(rev, pattern, { regex: query.isRegex, dir, paths });
+  const result = await git.grepAtRev(rev, pattern, {
+    regex: query.isRegex,
+    ignoreCase: query.ignoreCase,
+    dir,
+    paths,
+  });
   if (result.status !== 0 && result.status !== 1) {
     const detail = (result.stderr || "git grep failed").trim();
     throw new SearchQueryError(

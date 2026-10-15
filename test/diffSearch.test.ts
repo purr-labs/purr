@@ -43,6 +43,26 @@ void test("parseQuery treats a /wrapped/ query as a validated regex", () => {
   assert.deepEqual(query.match("a foo b"), { start: 2, end: 5 });
 });
 
+void test("parseQuery case sensitivity: /Foo/ is case-sensitive, /Foo/i and plain Foo are case-insensitive", () => {
+  const sensitive = parseQuery("/Foo/");
+  assert.equal(sensitive.isRegex, true);
+  assert.equal(sensitive.ignoreCase, false);
+  assert.deepEqual(sensitive.match("Foo"), { start: 0, end: 3 });
+  assert.equal(sensitive.match("foo"), null);
+
+  const insensitive = parseQuery("/Foo/i");
+  assert.equal(insensitive.isRegex, true);
+  assert.equal(insensitive.ignoreCase, true);
+  assert.deepEqual(insensitive.match("Foo"), { start: 0, end: 3 });
+  assert.deepEqual(insensitive.match("foo"), { start: 0, end: 3 });
+
+  const plain = parseQuery("Foo");
+  assert.equal(plain.isRegex, false);
+  assert.equal(plain.ignoreCase, true);
+  assert.deepEqual(plain.match("Foo"), { start: 0, end: 3 });
+  assert.deepEqual(plain.match("foo"), { start: 0, end: 3 });
+});
+
 void test("parseQuery rejects an unconstructible regex", () => {
   assert.throws(() => parseQuery("/(unclosed/"), SearchQueryError);
 });
@@ -262,6 +282,22 @@ void test("grepAtRev limits to literal pathspecs placed after --", async (t) => 
   const literal = await grepAtRev(rev, "needle", { dir: root, paths: ["src/a*.ts"] });
   assert.match(literal.stdout, /src\/a\*\.ts/);
   assert.doesNotMatch(literal.stdout, /src\/app\/x\.ts/);
+});
+
+void test("grepAtRev honors ignoreCase option", async (t) => {
+  const root = tmpDir(t, "purr-grep-case-");
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "file.txt"), "only lowercase foo\n");
+  shell(root, "git add -A && git -c user.email=t@t -c user.name=t commit -qm one");
+  const rev = shell(root, "git rev-parse HEAD").trim();
+
+  const caseSensitive = await grepAtRev(rev, "Foo", { dir: root, ignoreCase: false });
+  assert.equal(caseSensitive.status, 1);
+  assert.equal(caseSensitive.stdout, "");
+
+  const caseInsensitive = await grepAtRev(rev, "Foo", { dir: root, ignoreCase: true });
+  assert.equal(caseInsensitive.status, 0);
+  assert.match(caseInsensitive.stdout, /foo/);
 });
 
 void test("runSearch answers the revisions it searched", async (t) => {
@@ -484,4 +520,32 @@ void test("runSearch mode=diff throws when git diff fails", async (t: TestContex
       }),
     /git diff failed/i,
   );
+});
+
+void test("runSearch mode=repo regex honors case sensitivity: /Foo/ vs /Foo/i", async (t) => {
+  const root = tmpDir(t, "purr-diffsearch-case-");
+  const commit = (m: string) =>
+    shell(root, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${m}'`);
+  shell(root, "git init -q -b main");
+  writeFileSync(join(root, "file.txt"), "only lowercase foo here\n");
+  commit("base");
+  const base = shell(root, "git rev-parse HEAD").trim();
+  const sources = gitSources(base, base, root);
+
+  const sensitive = await runSearch(sources, {
+    q: "/Foo/",
+    mode: "repo",
+    ctx: null,
+    path: null,
+  });
+  assert.equal(sensitive.results.length, 0);
+
+  const insensitive = await runSearch(sources, {
+    q: "/Foo/i",
+    mode: "repo",
+    ctx: null,
+    path: null,
+  });
+  assert.equal(insensitive.results.length, 1);
+  assert.equal(insensitive.results[0]?.text, "only lowercase foo here");
 });

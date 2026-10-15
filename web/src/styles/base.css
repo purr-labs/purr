@@ -1650,6 +1650,8 @@ body {
   border-bottom: none;
 }
 .pr-browser-stack-position {
+  flex: none;
+  white-space: nowrap;
   color: var(--text-muted);
 }
 /* The visible indent (see the block comment above): only on MEMBER rows,

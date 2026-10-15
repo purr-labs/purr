@@ -26,7 +26,7 @@ import {
 import { buildTree } from "../lib/tree.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { useSearch, useSession } from "../queries.ts";
-import { SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
+import { prTabKey, SEARCH_MAX_CTX, setSearchCtx, setSearchMode, useUi } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Segmented } from "../ui/Segmented/Segmented.tsx";
 import { Sheet, SheetKeys } from "../ui/Sheet/Sheet.tsx";
@@ -149,35 +149,37 @@ export const SearchPanel = (): ReactNode => {
   const viewPath = useUi((state) => state.path);
   const viewDir = useUi((state) => state.dir);
   const hideWhitespace = useUi((state) => state.hideWhitespace);
-  const [prevOpen, setPrevOpen] = useState(open);
-  const [prevPrefill, setPrevPrefill] = useState(prefill);
-  const [searchScope, setSearchScope] = useState(viewScope);
-  const [searchPath, setSearchPath] = useState(() => viewSearchPath(viewPath, viewDir));
-
-  // Reset on the open edge, during render: an effect would first fire one
-  // search with the previous open's scope and path (useSearch runs below,
-  // before the closed gate).
-  let currentScope = searchScope;
-  let currentPath = searchPath;
-  if (prefill === null && prevPrefill !== null) {
-    setPrevPrefill(null);
+  const pr = useUi((state) => state.pr);
+  const prKey = pr ? prTabKey(pr) : null;
+  const [prevPrefill, setPrevPrefill] = useState<typeof prefill>(null);
+  // The revision and path being searched, and the PR they were picked on.
+  // They outlive a close: reopening searches what was picked last, wherever
+  // the view has gone since. They are taken from the view on the first open
+  // in a PR (null here, or another PR's picks) and on a prefill, which comes
+  // from the view's own find bar. Settled during render, not in an effect: an
+  // effect would first fire one search with the stale picks (useSearch runs
+  // below, before the closed gate).
+  const [savedPicks, setPicks] = useState<{
+    pr: string | null;
+    scope: string;
+    path: string | null;
+  } | null>(null);
+  let picks = savedPicks?.pr === prKey ? savedPicks : null;
+  if (prefill === null && prevPrefill !== null) setPrevPrefill(null);
+  if (open && prefill !== null && prefill !== prevPrefill) {
+    setPrevPrefill(prefill);
+    setQuery(prefill.query);
+    picks = { pr: prKey, scope: viewScope, path: prefill.path };
+    setPicks(picks);
+  } else if (open && picks === null) {
+    picks = { pr: prKey, scope: viewScope, path: viewSearchPath(viewPath, viewDir) };
+    setPicks(picks);
   }
-  if (open !== prevOpen || (open && prefill !== null && prefill !== prevPrefill)) {
-    if (open !== prevOpen) setPrevOpen(open);
-    if (prefill !== null && prefill !== prevPrefill) setPrevPrefill(prefill);
-    if (open) {
-      currentScope = viewScope;
-      currentPath = viewSearchPath(viewPath, viewDir);
-      setSearchScope(viewScope);
-      if (prefill) {
-        setQuery(prefill.query);
-        currentPath = prefill.path;
-        setSearchPath(prefill.path);
-      } else {
-        setSearchPath(currentPath);
-      }
-    }
-  }
+  const currentScope = picks?.scope ?? viewScope;
+  const currentPath = picks ? picks.path : viewSearchPath(viewPath, viewDir);
+  const setSearchScope = (scope: string): void => setPicks({ pr: prKey, scope, path: currentPath });
+  const setSearchPath = (path: string | null): void =>
+    setPicks({ pr: prKey, scope: currentScope, path });
 
   useEffect(() => {
     if (open && prefill) useUi.setState({ searchPrefill: null });
@@ -289,7 +291,10 @@ export const SearchPanel = (): ReactNode => {
             Escape that was supposed to close the whole panel, so closing it
             took two presses. A separate "?" affordance keeps the hint one
             hover/focus away without hijacking the input's own focus state. */}
-        <Tooltip content="Case-insensitive substring by default. Wrap in /regex/ for a regex — Whole tree runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there).">
+        <Tooltip
+          layer="popover"
+          content="Case-insensitive substring by default. Wrap in /regex/ for a case-sensitive regex, /regex/i for case-insensitive — Whole tree runs it through git grep's POSIX ERE, not JS regex (e.g. \d/\w/\s are translated for you; lookaheads and other JS-only syntax aren't supported there)."
+        >
           <Button
             variant="ghost"
             tabIndex={0}
@@ -370,7 +375,7 @@ export const SearchPanel = (): ReactNode => {
               {group.results.map((result) => {
                 const index = indexOfResult.get(result) ?? 0;
                 return (
-                  <Tooltip key={index} content="Jump to this line">
+                  <Tooltip key={index} layer="popover" content="Jump to this line">
                     <button
                       type="button"
                       disabled={!actionable}

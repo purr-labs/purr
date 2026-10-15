@@ -1153,6 +1153,10 @@ export const PrBrowser = (): ReactNode => {
   // the icon, the same split Header's own refresh button makes between its
   // in-flight action key and the header's other, unrelated polls.
   const [manualRefreshing, setManualRefreshing] = useState(false);
+  // A filter change is something the user did too: until its own result
+  // lands the table shows the previous filter's rows (keepPreviousData), so
+  // the icon spins for that fetch as well.
+  const refreshing = manualRefreshing || (browse.isFetching && browse.isPlaceholderData);
 
   useEffect(() => {
     if (!browse.data) return;
@@ -1654,10 +1658,10 @@ export const PrBrowser = (): ReactNode => {
           >
             <button
               type="button"
-              className={`btn btn-icon-btn${manualRefreshing ? " btn-icon-spinning" : ""}`}
+              className={`btn btn-icon-btn${refreshing ? " btn-icon-spinning" : ""}`}
               disabled={degraded || browse.isFetching}
-              aria-busy={manualRefreshing || undefined}
-              aria-label={manualRefreshing ? "Refreshing…" : "Refresh"}
+              aria-busy={refreshing || undefined}
+              aria-label={refreshing ? "Refreshing…" : "Refresh"}
               onClick={() => {
                 setManualRefreshing(true);
                 void browse.refetch().finally(() => setManualRefreshing(false));

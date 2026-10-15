@@ -497,6 +497,19 @@ td.num {
   line-height: 1.5;
 }
 
+/* A triple-click selects a paragraph plus its paragraph break, and WebKit
+   paints the selection's gaps (line ends, the space between blocks) out to
+   the whole box around it, so a comment lit up past its text. WebKit does not
+   fill gaps inside a transformed box, so an identity transform on the box
+   that holds a comment body and whatever follows it (the reactions row, or
+   the next timeline item) leaves only the text highlighted, as in Chrome.
+   2D, so no compositing layer per comment. */
+.comment-card,
+.timeline-event,
+.overview-description-section {
+  transform: translate(0);
+}
+
 /* Paragraphs are real elements now (see `markdown.ts`), so they carry the
    spacing that the old `<br><br>` convention used to fake. First and last are
    flush so a comment card does not gain leading or trailing dead space. */

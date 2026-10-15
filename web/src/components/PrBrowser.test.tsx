@@ -896,6 +896,34 @@ describe("PrBrowser toolbar refresh icon", () => {
     await waitFor(() => expect(refreshButton().className).not.toContain("btn-icon-spinning"));
   });
 
+  it("spins while a filter change loads, and stops once its rows land", async () => {
+    let resolveFiltered: ((value: Response) => void) | undefined;
+    let calls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string) => {
+        const url = new URL(path, "http://localhost");
+        if (url.pathname !== "/api/prs/browse") return Promise.resolve(new Response("{}"));
+        calls += 1;
+        if (calls === 1) return Promise.resolve(new Response(JSON.stringify(okPayload([row()]))));
+        return new Promise<Response>((resolve) => {
+          resolveFiltered = resolve;
+        });
+      }),
+    );
+    renderBrowser();
+    await waitFor(() => expect(screen.getByText("Fix the bug")).toBeDefined());
+    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+
+    fireEvent.click(screen.getByRole("button", { name: "Recently closed" }));
+    await waitFor(() => expect(refreshButton().className).toContain("btn-icon-spinning"));
+    expect(refreshButton().getAttribute("aria-label")).toBe("Refreshing…");
+
+    resolveFiltered?.(new Response(JSON.stringify(okPayload([row({ title: "Closed one" })]))));
+    await waitFor(() => expect(screen.getByText("Closed one")).toBeDefined());
+    expect(refreshButton().className).not.toContain("btn-icon-spinning");
+  });
+
   describe("stack chip and grouping (task 5)", () => {
     it("a stacked row shows the Stack #n · p/s chip", async () => {
       stubBrowseFetch(() =>

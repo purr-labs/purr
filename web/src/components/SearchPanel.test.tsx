@@ -83,6 +83,16 @@ describe("SearchPanel", () => {
     expect(screen.queryByPlaceholderText("Search…")).toBeNull();
   });
 
+  it("the syntax help tooltip renders above the sheet", () => {
+    renderPanel();
+    fireEvent.focus(screen.getByRole("button", { name: "Search syntax help" }));
+    act(() => {
+      vi.runOnlyPendingTimers();
+    });
+    const tip = screen.getByRole("tooltip");
+    expect(tip.classList.contains("tooltip-layer-popover")).toBe(true);
+  });
+
   it("opens with the view's scope and path (test 1)", () => {
     resetUi({ searchPanelOpen: true, scope: "c1oid", path: "src/app/x.ts", dir: null });
     const session = makeSession({
@@ -109,7 +119,7 @@ describe("SearchPanel", () => {
     expect(screen.queryByRole("button", { name: "× all files" })).toBeNull();
   });
 
-  it("reopen with a surviving query after the view changed issues exactly ONE request with updated scope and path (test 3)", () => {
+  it("reopen with a surviving query after the view changed keeps scope and path and issues exactly ONE request (test 3)", () => {
     resetUi({
       pr: fixtureRef,
       searchPanelOpen: true,
@@ -142,15 +152,15 @@ describe("SearchPanel", () => {
     settle();
 
     expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
-      "All changes",
+      "add widget core",
     );
-    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("lib/");
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/a.ts");
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
-    expect(calledUrl.searchParams.get("path")).toBe("lib/");
-    expect(calledUrl.searchParams.has("scope")).toBe(false);
+    expect(calledUrl.searchParams.get("path")).toBe("src/a.ts");
+    expect(calledUrl.searchParams.get("scope")).toBe("c1oid");
   });
 
   it("choosing a commit in the revision menu changes the crumb and the search key's scope but not useUi scope (test 4)", () => {
@@ -1005,7 +1015,7 @@ describe("SearchPanel", () => {
     expect(resultButton.hasAttribute("disabled")).toBe(true);
   });
 
-  it("consumes searchPrefill on open, clears it in effect, and uses view defaults on subsequent reopen", () => {
+  it("consumes searchPrefill on open, clears it in effect, and keeps path on subsequent reopen", () => {
     resetUi({
       pr: fixtureRef,
       scope: "head",
@@ -1038,7 +1048,7 @@ describe("SearchPanel", () => {
     });
 
     const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(reopenedPathTrigger.textContent).toContain("src/view.ts");
+    expect(reopenedPathTrigger.textContent).toContain("src/a.ts");
     expect(useUi.getState().searchPrefill).toBeNull();
   });
 
@@ -1069,7 +1079,189 @@ describe("SearchPanel", () => {
     });
 
     const reopenedPathTrigger = screen.getByRole("button", { name: /^Search path/ });
-    expect(reopenedPathTrigger.textContent).toContain("src/view.ts");
+    expect(reopenedPathTrigger.textContent).toContain("a.ts");
     expect(useUi.getState().searchPrefill).toBeNull();
+  });
+
+  it("reopening keeps the revision and path picked via crumb menus even if the view moved (a)", () => {
+    resetUi({
+      pr: fixtureRef,
+      searchPanelOpen: true,
+      scope: "head",
+      path: null,
+      dir: null,
+    });
+    const session = makeSession({
+      commits: [
+        makeCommit({ oid: "c1oid", subject: "commit one" }),
+        makeCommit({ oid: "c2oid", subject: "commit two" }),
+      ],
+      headFiles: [makeFile("src/widget.ts"), makeFile("lib/other.ts")],
+    });
+    renderPanel(session);
+
+    // Pick c1oid in revision menu
+    fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
+    const revItem = screen.getByRole("menuitem", { name: /commit one/ });
+    fireEvent.click(revItem);
+
+    // Pick src/ in path menu
+    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
+    const pathItem = screen.getByRole("menuitem", { name: /^src\// });
+    fireEvent.click(pathItem);
+
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      "commit one",
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+
+    // Close panel
+    act(() => {
+      useUi.setState({ searchPanelOpen: false });
+    });
+
+    // Move view in store
+    act(() => {
+      useUi.setState({ scope: "c2oid", path: "lib/other.ts", dir: "lib" });
+    });
+
+    // Reopen panel
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    // The crumbs still show the picked revision and path
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      "commit one",
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+  });
+
+  it("a find hand-off searches the view's revision, not an earlier pick", () => {
+    resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null, dir: null });
+    const session = makeSession({
+      commits: [makeCommit({ oid: "c1oid", subject: "commit one" })],
+      headFiles: [makeFile("src/widget.ts")],
+    });
+    renderPanel(session);
+    fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /commit one/ }));
+    act(() => {
+      useUi.setState({ searchPanelOpen: false });
+    });
+
+    act(() => {
+      openSearchSheet({ query: "needle", path: "src/widget.ts" });
+    });
+
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      scopeCrumbLabel(session, "head"),
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+      "src/widget.ts",
+    );
+  });
+
+  it("first open still follows the view even if the view moved between mount and first open (b)", () => {
+    resetUi({
+      pr: fixtureRef,
+      searchPanelOpen: false,
+      scope: "c1oid",
+      path: "src/initial.ts",
+      dir: null,
+    });
+    const session = makeSession({
+      commits: [
+        makeCommit({ oid: "c1oid", subject: "commit one" }),
+        makeCommit({ oid: "c2oid", subject: "commit two" }),
+      ],
+      headFiles: [makeFile("src/initial.ts"), makeFile("src/moved.ts")],
+    });
+    renderPanel(session);
+
+    // View moves between mount and first open
+    act(() => {
+      useUi.setState({ scope: "c2oid", path: "src/moved.ts" });
+    });
+
+    // First open
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      "commit two",
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+      "src/moved.ts",
+    );
+  });
+
+  it("after a PR switch, opening follows the view again (c)", () => {
+    const prA = fixtureRef;
+    const prB = { owner: "octo", repo: "purr", number: 42 };
+    resetUi({
+      pr: prA,
+      searchPanelOpen: true,
+      scope: "head",
+      path: null,
+      dir: null,
+    });
+    const sessionA = makeSession({
+      pr: { ...makeSession().pr, number: 7 },
+      commits: [
+        makeCommit({ oid: "c1oid", subject: "commit A1" }),
+        makeCommit({ oid: "c2oid", subject: "commit A2" }),
+      ],
+      headFiles: [makeFile("src/widget.ts"), makeFile("lib/other.ts")],
+    });
+    const sessionB = makeSession({
+      pr: { ...makeSession().pr, number: 42 },
+      commits: [makeCommit({ oid: "cBoid", subject: "commit B" })],
+      headFiles: [makeFile("src/feature.ts")],
+    });
+
+    const client = renderPanel(sessionA);
+    client.setQueryData(sessionKey(prB), sessionB);
+    queryClient.setQueryData(sessionKey(prB), sessionB);
+
+    // Pick c2oid and src/ on PR A
+    fireEvent.click(screen.getByRole("button", { name: /^Search revision/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /commit A2/ }));
+    fireEvent.click(screen.getByRole("button", { name: /^Search path/ }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^src\// }));
+
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      "commit A2",
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain("src/");
+
+    // Close panel
+    act(() => {
+      useUi.setState({ searchPanelOpen: false });
+    });
+
+    // Switch PR to prB with different view scope and path
+    act(() => {
+      useUi.setState({
+        pr: prB,
+        scope: "cBoid",
+        path: "src/feature.ts",
+        dir: null,
+      });
+    });
+
+    // Open panel on prB
+    act(() => {
+      useUi.setState({ searchPanelOpen: true });
+    });
+
+    // Opening follows prB's view again, rather than PR A's picks
+    expect(screen.getByRole("button", { name: /^Search revision/ }).textContent).toContain(
+      "commit B",
+    );
+    expect(screen.getByRole("button", { name: /^Search path/ }).textContent).toContain(
+      "src/feature.ts",
+    );
   });
 });

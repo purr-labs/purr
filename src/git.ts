@@ -2272,7 +2272,12 @@ export class GrepSpawnError extends Error {}
 export const grepAtRev = async (
   rev: string,
   pattern: string,
-  { regex = false, dir, paths }: { regex?: boolean; dir?: string; paths?: readonly string[] } = {},
+  {
+    regex = false,
+    ignoreCase = true,
+    dir,
+    paths,
+  }: { regex?: boolean; ignoreCase?: boolean; dir?: string; paths?: readonly string[] } = {},
 ): Promise<GrepResult> => {
   // git grep rejects --end-of-options in 2.43; rev is validated by callers.
   // Pathspecs follow `--` and are literal, so a path is never read as a rev
@@ -2280,7 +2285,7 @@ export const grepAtRev = async (
   const args = inDir(dir, [
     "grep",
     "-n",
-    "-i",
+    ...(ignoreCase ? ["-i"] : []),
     "-z",
     "--null",
     regex ? "-E" : "-F",
