@@ -12,6 +12,7 @@ import {
   onAccountRevisionChange,
   adoptionOf,
   pathKindOf,
+  resyncAuth,
 } from "./api.ts";
 
 const respond = (
@@ -297,12 +298,76 @@ describe("api transport", () => {
     expect(authCalled).toBe(true);
   });
 
+  it("auth mutations wait for in-flight resyncAuth while GET /api/auth and /api/boot do not", async () => {
+    let authResolve: ((res: Response) => void) | null = null;
+    let authCallCount = 0;
+    let tokenPostDispatched = false;
+    let bootDispatched = false;
+
+    const mockFetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      const path = typeof url === "string" ? url : (url as URL).pathname;
+      if (path === "/api/auth" && (!init?.method || init.method === "GET")) {
+        authCallCount++;
+        return new Promise<Response>((resolve) => {
+          authResolve = resolve;
+        });
+      }
+      if (path === "/api/auth/token" && init?.method === "POST") {
+        tokenPostDispatched = true;
+        return Promise.resolve(
+          respond(200, JSON.stringify({ state: "signed-in", revision: "rev-fresh" }), {
+            "x-purr-account": "rev-fresh",
+          }),
+        );
+      }
+      if (path === "/api/boot") {
+        bootDispatched = true;
+        return Promise.resolve(
+          respond(200, JSON.stringify({ revision: "rev-boot" }), {
+            "x-purr-account": "rev-boot",
+          }),
+        );
+      }
+      return Promise.resolve(respond(200, "{}"));
+    });
+    vi.stubGlobal("fetch", mockFetch);
+
+    // Trigger resyncAuth
+    const resyncPromise = resyncAuth();
+    expect(authCallCount).toBe(1);
+
+    // Boot dispatches immediately without waiting for inFlightAuth
+    const bootPromise = api("/api/boot");
+    expect(bootDispatched).toBe(true);
+    await bootPromise;
+
+    // Auth mutation waits for inFlightAuth
+    const mutationPromise = api("/api/auth/token", { method: "POST", body: "{}" });
+    expect(tokenPostDispatched).toBe(false);
+
+    // Settle resyncAuth
+    authResolve!(
+      respond(200, JSON.stringify({ revision: "rev-resynced" }), {
+        "x-purr-account": "rev-resynced",
+      }),
+    );
+    await resyncPromise;
+
+    // Now the mutation should proceed and be dispatched
+    await mutationPromise;
+    expect(tokenPostDispatched).toBe(true);
+  });
+
   describe("pathKindOf", () => {
     it("matches exact pathnames without endsWith false positives", () => {
       expect(pathKindOf("/api/boot")).toBe("boot");
       expect(pathKindOf("http://127.0.0.1:4000/api/boot")).toBe("boot");
       expect(pathKindOf("/api/auth")).toBe("auth");
       expect(pathKindOf("http://localhost/api/auth")).toBe("auth");
+      expect(pathKindOf("/api/auth/token")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/gh")).toBe("authMutation");
+      expect(pathKindOf("/api/auth/sign-out")).toBe("authMutation");
+      expect(pathKindOf("http://localhost/api/auth/token")).toBe("authMutation");
       expect(pathKindOf("/api/review/comments")).toBe("normal");
       expect(pathKindOf("/api/prefix/api/boot")).toBe("normal");
       expect(pathKindOf("/api/prefix/api/auth")).toBe("normal");
@@ -354,6 +419,20 @@ describe("api transport", () => {
 
     it("auth: passes when revision matches current", () => {
       expect(adoptionOf("auth", null, "rev-1", "rev-1", "rev-1")).toEqual({
+        decision: "pass",
+      });
+    });
+
+    it("authMutation: shares auth adoption policy", () => {
+      expect(adoptionOf("authMutation", null, "rev-header", "rev-body", null)).toEqual({
+        decision: "discard",
+        message: "Response discarded: account revision mismatch between header and payload",
+      });
+      expect(adoptionOf("authMutation", null, "rev-2", "rev-2", "rev-1")).toEqual({
+        decision: "adopt",
+        revision: "rev-2",
+      });
+      expect(adoptionOf("authMutation", null, "rev-1", "rev-1", "rev-1")).toEqual({
         decision: "pass",
       });
     });

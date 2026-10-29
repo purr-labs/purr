@@ -15,6 +15,8 @@ import {
   type Viewer,
 } from "../../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
+import type { SecretStore } from "../../src/account/secrets.ts";
+import type { SettingsStore } from "../../src/account/settings.ts";
 import { isGitNetworkErrorText } from "../../src/git.ts";
 import {
   GitHubAbortError,
@@ -136,6 +138,11 @@ export interface FakeGitHubEngine extends FakeGh {
     host?: string;
     token?: string;
     ttlMs?: number;
+    secrets?: SecretStore;
+    settings?: SettingsStore;
+    fetchViewer?: (lease: Lease) => Promise<Viewer>;
+    clientId?: string;
+    fetch?: typeof fetch;
   }) => Account & {
     switchTo(token: string, viewer: Viewer): void;
     advance(ms: number): void;
@@ -196,6 +203,11 @@ export const fakeAccount = (opts?: {
   host?: string;
   token?: string;
   ttlMs?: number;
+  secrets?: SecretStore;
+  settings?: SettingsStore;
+  fetchViewer?: (lease: Lease) => Promise<Viewer>;
+  clientId?: string;
+  fetch?: typeof fetch;
 }): Account & {
   switchTo(token: string, viewer: Viewer): void;
   advance(ms: number): void;
@@ -226,10 +238,14 @@ export const fakeAccount = (opts?: {
   const account = createAccount({
     host,
     readGhToken: async () => activeToken,
-    fetchViewer: async () => activeViewer,
+    fetchViewer: opts?.fetchViewer ?? (async () => activeViewer),
     fingerprints,
     now: () => currentTime,
     ttlMs,
+    secrets: opts?.secrets,
+    settings: opts?.settings,
+    clientId: opts?.clientId,
+    fetch: opts?.fetch,
   });
 
   return Object.assign(account, {
@@ -271,7 +287,8 @@ export const createFakeGitHubEngine = ({
       inFlight++;
       try {
         validateDispatch(lease, request, isCurrent);
-        validatePathAndBuildUrl(lease, request);
+        const { token } = validatePathAndBuildUrl(lease, request);
+        const authFingerprint = fingerprint(token);
 
         if (request.signal?.aborted) {
           throw new GitHubAbortError("GitHub request aborted", {
@@ -417,6 +434,7 @@ export const createFakeGitHubEngine = ({
             headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
             body: JSON.stringify({ message: "fake: denied" }),
             generation: lease.generation,
+            authFingerprint,
           };
         };
 
@@ -456,6 +474,7 @@ export const createFakeGitHubEngine = ({
             headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
             body: "{}",
             generation: lease.generation,
+            authFingerprint,
           };
         }
 
@@ -483,6 +502,7 @@ export const createFakeGitHubEngine = ({
                 headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
                 body: JSON.stringify({ errors: [{ message: errMsg }] }),
                 generation: lease.generation,
+                authFingerprint,
               };
             }
             const statusMatch = /HTTP (\d{3})/i.exec(errMsg);
@@ -492,6 +512,7 @@ export const createFakeGitHubEngine = ({
               headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
               body: JSON.stringify({ message: errMsg }),
               generation: lease.generation,
+              authFingerprint,
             };
           }
           let str = next;
@@ -510,6 +531,7 @@ export const createFakeGitHubEngine = ({
               headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
               body: text,
               generation: lease.generation,
+              authFingerprint,
             };
           }
           return {
@@ -517,6 +539,7 @@ export const createFakeGitHubEngine = ({
             headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
             body: str,
             generation: lease.generation,
+            authFingerprint,
           };
         }
 
@@ -536,6 +559,7 @@ export const createFakeGitHubEngine = ({
           headers: makeImmutableHeaders(respHeaders),
           body: respBody,
           generation: lease.generation,
+          authFingerprint,
         };
       } finally {
         inFlight--;

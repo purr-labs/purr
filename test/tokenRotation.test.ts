@@ -1,0 +1,3429 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  createAccount,
+  SignedOutError,
+  type AppCredential,
+  type Lease,
+  type Principal,
+  parseStoredCredential,
+  serializeCredential,
+  getAccessTokenUrl,
+  validateRefreshDestination,
+  sanitizeRefreshError,
+} from "../src/account/account.ts";
+import {
+  createDeviceFlow,
+  GITHUB_DEVICE_CODE_URL,
+  GITHUB_ACCESS_TOKEN_URL,
+} from "../src/account/deviceFlow.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
+import { fingerprint } from "../src/account/fingerprints.ts";
+import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
+import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
+import { createGitHub } from "../src/github.ts";
+import { createConnectivity } from "../src/connectivity.ts";
+import type { GitHubRequest, GitHubResponse } from "../src/githubTransport.ts";
+import { hostProfile } from "../src/account/hostProfile.ts";
+import { createAppCredential, RefreshTransientError } from "../src/account/appCredential.ts";
+import { GitHubNetworkError, isUnauthorized } from "../src/githubErrors.ts";
+import { startServer } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import {
+  createFakeTimerController,
+  createInMemoryFingerprintStore,
+  createInMemorySecretStore,
+} from "./helpers/accountFakes.ts";
+
+void test("parseStoredCredential & serializeCredential: round trip and legacy parsing", () => {
+  const legacy = "ghu_classic_token_123";
+  const parsedLegacy = parseStoredCredential(legacy);
+  assert.equal(parsedLegacy.accessToken, legacy);
+  assert.equal(parsedLegacy.refreshToken, undefined);
+  assert.equal(parsedLegacy.expiresAt, undefined);
+  assert.equal(serializeCredential(parsedLegacy), legacy);
+
+  const full: AppCredential = {
+    accessToken: "ghu_new_token_456",
+    refreshToken: "r1.refresh_456",
+    expiresAt: 2000000,
+    refreshTokenExpiresAt: 30000000,
+    clientId: "client_123",
+  };
+  const serialized = serializeCredential(full);
+  assert.ok(serialized.startsWith("{"));
+  const parsedFull = parseStoredCredential(serialized);
+  assert.deepEqual(parsedFull, full);
+});
+
+void test("device flow with expiring tokens stores the full credential; without refresh_token it stores raw string", async () => {
+  const timer = createFakeTimerController();
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_app_user", login: "app_user" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+  });
+  await account.ready;
+
+  let pollCount = 0;
+  const customFetch = async (input: RequestInfo | URL, _init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_DEVICE_CODE_URL) {
+      return new Response(
+        JSON.stringify({
+          device_code: "dev_code_1",
+          user_code: "ABCD-EFGH",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      pollCount++;
+      return new Response(
+        JSON.stringify({
+          access_token: "ghu_expiring_token_1",
+          token_type: "bearer",
+          scope: "repo read:org offline_access",
+          expires_in: 28800,
+          refresh_token: "r1.refresh_token_1",
+          refresh_token_expires_in: 15811200,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const df = createDeviceFlow({
+    account,
+    clientId: "test_client_id_exp",
+    fetch: customFetch,
+    now: timer.now,
+    sleep: timer.sleep,
+  });
+
+  await df.start();
+  await timer.advance(5000);
+
+  assert.equal(df.snapshot()?.state, "done");
+  assert.equal(pollCount, 1);
+  assert.equal(account.state().kind, "signed-in");
+
+  const stored = await secrets.get("github.com:U_app_user");
+  assert.ok(stored !== null, "Credential should be saved");
+  const parsed = parseStoredCredential(stored);
+  assert.equal(parsed.accessToken, "ghu_expiring_token_1");
+  assert.equal(parsed.refreshToken, "r1.refresh_token_1");
+  assert.equal(parsed.expiresAt, 1_005_000 + 28800 * 1000);
+  assert.equal(parsed.refreshTokenExpiresAt, 1_005_000 + 15811200 * 1000);
+  assert.equal(parsed.clientId, "test_client_id_exp");
+
+  // Second case: device flow without refresh_token (legacy app)
+  const secretsLegacy = createInMemorySecretStore();
+  const settingsLegacy = createInMemorySettingsStore({ mode: "auto" });
+  const accountLegacy = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_legacy_user", login: "legacy_user" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets: secretsLegacy,
+    settings: settingsLegacy,
+  });
+  await accountLegacy.ready;
+
+  let legacyFetchCount = 0;
+  const legacyFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    legacyFetchCount++;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_DEVICE_CODE_URL) {
+      return new Response(
+        JSON.stringify({
+          device_code: "dev_code_2",
+          user_code: "IJKL-MNOP",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      return new Response(
+        JSON.stringify({
+          access_token: "ghu_legacy_plain_token",
+          token_type: "bearer",
+          scope: "repo read:org",
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const dfLegacy = createDeviceFlow({
+    account: accountLegacy,
+    clientId: "test_client_id_legacy",
+    fetch: legacyFetch,
+    now: timer.now,
+    sleep: timer.sleep,
+  });
+
+  await dfLegacy.start();
+  await timer.advance(5000);
+
+  assert.equal(dfLegacy.snapshot()?.state, "done");
+  assert.equal(legacyFetchCount, 2);
+  const storedLegacy = await secretsLegacy.get("github.com:U_legacy_user");
+  assert.equal(storedLegacy, "ghu_legacy_plain_token");
+});
+
+void test("a token near expiry is refreshed before the request; the request uses the new token", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialExpiresAt = 1_000_000 + 28800 * 1000;
+  const initialCred: AppCredential = {
+    accessToken: "tok_old_1",
+    refreshToken: "ref_old_1",
+    expiresAt: initialExpiresAt,
+    refreshTokenExpiresAt: 1_000_000 + 15811200 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCallCount = 0;
+  const mockFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCallCount++;
+      const body = typeof init?.body === "string" ? init.body : "";
+      const params = new URLSearchParams(body);
+      assert.equal(params.get("grant_type"), "refresh_token");
+      assert.equal(params.get("refresh_token"), "ref_old_1");
+      assert.equal(params.get("client_id"), "client_purr");
+
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_new_2",
+          refresh_token: "ref_new_2",
+          expires_in: 28800,
+          refresh_token_expires_in: 15811200,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  // 1. Advance to 6 minutes before expiry (outside 5 min window)
+  await timer.advance(initialExpiresAt - 6 * 60 * 1000 - 1_000_000);
+  const leaseBefore = await account.lease();
+  assert.equal(refreshCallCount, 0, "Should not refresh before 5 minute window");
+  assert.equal(leaseBefore.authorize("https://api.github.com/rest"), "tok_old_1");
+
+  // 2. Advance by 2 minutes (now 4 minutes before expiry, inside 5 min window)
+  await timer.advance(2 * 60 * 1000);
+  const leaseAfter = await account.lease();
+  await timer.advance(0);
+  assert.equal(refreshCallCount, 1, "Should refresh within 5 minutes of expiry");
+  assert.equal(leaseAfter.authorize("https://api.github.com/rest"), "tok_new_2");
+});
+
+void test("the new pair is persisted, and the old refresh token is never sent again", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialExpiresAt = 1_000_000 + 28800 * 1000;
+  const initialCred: AppCredential = {
+    accessToken: "tok_1",
+    refreshToken: "ref_1",
+    expiresAt: initialExpiresAt,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const refreshTokensSent: string[] = [];
+  const mockFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      const body = typeof init?.body === "string" ? init.body : "";
+      const params = new URLSearchParams(body);
+      const sentRef = params.get("refresh_token") ?? "";
+      refreshTokensSent.push(sentRef);
+
+      const nextNum = refreshTokensSent.length + 1;
+      return new Response(
+        JSON.stringify({
+          access_token: `tok_${nextNum}`,
+          refresh_token: `ref_${nextNum}`,
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  // Advance to expiry of tok_1
+  await timer.advance(28800 * 1000);
+  const lease1 = await account.lease();
+  assert.equal(lease1.authorize("https://api.github.com/rest"), "tok_2");
+  assert.deepEqual(refreshTokensSent, ["ref_1"]);
+
+  // Verify persisted credential
+  const stored1 = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored1.accessToken, "tok_2");
+  assert.equal(stored1.refreshToken, "ref_2");
+
+  // Advance to expiry of tok_2
+  await timer.advance(28800 * 1000);
+  const lease2 = await account.lease();
+  assert.equal(lease2.authorize("https://api.github.com/rest"), "tok_3");
+  assert.deepEqual(refreshTokensSent, ["ref_1", "ref_2"]);
+  assert.ok(
+    !refreshTokensSent.slice(1).includes("ref_1"),
+    "Old refresh token must never be sent again",
+  );
+});
+
+void test("two concurrent requests trigger exactly one refresh", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_exp_concurrent",
+    refreshToken: "ref_concurrent",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCallCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCallCount++;
+      // Yield microtasks to simulate async network roundtrip
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_refreshed_single",
+          refresh_token: "ref_refreshed_single",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  // Advance past expiry
+  await timer.advance(3600 * 1000);
+
+  // Dispatch two concurrent lease calls
+  const [l1, l2] = await Promise.all([account.lease(), account.lease()]);
+  assert.equal(refreshCallCount, 1, "Concurrent requests must trigger exactly one refresh");
+  assert.equal(l1.authorize("https://api.github.com/rest"), "tok_refreshed_single");
+  assert.equal(l2.authorize("https://api.github.com/rest"), "tok_refreshed_single");
+});
+
+void test("two concurrent requests receiving 401 trigger exactly one refresh and both retry successfully", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_concurrent_401",
+    refreshToken: "ref_concurrent_401",
+    expiresAt: 1_000_000 + 28800 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCount++;
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_refreshed_from_concurrent_401",
+          refresh_token: "ref_refreshed_from_concurrent_401",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  const connectivity = createConnectivity();
+  let callCount = 0;
+  const mockHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
+    callCount++;
+    const token = lease.authorize("https://api.github.com/rest");
+    const authFingerprint = token ? fingerprint(token) : null;
+    if (token === "tok_concurrent_401") {
+      return {
+        status: 401,
+        headers: new Headers(),
+        body: JSON.stringify({ message: "Bad credentials" }),
+        generation: lease.generation,
+        authFingerprint,
+      };
+    }
+    return {
+      status: 200,
+      headers: new Headers(),
+      body: JSON.stringify({ ok: true, path: req.path }),
+      generation: lease.generation,
+      authFingerprint,
+    };
+  };
+
+  const gh = createGitHub({ account, connectivity, http: mockHttp });
+  const [leaseA, leaseB] = await Promise.all([account.lease(), account.lease()]);
+
+  const [resA, resB] = await Promise.all([
+    gh.rest<{ ok: boolean }>(leaseA, {
+      method: "GET",
+      endpoint: "rest",
+      path: "/user/a",
+      write: false,
+    }),
+    gh.rest<{ ok: boolean }>(leaseB, {
+      method: "GET",
+      endpoint: "rest",
+      path: "/user/b",
+      write: false,
+    }),
+  ]);
+
+  assert.equal(resA.status, 200);
+  assert.equal(resB.status, 200);
+  assert.equal(refreshCount, 1, "Two concurrent 401 requests must trigger exactly ONE refresh");
+  assert.equal(callCount, 4, "Two initial 401s + two successful retries = 4 HTTP calls");
+});
+
+void test("a 401 with a current token triggers one refresh and one retry, never a loop", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_current_401",
+    refreshToken: "ref_for_401",
+    expiresAt: 1_000_000 + 28800 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCount++;
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_after_401_refresh",
+          refresh_token: "ref_after_401_refresh",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  const connectivity = createConnectivity();
+  let httpCallCount = 0;
+  const httpTokensReceived: string[] = [];
+
+  const mockHttp = async (lease: Lease, _req: GitHubRequest): Promise<GitHubResponse> => {
+    httpCallCount++;
+    const token = lease.authorize("https://api.github.com/rest");
+    const authFingerprint = token ? fingerprint(token) : null;
+    httpTokensReceived.push(token ?? "");
+
+    if (token === "tok_current_401") {
+      // First attempt with old token answers 401
+      return {
+        status: 401,
+        headers: new Headers(),
+        body: JSON.stringify({ message: "Bad credentials" }),
+        generation: lease.generation,
+        authFingerprint,
+      };
+    }
+
+    // Second attempt with new token answers 200
+    return {
+      status: 200,
+      headers: new Headers(),
+      body: JSON.stringify({ ok: true }),
+      generation: lease.generation,
+      authFingerprint,
+    };
+  };
+
+  const gh = createGitHub({
+    account,
+    connectivity,
+    http: mockHttp,
+  });
+
+  const lease0 = await account.lease();
+  const res = await gh.rest<{ ok: boolean }>(lease0, {
+    method: "GET",
+    endpoint: "rest",
+    path: "/user",
+    write: false,
+  });
+
+  assert.equal(res.status, 200);
+  assert.deepEqual(res.json, { ok: true });
+  assert.equal(refreshCount, 1, "Exactly one refresh should be triggered");
+  assert.equal(httpCallCount, 2, "Exactly one retry should be made");
+  assert.deepEqual(httpTokensReceived, ["tok_current_401", "tok_after_401_refresh"]);
+  assert.equal(account.state().kind, "signed-in");
+
+  // Part 2: If the retry ALSO answers 401, it must never loop, and keeps the session and credential while viewer succeeds
+  const secrets2 = createInMemorySecretStore();
+  const settings2 = createInMemorySettingsStore({ mode: "auto" });
+  await secrets2.set("github.com:U_1", serializeCredential(initialCred));
+  settings2.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCount2 = 0;
+  const mockFetch2 = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCount2++;
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_new_persistent_401",
+          refresh_token: "ref_new_persistent_401",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account2 = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets: secrets2,
+    settings: settings2,
+    fetch: mockFetch2,
+    clientId: "client_purr",
+  });
+  await account2.ready;
+
+  let httpCallCount2 = 0;
+  const mockHttpAlways401 = async (lease: Lease): Promise<GitHubResponse> => {
+    httpCallCount2++;
+    const token = lease.authorize("https://api.github.com/rest");
+    return {
+      status: 401,
+      headers: new Headers(),
+      body: JSON.stringify({ message: "Bad credentials" }),
+      generation: lease.generation,
+      authFingerprint: token ? fingerprint(token) : null,
+    };
+  };
+
+  const gh2 = createGitHub({
+    account: account2,
+    connectivity,
+    http: mockHttpAlways401,
+  });
+
+  const lease2 = await account2.lease();
+  await assert.rejects(async () => {
+    await gh2.rest(lease2, {
+      method: "GET",
+      endpoint: "rest",
+      path: "/user",
+      write: false,
+    });
+  });
+
+  assert.equal(refreshCount2, 1, "Must not refresh more than once");
+  assert.equal(httpCallCount2, 2, "Must make initial call + 1 retry only, never loop");
+  assert.deepEqual(account2.state(), {
+    kind: "signed-in",
+    source: "app",
+    principal: { host: "github.com", userId: "U_1", login: "user1" },
+  });
+  assert.equal(account2.generation(), lease2.generation);
+  assert.equal(
+    parseStoredCredential((await secrets2.get("github.com:U_1"))!).accessToken,
+    "tok_new_persistent_401",
+    "Rotated credential must be kept",
+  );
+});
+
+void test("bad_refresh_token / expired refresh token → signed out, credential cleared, no further refresh attempts", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_bad_ref",
+    refreshToken: "ref_invalid",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshAttempts = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshAttempts++;
+      return new Response(
+        JSON.stringify({
+          error: "bad_refresh_token",
+          error_description: "The refresh token is invalid.",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  await timer.advance(3600 * 1000);
+
+  // Calling lease() should trigger refresh, get bad_refresh_token, clear credential, and throw SignedOutError
+  await assert.rejects(async () => {
+    await account.lease();
+  }, SignedOutError);
+
+  assert.equal(refreshAttempts, 1);
+  assert.deepEqual(account.state(), {
+    kind: "signed-out",
+    reason: "rejected",
+    error: "Your GitHub sign-in expired. Sign in again.",
+  });
+  assert.equal(await secrets.get("github.com:U_1"), null, "Secret store should be cleared");
+
+  // Subsequent lease() call must reject immediately without further refresh attempts
+  await assert.rejects(async () => {
+    await account.lease();
+  }, SignedOutError);
+  assert.equal(refreshAttempts, 1, "No further refresh attempts after signed out");
+});
+
+void test("a refresh does not change the account generation/revision", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_gen_test",
+    refreshToken: "ref_gen_test",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let mockFetchCallCount = 0;
+  const mockFetch = async (input: RequestInfo | URL): Promise<Response> => {
+    mockFetchCallCount++;
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_gen_refreshed",
+          refresh_token: "ref_gen_refreshed",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  const initialGen = account.generation();
+  const initialRev = account.revision();
+
+  let onChangeFired = 0;
+  account.onChange(() => {
+    onChangeFired++;
+  });
+
+  await timer.advance(3600 * 1000);
+  const lease = await account.lease();
+
+  assert.equal(account.generation(), initialGen, "Generation must NOT change on token refresh");
+  assert.equal(account.revision(), initialRev, "Revision must NOT change on token refresh");
+  assert.equal(onChangeFired, 0, "onChange must NOT fire on token refresh");
+  assert.equal(account.isCurrent(lease), true);
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_gen_refreshed");
+  assert.equal(mockFetchCallCount, 1);
+});
+
+void test("the refresh request's URL is exactly the fixed access-token URL; redirects are not followed", async () => {
+  const profile = hostProfile("github.com");
+  assert.equal(getAccessTokenUrl(profile), "https://github.com/login/oauth/access_token");
+  assert.doesNotThrow(() => {
+    validateRefreshDestination("https://github.com/login/oauth/access_token", profile);
+  });
+
+  assert.throws(() => {
+    validateRefreshDestination("https://github.com/login/oauth/access_token?param=1", profile);
+  });
+  assert.throws(() => {
+    validateRefreshDestination("https://evil.com/login/oauth/access_token", profile);
+  });
+  assert.throws(() => {
+    validateRefreshDestination("http://github.com/login/oauth/access_token", profile);
+  });
+
+  // Redirect test
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_redirect",
+    refreshToken: "ref_redirect",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let redirectCount = 0;
+  const redirectFetch = async (): Promise<Response> => {
+    redirectCount++;
+    return new Response(null, {
+      status: 302,
+      headers: { Location: "https://evil.com/leak" },
+    });
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: redirectFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  await timer.advance(3600 * 1000);
+
+  // lease() will fail because refresh throws unexpected redirect
+  await assert.rejects(async () => {
+    await account.lease();
+  }, /redirect/i);
+
+  // Credentials should still be the old pair, not mutated or deleted
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_redirect");
+  assert.equal(redirectCount, 1);
+});
+
+void test("a legacy stored credential (access token only) loads and works", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  // Store plain string as today's code does
+  await secrets.set("github.com:U_legacy", "ghu_classic_token_unchanged");
+  settings.set({ mode: { source: "app" }, activeUserId: "U_legacy" });
+
+  let refreshCalled = false;
+  const mockFetch = async (): Promise<Response> => {
+    refreshCalled = true;
+    return new Response("", { status: 500 });
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_legacy", login: "legacy_user" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  assert.equal(account.state().kind, "signed-in");
+
+  // Advance time by 30 days
+  await timer.advance(30 * 24 * 3600 * 1000);
+
+  const lease = await account.lease();
+  assert.equal(lease.authorize("https://api.github.com/rest"), "ghu_classic_token_unchanged");
+  assert.equal(refreshCalled, false, "Legacy credential must never trigger refresh");
+
+  // When 401 occurs on legacy credential, it should sign out directly without refresh
+  const canRetry = await account.reportUnauthorized(
+    lease,
+    fingerprint("ghu_classic_token_unchanged"),
+  );
+  assert.equal(canRetry, false);
+  assert.equal(refreshCalled, false);
+  assert.deepEqual(account.state(), { kind: "signed-out", reason: "rejected" });
+});
+
+void test("401 write regression: Alice's POST gets 401 and gh switches to Bob → POST must NOT be sent as Bob", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const fingerprints = createInMemoryFingerprintStore();
+  const alicePrincipal: Principal = { host: "github.com", userId: "U_alice", login: "alice" };
+  const bobPrincipal: Principal = { host: "github.com", userId: "U_bob", login: "bob" };
+  fingerprints.set(fingerprint("alice_token"), alicePrincipal);
+  fingerprints.set(fingerprint("bob_token"), bobPrincipal);
+
+  let currentCliToken: string | null = "alice_token";
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => currentCliToken,
+    fetchViewer: async () => {
+      throw new Error("not called since fingerprinted");
+    },
+    fingerprints,
+    now: timer.now,
+    settings,
+  });
+  await account.ready;
+
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(account.lastKnownPrincipal()?.login, "alice");
+  const initialGen = account.generation();
+
+  const dispatchedRequests: { token: string; path: string; write: boolean }[] = [];
+  const mockHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
+    const token = lease.authorize("https://api.github.com/rest") ?? "";
+    const authFingerprint = token ? fingerprint(token) : null;
+    dispatchedRequests.push({ token, path: req.path, write: req.write });
+
+    if (token === "alice_token") {
+      // Simulate CLI token switching to Bob concurrent with Alice's 401
+      currentCliToken = "bob_token";
+      return {
+        status: 401,
+        headers: new Headers(),
+        body: JSON.stringify({ message: "Bad credentials" }),
+        generation: lease.generation,
+        authFingerprint,
+      };
+    }
+
+    return {
+      status: 201,
+      headers: new Headers(),
+      body: JSON.stringify({ id: 123, body: "comment created" }),
+      generation: lease.generation,
+      authFingerprint,
+    };
+  };
+
+  const connectivity = createConnectivity();
+  const gh = createGitHub({
+    account,
+    connectivity,
+    http: mockHttp,
+  });
+
+  const leaseAlice = await account.lease();
+  assert.equal(leaseAlice.generation, initialGen);
+
+  // Send Alice's comment POST
+  await assert.rejects(
+    async () => {
+      await gh.rest(leaseAlice, {
+        method: "POST",
+        endpoint: "rest",
+        path: "/repos/owner/repo/issues/1/comments",
+        write: true,
+        body: JSON.stringify({ body: "Alice's comment" }),
+      });
+    },
+    (err: unknown) => {
+      return isUnauthorized(err);
+    },
+  );
+
+  // Verify: POST was ONLY dispatched with Alice's token, NEVER with Bob's token!
+  assert.equal(dispatchedRequests.length, 1);
+  assert.equal(dispatchedRequests[0]?.token, "alice_token");
+  assert.equal(dispatchedRequests[0]?.path, "/repos/owner/repo/issues/1/comments");
+
+  // Account did switch to Bob for future operations
+  assert.equal(account.lastKnownPrincipal()?.login, "bob");
+  assert.ok(account.generation() > initialGen, "Generation changed upon principal switch");
+});
+
+void test("boot: missing fingerprint + expired access token + valid refresh token + viewer 401 for old token → refreshes once and ends signed in", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  // Store expired access token with valid refresh token
+  const storedCred: AppCredential = {
+    accessToken: "tok_boot_expired",
+    refreshToken: "ref_boot_valid",
+    expiresAt: 500_000, // expired 500s ago relative to timer.now (1_000_000)
+    refreshTokenExpiresAt: 10_000_000, // valid for long time
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_boot_user", serializeCredential(storedCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_boot_user" });
+
+  // Empty fingerprint store (missing fingerprint)
+  const fingerprints = createInMemoryFingerprintStore();
+
+  let refreshCallCount = 0;
+  const mockFetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCallCount++;
+      const body = typeof init?.body === "string" ? init.body : "";
+      const params = new URLSearchParams(body);
+      assert.equal(params.get("grant_type"), "refresh_token");
+      assert.equal(params.get("refresh_token"), "ref_boot_valid");
+
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_boot_fresh",
+          refresh_token: "ref_boot_new",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  let viewerCallCount = 0;
+  const fetchViewer = async (lease: Lease): Promise<{ id: string; login: string }> => {
+    viewerCallCount++;
+    const token = lease.authorize("https://api.github.com/graphql");
+    if (token === "tok_boot_expired") {
+      const err = Object.assign(new Error("Bad credentials"), { status: 401 });
+      throw err;
+    }
+    if (token === "tok_boot_fresh") {
+      return { id: "U_boot_user", login: "boot_user" };
+    }
+    throw new Error("Unexpected token: " + String(token));
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer,
+    fingerprints,
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+
+  await account.ready;
+
+  assert.equal(refreshCallCount, 1, "Must refresh once during boot before candidate verification");
+  assert.equal(viewerCallCount, 1, "Must call viewer verification with fresh token");
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(account.lastKnownPrincipal()?.login, "boot_user");
+
+  // Check secret store has the new pair
+  const stored = parseStoredCredential((await secrets.get("github.com:U_boot_user"))!);
+  assert.equal(stored.accessToken, "tok_boot_fresh");
+  assert.equal(stored.refreshToken, "ref_boot_new");
+});
+
+void test("persistence failure after remote rotation keeps the rotated token, surfaces warning, and never sends the old refresh token again", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_initial",
+    refreshToken: "ref_initial",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const usedRefreshTokens: string[] = [];
+  let refreshAttempts = 0;
+
+  const fakeRefreshEndpoint = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshAttempts++;
+      const body = typeof init?.body === "string" ? init.body : "";
+      const params = new URLSearchParams(body);
+      const ref = params.get("refresh_token") ?? "";
+
+      if (usedRefreshTokens.includes(ref)) {
+        return new Response(
+          JSON.stringify({
+            error: "bad_refresh_token",
+            error_description: "Refresh token already used",
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      usedRefreshTokens.push(ref);
+
+      return new Response(
+        JSON.stringify({
+          access_token: `tok_rotated_v${refreshAttempts + 1}`,
+          refresh_token: `ref_rotated_v${refreshAttempts + 1}`,
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: fakeRefreshEndpoint,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  await timer.advance(3600 * 1000);
+
+  secrets.set = async () => {
+    throw new SecretStoreError("keychain error: storage locked");
+  };
+
+  const [lease1, lease2] = await Promise.all([account.lease(), account.lease()]);
+  assert.equal(refreshAttempts, 1);
+  assert.equal(lease1.authorize("https://api.github.com/rest"), "tok_rotated_v2");
+  assert.equal(lease2.authorize("https://api.github.com/rest"), "tok_rotated_v2");
+  assert.deepEqual(account.state(), {
+    kind: "signed-in",
+    source: "app",
+    principal: { host: "github.com", userId: "U_1", login: "user1" },
+    warning:
+      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+  });
+
+  // Advance to the next expiry and verify the old refresh token is never sent again
+  await timer.advance(28800 * 1000);
+  const lease3 = await account.lease();
+  assert.equal(lease3.authorize("https://api.github.com/rest"), "tok_rotated_v3");
+  assert.deepEqual(usedRefreshTokens, ["ref_initial", "ref_rotated_v2"]);
+});
+
+void test("refresh error responses map to fixed messages and never echo arbitrary json.error text", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_err_test",
+    refreshToken: "ref_err_test",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const sensitivePayload = "server error: leaking-sensitive-token-ref_err_test";
+  const mockFetch = async (): Promise<Response> => {
+    return new Response(
+      JSON.stringify({
+        error: sensitivePayload,
+        error_description: "Should not be echoed",
+      }),
+      { status: 500, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await account.ready;
+
+  await timer.advance(3600 * 1000);
+
+  let caughtError: Error | null = null;
+  try {
+    await account.lease();
+  } catch (err) {
+    if (err instanceof Error) {
+      caughtError = err;
+    }
+  }
+
+  assert.ok(caughtError !== null);
+  assert.equal(caughtError.message, "OAuth token refresh failed");
+  assert.ok(!caughtError.message.includes(sensitivePayload));
+  assert.ok(!caughtError.message.includes("leaking-sensitive-token"));
+});
+
+void test("boot retries a transient refresh failure on a later lease", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  await secrets.set(
+    "github.com:U_1",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh", expiresAt: 1 }),
+  );
+  let calls = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "alice" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => {
+      if (++calls === 1) throw new Error("offline");
+      return new Response(
+        JSON.stringify({ access_token: "new", refresh_token: "next", expires_in: 28800 }),
+      );
+    },
+  });
+  await account.ready;
+  await timer.advance(31_000);
+  const lease = await account.lease();
+  assert.equal(lease.authorize("https://api.github.com"), "new");
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(calls, 2);
+});
+
+void test("boot retries the first failed save on a later lease after SAVE_RETRY_MS", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  await secrets.set(
+    "github.com:U_1",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh", expiresAt: 1 }),
+  );
+  const set = secrets.set.bind(secrets);
+  let writes = 0;
+  secrets.set = async (key, value) => {
+    if (++writes === 1) throw new SecretStoreError("locked");
+    await set(key, value);
+  };
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "alice" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({ access_token: "new", refresh_token: "next", expires_in: 28800 }),
+      ),
+  });
+  await account.ready;
+  assert.equal(writes, 1);
+  assert.equal(account.state().kind, "signed-in");
+  await timer.advance(61_000);
+  assert.equal((await account.lease()).authorize("https://api.github.com"), "new");
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(writes, 2);
+});
+
+void test("switching to gh after failed app persistence keeps gh identity and credential", async () => {
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "alice" });
+  await secrets.set(
+    "github.com:alice",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh" }),
+  );
+  const fingerprints = createInMemoryFingerprintStore();
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => "gh-bob",
+    fetchViewer: async (lease) =>
+      lease.authorize("https://api.github.com") === "gh-bob"
+        ? { id: "bob", login: "bob" }
+        : { id: "alice", login: "alice" },
+    fingerprints,
+    now: () => 1_000_000,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => new Response(JSON.stringify({ access_token: "new", refresh_token: "next" })),
+  });
+  await account.ready;
+  const originalSet = secrets.set.bind(secrets);
+  secrets.set = async () => {
+    throw new SecretStoreError("locked");
+  };
+  const oldLease = await account.lease();
+  assert.equal(await account.reportUnauthorized(oldLease, fingerprint("old")), true);
+  secrets.set = originalSet;
+  await account.useGh();
+  const lease = await account.lease();
+  assert.equal(lease.authorize("https://api.github.com"), "gh-bob");
+  assert.equal(lease.principal?.userId, "bob");
+  assert.equal(await secrets.get("github.com:bob"), null);
+  assert.equal(fingerprints.get(fingerprint("gh-bob"))?.userId, "bob");
+});
+
+void test("account switch between successful app refresh and retry lease prevents resending a write", async () => {
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "alice" });
+  await secrets.set(
+    "github.com:alice",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh" }),
+  );
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => "gh-bob",
+    fetchViewer: async (lease) =>
+      lease.authorize("https://api.github.com") === "gh-bob"
+        ? { id: "bob", login: "bob" }
+        : { id: "alice", login: "alice" },
+    fingerprints: createInMemoryFingerprintStore(),
+    now: () => 1_000_000,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => new Response(JSON.stringify({ access_token: "new", refresh_token: "next" })),
+  });
+  await account.ready;
+  const originalReport = account.reportUnauthorized.bind(account);
+  account.reportUnauthorized = async (lease, sentFingerprint, opts) => {
+    const refreshed = await originalReport(lease, sentFingerprint, opts);
+    await account.useGh();
+    return refreshed;
+  };
+  let requests = 0;
+  const gh = createGitHub({
+    account,
+    connectivity: createConnectivity(),
+    http: async (lease) => {
+      requests++;
+      const token = lease.authorize("https://api.github.com");
+      return {
+        status: 401,
+        headers: new Headers(),
+        body: "{}",
+        generation: lease.generation,
+        authFingerprint: token ? fingerprint(token) : null,
+      };
+    },
+  });
+  const lease = await account.lease();
+  await assert.rejects(
+    gh.rest(lease, {
+      method: "POST",
+      endpoint: "rest",
+      path: "/repos/o/r/issues/1/comments",
+      write: true,
+      body: "{}",
+    }),
+  );
+  assert.equal(requests, 1);
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(account.lastKnownPrincipal()?.userId, "bob");
+});
+
+void test("credential shares a failed rotation and keeps the rotated pair unsaved", async () => {
+  const store = createInMemorySecretStore();
+  await store.set(
+    "github.com:alice",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh" }),
+  );
+  let writes = 0;
+  store.set = async () => {
+    writes++;
+    throw new SecretStoreError("locked");
+  };
+  let calls = 0;
+  const credential = createAppCredential({
+    key: "github.com:alice",
+    initial: { accessToken: "old", refreshToken: "refresh" },
+    store,
+    profile: hostProfile("github.com"),
+    now: () => 1_000_000,
+    clientId: "client",
+    fetch: async () => {
+      calls++;
+      await Promise.resolve();
+      return new Response(JSON.stringify({ access_token: "new", refresh_token: "next" }));
+    },
+  });
+  const results = await Promise.allSettled([
+    credential.refresh(),
+    credential.refresh(),
+    credential.refresh(),
+  ]);
+  assert.equal(calls, 1);
+  assert.equal(writes, 1);
+  for (const result of results) {
+    assert.equal(result.status, "fulfilled");
+  }
+  assert.equal(credential.current(), "new");
+  assert.equal(credential.unsaved(), true);
+});
+
+void test("refresh errors reject inherited property names", () => {
+  assert.equal(sanitizeRefreshError("toString"), "OAuth token refresh failed");
+  assert.equal(sanitizeRefreshError("constructor"), "OAuth token refresh failed");
+});
+
+void test("boot storage failure allows the server to start signed in with warning and no store error text", async (t) => {
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "alice" });
+  await secrets.set(
+    "github.com:alice",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh", expiresAt: 1 }),
+  );
+  secrets.set = async () => {
+    throw new SecretStoreError("locked");
+  };
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => "gh-bob",
+    fetchViewer: async (lease) =>
+      lease.authorize("https://api.github.com") === "gh-bob"
+        ? { id: "bob", login: "bob" }
+        : { id: "alice", login: "alice" },
+    fingerprints: createInMemoryFingerprintStore(),
+    now: () => 1_000_000,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => new Response(JSON.stringify({ access_token: "new", refresh_token: "next" })),
+  });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    port: 0,
+    open: false,
+    account,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => {
+    server.close();
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const response = await fetch(`${base}/api/auth`);
+  assert.equal(response.status, 200);
+  const auth: unknown = await response.json();
+  assert.ok(
+    auth && typeof auth === "object" && "state" in auth && "warning" in auth && "revision" in auth,
+  );
+  assert.ok(typeof auth.revision === "string");
+  assert.equal(auth.state, "signed-in");
+  assert.equal(
+    auth.warning,
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+  );
+  assert.equal("error" in auth, false);
+  assert.ok(!JSON.stringify(auth).includes("locked"));
+  const switchResponse = await fetch(`${base}/api/auth/gh`, {
+    method: "POST",
+    headers: { "X-Purr-Account": auth.revision },
+  });
+  assert.equal(switchResponse.status, 200);
+  const switched: unknown = await switchResponse.json();
+  assert.ok(switched && typeof switched === "object" && "state" in switched && "login" in switched);
+  assert.equal(switched.state, "signed-in");
+  assert.equal(switched.login, "bob");
+  assert.equal("error" in switched, false);
+  assert.equal("warning" in switched, false);
+  assert.equal((await account.lease()).authorize("https://api.github.com"), "gh-bob");
+});
+
+void test("failed gh settings write preserves the app identity and refresh capability", async () => {
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "alice" });
+  await secrets.set(
+    "github.com:alice",
+    serializeCredential({ accessToken: "old", refreshToken: "refresh" }),
+  );
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => "gh-bob",
+    fetchViewer: async (lease) =>
+      lease.authorize("https://api.github.com") === "gh-bob"
+        ? { id: "bob", login: "bob" }
+        : { id: "alice", login: "alice" },
+    fingerprints: createInMemoryFingerprintStore(),
+    now: () => 1_000_000,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => new Response(JSON.stringify({ access_token: "new", refresh_token: "next" })),
+  });
+  await account.ready;
+  const lease = await account.lease();
+  const revision = account.revision();
+  settings.set = () => {
+    throw new Error("settings failed");
+  };
+  await assert.rejects(account.useGh(), /settings failed/);
+  assert.equal(account.revision(), revision);
+  assert.equal(account.lastKnownPrincipal()?.userId, "alice");
+  assert.equal(await account.reportUnauthorized(lease, fingerprint("old")), true);
+  assert.equal((await account.lease()).authorize("https://api.github.com"), "new");
+  assert.equal(account.revision(), revision);
+});
+
+void test("failed sign-out settings write preserves the app credential on disk and in memory", async () => {
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "alice" });
+  const stored = serializeCredential({ accessToken: "old", refreshToken: "refresh" });
+  await secrets.set("github.com:alice", stored);
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "alice", login: "alice" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: () => 1_000_000,
+    secrets,
+    settings,
+    clientId: "client",
+    fetch: async () => new Response(JSON.stringify({ access_token: "new", refresh_token: "next" })),
+  });
+  await account.ready;
+  const lease = await account.lease();
+  const revision = account.revision();
+  settings.set = () => {
+    throw new Error("settings failed");
+  };
+  await assert.rejects(account.signOut(), /settings failed/);
+  assert.equal(await secrets.get("github.com:alice"), stored);
+  assert.equal(account.revision(), revision);
+  assert.equal(await account.reportUnauthorized(lease, fingerprint("old")), true);
+  assert.equal((await account.lease()).authorize("https://api.github.com"), "new");
+});
+
+void test("a hung refresh times out and keeps the pair", async () => {
+  const store = createInMemorySecretStore();
+  const initial: AppCredential = {
+    accessToken: "tok_old_hung",
+    refreshToken: "ref_old_hung",
+    expiresAt: 1_000_000,
+    clientId: "client_purr",
+  };
+  await store.set("github.com:U_1", serializeCredential(initial));
+
+  const credential = createAppCredential({
+    key: "github.com:U_1",
+    initial,
+    store,
+    profile: hostProfile("github.com"),
+    now: () => 1_000_000,
+    clientId: "client_purr",
+    timeoutMs: 50,
+    fetch: (_input, init) =>
+      new Promise<Response>((resolve) => {
+        if (!init?.signal) {
+          resolve(
+            new Response(
+              JSON.stringify({
+                access_token: "tok_should_not_use",
+                refresh_token: "ref_should_not_use",
+              }),
+              { status: 200, headers: { "Content-Type": "application/json" } },
+            ),
+          );
+          return;
+        }
+        init.signal.addEventListener(
+          "abort",
+          () => {
+            resolve(
+              new Response(
+                JSON.stringify({
+                  access_token: "tok_should_not_use",
+                  refresh_token: "ref_should_not_use",
+                }),
+                { status: 200, headers: { "Content-Type": "application/json" } },
+              ),
+            );
+          },
+          { once: true },
+        );
+      }),
+  });
+
+  await assert.rejects(async () => {
+    await credential.refresh();
+  }, RefreshTransientError);
+
+  assert.equal(credential.current(), "tok_old_hung");
+  const stored = parseStoredCredential((await store.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_old_hung");
+  assert.equal(stored.refreshToken, "ref_old_hung");
+});
+
+void test("permanent refresh errors end the session with copy", async () => {
+  const errorCodes = [
+    "invalid_client",
+    "unauthorized_client",
+    "unsupported_grant_type",
+    "invalid_request",
+    "surprise",
+  ];
+
+  for (const errorCode of errorCodes) {
+    const timer = createFakeTimerController(1_000_000);
+    const secrets = createInMemorySecretStore();
+    const settings = createInMemorySettingsStore({ mode: "auto" });
+
+    const initialCred: AppCredential = {
+      accessToken: "tok_perm_err",
+      refreshToken: "ref_perm_err",
+      expiresAt: 1_000_000 + 28800 * 1000,
+      clientId: "client_purr",
+    };
+    await secrets.set("github.com:U_1", serializeCredential(initialCred));
+    settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+    let refreshCount = 0;
+    const account = createAccount({
+      host: "github.com",
+      readGhToken: async () => null,
+      fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+      fingerprints: createInMemoryFingerprintStore(),
+      now: timer.now,
+      secrets,
+      settings,
+      clientId: "client_purr",
+      fetch: async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === GITHUB_ACCESS_TOKEN_URL) {
+          refreshCount++;
+          return new Response(
+            JSON.stringify({
+              error: errorCode,
+              error_description: "Permanent refresh failure",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        throw new Error("unexpected URL: " + url);
+      },
+    });
+    await account.ready;
+
+    const lease = await account.lease();
+    const refreshed = await account.reportUnauthorized(
+      lease,
+      fingerprint(lease.authorize("https://api.github.com") ?? ""),
+    );
+    assert.equal(refreshed, false, `expected false for ${errorCode}`);
+    assert.equal(refreshCount, 1, `expected exactly one refresh for ${errorCode}`);
+    assert.deepEqual(account.state(), {
+      kind: "signed-out",
+      reason: "rejected",
+      error: "purr's GitHub sign-in stopped working. Sign in again.",
+    });
+  }
+});
+
+// GitHub answers a used-up or unknown refresh token with incorrect_client_credentials
+// (live check, 2026-10-28); bad_refresh_token is the documented code.
+void test("a dead refresh token says the sign-in expired", async () => {
+  for (const errorCode of ["bad_refresh_token", "incorrect_client_credentials"]) {
+    const timer = createFakeTimerController(1_000_000);
+    const secrets = createInMemorySecretStore();
+    const settings = createInMemorySettingsStore({ mode: "auto" });
+
+    const initialCred: AppCredential = {
+      accessToken: "tok_401_bad_ref",
+      refreshToken: "ref_401_bad_ref",
+      expiresAt: 1_000_000 + 28800 * 1000,
+      clientId: "client_purr",
+    };
+    await secrets.set("github.com:U_1", serializeCredential(initialCred));
+    settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+    let refreshCount = 0;
+    const account = createAccount({
+      host: "github.com",
+      readGhToken: async () => null,
+      fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+      fingerprints: createInMemoryFingerprintStore(),
+      now: timer.now,
+      secrets,
+      settings,
+      clientId: "client_purr",
+      fetch: async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+        if (url === GITHUB_ACCESS_TOKEN_URL) {
+          refreshCount++;
+          return new Response(
+            JSON.stringify({
+              error: errorCode,
+              error_description: "The refresh token is invalid or expired.",
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } },
+          );
+        }
+        throw new Error("unexpected URL: " + url);
+      },
+    });
+    await account.ready;
+
+    const lease = await account.lease();
+    const refreshed = await account.reportUnauthorized(
+      lease,
+      fingerprint(lease.authorize("https://api.github.com") ?? ""),
+    );
+    assert.equal(refreshed, false, errorCode);
+    assert.equal(refreshCount, 1);
+    assert.deepEqual(account.state(), {
+      kind: "signed-out",
+      reason: "rejected",
+      error: "Your GitHub sign-in expired. Sign in again.",
+    });
+  }
+});
+
+void test("5xx, 429 and non-JSON are transient", async () => {
+  const responses: (() => Response)[] = [
+    () =>
+      new Response(JSON.stringify({ error: "server_error" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      }),
+    () => new Response("Bad Gateway", { status: 502 }),
+    () =>
+      new Response(JSON.stringify({ message: "Too Many Requests" }), {
+        status: 429,
+        headers: { "Content-Type": "application/json" },
+      }),
+    () =>
+      new Response("<html>not json</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    () =>
+      new Response(JSON.stringify({ unexpected: "shape" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+  ];
+
+  for (const makeResponse of responses) {
+    const timer = createFakeTimerController(1_000_000);
+    const secrets = createInMemorySecretStore();
+    const settings = createInMemorySettingsStore({ mode: "auto" });
+
+    const initialCred: AppCredential = {
+      accessToken: "tok_transient_keep",
+      refreshToken: "ref_transient_keep",
+      expiresAt: 1_000_000 + 3600 * 1000,
+      clientId: "client_purr",
+    };
+    await secrets.set("github.com:U_1", serializeCredential(initialCred));
+    settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+    const account = createAccount({
+      host: "github.com",
+      readGhToken: async () => null,
+      fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+      fingerprints: createInMemoryFingerprintStore(),
+      now: timer.now,
+      secrets,
+      settings,
+      clientId: "client_purr",
+      fetch: async () => makeResponse(),
+    });
+    await account.ready;
+
+    await timer.advance(3600 * 1000);
+
+    await assert.rejects(
+      async () => {
+        await account.lease();
+      },
+      (err: unknown) => err instanceof RefreshTransientError && err instanceof GitHubNetworkError,
+    );
+
+    assert.equal(account.state().kind, "signed-in");
+    const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+    assert.equal(stored.accessToken, "tok_transient_keep");
+    assert.equal(stored.refreshToken, "ref_transient_keep");
+  }
+});
+
+void test("a local clock past refresh expiry still asks GitHub", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: "auto" });
+
+  // expiresAt is inside the 5-minute (300_000 ms) early window, and refreshTokenExpiresAt is in the past
+  const initialCred: AppCredential = {
+    accessToken: "tok_clock_skew",
+    refreshToken: "ref_clock_skew",
+    expiresAt: 1_000_000 + 60_000,
+    refreshTokenExpiresAt: 1_000_000 - 10_000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+  settings.set({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  let refreshCalls = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === GITHUB_ACCESS_TOKEN_URL) {
+        refreshCalls++;
+        return new Response(
+          JSON.stringify({
+            access_token: "tok_rotated_after_skew",
+            refresh_token: "ref_rotated_after_skew",
+            expires_in: 28800,
+            refresh_token_expires_in: 15811200,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error("unexpected URL: " + url);
+    },
+  });
+  await account.ready;
+
+  const lease = await account.lease();
+  await timer.advance(0);
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_rotated_after_skew");
+  assert.ok(refreshCalls >= 1);
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_rotated_after_skew");
+  assert.equal(stored.refreshToken, "ref_rotated_after_skew");
+});
+
+void test("two processes across one expiry refresh once and both stay signed in", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settingsA = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  const settingsB = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  const usedRefreshTokens = new Set<string>();
+  let refreshCount = 0;
+  const strictEndpoint = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCount++;
+      for (let i = 0; i < 5; i++) {
+        await Promise.resolve();
+      }
+      const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+      const ref = params.get("refresh_token") ?? "";
+      if (usedRefreshTokens.has(ref)) {
+        return new Response(
+          JSON.stringify({
+            error: "bad_refresh_token",
+            error_description: "The refresh token is invalid.",
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      usedRefreshTokens.add(ref);
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const accountA = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsA,
+    fetch: strictEndpoint,
+    clientId: "client_purr",
+  });
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsB,
+    fetch: strictEndpoint,
+    clientId: "client_purr",
+  });
+  await Promise.all([accountA.ready, accountB.ready]);
+
+  // Advance into the 5-minute early window
+  await timer.advance(3600 * 1000 - 60_000);
+
+  const [leaseA, leaseB] = await Promise.all([accountA.lease(), accountB.lease()]);
+  await timer.advance(0);
+  assert.equal(refreshCount, 1, "Only one refresh request should be sent across both processes");
+  assert.equal(leaseA.authorize("https://api.github.com/rest"), "tok_p1");
+  assert.equal(leaseB.authorize("https://api.github.com/rest"), "tok_p1");
+  assert.equal(accountA.state().kind, "signed-in");
+  assert.equal(accountB.state().kind, "signed-in");
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_p1");
+  assert.equal(stored.refreshToken, "ref_p1");
+});
+
+void test("a process holding a rotated-away pair adopts the stored one on 401", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settingsA = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  const settingsB = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 28800 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  const usedRefreshTokens = new Set<string>();
+  let refreshCount = 0;
+  const strictEndpoint = async (
+    input: RequestInfo | URL,
+    init?: RequestInit,
+  ): Promise<Response> => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url === GITHUB_ACCESS_TOKEN_URL) {
+      refreshCount++;
+      const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+      const ref = params.get("refresh_token") ?? "";
+      if (usedRefreshTokens.has(ref)) {
+        return new Response(
+          JSON.stringify({
+            error: "bad_refresh_token",
+            error_description: "The refresh token is invalid.",
+          }),
+          { status: 400, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      usedRefreshTokens.add(ref);
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    }
+    throw new Error("unexpected URL: " + url);
+  };
+
+  const accountA = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsA,
+    fetch: strictEndpoint,
+    clientId: "client_purr",
+  });
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsB,
+    fetch: strictEndpoint,
+    clientId: "client_purr",
+  });
+  await Promise.all([accountA.ready, accountB.ready]);
+
+  const leaseA = await accountA.lease();
+  const leaseB = await accountB.lease();
+
+  // Process A rotates P0 -> P1
+  const rotatedA = await accountA.reportUnauthorized(leaseA, fingerprint("tok_p0"));
+  assert.equal(rotatedA, true);
+  assert.equal(refreshCount, 1);
+
+  // Process B's request with tok_p0 gets 401 -> B adopts P1 without sending a refresh -> retry succeeds
+  let httpCallsB = 0;
+  const ghB = createGitHub({
+    account: accountB,
+    connectivity: createConnectivity(),
+    http: async (lease) => {
+      httpCallsB++;
+      const token = lease.authorize("https://api.github.com/rest");
+      if (token === "tok_p0") {
+        return {
+          status: 401,
+          headers: new Headers(),
+          body: JSON.stringify({ message: "Bad credentials" }),
+          generation: lease.generation,
+          authFingerprint: fingerprint("tok_p0"),
+        };
+      }
+      return {
+        status: 200,
+        headers: new Headers(),
+        body: JSON.stringify({ ok: true, token }),
+        generation: lease.generation,
+        authFingerprint: token ? fingerprint(token) : null,
+      };
+    },
+  });
+
+  const resB = await ghB.rest<{ ok: boolean; token: string }>(leaseB, {
+    method: "GET",
+    endpoint: "rest",
+    path: "/user",
+    write: false,
+  });
+  assert.equal(resB.status, 200);
+  assert.equal(resB.json?.token, "tok_p1");
+  assert.equal(httpCallsB, 2);
+  assert.equal(refreshCount, 1, "B must adopt stored pair without sending a second refresh");
+  assert.equal(accountB.state().kind, "signed-in");
+});
+
+void test("an adopted pair that is itself expiring is refreshed in the same lock hold", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  let exclusiveCalls = 0;
+  const origExclusive = secrets.exclusive.bind(secrets);
+  secrets.exclusive = <T>(fn: () => Promise<T>): Promise<T> => {
+    exclusiveCalls++;
+    return origExclusive(fn);
+  };
+  const settingsB = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  // B boots with P0
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+
+  const refreshTokensSent: string[] = [];
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsB,
+    clientId: "client_purr",
+    fetch: async (input, init) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url === GITHUB_ACCESS_TOKEN_URL) {
+        const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+        const ref = params.get("refresh_token") ?? "";
+        refreshTokensSent.push(ref);
+        if (ref !== "ref_p1") {
+          return new Response(JSON.stringify({ error: "bad_refresh_token" }), {
+            status: 400,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            access_token: "tok_p2",
+            refresh_token: "ref_p2",
+            expires_in: 28800,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      throw new Error("unexpected URL: " + url);
+    },
+  });
+  await accountB.ready;
+
+  // A rotated long ago and quit; at t = 1_000_000 + 3600_000, P1 is itself inside the early window (+60s)
+  const p1: AppCredential = {
+    accessToken: "tok_p1",
+    refreshToken: "ref_p1",
+    expiresAt: 1_000_000 + 3600 * 1000 + 60_000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p1));
+
+  await timer.advance(3600 * 1000);
+  exclusiveCalls = 0;
+
+  const leaseB = await accountB.lease();
+  assert.deepEqual(refreshTokensSent, ["ref_p1"]);
+  assert.equal(exclusiveCalls, 1, "Must adopt and refresh in the same lock hold");
+  assert.equal(leaseB.authorize("https://api.github.com/rest"), "tok_p2");
+  assert.equal(accountB.state().kind, "signed-in");
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_p2");
+  assert.equal(stored.refreshToken, "ref_p2");
+});
+
+void test("bad_refresh_token never deletes another process's pair", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settingsB = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  const p1: AppCredential = {
+    accessToken: "tok_p1_newer",
+    refreshToken: "ref_p1_newer",
+    expiresAt: 1_000_000 + 30000 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: settingsB,
+    clientId: "client_purr",
+    fetch: async () => {
+      // Store holds A's newer pair when B's stale token gets bad_refresh_token
+      secrets.data.set("github.com:U_1", serializeCredential(p1));
+      return new Response(
+        JSON.stringify({
+          error: "bad_refresh_token",
+          error_description: "The refresh token is invalid.",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  await accountB.ready;
+
+  await timer.advance(3600 * 1000);
+
+  const leaseB = await accountB.lease();
+  assert.equal(accountB.state().kind, "signed-in");
+  assert.equal(leaseB.authorize("https://api.github.com/rest"), "tok_p1_newer");
+
+  const storedRaw = await secrets.get("github.com:U_1");
+  assert.ok(storedRaw !== null, "A's newer pair must not be deleted");
+  const stored = parseStoredCredential(storedRaw);
+  assert.equal(stored.accessToken, "tok_p1_newer");
+  assert.equal(stored.refreshToken, "ref_p1_newer");
+});
+
+void test("signed out elsewhere: a refresh finds the entry gone and does not resurrect it", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const sharedSettings = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_1",
+  });
+
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+
+  let refreshRequests = 0;
+  const mockFetch = async (): Promise<Response> => {
+    refreshRequests++;
+    return new Response(
+      JSON.stringify({
+        access_token: "tok_resurrected",
+        refresh_token: "ref_resurrected",
+        expires_in: 28800,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const accountA = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await Promise.all([accountA.ready, accountB.ready]);
+
+  // Process A signs out (settings say signed-out, store entry deleted)
+  await accountA.signOut();
+  assert.equal(sharedSettings.get().mode, "signed-out");
+  assert.equal(await secrets.get("github.com:U_1"), null);
+
+  // Process B reaches expiry
+  await timer.advance(3600 * 1000);
+  await assert.rejects(async () => {
+    await accountB.lease();
+  }, SignedOutError);
+
+  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "none" });
+  assert.equal(refreshRequests, 0, "Must not send any refresh request when signed out elsewhere");
+  assert.equal(await secrets.get("github.com:U_1"), null, "Store must stay empty");
+});
+
+void test("a missing entry without a sign-out is restored, not treated as elsewhere", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const sharedSettings = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_1",
+  });
+
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  const p1: AppCredential = {
+    accessToken: "tok_p1",
+    refreshToken: "ref_p1",
+    expiresAt: 1_000_000 + 7200 * 1000,
+    clientId: "client_purr",
+  };
+
+  // A boots with P1; store then holds P0 (simulating A's rotation save having failed)
+  await secrets.set("github.com:U_1", serializeCredential(p1));
+  const accountA = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    clientId: "client_purr",
+    fetch: async (_input, init) => {
+      const restoredRaw = await secrets.get("github.com:U_1");
+      assert.ok(restoredRaw !== null, "Missing entry must be restored to store before POST");
+      assert.equal(parseStoredCredential(restoredRaw).accessToken, "tok_p1");
+      const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+      const ref = params.get("refresh_token") ?? "";
+      if (ref === "ref_p1") {
+        return new Response(
+          JSON.stringify({
+            access_token: "tok_p2",
+            refresh_token: "ref_p2",
+            expires_in: 28800,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({ error: "bad_refresh_token" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      });
+    },
+  });
+  await accountA.ready;
+
+  // Store keeps P0 and B boots with P0
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(JSON.stringify({ error: "bad_refresh_token" }), {
+        status: 400,
+        headers: { "Content-Type": "application/json" },
+      }),
+  });
+  await accountB.ready;
+
+  // B refreshes P0 -> bad_refresh_token -> B deletes P0 and signs out "expired"
+  await timer.advance(3600 * 1000);
+  await assert.rejects(async () => {
+    await accountB.lease();
+  }, SignedOutError);
+  assert.deepEqual(accountB.state(), {
+    kind: "signed-out",
+    reason: "rejected",
+    error: "Your GitHub sign-in expired. Sign in again.",
+  });
+  assert.equal(await secrets.get("github.com:U_1"), null);
+  assert.deepEqual(sharedSettings.get().mode, { source: "app" });
+
+  // A's next refresh finds the store empty with settings still app -> A writes its pair and stays signed in
+  await timer.advance(3600 * 1000);
+  const leaseA = await accountA.lease();
+  assert.equal(accountA.state().kind, "signed-in");
+  assert.equal(leaseA.authorize("https://api.github.com/rest"), "tok_p2");
+  assert.deepEqual(sharedSettings.get().mode, { source: "app" });
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_p2");
+  assert.equal(stored.refreshToken, "ref_p2");
+});
+
+void test("clearAndSignOutRejected deletes nothing by settings' activeUserId", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const sharedSettings = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_1",
+  });
+
+  await secrets.set("github.com:U_1", "legacy_tok_u1");
+  await secrets.set(
+    "github.com:U_2",
+    serializeCredential({
+      accessToken: "tok_u2",
+      refreshToken: "ref_u2",
+      expiresAt: 1_000_000 + 28800 * 1000,
+      clientId: "client_purr",
+    }),
+  );
+
+  // Account B boots as U_1 (unverified because viewer check hasn't resolved or signed-in)
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => {
+      throw new Error("viewer offline at boot");
+    },
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    clientId: "client_purr",
+  });
+  await accountB.ready;
+  assert.equal(accountB.state().kind, "unverified");
+
+  const leaseB = await accountB.lease();
+
+  // Another process switches settings to U_2
+  sharedSettings.set({ mode: { source: "app" }, activeUserId: "U_2" });
+
+  // B's U_1 credential is refused (401)
+  const retried = await accountB.reportUnauthorized(leaseB, fingerprint("legacy_tok_u1"));
+  assert.equal(retried, false);
+  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "rejected" });
+
+  // U_2's entry (and U_1's entry) must be untouched by clearAndSignOutRejected
+  assert.notEqual(await secrets.get("github.com:U_2"), null, "U_2 entry must be untouched");
+  assert.equal(await secrets.get("github.com:U_1"), "legacy_tok_u1");
+});
+
+void test("activation while another purr holds the lock reports lock-busy copy", async (t) => {
+  const busySecrets: SecretStore = {
+    kind: "keychain",
+    async get() {
+      return null;
+    },
+    async set() {},
+    async delete() {},
+    async exclusive() {
+      throw new CredentialLockBusyError();
+    },
+  };
+  const gh = fakeGitHub(t, { secrets: busySecrets });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => void server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  const res = await fetch(`${base}/api/auth/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: "ghp_valid_token" }),
+  });
+  assert.equal(res.ok, false);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.error, "Another purr is updating your sign-in. Try again.");
+});
+
+void test("an unsaved pair with the old pair still stored refreshes with its own token and overwrites the store", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+
+  const sentRefreshTokens: string[] = [];
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async (_input, init) => {
+      const params = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+      const ref = params.get("refresh_token") ?? "";
+      sentRefreshTokens.push(ref);
+      const step = sentRefreshTokens.length;
+      return new Response(
+        JSON.stringify({
+          access_token: `tok_p${step}`,
+          refresh_token: `ref_p${step}`,
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  await account.ready;
+
+  // First rotation: save fails, store keeps P0
+  const origSet = secrets.set.bind(secrets);
+  let failSave = true;
+  secrets.set = async (key, val) => {
+    if (failSave) throw new SecretStoreError("keychain locked");
+    return origSet(key, val);
+  };
+
+  await timer.advance(3600 * 1000);
+  const lease1 = await account.lease();
+  assert.equal(lease1.authorize("https://api.github.com/rest"), "tok_p1");
+  assert.equal(
+    parseStoredCredential((await secrets.get("github.com:U_1"))!).refreshToken,
+    "ref_p0",
+  );
+
+  // Next expiry: keychain now unlocked, refresh sends ref_p1 (NOT stored ref_p0) and overwrites store with P2
+  failSave = false;
+  await timer.advance(3600 * 1000);
+  const lease2 = await account.lease();
+  assert.equal(lease2.authorize("https://api.github.com/rest"), "tok_p2");
+  assert.deepEqual(sentRefreshTokens, ["ref_p0", "ref_p1"]);
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_p2");
+  assert.equal(stored.refreshToken, "ref_p2");
+  assert.equal("warning" in account.state(), false);
+});
+
+void test("the save retries at most once a minute and clears the warning", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(p0));
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+
+  const origSet = secrets.set.bind(secrets);
+  let saveAttempts = 0;
+  secrets.set = async (key, val) => {
+    saveAttempts++;
+    if (saveAttempts <= 2) {
+      throw new SecretStoreError("keychain locked");
+    }
+    return origSet(key, val);
+  };
+
+  // Trigger rotation at t0: attempt 1 fails
+  await timer.advance(3600 * 1000);
+  await account.lease();
+  assert.equal(saveAttempts, 1);
+  const st1 = account.state();
+  assert.equal(st1.kind, "signed-in");
+  assert.equal(
+    st1.warning,
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+  );
+
+  // +30 s -> no attempt
+  await timer.advance(30_000);
+  await account.lease();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(saveAttempts, 1, "Must not retry save within 60s");
+
+  // +61 s (31s more) -> attempt 2, fails
+  await timer.advance(31_000);
+  await account.lease();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(saveAttempts, 2, "Must retry save at +61s");
+  const st2 = account.state();
+  assert.equal(st2.kind, "signed-in");
+  assert.ok(st2.warning);
+
+  // +100 s (39s after attempt 2) -> no attempt
+  await timer.advance(39_000);
+  await account.lease();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(saveAttempts, 2, "Must not retry save at +100s (only 39s since attempt 2)");
+
+  // +122 s (61s after attempt 2) -> attempt 3, succeeds -> warning absent, store holds rotated pair
+  await timer.advance(22_000);
+  await account.lease();
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(saveAttempts, 3, "Must retry save at +122s");
+  assert.equal("warning" in account.state(), false);
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_p1");
+  assert.equal(stored.refreshToken, "ref_p1");
+});
+
+void test("an unsaved pair follows a sign-out elsewhere and survives while the old pair is stored", async () => {
+  // Case 1: another purr signs out (store emptied, settings signed-out) while our pair is unsaved -> next refresh signs out "elsewhere"
+  const timer1 = createFakeTimerController(1_000_000);
+  const secrets1 = createInMemorySecretStore();
+  const settings1 = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  const p0: AppCredential = {
+    accessToken: "tok_p0",
+    refreshToken: "ref_p0",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets1.set("github.com:U_1", serializeCredential(p0));
+
+  const account1 = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer1.now,
+    secrets: secrets1,
+    settings: settings1,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account1.ready;
+
+  secrets1.set = async () => {
+    throw new SecretStoreError("locked");
+  };
+  await timer1.advance(3600 * 1000);
+  await account1.lease();
+  assert.equal(account1.state().kind, "signed-in");
+
+  // Another purr signs out: store emptied, settings signed-out
+  await secrets1.delete("github.com:U_1");
+  settings1.set({ mode: "signed-out" });
+
+  await timer1.advance(3600 * 1000);
+  await assert.rejects(async () => {
+    await account1.lease();
+  }, SignedOutError);
+  assert.deepEqual(account1.state(), { kind: "signed-out", reason: "none" });
+
+  // Case 2: with the old pair still stored (even if settings were flipped), no sign-out
+  const timer2 = createFakeTimerController(1_000_000);
+  const secrets2 = createInMemorySecretStore();
+  const settings2 = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  await secrets2.set("github.com:U_1", serializeCredential(p0));
+
+  let step2 = 0;
+  const account2 = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer2.now,
+    secrets: secrets2,
+    settings: settings2,
+    clientId: "client_purr",
+    fetch: async () => {
+      step2++;
+      return new Response(
+        JSON.stringify({
+          access_token: `tok_surv_${step2}`,
+          refresh_token: `ref_surv_${step2}`,
+          expires_in: 3600,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  await account2.ready;
+
+  const origSet2 = secrets2.set.bind(secrets2);
+  let failSave2 = true;
+  secrets2.set = async (key, val) => {
+    if (failSave2) throw new SecretStoreError("locked");
+    return origSet2(key, val);
+  };
+
+  await timer2.advance(3600 * 1000);
+  await account2.lease();
+  assert.equal(account2.state().kind, "signed-in");
+
+  // Old pair is still stored in secrets2 -> next refresh does NOT sign out
+  failSave2 = false;
+  await timer2.advance(3600 * 1000);
+  const leaseSurv = await account2.lease();
+  assert.equal(account2.state().kind, "signed-in");
+  assert.equal(leaseSurv.authorize("https://api.github.com/rest"), "tok_surv_2");
+});
+
+void test("an early refresh never delays or fails a lease", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_early_ok",
+    refreshToken: "ref_early_ok",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  const releaseHungFetch = Promise.withResolvers<Response>();
+  let fetchCalled = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: () => {
+      fetchCalled++;
+      return releaseHungFetch.promise;
+    },
+  });
+  await account.ready;
+
+  // At expiresAt - 60 s (inside early window), endpoint hangs -> lease() resolves at once with current token
+  await timer.advance(3600 * 1000 - 60_000);
+
+  let leaseResolved = false;
+  const leasePromise = account.lease().then((l) => {
+    leaseResolved = true;
+    return l;
+  });
+  await timer.advance(0);
+  assert.equal(
+    leaseResolved,
+    true,
+    "lease() must resolve at once without waiting for early refresh",
+  );
+  const lease = await leasePromise;
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_early_ok");
+  assert.equal(fetchCalled, 1);
+
+  releaseHungFetch.resolve(
+    new Response(
+      JSON.stringify({
+        access_token: "tok_early_rotated",
+        refresh_token: "ref_early_rotated",
+        expires_in: 28800,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+  await timer.advance(0);
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_early_rotated");
+});
+
+void test("an offline early refresh is retried at most every 30 s", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_early_offline",
+    refreshToken: "ref_early_offline",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  let refreshRequests = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async () => {
+      refreshRequests++;
+      throw new TypeError("Failed to fetch: network down");
+    },
+  });
+  await account.ready;
+
+  // Enter the early window (expiresAt - 120 s)
+  await timer.advance(3600 * 1000 - 120_000);
+
+  // 10 leases over 25 s -> one request, and all leases succeed with the current token
+  for (let i = 0; i < 10; i++) {
+    const l = await account.lease();
+    assert.equal(l.authorize("https://api.github.com/rest"), "tok_early_offline");
+    await timer.advance(2_500);
+  }
+  assert.equal(refreshRequests, 1, "Must send only 1 refresh request over 25s");
+
+  // Advance to +31 s total (6s more) -> next lease triggers a second request
+  await timer.advance(6_000);
+  const lAfter = await account.lease();
+  await timer.advance(0);
+  assert.equal(lAfter.authorize("https://api.github.com/rest"), "tok_early_offline");
+  assert.equal(refreshRequests, 2, "Must send a second refresh request after 30s");
+});
+
+void test("wakes past expiry offline, then reconnects", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_asleep",
+    refreshToken: "ref_asleep",
+    expiresAt: 1_000_000 + 28800 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  let isOffline = true;
+  let refreshRequests = 0;
+  const reportedNetworkErrors: RefreshTransientError[] = [];
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    onRefreshNetworkError: (err) => {
+      reportedNetworkErrors.push(err);
+    },
+    fetch: async () => {
+      refreshRequests++;
+      if (isOffline) {
+        throw new TypeError("Failed to fetch: offline");
+      }
+      return new Response(
+        JSON.stringify({
+          access_token: "tok_reconnected",
+          refresh_token: "ref_reconnected",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    },
+  });
+  await account.ready;
+
+  // Laptop wakes past the 8-hour expiry while offline
+  await timer.advance(30000 * 1000);
+
+  await assert.rejects(async () => {
+    await account.lease();
+  }, RefreshTransientError);
+
+  assert.equal(refreshRequests, 1);
+  assert.equal(reportedNetworkErrors.length, 1);
+  assert.ok(reportedNetworkErrors[0] instanceof RefreshTransientError);
+  assert.equal(account.state().kind, "signed-in");
+
+  // At +31 s with the endpoint back, the next request succeeds with the rotated token
+  isOffline = false;
+  await timer.advance(31_000);
+
+  const lease = await account.lease();
+  assert.equal(refreshRequests, 2);
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_reconnected");
+
+  const stored = parseStoredCredential((await secrets.get("github.com:U_1"))!);
+  assert.equal(stored.accessToken, "tok_reconnected");
+  assert.equal(stored.refreshToken, "ref_reconnected");
+});
+
+void test("lock busy is not reported as offline", async (t) => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_exp_busy",
+    refreshToken: "ref_exp_busy",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  let networkErrorCalled = 0;
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    onRefreshNetworkError: () => {
+      networkErrorCalled++;
+    },
+  });
+  await account.ready;
+
+  // Another holder keeps the lock
+  secrets.exclusive = async () => {
+    throw new CredentialLockBusyError();
+  };
+
+  // Expire the token
+  await timer.advance(3600 * 1000);
+
+  await assert.rejects(async () => {
+    await account.lease();
+  }, CredentialLockBusyError);
+  assert.equal(networkErrorCalled, 0, "onRefreshNetworkError must NOT be called for lock busy");
+
+  // Start server and verify an API route that takes a lease answers 503 with the lock-busy copy (not offline)
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    account,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => void server.close());
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+  const base = `http://127.0.0.1:${addr.port}`;
+
+  const res = await fetch(`${base}/api/attachments`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": account.revision(),
+    },
+    body: JSON.stringify({}),
+  });
+  assert.equal(res.status, 503);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.error, "Another purr is updating your sign-in. Try again.");
+  assert.equal(body.offline, undefined);
+});
+
+void test("a refresh that resolves after a sign-out publishes nothing", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  const fingerprints = createInMemoryFingerprintStore();
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_before_signout",
+    refreshToken: "ref_before_signout",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  const fetchEntered = Promise.withResolvers<void>();
+  const resolveRefreshFetch = Promise.withResolvers<Response>();
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints,
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: () => {
+      fetchEntered.resolve();
+      return resolveRefreshFetch.promise;
+    },
+  });
+  await account.ready;
+
+  // Advance past expiry and start lease() so refresh is in flight holding the lock
+  await timer.advance(3600 * 1000);
+  const leasePromise = account.lease();
+  await fetchEntered.promise;
+
+  // Call signOut() while refresh is in flight; signOut transitions and then waits for the lock to delete
+  const signOutPromise = account.signOut();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
+
+  // Refresh succeeds and writes before releasing the lock
+  resolveRefreshFetch.resolve(
+    new Response(
+      JSON.stringify({
+        access_token: "tok_after_signout",
+        refresh_token: "ref_after_signout",
+        expires_in: 28800,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    ),
+  );
+
+  await signOutPromise;
+  await assert.rejects(leasePromise, SignedOutError);
+
+  assert.deepEqual(account.state(), { kind: "signed-out", reason: "user" });
+  assert.equal(await secrets.get("github.com:U_1"), null, "Store must stay empty after signOut");
+  assert.equal(
+    fingerprints.get(fingerprint("tok_after_signout")),
+    null,
+    "Refresh resolving after signOut must not publish fingerprint",
+  );
+});
+
+void test("a locked keychain during refresh is retried at most every 30 s", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  const initialCred: AppCredential = {
+    accessToken: "tok_kc_locked",
+    refreshToken: "ref_kc_locked",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(initialCred));
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_should_not_reach",
+          refresh_token: "ref_should_not_reach",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+
+  // Expire the token and make store.get throw SecretStoreError
+  await timer.advance(3600 * 1000);
+  let storeGets = 0;
+  secrets.get = async () => {
+    storeGets++;
+    throw new SecretStoreError("Secret store read failed: keychain is locked");
+  };
+
+  // 10 leases over 25 s -> one store.get inside refresh
+  for (let i = 0; i < 10; i++) {
+    await assert.rejects(async () => {
+      await account.lease();
+    }, SecretStoreError);
+    await timer.advance(2_500);
+  }
+  assert.equal(storeGets, 1, "Must call store.get only once over 25s");
+
+  // At +31 s total (6s more) -> a second store.get
+  await timer.advance(6_000);
+  await assert.rejects(async () => {
+    await account.lease();
+  }, SecretStoreError);
+  assert.equal(storeGets, 2, "Must call store.get a second time after 30s");
+});
+
+void test("a save retry that cannot get the lock never rejects", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const store = createInMemorySecretStore();
+  await store.set(
+    "github.com:U_1",
+    serializeCredential({
+      accessToken: "tok_p0",
+      refreshToken: "ref_p0",
+      expiresAt: 1_000_000 + 3600 * 1000,
+      clientId: "client_purr",
+    }),
+  );
+
+  // Rotation save fails -> pair is unsaved
+  store.set = async () => {
+    throw new SecretStoreError("locked");
+  };
+
+  const credential = createAppCredential({
+    key: "github.com:U_1",
+    initial: {
+      accessToken: "tok_p0",
+      refreshToken: "ref_p0",
+      expiresAt: 1_000_000 + 3600 * 1000,
+      clientId: "client_purr",
+    },
+    store,
+    profile: hostProfile("github.com"),
+    now: timer.now,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+
+  await credential.refresh();
+  assert.equal(credential.unsaved(), true);
+
+  // Advance past SAVE_RETRY_MS and make exclusive reject with CredentialLockBusyError
+  await timer.advance(61_000);
+  let exclusiveCalls = 0;
+  store.exclusive = async () => {
+    exclusiveCalls++;
+    throw new CredentialLockBusyError();
+  };
+
+  // retrySave() must resolve without rejecting and throttle the next attempt
+  await assert.doesNotReject(async () => {
+    await credential.retrySave();
+  });
+  assert.equal(exclusiveCalls, 1);
+  assert.equal(credential.unsaved(), true);
+
+  // Within SAVE_RETRY_MS, retrySave() must not attempt exclusive again
+  await timer.advance(30_000);
+  await credential.retrySave();
+  assert.equal(exclusiveCalls, 1, "Failed lock acquisition must still throttle retrySave");
+
+  // Also verify via Account that lease() stays signed-in with warning
+  const secretsAcct = createInMemorySecretStore();
+  const settingsAcct = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_1",
+  });
+  await secretsAcct.set(
+    "github.com:U_1",
+    serializeCredential({
+      accessToken: "tok_p0",
+      refreshToken: "ref_p0",
+      expiresAt: timer.now() + 3600 * 1000,
+      clientId: "client_purr",
+    }),
+  );
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets: secretsAcct,
+    settings: settingsAcct,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_p1",
+          refresh_token: "ref_p1",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+
+  secretsAcct.set = async () => {
+    throw new SecretStoreError("locked");
+  };
+  await timer.advance(3600 * 1000);
+  await account.lease();
+  assert.equal(account.state().kind, "signed-in");
+
+  secretsAcct.exclusive = async () => {
+    throw new CredentialLockBusyError();
+  };
+  await timer.advance(61_000);
+  await account.lease();
+  await timer.advance(0);
+  const st = account.state();
+  assert.equal(st.kind, "signed-in");
+  assert.equal(
+    st.warning,
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+  );
+});
+
+void test("a sign-out then sign-in as another user elsewhere is not undone", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const sharedSettings = createInMemorySettingsStore({
+    mode: { source: "app" },
+    activeUserId: "U_1",
+  });
+
+  const credU1: AppCredential = {
+    accessToken: "tok_u1",
+    refreshToken: "ref_u1",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  await secrets.set("github.com:U_1", serializeCredential(credU1));
+
+  let refreshRequests = 0;
+  const mockFetch = async (): Promise<Response> => {
+    refreshRequests++;
+    return new Response(
+      JSON.stringify({
+        access_token: "tok_u1_resurrected",
+        refresh_token: "ref_u1_resurrected",
+        expires_in: 28800,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+
+  const accountA = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async (lease) => {
+      if (lease.authorize("https://api.github.com/graphql") === "tok_u2") {
+        return { id: "U_2", login: "user2" };
+      }
+      return { id: "U_1", login: "user1" };
+    },
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  const accountB = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings: sharedSettings,
+    fetch: mockFetch,
+    clientId: "client_purr",
+  });
+  await Promise.all([accountA.ready, accountB.ready]);
+
+  // Process A signs out of U_1 and activates U_2
+  await accountA.signOut();
+  const credU2: AppCredential = {
+    accessToken: "tok_u2",
+    refreshToken: "ref_u2",
+    expiresAt: 1_000_000 + 28800 * 1000,
+    clientId: "client_purr",
+  };
+  await accountA.activate("app", credU2);
+  assert.deepEqual(sharedSettings.get(), { mode: { source: "app" }, activeUserId: "U_2" });
+  assert.equal(await secrets.get("github.com:U_1"), null);
+
+  // Process B (still holding U_1) reaches expiry -> signs out "elsewhere", sends no refresh, U_1 stays absent, U_2 untouched
+  await timer.advance(3600 * 1000);
+  await assert.rejects(async () => {
+    await accountB.lease();
+  }, SignedOutError);
+
+  assert.deepEqual(accountB.state(), { kind: "signed-out", reason: "none" });
+  assert.equal(refreshRequests, 0, "B must not send any refresh request");
+  assert.equal(await secrets.get("github.com:U_1"), null, "U_1 entry must stay absent");
+  const storedU2 = parseStoredCredential((await secrets.get("github.com:U_2"))!);
+  assert.equal(storedU2.accessToken, "tok_u2");
+  assert.equal(storedU2.refreshToken, "ref_u2");
+});
+
+const viewerByTokenUser = async (lease: Lease) =>
+  lease.authorize("https://api.github.com/graphql")?.startsWith("tok_u1")
+    ? { id: "U_1", login: "user1" }
+    : { id: "U_2", login: "user2" };
+
+void test("two processes signed in as different users keep separate credentials across a refresh", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const sharedSettings = createInMemorySettingsStore({ mode: "auto" });
+
+  const refreshedWith: string[] = [];
+  const mockFetch = async (_input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const sent = new URLSearchParams(typeof init?.body === "string" ? init.body : "");
+    const refreshToken = sent.get("refresh_token") ?? "";
+    refreshedWith.push(refreshToken);
+    const user = refreshToken.startsWith("ref_u1") ? "u1" : "u2";
+    return new Response(
+      JSON.stringify({
+        access_token: `tok_${user}_rotated`,
+        refresh_token: `ref_${user}_rotated`,
+        expires_in: 28800,
+      }),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    );
+  };
+  const makeProcess = () =>
+    createAccount({
+      host: "github.com",
+      readGhToken: async () => null,
+      fetchViewer: viewerByTokenUser,
+      fingerprints: createInMemoryFingerprintStore(),
+      now: timer.now,
+      secrets,
+      settings: sharedSettings,
+      fetch: mockFetch,
+      clientId: "client_purr",
+    });
+  const accountA = makeProcess();
+  const accountB = makeProcess();
+  await Promise.all([accountA.ready, accountB.ready]);
+
+  // A signs in as U_1, then B signs in as U_2 (B's sign-in is the last one, so settings name U_2).
+  await accountA.activate("app", {
+    accessToken: "tok_u1",
+    refreshToken: "ref_u1",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  });
+  await accountB.activate("app", {
+    accessToken: "tok_u2",
+    refreshToken: "ref_u2",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  });
+  assert.equal(sharedSettings.get().activeUserId, "U_2");
+
+  // Both reach expiry and refresh: each with its own refresh token, into its own entry.
+  await timer.advance(3600 * 1000);
+  const [leaseA, leaseB] = await Promise.all([accountA.lease(), accountB.lease()]);
+  assert.equal(leaseA.authorize("https://api.github.com/graphql"), "tok_u1_rotated");
+  assert.equal(leaseB.authorize("https://api.github.com/graphql"), "tok_u2_rotated");
+  assert.deepEqual(refreshedWith.toSorted(), ["ref_u1", "ref_u2"]);
+  assert.equal(accountA.state().kind, "signed-in");
+  assert.equal(accountB.state().kind, "signed-in");
+  assert.equal(
+    parseStoredCredential((await secrets.get("github.com:U_1"))!).refreshToken,
+    "ref_u1_rotated",
+  );
+  assert.equal(
+    parseStoredCredential((await secrets.get("github.com:U_2"))!).refreshToken,
+    "ref_u2_rotated",
+  );
+});
+
+void test("a refused credential whose delete fails still signs out with copy", async () => {
+  const timer = createFakeTimerController(1_000_000);
+  const secrets = createInMemorySecretStore();
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+
+  await secrets.set(
+    "github.com:U_1",
+    serializeCredential({
+      accessToken: "tok_refused",
+      refreshToken: "ref_refused",
+      expiresAt: 1_000_000 + 3600 * 1000,
+      clientId: "client_purr",
+    }),
+  );
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          error: "bad_refresh_token",
+          error_description: "The refresh token is invalid.",
+        }),
+        { status: 400, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+
+  // Make store.delete fail when bad_refresh_token tries to delete the refused entry
+  secrets.delete = async () => {
+    throw new SecretStoreError("Secret store delete failed: keychain is locked");
+  };
+
+  await timer.advance(3600 * 1000);
+  await assert.rejects(async () => {
+    await account.lease();
+  }, SignedOutError);
+
+  assert.deepEqual(account.state(), {
+    kind: "signed-out",
+    reason: "rejected",
+    error: "Your GitHub sign-in expired. Sign in again.",
+  });
+});

@@ -7,6 +7,7 @@ import { PassThrough } from "node:stream";
 import { writeFileSync, readFileSync, rmSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { startServer, type StartServerOptions } from "../src/server.ts";
+import type { PullRequest } from "../src/github.ts";
 import { describeGitFailure, GitError, setGitLauncherForTests } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -1015,6 +1016,285 @@ void test("CLI foreign-host gate does not fire on list or gc commands", (t) => {
   }
   const stderr = String(error?.stderr ?? "");
   assert.doesNotMatch(stderr, /Set GH_HOST=/);
+});
+
+void test("source token: 403 on a review write produces forbidden code and pull requests write hint, token not invalidated", async (t) => {
+  const { repoDir, headOid } = setupTestRepo(t, "purr-pat-403-");
+  const gh = fakeGitHub(t);
+  await gh.account.activate("token", "ghp_valid_pat_token");
+  assert.equal(gh.account.state().kind, "signed-in");
+
+  gh.respondAlways("reviews", {
+    status: 200,
+    body: { data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_123" }] } } } } },
+  });
+  gh.respondAlways("submitPullRequestReview", {
+    status: 403,
+    body: { message: "Resource not accessible by personal access token" },
+  });
+  gh.respondAlways("mutation", {
+    status: 403,
+    body: { message: "Resource not accessible by personal access token" },
+  });
+
+  const server = await startServer({
+    initial: { owner: "octo", repo: "sec", number: 1 },
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+    openFn: async (_ref, ledger) => {
+      return {
+        repo: "octo/sec",
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        pr: {
+          number: 1,
+          title: "test pr",
+          url: "https://github.com/octo/sec/pull/1",
+          author: { login: "someone_else" },
+          headRefName: "feature",
+          baseRefName: "main",
+          headRefOid: headOid,
+          commits: [{ oid: headOid, message: "commit one" }],
+          statusCheckRollup: [],
+          reviewRequests: [],
+          latestReviews: [],
+          state: "OPEN",
+          isDraft: false,
+          assignees: [],
+          reviewDecision: null,
+          mergedAt: null,
+          mergedBy: null,
+          mergeCommit: null,
+          closedAt: null,
+        } as unknown as PullRequest,
+        head: headOid,
+        base: "main",
+        dir: repoDir,
+        state: ledger.state,
+        ledger,
+        account: gh.account,
+        viewerLogin: "octocat",
+        pendingReviewId: "review_123",
+      };
+    },
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/sec/1/review/submit`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": gh.account.revision(),
+    },
+    body: JSON.stringify({ event: "COMMENT", body: "looks good" }),
+  });
+  assert.equal(res.status, 403);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.code, "forbidden");
+  assert.equal(body.hint, "pull requests write");
+
+  // Token is NOT invalidated; account stays signed in
+  assert.equal(gh.account.state().kind, "signed-in");
+});
+
+void test("source token: 403 on a GET read produces forbidden code and contents read hint", async (t) => {
+  setupTestRepo(t, "purr-pat-403-read-");
+  const gh = fakeGitHub(t);
+  await gh.account.activate("token", "ghp_valid_pat_token");
+  assert.equal(gh.account.state().kind, "signed-in");
+
+  gh.respondAlways("PurrPullRequest", {
+    status: 403,
+    body: { message: "Resource not accessible by personal access token" },
+  });
+
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  assert.equal(res.status, 403);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.code, "forbidden");
+  assert.equal(body.hint, "contents read");
+});
+
+void test("source token: 403 on a merge produces forbidden code and contents write hint", async (t) => {
+  const { repoDir, headOid } = setupTestRepo(t, "purr-pat-403-merge-");
+  const gh = fakeGitHub(t);
+  await gh.account.activate("token", "ghp_valid_pat_token");
+  assert.equal(gh.account.state().kind, "signed-in");
+
+  gh.respondAlways("MergeBox", {
+    status: 403,
+    body: { message: "Resource not accessible by personal access token" },
+  });
+
+  const server = await startServer({
+    initial: { owner: "octo", repo: "sec", number: 1 },
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+    openFn: async (_ref, ledger) => {
+      return {
+        repo: "octo/sec",
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        pr: {
+          id: "PR_123",
+          number: 1,
+          title: "test pr",
+          url: "https://github.com/octo/sec/pull/1",
+          author: { login: "someone_else" },
+          headRefName: "feature",
+          baseRefName: "main",
+          headRefOid: headOid,
+          commits: [{ oid: headOid, message: "commit one" }],
+          statusCheckRollup: [],
+          reviewRequests: [],
+          latestReviews: [],
+          state: "OPEN",
+          isDraft: false,
+          assignees: [],
+          reviewDecision: null,
+          mergedAt: null,
+          mergedBy: null,
+          mergeCommit: null,
+          closedAt: null,
+        } as unknown as PullRequest,
+        head: headOid,
+        base: "main",
+        dir: repoDir,
+        state: ledger.state,
+        ledger,
+        account: gh.account,
+        viewerLogin: "octocat",
+      };
+    },
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/sec/1/merge`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": gh.account.revision(),
+    },
+    body: JSON.stringify({
+      action: "merge",
+      method: "MERGE",
+      pin: "any_pin",
+      clientToken: "tok_1",
+      expectedHeadOid: headOid,
+      deleteBranch: false,
+    }),
+  });
+  assert.equal(res.status, 403);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.code, "forbidden");
+  assert.equal(body.hint, "contents write");
+});
+
+void test("source token: 404 on an excluded repository yields not-found message and repository access hint, session not marked deleted", async (t) => {
+  setupTestRepo(t, "purr-pat-404-excl-");
+  const gh = fakeGitHub(t, { login: "octocat" });
+  await gh.account.activate("token", "ghp_valid_pat_token");
+  assert.equal(gh.account.state().kind, "signed-in");
+
+  gh.respondAlways("PurrPullRequest", {
+    status: 404,
+    body: {
+      message: "Not Found",
+      errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository" }],
+    },
+  });
+
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  assert.equal(res.status, 404);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.code, "not-found-or-inaccessible");
+  assert.equal(body.login, "octocat");
+  assert.equal(body.message, "doesn't exist, or @octocat can't see it");
+  assert.equal(body.hint, "repository access");
+
+  // Token is NOT invalidated; account stays signed in
+  assert.equal(gh.account.state().kind, "signed-in");
+
+  // A subsequent GET of the session still answers 404-with-code rather than a deleted marker
+  const res2 = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  assert.equal(res2.status, 404);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body2 = (await res2.json()) as Record<string, unknown>;
+  assert.equal(body2.code, "not-found-or-inaccessible");
+});
+
+void test("source token: GitHub masks both excluded repo and missing PR and purr gives the same answer", async (t) => {
+  setupTestRepo(t, "purr-pat-404-missing-");
+  const gh = fakeGitHub(t, { login: "octocat" });
+  await gh.account.activate("token", "ghp_valid_pat_token");
+
+  gh.respondWhen("PurrPullRequest", {
+    status: 404,
+    body: { message: "Not Found" },
+  });
+
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const res = await fetch(`${base}/api/pr/octo/sec/1/session`);
+  assert.equal(res.status, 404);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body.code, "not-found-or-inaccessible");
+  assert.equal(body.hint, "repository access");
+
+  // Token is NOT invalidated
+  assert.equal(gh.account.state().kind, "signed-in");
 });
 
 void test("a startup with a failing git fetch prints no '-c credential' and no 'f() {' text", async (t) => {

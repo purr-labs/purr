@@ -12,6 +12,7 @@ import {
 } from "../store.ts";
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
+import { SettingsAccount } from "./SettingsAccount.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
@@ -64,6 +65,7 @@ export const SettingsModal = (): ReactNode => {
           ×
         </Button>
       </SheetHead>
+      <SettingsAccount />
       <section className={styles["settings-section"]}>
         <h3>Theme</h3>
         <div className={styles["settings-toggle-row"]}>

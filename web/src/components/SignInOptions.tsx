@@ -1,0 +1,472 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
+import { post, send, ApiError } from "../api.ts";
+import { authKey, useAuth } from "../queries.ts";
+import {
+  authDeviceCancelKey,
+  authDeviceStartKey,
+  authGhKey,
+  authTokenKey,
+  runExclusive,
+  useInflight,
+} from "../lib/inflight.ts";
+import { ButtonProgress } from "./Spinner.tsx";
+import styles from "./SignInOptions.module.css";
+
+export interface SignInOptionsProps {
+  onSuccess?: () => void;
+  variant?: "card" | "settings";
+}
+
+export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProps): ReactNode => {
+  const queryClient = useQueryClient();
+  const authQuery = useAuth();
+  const auth = authQuery.data;
+
+  const [deviceCodeData, setDeviceCodeData] = useState<DeviceCodeResponsePayload | null>(null);
+  const [copied, setCopied] = useState(false);
+  const [deviceError, setDeviceError] = useState<string | null>(null);
+  const [patToken, setPatToken] = useState("");
+  const [patError, setPatError] = useState<string | null>(null);
+  const [cliError, setCliError] = useState<string | null>(null);
+  const [statusAnnouncement, setStatusAnnouncement] = useState("");
+
+  const deviceStartBusy = useInflight(authDeviceStartKey);
+  const deviceCancelBusy = useInflight(authDeviceCancelKey);
+  const cliBusy = useInflight(authGhKey);
+  const patBusy = useInflight(authTokenKey);
+
+  const startBtnRef = useRef<HTMLButtonElement | null>(null);
+  const codeRef = useRef<HTMLElement | null>(null);
+  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timeoutsRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+
+  const startedFlowIdRef = useRef<string | null>(null);
+  const prevDeviceStateRef = useRef<string | null>(auth?.device?.state ?? null);
+
+  const device = auth?.device;
+  // A "done" flow does not count as active (I3)
+  const isDeviceActive = Boolean(deviceCodeData || (device && device.state !== "done"));
+  // Remote pending flow with no local code data (reload / other window) (I3)
+  const isRemotePending = !deviceCodeData && device?.state === "pending";
+
+  const scheduleFocus = (fn: () => void): void => {
+    const id = setTimeout(() => {
+      timeoutsRef.current = timeoutsRef.current.filter((t) => t !== id);
+      fn();
+    }, 0);
+    timeoutsRef.current.push(id);
+  };
+
+  useEffect(() => {
+    return () => {
+      timeoutsRef.current.forEach(clearTimeout);
+      timeoutsRef.current = [];
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    const prevState = prevDeviceStateRef.current;
+    prevDeviceStateRef.current = device?.state ?? null;
+    // Announce transitions seen by this mount, not a state the server still reports from before.
+    if (prevState === (device?.state ?? null)) return;
+
+    if (device?.state === "done") {
+      if (startedFlowIdRef.current && device.flowId === startedFlowIdRef.current) {
+        setStatusAnnouncement("Signed in successfully.");
+        onSuccess?.();
+      }
+    } else if (device?.state === "denied") {
+      setStatusAnnouncement("Access was denied in your browser.");
+    } else if (device?.state === "expired") {
+      setStatusAnnouncement("The device code expired.");
+    } else if (device?.state === "failed") {
+      setStatusAnnouncement("Device authorization failed.");
+    }
+  }, [device?.state, device?.flowId, onSuccess]);
+
+  const handleStartDevice = async (): Promise<void> => {
+    setDeviceError(null);
+    try {
+      await runExclusive(authDeviceStartKey, async () => {
+        const data = await post<DeviceCodeResponsePayload>("/api/auth/device");
+        startedFlowIdRef.current = data.flowId;
+        setDeviceCodeData(data);
+        setStatusAnnouncement(`Code ready: ${data.userCode}. Open verification page to approve.`);
+        if (typeof window !== "undefined" && data.verificationUri) {
+          try {
+            window.open(data.verificationUri, "_blank", "noopener,noreferrer");
+          } catch {
+            // Popup blocked or not implemented
+          }
+        }
+        queryClient.setQueryData<AuthPayload | undefined>(authKey, (prev) =>
+          prev ? { ...prev, device: { flowId: data.flowId, state: "pending" } } : prev,
+        );
+      });
+      scheduleFocus(() => codeRef.current?.focus());
+    } catch (err) {
+      setDeviceError(err instanceof Error ? err.message : "Failed to start device authorization");
+    }
+  };
+
+  const handleCancelDevice = async (): Promise<void> => {
+    startedFlowIdRef.current = null;
+    setDeviceError(null);
+    setDeviceCodeData(null);
+    try {
+      await runExclusive(authDeviceCancelKey, async () => {
+        await send("DELETE", "/api/auth/device");
+        queryClient.setQueryData<AuthPayload | undefined>(authKey, (prev) =>
+          prev ? { ...prev, device: null } : prev,
+        );
+      });
+    } catch (err) {
+      setDeviceError(err instanceof Error ? err.message : "Failed to cancel authorization");
+    }
+    scheduleFocus(() => startBtnRef.current?.focus());
+  };
+
+  const handleRestartDevice = async (): Promise<void> => {
+    await handleCancelDevice();
+    await handleStartDevice();
+  };
+
+  const handleCopyCode = async (code: string): Promise<void> => {
+    if (typeof navigator !== "undefined" && navigator.clipboard) {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      setStatusAnnouncement("Code copied to clipboard.");
+      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
+      copyTimeoutRef.current = setTimeout(() => setCopied(false), 2000);
+    }
+  };
+
+  const handleUseGh = async (): Promise<void> => {
+    setCliError(null);
+    try {
+      await runExclusive(authGhKey, async () => {
+        const data = await post<AuthPayload>("/api/auth/gh");
+        queryClient.setQueryData(authKey, data);
+        onSuccess?.();
+      });
+    } catch (err) {
+      setCliError(err instanceof Error ? err.message : "Failed to sign in with GitHub CLI");
+    }
+  };
+
+  const handleTokenSubmit = async (e: FormEvent): Promise<void> => {
+    e.preventDefault();
+    const token = patToken.trim();
+    if (!token) return;
+
+    // Field clears immediately after submit; token is never stored in store/cache
+    setPatToken("");
+    setPatError(null);
+
+    try {
+      await runExclusive(authTokenKey, async () => {
+        const data = await post<AuthPayload>("/api/auth/token", { token });
+        queryClient.setQueryData(authKey, data);
+        onSuccess?.();
+      });
+    } catch (err) {
+      if (err instanceof ApiError) {
+        setPatError(err.message);
+      } else {
+        setPatError(err instanceof Error ? err.message : "Failed to activate token");
+      }
+    }
+  };
+
+  return (
+    <div className={styles["options-group"]}>
+      {/* Polite live region for accessibility announcements */}
+      <div className="visually-hidden" role="status" aria-live="polite">
+        {statusAnnouncement}
+      </div>
+
+      {auth?.state === "signed-out" && auth.error && (
+        <p className={styles["option-error"]} role="alert">
+          {auth.error}
+        </p>
+      )}
+
+      {/* 1. Sign in with GitHub (hidden when appAvailable is false) */}
+      {auth?.appAvailable !== false && (
+        <section className={styles["option-section"]}>
+          <OptionTitle variant={variant}>Sign in with GitHub</OptionTitle>
+          <p className={styles["option-hint"]}>
+            No extra tools. Approve purr once in your browser, and it keeps its own login, separate
+            from your terminal.
+          </p>
+
+          {isDeviceActive ? (
+            <div className={styles["option-form"]}>
+              {isRemotePending ? (
+                <>
+                  <p className={styles["option-hint"]}>
+                    A sign-in is waiting for approval in another window.
+                  </p>
+                  <div className={styles["option-actions"]}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-busy={deviceCancelBusy || undefined}
+                      onClick={() => void handleCancelDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceCancelBusy}
+                        idleLabel="Cancel"
+                        busyLabel="Cancelling…"
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-busy={deviceStartBusy || undefined}
+                      onClick={() => void handleRestartDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceStartBusy}
+                        idleLabel="Start again"
+                        busyLabel="Starting…"
+                      />
+                    </button>
+                  </div>
+                </>
+              ) : device?.state === "denied" ? (
+                <>
+                  <p className={styles["option-error"]} role="alert">
+                    Access was denied in your browser. Try signing in again or choose another
+                    method.
+                  </p>
+                  <div className={styles["option-actions"]}>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-busy={deviceCancelBusy || undefined}
+                      onClick={() => void handleCancelDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceCancelBusy}
+                        idleLabel="Try again"
+                        busyLabel="Clearing…"
+                      />
+                    </button>
+                  </div>
+                </>
+              ) : device?.state === "expired" ? (
+                <>
+                  <p className={styles["option-error"]} role="alert">
+                    The device code expired. Try signing in again.
+                  </p>
+                  <div className={styles["option-actions"]}>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-busy={deviceCancelBusy || undefined}
+                      onClick={() => void handleCancelDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceCancelBusy}
+                        idleLabel="Try again"
+                        busyLabel="Clearing…"
+                      />
+                    </button>
+                  </div>
+                </>
+              ) : device?.state === "failed" ? (
+                <>
+                  <p className={styles["option-error"]} role="alert">
+                    Device authorization failed. Try signing in again or choose another method.
+                  </p>
+                  <div className={styles["option-actions"]}>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-busy={deviceCancelBusy || undefined}
+                      onClick={() => void handleCancelDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceCancelBusy}
+                        idleLabel="Try again"
+                        busyLabel="Clearing…"
+                      />
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className={styles["option-hint"]}>
+                    Enter this code on GitHub to approve purr:
+                  </p>
+                  {deviceCodeData?.userCode && (
+                    <div className={styles["code-box"]}>
+                      <span ref={codeRef} tabIndex={-1} className={styles["code-text"]}>
+                        {deviceCodeData.userCode}
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => void handleCopyCode(deviceCodeData.userCode)}
+                      >
+                        {copied ? "Copied!" : "Copy code"}
+                      </button>
+                    </div>
+                  )}
+                  {deviceCodeData?.verificationUri && (
+                    <a
+                      href={deviceCodeData.verificationUri}
+                      target="_blank"
+                      rel="noreferrer"
+                      className={styles["link"]}
+                    >
+                      Open GitHub verification page
+                    </a>
+                  )}
+                  <div className={styles["option-actions"]}>
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      aria-busy={deviceCancelBusy || undefined}
+                      onClick={() => void handleCancelDevice()}
+                    >
+                      <ButtonProgress
+                        busy={deviceCancelBusy}
+                        idleLabel="Cancel"
+                        busyLabel="Cancelling…"
+                      />
+                    </button>
+                  </div>
+                </>
+              )}
+              {deviceError && (
+                <p className={styles["option-error"]} role="alert">
+                  {deviceError}
+                </p>
+              )}
+            </div>
+          ) : (
+            <div className={styles["option-form"]}>
+              <div className={styles["option-actions"]}>
+                <button
+                  ref={startBtnRef}
+                  type="button"
+                  className="btn btn-primary"
+                  aria-busy={deviceStartBusy || undefined}
+                  onClick={() => void handleStartDevice()}
+                >
+                  <ButtonProgress
+                    busy={deviceStartBusy}
+                    idleLabel="Sign in with GitHub"
+                    busyLabel="Starting…"
+                  />
+                </button>
+              </div>
+              {deviceError && (
+                <p className={styles["option-error"]} role="alert">
+                  {deviceError}
+                </p>
+              )}
+            </div>
+          )}
+        </section>
+      )}
+
+      {/* 2. Use GitHub CLI */}
+      <section className={styles["option-section"]}>
+        <OptionTitle variant={variant}>Use GitHub CLI</OptionTitle>
+        <p className={styles["option-hint"]}>
+          Reuse the login you already have. Nothing new to approve, and it works with GitHub
+          Enterprise Server and with orgs that already allow the CLI.
+        </p>
+
+        <div className={styles["option-actions"]}>
+          <button
+            type="button"
+            className={!auth?.ghAvailable ? `btn ${styles["disabled-button"]}` : "btn"}
+            disabled={!auth?.ghAvailable}
+            aria-busy={cliBusy || undefined}
+            onClick={() => void handleUseGh()}
+          >
+            <ButtonProgress busy={cliBusy} idleLabel="Use GitHub CLI" busyLabel="Connecting…" />
+          </button>
+        </div>
+
+        {!auth?.ghAvailable && (
+          <p className={styles["option-hint"]}>
+            GitHub CLI is not installed or not signed in for this host.{" "}
+            <a
+              href="https://cli.github.com"
+              target="_blank"
+              rel="noreferrer"
+              className={styles["link"]}
+            >
+              Install GitHub CLI
+            </a>
+          </p>
+        )}
+        {cliError && (
+          <p className={styles["option-error"]} role="alert">
+            {cliError}
+          </p>
+        )}
+      </section>
+
+      {/* 3. Use a personal access token */}
+      <section className={styles["option-section"]}>
+        <OptionTitle variant={variant}>Use a personal access token</OptionTitle>
+        <p className={styles["option-hint"]}>
+          Paste a personal access token (classic or fine-grained) generated on GitHub.
+        </p>
+
+        <form className={styles["token-form"]} onSubmit={(e) => void handleTokenSubmit(e)}>
+          <input
+            type="password"
+            className={styles["token-input"]}
+            placeholder="ghp_… or github_pat_…"
+            value={patToken}
+            onChange={(e) => setPatToken(e.target.value)}
+            aria-label="Personal access token"
+            autoComplete="off"
+          />
+          {patError && (
+            <p className={styles["option-error"]} role="alert">
+              {patError}
+            </p>
+          )}
+          <div className={styles["option-actions"]}>
+            <button
+              type="submit"
+              className={!patToken.trim() ? `btn ${styles["disabled-button"]}` : "btn"}
+              disabled={!patToken.trim()}
+              aria-busy={patBusy || undefined}
+            >
+              <ButtonProgress
+                busy={patBusy}
+                idleLabel="Sign in with token"
+                busyLabel="Activating…"
+              />
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+  );
+};
+
+const OptionTitle = ({
+  variant,
+  children,
+}: {
+  variant: "card" | "settings";
+  children: ReactNode;
+}): ReactNode =>
+  variant === "settings" ? (
+    <h4 className={styles["option-title-settings"]}>{children}</h4>
+  ) : (
+    <h3 className={styles["option-title"]}>{children}</h3>
+  );

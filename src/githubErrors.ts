@@ -1,5 +1,3 @@
-import { RateLimitedError } from "./github.ts";
-
 export class GitHubApiError extends Error {
   status: number;
   headers: Headers;
@@ -351,3 +349,20 @@ export const orgRestriction = (e: GitHubApiError): { org: string } | null => {
 
   return { org: match[1] };
 };
+
+/**
+ * A rate limit is not an error to report and retry — it is a window to wait
+ * out. Typed so callers can degrade (serve local tiers, show a countdown)
+ * instead of treating it as "search is broken"; `resetAt` comes from the
+ * budget meter, which learned it in-band or from one free `gh api rate_limit`.
+ */
+export class RateLimitedError extends Error {
+  readonly resetAt: string | undefined;
+  readonly secondary: boolean;
+  constructor(message: string, { resetAt, secondary }: { resetAt?: string; secondary: boolean }) {
+    super(message);
+    this.name = "RateLimitedError";
+    this.resetAt = resetAt;
+    this.secondary = secondary;
+  }
+}

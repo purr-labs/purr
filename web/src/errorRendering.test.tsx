@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BootPayload, NotesPayload } from "@purr/api-types";
 import { App } from "./App.tsx";
@@ -154,6 +154,25 @@ describe("Error rendering on web error surfaces", () => {
       expect(alert.textContent).toContain(copy);
       expect(screen.getByRole("button", { name: "Try again" })).toBeDefined();
       expect(useUi.getState().tabs).toEqual([prRef]);
+    });
+  });
+
+  it("PR open renders org-restricted approval request link when url is present", async () => {
+    const copy =
+      "my-org only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.";
+    const approvalUrl = "https://github.com/settings/connections/applications/test_app_id";
+    renderAppWithError(403, {
+      code: "org-restricted",
+      org: "my-org",
+      message: copy,
+      error: copy,
+      url: approvalUrl,
+    });
+
+    await waitFor(() => {
+      const link = screen.getByRole("link", { name: "Request approval" });
+      expect(link.getAttribute("href")).toBe(approvalUrl);
+      expect(link.getAttribute("target")).toBe("_blank");
     });
   });
 
@@ -437,5 +456,234 @@ describe("Error rendering on web error surfaces", () => {
     await waitFor(() => {
       expect(screen.getByRole("alert").textContent).toContain(copy);
     });
+  });
+
+  it("PR open renders not-found-or-inaccessible with repository access hint as a second line", async () => {
+    renderAppWithError(404, {
+      code: "not-found-or-inaccessible",
+      login: "testuser",
+      message: "doesn't exist, or @testuser can't see it",
+      error: "doesn't exist, or @testuser can't see it",
+      hint: "repository access",
+    });
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not open octo/sec#1");
+      expect(alert.textContent).toContain("doesn't exist, or @testuser can't see it");
+      expect(alert.textContent).toContain("This token may not have access to this repository.");
+    });
+  });
+
+  it("PR open renders forbidden with permission hint as a second line", async () => {
+    renderAppWithError(403, {
+      code: "forbidden",
+      message: "GitHub refused this request",
+      detail: "Resource not accessible by personal access token",
+      error: "GitHub refused this request",
+      hint: "pull requests write",
+    });
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not open octo/sec#1");
+      expect(alert.textContent).toContain("GitHub refused this request");
+      expect(alert.textContent).toContain("Resource not accessible by personal access token");
+      expect(alert.textContent).toContain(
+        "This token may be missing the “pull requests write” permission.",
+      );
+    });
+  });
+
+  it("PrBrowser renders permission hint in degraded banner", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: "octo/sec",
+      viewer: "testuser",
+      historyPolicy: "eager",
+    });
+    client.setQueryData(["recent-prs"], { prs: [] });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = toUrlString(input);
+        if (url.includes("/api/prs/browse")) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              rows: [],
+              total: 0,
+              remote: {
+                status: "error",
+                code: "forbidden",
+                hint: "contents read",
+                message: "Search failed",
+              },
+            }),
+          );
+        }
+        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={client}>
+        <PrBrowser />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      const banner = screen.getByRole("alert");
+      expect(banner.textContent).toContain("Search failed");
+      expect(banner.textContent).toContain(
+        "This token may be missing the “contents read” permission.",
+      );
+    });
+  });
+
+  it("boot with state unverified and no initialPr, then a later boot with initialPr -> the PR opens", async () => {
+    let bootCall = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = toUrlString(input);
+        if (url.includes("/api/boot")) {
+          bootCall++;
+          if (bootCall === 1) {
+            return Promise.resolve(
+              jsonResponse(200, {
+                initialPr: null,
+                state: "unverified",
+                currentRepo: "octo/sec",
+                viewer: null,
+                historyPolicy: "eager",
+              }),
+            );
+          }
+          return Promise.resolve(
+            jsonResponse(200, {
+              initialPr: prRef,
+              state: "signed-in",
+              currentRepo: "octo/sec",
+              viewer: "octocat",
+              historyPolicy: "eager",
+            }),
+          );
+        }
+        if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
+          return Promise.resolve(jsonResponse(200, { prs: [] }));
+        }
+        if (url.includes("/api/connectivity")) {
+          return Promise.resolve(jsonResponse(200, { online: true }));
+        }
+        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+      }),
+    );
+
+    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    resetUi({ pr: null, tabs: [], booted: true });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    // Initial state: wait for unverified boot to land on Browse with no PR
+    await waitFor(() => {
+      expect(screen.getByText("Browse")).toBeDefined();
+    });
+    expect(useUi.getState().pr).toBeNull();
+
+    // Later boot arrives with initialPr (e.g. after verification/activation)
+    act(() => {
+      queryClient.setQueryData(["boot"], {
+        initialPr: prRef,
+        state: "signed-in",
+        currentRepo: "octo/sec",
+        viewer: "octocat",
+        historyPolicy: "eager",
+      });
+    });
+
+    await waitFor(() => {
+      expect(useUi.getState().pr).toEqual(prRef);
+    });
+  });
+
+  it("launchError toast is shown once on first boot with launchError", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = toUrlString(input);
+        if (url.includes("/api/boot")) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              initialPr: null,
+              state: "signed-in",
+              launchError: { target: "bad-branch", message: "no pull requests found" },
+              currentRepo: "octo/sec",
+              viewer: "octocat",
+              historyPolicy: "eager",
+            }),
+          );
+        }
+        if (url.includes("/api/prs/recent") || url.includes("/api/recent-prs")) {
+          return Promise.resolve(jsonResponse(200, { prs: [] }));
+        }
+        if (url.includes("/api/connectivity")) {
+          return Promise.resolve(jsonResponse(200, { online: true }));
+        }
+        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+      }),
+    );
+
+    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    resetUi({ pr: null, tabs: [], booted: false });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Could not open bad-branch: no pull requests found")).toBeDefined();
+    });
+  });
+
+  it("launchError toast is NOT shown when a tab is already open", async () => {
+    queryClient.setQueryData(["boot"], {
+      initialPr: null,
+      state: "signed-in",
+      launchError: { target: "bad-branch", message: "no pull requests found" },
+      currentRepo: "octo/sec",
+      viewer: "octocat",
+      historyPolicy: "eager",
+    });
+    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(connectivityKey, onlineConnectivity);
+    queryClient.setQueryData(reviewKey(prRef), emptyReview);
+    queryClient.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    queryClient.setQueryData(statusKey(prRef), unchangedStatus);
+    // Tab is already open and active
+    resetUi({ pr: prRef, tabs: [prRef], booted: false });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    // Give time for any toast effect to potentially run
+    await new Promise((r) => setTimeout(r, 100));
+
+    // Toast must NOT be shown
+    expect(screen.queryByText("Could not open bad-branch: no pull requests found")).toBeNull();
   });
 });

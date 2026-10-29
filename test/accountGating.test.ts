@@ -127,7 +127,13 @@ void test("unverified → reads run, writes wait", async (t) => {
     };
   };
   const ghClient = createGitHub({
-    http: async () => ({ status: 200, headers: new Headers(), body: "{}", generation: 1 }),
+    http: async () => ({
+      status: 200,
+      headers: new Headers(),
+      body: "{}",
+      generation: 1,
+      authFingerprint: null,
+    }),
     account,
     connectivity: createConnectivity(),
   });
@@ -325,7 +331,13 @@ void test("deepen waits while signed out (no anonymous fetch); resumes on sign-i
   };
 
   const ghClient = createGitHub({
-    http: async () => ({ status: 200, headers: new Headers(), body: "{}", generation: 1 }),
+    http: async () => ({
+      status: 200,
+      headers: new Headers(),
+      body: "{}",
+      generation: 1,
+      authFingerprint: null,
+    }),
     account,
     connectivity: createConnectivity(),
   });

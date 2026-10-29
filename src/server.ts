@@ -40,7 +40,7 @@ import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
-import { bodyOf, REPO_MISSING_MESSAGE, responseError } from "./responseErrors.ts";
+import { bodyOf, REPO_MISSING_MESSAGE, responseError, type RouteScope } from "./responseErrors.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
@@ -83,17 +83,23 @@ import {
 } from "./github.ts";
 import {
   AccountChangedError,
+  AuthAccountChangedError,
   SignedOutError,
   isSamePrincipal,
   type Account,
   type Lease,
   type Principal,
 } from "./account/account.ts";
+import { createDeviceFlow, type DeviceFlowManager } from "./account/deviceFlow.ts";
+import { PURR_OAUTH_CLIENT_ID } from "./account/oauthApp.ts";
+import { CredentialLockBusyError } from "./account/credentialLock.ts";
+import { SecretStoreError } from "./account/secrets.ts";
 import { AccountNotWritableError } from "./githubTransport.ts";
 import {
   GitHubNetworkError,
   isMissingBodyQuirk,
   isNotFoundOrInaccessible,
+  isUnauthorized,
 } from "./githubErrors.ts";
 import { defaultConnectivity, isNetworkError, type Connectivity } from "./connectivity.ts";
 import * as attachments from "./attachments.ts";
@@ -148,6 +154,7 @@ import {
 } from "@purr/scope";
 import { createPrBrowser, parseFilterParam, parseSortParam, parseStateParam } from "./browse.ts";
 import { createPrIdentityProvider } from "./prIdentity.ts";
+import { resolveLaunchTarget } from "./launchTarget.ts";
 import * as diffSearch from "./diffSearch.ts";
 import { createPoller, defaultIntervalMs, type PrStatus } from "./poller.ts";
 import { createMergeOpStore, refOfPrKey, type MergeOpStoreOptions } from "./mergeOps.ts";
@@ -203,6 +210,7 @@ import type {
   DeleteBranchResultPayload,
   DiffResponse,
   DequeueResultPayload,
+  DeviceCodeResponsePayload,
   DisableAutoMergeResultPayload,
   EnableAutoMergeResultPayload,
   GcResult,
@@ -286,6 +294,8 @@ import {
   SINGLE_WHILE_PENDING_REFUSAL,
   commentModes,
 } from "@purr/api-types";
+
+export { AuthAccountChangedError };
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
@@ -2063,6 +2073,8 @@ export const parsePrPath = (pathname: string): PrPathMatch | null => {
 export interface StartServerOptions {
   /** The PR to pre-open at launch; omit to start sessionless. */
   initial?: PrRef | null;
+  /** Pending launch target to resolve once signed in. */
+  launchTarget?: string | null;
   port?: number;
   open?: boolean;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
@@ -2165,6 +2177,8 @@ export interface StartServerOptions {
   connectivity: Connectivity;
   /** Injected GitHub account */
   account?: Account;
+  /** Injected device flow manager */
+  deviceFlow?: DeviceFlowManager;
 }
 
 /**
@@ -2247,6 +2261,13 @@ export const asPresenceBody = (body: unknown): PresenceBody => {
 const asOpenBody = (body: unknown): OpenBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   return { ref: requireString(body.ref, "ref") };
+};
+
+const asTokenBody = (body: unknown): { token: string } => {
+  if (!isRecord(body) || typeof body.token !== "string") {
+    throw new BadRequest("expected { token: string }", "invalid-body");
+  }
+  return { token: body.token };
 };
 
 /** `idleDays`/`maxBytes` of `0` are the deliberate "never"/"unlimited" sentinels — never negative. */
@@ -3000,6 +3021,30 @@ export const admitMutation = async (
 };
 
 /**
+ * Sign-in starts without an authenticated principal (when signed out there is no
+ * revision to protect). However, if the client sends an X-Purr-Account header
+ * (e.g. from an existing session switching accounts), a stale revision must still be refused with 409.
+ */
+const rejectStaleRevision = (acct: Account, req?: IncomingMessage): void => {
+  if (!req) return;
+  const revision = revisionOf(req);
+  if (revision !== undefined) {
+    checkRevision(acct, revision);
+  }
+};
+
+export const routeScopeOf = (req: { method?: string }, url: URL): RouteScope => {
+  const isWrite = req.method !== "GET" && req.method !== "HEAD";
+  if (isWrite) {
+    if (url.pathname.endsWith("/merge")) {
+      return "write:contents";
+    }
+    return "write:prs";
+  }
+  return "read:contents";
+};
+
+/**
  * Wraps `res.writeHead` so that the `X-Purr-Account` header is always stamped with the
  * account's revision at the moment headers are committed, rather than only at request entry.
  *
@@ -3019,21 +3064,27 @@ const stampAccountRevision = (res: ServerResponse, acct: Account): void => {
   } as typeof res.writeHead;
 };
 
-const authPayload = (acct: Account): AuthPayload => {
+const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
   const state = acct.state();
   const revision = acct.revision();
   const host = acct.host().host;
   const ghAvailable = acct.ghAvailable();
+  const credentialStorage = acct.credentialStorage();
+  const device = df ? df.snapshot() : null;
+  const appAvailable = df ? df.appAvailable() : false;
   if (state.kind === "signed-in") {
     return {
       revision,
       state: "signed-in",
       reason: null,
+      ...(state.warning ? { warning: state.warning } : {}),
       source: state.source,
       host: state.principal.host,
       login: state.principal.login,
       ghAvailable,
-      credentialStorage: null,
+      credentialStorage,
+      device,
+      appAvailable,
     };
   }
   if (state.kind === "unverified") {
@@ -3045,23 +3096,30 @@ const authPayload = (acct: Account): AuthPayload => {
       host,
       login: null,
       ghAvailable,
-      credentialStorage: null,
+      credentialStorage,
+      device,
+      appAvailable,
     };
   }
   return {
     revision,
     state: "signed-out",
     reason: state.reason,
+    ...(state.error ? { error: state.error } : {}),
+    ...(state.retryAfterMs !== undefined ? { retryAfterMs: state.retryAfterMs } : {}),
     source: null,
     host,
     login: null,
     ghAvailable,
-    credentialStorage: null,
+    credentialStorage,
+    device,
+    appAvailable,
   };
 };
 
 export const startServer = async ({
   initial,
+  launchTarget,
   port = 0,
   open = true,
   shell,
@@ -3083,11 +3141,13 @@ export const startServer = async ({
   github: unadmittedRootGithub,
   connectivity,
   account: explicitAccount,
+  deviceFlow: explicitDeviceFlow,
 }: StartServerOptions): Promise<PurrServer> => {
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
   const account = explicitAccount ?? unadmittedRootGithub.account;
+  const deviceFlow = explicitDeviceFlow ?? createDeviceFlow({ account });
   // Bounded by the viewer verification timeout (`viewerTimeoutMs`, 10 s, in
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
@@ -3718,6 +3778,7 @@ export const startServer = async ({
     remote: (refs) => unadmittedRootGithub.pullRequestIdentities(refs),
     saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
     budget: unadmittedRootGithub.budget,
+    generation: () => account.generation(),
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -3750,6 +3811,64 @@ export const startServer = async ({
   if (initial && initialEntry) {
     seedFingerprints(initial, initialEntry.session);
     startCarryOver(initial, initialEntry.session);
+  }
+
+  let currentInitialPr: PrRef | null = initial ?? null;
+  let pendingLaunchTarget: string | null = launchTarget ?? null;
+  let launchError: { target: string; message: string } | null = null;
+  let pendingResolution: Promise<PrRef | null> | null = null;
+
+  const startPendingResolution = (): Promise<PrRef | null> | null => {
+    if (pendingResolution !== null) return pendingResolution;
+    if (pendingLaunchTarget === null || account.state().kind !== "signed-in") {
+      return null;
+    }
+    const targetToResolve = pendingLaunchTarget;
+    pendingResolution = (async () => {
+      try {
+        const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve);
+        if (account.state().kind !== "signed-in") {
+          pendingResolution = null;
+          return null;
+        }
+        if (resolved) {
+          currentInitialPr = resolved;
+          pendingLaunchTarget = null;
+          void sessions
+            .open(resolved)
+            .then((entry) => {
+              seedFingerprints(resolved, entry.session);
+              startCarryOver(resolved, entry.session);
+            })
+            .catch(() => null);
+        }
+        return resolved;
+      } catch (err: unknown) {
+        if (
+          err instanceof AccountChangedError ||
+          err instanceof SignedOutError ||
+          account.state().kind !== "signed-in"
+        ) {
+          pendingResolution = null;
+          return null;
+        }
+        pendingLaunchTarget = null;
+        const message = err instanceof Error ? err.message : String(err);
+        launchError = { target: targetToResolve, message };
+        return null;
+      }
+    })();
+    return pendingResolution;
+  };
+
+  account.onChange(() => {
+    if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+      void startPendingResolution();
+    }
+  });
+
+  if (account.state().kind === "signed-in" && pendingLaunchTarget !== null) {
+    void startPendingResolution();
   }
 
   /**
@@ -4081,8 +4200,9 @@ export const startServer = async ({
     // 2. Drop search viewer keys
     searchPrs.dropViewerKeys?.();
 
-    // 3. Drop browse cache
+    // 3. Drop browse and tab identity caches
     browsePrs.dropCache?.();
+    prIdentities.dropCache();
 
     // 4. Per open session: drop viewerLogin, lastReview, reviewCommits, reviewPayload, pending review
     const openRefs = sessions.openRefs();
@@ -5805,11 +5925,16 @@ export const startServer = async ({
 
   const routes: Record<string, RouteHandler> = {
     "GET /api/boot": async (): Promise<BootPayload> => {
+      const p = startPendingResolution();
+      if (p) await p;
       const currentRepo = await unadmittedRootGithub.currentRepoOrNull();
       const viewer = await viewerLogin();
-      const auth = authPayload(account);
+      const auth = authPayload(account, deviceFlow);
+      const deliveredError = launchError;
+      launchError = null;
       return {
-        initialPr: initial ?? null,
+        initialPr: currentInitialPr ?? null,
+        launchError: deliveredError,
         currentRepo,
         viewer,
         // No background downloads wired in ⇒ every clone really is eager, which
@@ -5820,7 +5945,88 @@ export const startServer = async ({
       };
     },
 
-    "GET /api/auth": (): AuthPayload => authPayload(account),
+    "GET /api/auth": async (): Promise<AuthPayload> => {
+      await account.retryStoredCredential();
+      return authPayload(account, deviceFlow);
+    },
+
+    "POST /api/auth/device": async (
+      _url,
+      _body,
+      _signal,
+      req,
+    ): Promise<DeviceCodeResponsePayload> => {
+      rejectStaleRevision(account, req);
+      return await deviceFlow.start();
+    },
+
+    "DELETE /api/auth/device": (_url, _body, _signal, req): { ok: true } => {
+      rejectStaleRevision(account, req);
+      deviceFlow.cancel();
+      return { ok: true };
+    },
+
+    "POST /api/auth/gh": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      try {
+        await account.useGh();
+        const p = startPendingResolution();
+        if (p) await p;
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        if (err instanceof AccountChangedError) {
+          throw new AuthAccountChangedError();
+        }
+        if (err instanceof SignedOutError) {
+          throw new BadRequest(err.message, "gh-unavailable");
+        }
+        throw err;
+      }
+    },
+
+    "POST /api/auth/token": async (_url, body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      const token = asTokenBody(body).token.trim();
+      if (!token) {
+        throw new BadRequest("Token is required", "token-required");
+      }
+      try {
+        await account.activate("token", token);
+        const p = startPendingResolution();
+        if (p) await p;
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        if (err instanceof AccountChangedError) {
+          throw new AuthAccountChangedError();
+        }
+        if (err instanceof CredentialLockBusyError) {
+          throw new BadRequest("Another purr is updating your sign-in. Try again.", "lock-busy");
+        }
+        if (err instanceof SecretStoreError) {
+          throw new BadRequest(
+            "The system keychain refused to store the credential.",
+            "keychain-refused",
+          );
+        }
+        if (isUnauthorized(err)) {
+          throw new BadRequest("GitHub didn't accept that token.", "bad-credentials");
+        }
+        throw err;
+      }
+    },
+
+    "POST /api/auth/sign-out": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      try {
+        await account.signOut();
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        if (err instanceof AccountChangedError) {
+          throw new AuthAccountChangedError();
+        }
+        throw err;
+      }
+    },
 
     "GET /api/connectivity": (): ConnectivityPayload => {
       const cur = account.state();
@@ -6709,17 +6915,22 @@ export const startServer = async ({
         }
       }
       const isPrRoute = Boolean(scoped);
+      const scope = routeScopeOf(req, url);
       const curState = account.state();
       const login =
         curState.kind === "signed-in"
           ? curState.principal.login
           : (account.lastKnownPrincipal()?.login ?? undefined);
       const accountHost = account.host().host;
+      const accountSource = curState.kind === "signed-in" ? curState.source : undefined;
 
       const resp = responseError(error, {
         accountHost,
+        accountSource,
+        scope,
         login,
         isPr: isPrRoute,
+        oauthClientId: PURR_OAUTH_CLIENT_ID,
       });
       const { message, detail } = resp;
       if (error instanceof BusyError) {
@@ -6901,6 +7112,7 @@ export const startServer = async ({
   server.close = (callback?: (err?: Error) => void): Server => {
     eventBroker.close();
     poller.stop();
+    deviceFlow.dispose();
     inFlightReviewRefreshes.clear();
     // The PR locks go with the server, released before `callback` runs, so a
     // server started after it (a test's restart, another worktree) owns them.
@@ -6917,6 +7129,7 @@ export const startServer = async ({
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
+    deviceFlow.dispose();
     unsubscribeReplay();
     lastCompletedFingerprints.clear();
     rollupRefreshFailing.clear();

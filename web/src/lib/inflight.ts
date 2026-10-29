@@ -347,3 +347,9 @@ export const placementRetryKey = (ref: PrRefPayload): string => `placementRetry:
 
 /** Opening a PR from free text — keyed by the text, so two different refs can race. */
 export const openPrKey = (text: string): string => `openPr:${text}`;
+
+export const authGhKey = "auth:gh";
+export const authDeviceStartKey = "auth:device-start";
+export const authDeviceCancelKey = "auth:device-cancel";
+export const authTokenKey = "auth:token";
+export const authSignOutKey = "auth:sign-out";

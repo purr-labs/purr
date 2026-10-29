@@ -1,5 +1,6 @@
 import type { Lease } from "./account/account.ts";
 import { AccountChangedError } from "./account/account.ts";
+import { fingerprint } from "./account/fingerprints.ts";
 import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "./githubErrors.ts";
 
 export class AccountNotWritableError extends Error {
@@ -27,6 +28,7 @@ export type GitHubResponse = {
   headers: Headers;
   body: string;
   generation: number;
+  authFingerprint: string | null;
 };
 
 export type GitHubTransport = (lease: Lease, request: GitHubRequest) => Promise<GitHubResponse>;
@@ -234,6 +236,7 @@ export const fetchGitHubTransport = (deps: {
         headers: response.headers,
         body,
         generation: lease.generation,
+        authFingerprint: fingerprint(token),
       };
     } catch (err: unknown) {
       if (timedOut) {

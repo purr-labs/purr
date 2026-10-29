@@ -7,7 +7,9 @@ import {
   REPO_MISSING_MESSAGE,
   responseError,
 } from "../src/responseErrors.ts";
+import { routeScopeOf } from "../src/server.ts";
 import { AccountChangedError, SignedOutError } from "../src/account/account.ts";
+import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
 import { AccountNotWritableError } from "../src/githubTransport.ts";
 import {
   GitHubAbortError,
@@ -86,6 +88,105 @@ void test("responseError keeps an unclassified GitHub status a retryable 500", (
     });
     assert.equal(responseError(apiErr).status, 500, String(status));
   }
+});
+
+void test("PAT hints: source token derives hint from route scope", () => {
+  const err403 = new GitHubApiError("Resource not accessible by personal access token", {
+    status: 403,
+    headers: new Headers(),
+    body: { message: "Resource not accessible by personal access token" },
+  });
+
+  const respWritePr = responseError(err403, { accountSource: "token", scope: "write:prs" });
+  assert.equal(respWritePr.status, 403);
+  assert.equal(respWritePr.code, "forbidden");
+  assert.equal(respWritePr.hint, "pull requests write");
+
+  const respWriteContents = responseError(err403, {
+    accountSource: "token",
+    scope: "write:contents",
+  });
+  assert.equal(respWriteContents.status, 403);
+  assert.equal(respWriteContents.code, "forbidden");
+  assert.equal(respWriteContents.hint, "contents write");
+
+  const respReadPr = responseError(err403, { accountSource: "token", scope: "read:prs" });
+  assert.equal(respReadPr.status, 403);
+  assert.equal(respReadPr.code, "forbidden");
+  assert.equal(respReadPr.hint, "pull requests read");
+
+  const respReadContents = responseError(err403, {
+    accountSource: "token",
+    scope: "read:contents",
+  });
+  assert.equal(respReadContents.status, 403);
+  assert.equal(respReadContents.code, "forbidden");
+  assert.equal(respReadContents.hint, "contents read");
+
+  const respDefault = responseError(err403, { accountSource: "token" });
+  assert.equal(respDefault.status, 403);
+  assert.equal(respDefault.code, "forbidden");
+  assert.equal(respDefault.hint, "contents read");
+
+  const respGh = responseError(err403, { accountSource: "gh", scope: "write:prs" });
+  assert.equal(respGh.status, 403);
+  assert.equal(respGh.code, "forbidden");
+  assert.equal(respGh.hint, undefined);
+});
+
+void test("routeScopeOf maps HTTP method and pathname to route scope", () => {
+  assert.equal(
+    routeScopeOf({ method: "POST" }, new URL("http://localhost/api/pr/123/merge")),
+    "write:contents",
+  );
+  assert.equal(
+    routeScopeOf({ method: "PUT" }, new URL("http://localhost/api/pr/123/merge")),
+    "write:contents",
+  );
+  assert.equal(
+    routeScopeOf({ method: "POST" }, new URL("http://localhost/api/pr/123/comment")),
+    "write:prs",
+  );
+  assert.equal(
+    routeScopeOf({ method: "DELETE" }, new URL("http://localhost/api/pr/123/review")),
+    "write:prs",
+  );
+  assert.equal(
+    routeScopeOf({ method: "GET" }, new URL("http://localhost/api/pr/123")),
+    "read:contents",
+  );
+  assert.equal(
+    routeScopeOf({ method: "HEAD" }, new URL("http://localhost/api/pr/123")),
+    "read:contents",
+  );
+});
+
+void test("PAT hints: source token gets repository access hint on PR 404/NOT_FOUND", () => {
+  const err404 = new GitHubApiError("Not Found", {
+    status: 404,
+    headers: new Headers(),
+    body: { message: "Not Found" },
+  });
+
+  const respToken = responseError(err404, {
+    accountSource: "token",
+    isPr: true,
+    login: "octocat",
+  });
+  assert.equal(respToken.status, 404);
+  assert.equal(respToken.code, "not-found-or-inaccessible");
+  assert.equal(respToken.message, "doesn't exist, or @octocat can't see it");
+  assert.equal(respToken.hint, "repository access");
+
+  const respGh = responseError(err404, {
+    accountSource: "gh",
+    isPr: true,
+    login: "octocat",
+  });
+  assert.equal(respGh.status, 404);
+  assert.equal(respGh.code, "not-found-or-inaccessible");
+  assert.equal(respGh.message, "doesn't exist, or @octocat can't see it");
+  assert.equal(respGh.hint, undefined);
 });
 
 void test("bodyOf pins exact JSON wire bodies for every error class/code", () => {
@@ -180,6 +281,18 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       message:
         "acme only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.",
       code: "org-restricted",
+      org: "acme",
+    }),
+  );
+  assert.equal(
+    JSON.stringify(bodyOf(responseError(orgErr, { oauthClientId: "client_123" }))),
+    JSON.stringify({
+      error:
+        "acme only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.",
+      message:
+        "acme only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.",
+      code: "org-restricted",
+      url: "https://github.com/settings/connections/applications/client_123",
       org: "acme",
     }),
   );
@@ -355,6 +468,20 @@ void test("bodyOf pins exact JSON wire bodies for every error class/code", () =>
       message: "Authorize purr for single sign-on.",
       code: "sso-required",
       url: "https://github.com/login/sso",
+    }),
+  );
+
+  // 25. CredentialLockBusyError -> 503 with lock-busy copy
+  const lockBusyResp = responseError(new CredentialLockBusyError());
+  assert.deepEqual(lockBusyResp, {
+    status: 503,
+    message: "Another purr is updating your sign-in. Try again.",
+  });
+  assert.equal(
+    JSON.stringify(bodyOf(lockBusyResp)),
+    JSON.stringify({
+      error: "Another purr is updating your sign-in. Try again.",
+      message: "Another purr is updating your sign-in. Try again.",
     }),
   );
 });

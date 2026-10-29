@@ -1,12 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import {
-  desktopMessageLine,
-  ghMissingMessage,
-  knownBinDirs,
-  mergePath,
-} from "../src/desktopEnv.ts";
+import { desktopMessageLine, knownBinDirs, mergePath } from "../src/desktopEnv.ts";
 
 void test("desktopMessageLine: one prefixed JSON line, even for a multi-line dialog text", () => {
   assert.equal(
@@ -71,30 +66,4 @@ void test("knownBinDirs: no HOME drops the home-relative entries instead of root
 
 void test("knownBinDirs: Windows GUI apps already get the full PATH — nothing to add", () => {
   assert.deepEqual(knownBinDirs("win32", "C:\\Users\\cat"), []);
-});
-
-void test("ghMissingMessage: names the platform's installer and the PATH that was searched", () => {
-  const mac = ghMissingMessage({
-    platform: "darwin",
-    searched: "/usr/bin:/opt/homebrew/bin",
-    wslHasGh: false,
-  });
-  assert.match(mac, /brew install gh/);
-  assert.match(mac, /gh auth login/);
-  assert.match(mac, /\/usr\/bin:\/opt\/homebrew\/bin/);
-
-  const win = ghMissingMessage({ platform: "win32", searched: "C:\\Windows", wslHasGh: false });
-  assert.match(win, /winget install --id GitHub\.cli/);
-  assert.doesNotMatch(win, /brew/);
-  assert.doesNotMatch(win, /WSL/);
-
-  const linux = ghMissingMessage({ platform: "linux", searched: "/usr/bin", wslHasGh: false });
-  assert.match(linux, /github\.com\/cli\/cli/);
-});
-
-void test("ghMissingMessage: gh inside WSL only ⇒ says purr cannot use it and offers both ways out", () => {
-  const msg = ghMissingMessage({ platform: "win32", searched: "C:\\Windows", wslHasGh: true });
-  assert.match(msg, /WSL/);
-  assert.match(msg, /winget install --id GitHub\.cli/);
-  assert.match(msg, /run purr from inside WSL/i);
 });

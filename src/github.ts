@@ -13,6 +13,14 @@ import {
 import { readGhToken } from "./account/ghSource.ts";
 import { fileFingerprintStore, type FingerprintStore } from "./account/fingerprints.ts";
 import {
+  createSecretStore,
+  defaultIsServiceUnavailable,
+  type BunSecrets,
+  type SecretStore,
+} from "./account/secrets.ts";
+import { fileSettingsStore, type SettingsStore } from "./account/settings.ts";
+import { storageRoot, userStateDir } from "./hostStorage.ts";
+import {
   fetchGitHubTransport,
   type GitHubTransport,
   type GitHubRequest,
@@ -30,9 +38,13 @@ import {
   type RateLimitClass,
 } from "./githubErrors.ts";
 
-export { GitHubTimeoutError, RepositoryMovedError, SubjectNotFoundError } from "./githubErrors.ts";
+export {
+  GitHubTimeoutError,
+  RateLimitedError,
+  RepositoryMovedError,
+  SubjectNotFoundError,
+} from "./githubErrors.ts";
 import type { GitHubBucket } from "./githubBudget.ts";
-import { stateDir } from "./state.ts";
 import type { QueueObservation } from "./poller.ts";
 import { parsePrRef, splitRepoName } from "@purr/github-refs";
 import { defaultGitRunner } from "./git.ts";
@@ -461,23 +473,6 @@ const failureMessage = (reason: unknown): string =>
     : reason instanceof Error
       ? reason.message
       : String(reason);
-
-/**
- * A rate limit is not an error to report and retry — it is a window to wait
- * out. Typed so callers can degrade (serve local tiers, show a countdown)
- * instead of treating it as "search is broken"; `resetAt` comes from the
- * budget meter, which learned it in-band or from one free `gh api rate_limit`.
- */
-export class RateLimitedError extends Error {
-  readonly resetAt: string | undefined;
-  readonly secondary: boolean;
-  constructor(message: string, { resetAt, secondary }: { resetAt?: string; secondary: boolean }) {
-    super(message);
-    this.name = "RateLimitedError";
-    this.resetAt = resetAt;
-    this.secondary = secondary;
-  }
-}
 
 /** What a caller asks the search for. Everything but `scope` has a default. */
 export interface PrSearchRequest {
@@ -1548,7 +1543,24 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     try {
       res = await http(lease, req);
       if (res.status === 401) {
-        await account.reportUnauthorized(lease);
+        const canRetry = await account.reportUnauthorized(lease, res.authFingerprint);
+        if (canRetry && lease.source === "app") {
+          const freshLease = await account.lease();
+          if (
+            freshLease.source === lease.source &&
+            freshLease.generation === lease.generation &&
+            lease.principal !== null &&
+            freshLease.principal?.host === lease.principal?.host &&
+            freshLease.principal?.userId === lease.principal?.userId
+          ) {
+            res = await http(freshLease, req);
+            if (res.status === 401) {
+              await account.reportUnauthorized(freshLease, res.authFingerprint, {
+                allowRefresh: false,
+              });
+            }
+          }
+        }
       }
       connectivity.reportGitHubSuccess();
     } catch (error) {
@@ -5359,8 +5371,11 @@ export interface CreateGitHubContextOptions {
   readGhToken?: (host: string) => Promise<string | null>;
   fetch?: typeof fetch;
   fingerprints?: FingerprintStore;
+  settings?: SettingsStore;
+  secrets?: SecretStore;
   connectivity?: Connectivity;
   viewerTimeoutMs?: number;
+  clientId?: string;
 }
 
 export interface GitHubContext {
@@ -5374,7 +5389,19 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
   const host = options?.host ?? "github.com";
   const connectivity = options?.connectivity ?? createConnectivity();
   const fingerprints =
-    options?.fingerprints ?? fileFingerprintStore(join(stateDir(), "fingerprints.json"));
+    options?.fingerprints ??
+    fileFingerprintStore(join(storageRoot("state", host), "fingerprints.json"));
+  const settings =
+    options?.settings ?? fileSettingsStore(join(storageRoot("state", host), "settings.json"));
+  const secrets =
+    options?.secrets ??
+    createSecretStore({
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      secrets: ((globalThis as Record<string, unknown>).Bun as { secrets: BunSecrets })?.secrets,
+      fallbackPath: join(storageRoot("state", host), "credentials.json"),
+      keychainLockPath: join(userStateDir(), "credentials.lock"),
+      isServiceUnavailable: defaultIsServiceUnavailable,
+    });
   const readToken = options?.readGhToken ?? readGhToken;
 
   let account: Account;
@@ -5392,7 +5419,12 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
     fetchViewer: (lease) =>
       github.getViewer(lease, { timeoutMs: options?.viewerTimeoutMs ?? 10_000 }),
     fingerprints,
+    settings,
+    secrets,
     now: Date.now,
+    clientId: options?.clientId,
+    fetch: options?.fetch,
+    onRefreshNetworkError: (err) => connectivity.reportGitHubFailure(err),
   });
 
   github = createGitHub({

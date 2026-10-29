@@ -164,3 +164,49 @@ void test(
     assert.deepEqual(messages[1], { kind: "gh", path: fakeGh, envPath: path });
   },
 );
+
+void test(
+  "desktop startup with no gh reaches ready and omits gh message",
+  { skip: process.platform === "win32" },
+  async (t) => {
+    const emptyBin = tmpDir(t, "purr-desktop-no-gh-bin-");
+    const child = spawn(process.execPath, ["src/desktopMain.ts"], {
+      env: {
+        ...process.env,
+        PATH: emptyBin,
+        SHELL: "/bin/sh",
+        PURR_STATE_DIR: tmpDir(t, "purr-desktop-no-gh-state-"),
+        PURR_CACHE_DIR: tmpDir(t, "purr-desktop-no-gh-cache-"),
+      },
+      stdio: ["pipe", "pipe", "inherit"],
+    });
+    t.after(() => child.kill());
+
+    const messages: unknown[] = [];
+    const childClosed = new Promise<void>((resolve) => {
+      child.on("close", () => resolve());
+    });
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (!line.startsWith(DESKTOP_MESSAGE_PREFIX)) return;
+      messages.push(JSON.parse(line.slice(DESKTOP_MESSAGE_PREFIX.length)));
+    });
+
+    // Wait until ready message appears
+    for (let i = 0; i < 50; i++) {
+      if (messages.length > 0) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.ok(messages.length >= 1, "timed out waiting for ready message");
+
+    // Close stdin and wait for child process to completely exit and drain stdout
+    child.stdin.end();
+    await childClosed;
+
+    assert.equal(messages.length, 1);
+    const ready = messages[0];
+    assert.ok(typeof ready === "object" && ready !== null);
+    assert.equal(Reflect.get(ready, "kind"), "ready");
+    const port: unknown = Reflect.get(ready, "port");
+    assert.ok(typeof port === "number" && port > 0);
+  },
+);

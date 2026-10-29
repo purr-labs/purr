@@ -35,11 +35,20 @@ export interface PrIdentityDeps {
    * by the state file's mtime (§3.4). Never spawns anything. */
   saved: (ref: PrRefPayload) => PrIdentity | null;
   budget: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  /** `account.generation()`: an answer that settles after the account changed
+   * is never cached, the same fence `browse.ts` keeps. */
+  generation?: () => number;
   ttlMs?: number;
   now?: () => number;
 }
 
-export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
+export interface PrIdentityProvider {
+  (refs: PrRefPayload[]): Promise<PrIdentitiesPayload>;
+  /** Forgets every cached answer. The server calls it when the principal
+   * changes: an answer is one account's view, and a signed-out refusal cached
+   * across sign-in would leave every tab without its identity. */
+  dropCache: () => void;
+}
 
 /** `owner/repo#number`, the key the route was given and the key the payload
  * answers with — `sessions.refKey`'s form, spelled out here so this module
@@ -82,6 +91,7 @@ export const createPrIdentityProvider = ({
   remote,
   saved,
   budget,
+  generation,
   ttlMs = 30_000,
   now = Date.now,
 }: PrIdentityDeps): PrIdentityProvider => {
@@ -176,7 +186,7 @@ export const createPrIdentityProvider = ({
     }
   };
 
-  return async (refs) => {
+  const provider = async (refs: PrRefPayload[]): Promise<PrIdentitiesPayload> => {
     const wanted = dedupe(refs);
     if (wanted.length === 0)
       return { identities: {}, remote: { status: "ok", remaining: remaining() } };
@@ -184,11 +194,16 @@ export const createPrIdentityProvider = ({
     const hit = cache.get(key);
     if (hit && now() < hit.expiresAt) return hit.promise;
     sweep();
+    const startGen = generation?.();
     const entry: CacheEntry = { expiresAt: now() + ttlMs, promise: run(wanted) };
     cache.set(key, entry);
     void entry.promise.then(
       (outcome) => {
         if (cache.get(key) !== entry) return;
+        if (generation && generation() !== startGen) {
+          cache.delete(key);
+          return;
+        }
         entry.expiresAt = expiryFor(outcome);
       },
       () => {
@@ -197,4 +212,6 @@ export const createPrIdentityProvider = ({
     );
     return entry.promise;
   };
+
+  return Object.assign(provider, { dropCache: () => cache.clear() });
 };

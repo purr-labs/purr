@@ -17,13 +17,7 @@ import { userInfo } from "node:os";
 import { delimiter, parse } from "node:path";
 import { promisify } from "node:util";
 
-import {
-  type DesktopMessage,
-  desktopMessageLine,
-  ghMissingMessage,
-  ghReport,
-  knownBinDirs,
-} from "./desktopEnv.ts";
+import { type DesktopMessage, desktopMessageLine, ghReport, knownBinDirs } from "./desktopEnv.ts";
 import { createGitHubContext } from "./github.ts";
 import { selectHost } from "./account/hostSelection.ts";
 import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
@@ -72,16 +66,6 @@ const ghRuns = async (path: string): Promise<boolean> => {
   }
 };
 
-/** Windows only: whether gh exists inside the default WSL distro. Only shapes the error text. */
-const wslHasGh = async (): Promise<boolean> => {
-  try {
-    await execFileAsync("wsl.exe", ["-e", "bash", "-ilc", "command -v gh"], { timeout: 10_000 });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
 const resolution = await resolveGhPath({
   currentPath: process.env.PATH ?? "",
   ghRuns,
@@ -102,22 +86,13 @@ const resolution = await resolveGhPath({
   fallbackDirs: knownBinDirs(process.platform, process.env.HOME ?? ""),
   delimiter,
 });
-if (!resolution.found) {
-  await fatal(
-    ghMissingMessage({
-      platform: process.platform,
-      searched: resolution.path,
-      wslHasGh: process.platform === "win32" && (await wslHasGh()),
-    }),
-  );
-}
 // Everything the server spawns (gh, git) inherits this.
 if (resolution.path !== process.env.PATH) process.env.PATH = resolution.path;
 
 /**
  * A Finder launch has no stderr, so an unwritable cache dir or a failed
- * `listen` would otherwise leave the window on its splash page. Same remedy as
- * the missing-`gh` branch above: the shell's native dialog, then exit 1.
+ * `listen` would otherwise leave the window on its splash page: the shell's
+ * native dialog, then exit 1.
  */
 let launched: LaunchedWeb;
 try {

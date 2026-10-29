@@ -33,10 +33,13 @@ const isOutboxLike = (val: unknown): val is Outbox =>
   typeof val.number === "number" &&
   Array.isArray(val.entries);
 
+export const userStateDir = (): string =>
+  join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
+
 export const stateDir = (): string => {
   const dir = process.env.PURR_STATE_DIR;
   if (dir && dir !== "undefined") return dir;
-  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
+  return userStateDir();
 };
 
 export const cacheDir = (): string =>

@@ -655,9 +655,9 @@ mod tests {
             StdoutLine::Message(ServerMessage::Ready { port: 4321 })
         );
         assert_eq!(
-            classify_stdout_line("purr-desktop {\"kind\":\"fatal\",\"message\":\"no gh\"}"),
+            classify_stdout_line("purr-desktop {\"kind\":\"fatal\",\"message\":\"could not bind port\"}"),
             StdoutLine::Message(ServerMessage::Fatal {
-                message: "no gh".into()
+                message: "could not bind port".into()
             })
         );
     }

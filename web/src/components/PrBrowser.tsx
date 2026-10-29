@@ -93,6 +93,7 @@ import {
   widen,
 } from "../lib/finderScope.ts";
 import { rankPrs } from "../lib/fuzzy.ts";
+import { patHintMessage } from "../lib/patHints.ts";
 import { setLandingScope, useLandingScope } from "../lib/landingScope.ts";
 import {
   applyRefinements,
@@ -196,6 +197,26 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
           {remote.message ?? "Search failed"}
         </a>
         {" — showing what purr already has."}
+      </p>
+    );
+  }
+  if (remote.code === "org-restricted" && remote.url) {
+    return (
+      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+        {remote.message ?? "Search failed"}{" "}
+        <a href={remote.url} target="_blank" rel="noreferrer">
+          Request approval
+        </a>
+        {" — showing what purr already has."}
+      </p>
+    );
+  }
+  if ((remote.code === "not-found-or-inaccessible" || remote.code === "forbidden") && remote.hint) {
+    return (
+      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+        {remote.message ?? "Search failed"} — showing what purr already has.
+        <br />
+        {patHintMessage(remote.hint)}
       </p>
     );
   }
@@ -1822,9 +1843,13 @@ export const PrBrowser = (): ReactNode => {
             status: "error",
             message: browse.error instanceof Error ? browse.error.message : String(browse.error),
             code: browse.error instanceof ApiError ? browse.error.code : undefined,
+            hint:
+              browse.error instanceof ApiError && typeof browse.error.payload?.hint === "string"
+                ? browse.error.payload.hint
+                : undefined,
             url:
               browse.error instanceof ApiError &&
-              browse.error.code === "sso-required" &&
+              (browse.error.code === "sso-required" || browse.error.code === "org-restricted") &&
               typeof browse.error.payload.url === "string"
                 ? browse.error.payload.url
                 : undefined,

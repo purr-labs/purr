@@ -257,6 +257,8 @@ export const createPrBrowser = ({
       const st = account?.state();
       const classified = responseError(error, {
         accountHost: account?.host().host,
+        accountSource: st?.kind === "signed-in" ? st.source : undefined,
+        scope: "read:prs",
         login:
           st?.kind === "signed-in"
             ? st.principal.login
@@ -271,6 +273,7 @@ export const createPrBrowser = ({
           ...(classified.code ? { code: classified.code } : {}),
           ...(classified.url ? { url: classified.url } : {}),
           ...(classified.org ? { org: classified.org } : {}),
+          ...(classified.hint ? { hint: classified.hint } : {}),
           remaining: remaining(),
         },
       };

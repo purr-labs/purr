@@ -17,6 +17,8 @@ import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
 export interface LaunchWebOptions {
   /** The PR to pre-open; `null` lands on the sessionless landing page. */
   initial: PrRef | null;
+  /** Pending launch target to resolve once signed in. */
+  launchTarget?: string | null;
   /** `0` lets the OS pick, as the desktop app does. */
   port: number;
   /** Whether to `open` the address in the default browser. */
@@ -77,6 +79,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   highlightService.warm();
   const server = await startServer({
     initial: options.initial,
+    launchTarget: options.launchTarget,
     port: options.port,
     open: options.open,
     shell: options.shell,

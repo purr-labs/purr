@@ -16,6 +16,7 @@ import type { Session } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type { SessionCacheDeps } from "../src/sessionCache.ts";
 import { createPrBrowser, type PrBrowseRemoteOutcome } from "../src/browse.ts";
+import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import { createSessionManager } from "../src/sessions.ts";
 import {
   ALL_SCOPE_PARAMS,
@@ -334,6 +335,45 @@ void test("a late old-generation response does not repopulate browse", async (_t
   // Next browse request under generation 2 must NOT hit cache from generation 1
   void browser(request);
   assert.equal(remoteCalls, 2, "late old-generation answer must not repopulate browse cache");
+});
+
+void test("a late old-generation response does not repopulate tab identities", async (_t) => {
+  const account = fakeAccount({ login: "user1", userId: "U_user1" });
+  await account.ready;
+
+  let resolveRemote!: (value: Record<string, never>) => void;
+  let remoteCalls = 0;
+
+  const identities = createPrIdentityProvider({
+    remote: () => {
+      remoteCalls++;
+      return new Promise((resolve) => {
+        resolveRemote = resolve;
+      });
+    },
+    saved: () => null,
+    generation: () => account.generation(),
+    budget: {
+      reserveFor: () => ({ ok: true as const }),
+      markExhausted: () => {},
+      snapshot: () => ({ remaining: 5000, resetAt: null, limit: 5000, exhaustedUntil: null }),
+    },
+  });
+
+  const refs = [{ owner: "octo", repo: "purr", number: 7 }];
+  const p1 = identities(refs);
+  assert.equal(remoteCalls, 1);
+
+  account.switchTo("token_gen2", { id: "U_user1", login: "user1" });
+  account.advance(60_000);
+  await account.lease();
+  assert.ok(account.generation() > 1);
+
+  resolveRemote({});
+  await p1;
+
+  void identities(refs);
+  assert.equal(remoteCalls, 2, "late old-generation answer must not repopulate the identity cache");
 });
 
 void test("a late old-generation response does not populate viewerLogin memo", async (t) => {

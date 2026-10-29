@@ -1805,6 +1805,8 @@ export interface RemoteSearchState {
   url?: string;
   /** Organization name when status is error and code is org-restricted or sso-required. */
   org?: string;
+  /** Permission hint for token auth when status is error. */
+  hint?: string;
 }
 
 /**
@@ -1979,6 +1981,20 @@ export interface BrowsePrRow extends SearchResultPr {
   stack?: PrStackSummary | null;
 }
 
+export type DeviceFlowState = "pending" | "denied" | "expired" | "done" | "failed";
+
+export interface DeviceAuthPayload {
+  flowId: string;
+  state: DeviceFlowState;
+}
+
+export interface DeviceCodeResponsePayload {
+  flowId: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+}
+
 /**
  * The GET /api/boot response: the PR the server pre-opened at launch, if
  * any, plus gh's resolved base repo for the server's cwd (null outside a
@@ -1993,15 +2009,21 @@ export interface AuthPayload {
   revision: string;
   state: "signed-out" | "unverified" | "signed-in";
   reason: "none" | "user" | "rejected" | null;
+  error?: string;
+  warning?: string;
+  retryAfterMs?: number;
   source: "gh" | "app" | "token" | null;
   host: string;
   login: string | null;
   ghAvailable: boolean;
-  credentialStorage: null;
+  credentialStorage: "keychain" | "file" | null;
+  device: DeviceAuthPayload | null;
+  appAvailable: boolean;
 }
 
 export interface BootPayload extends Partial<AuthPayload> {
   initialPr: PrRefPayload | null;
+  launchError?: { target: string; message: string } | null;
   currentRepo: string | null;
   viewer: string | null;
   /**

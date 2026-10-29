@@ -125,32 +125,3 @@ export const knownBinDirs = (platform: NodeJS.Platform, home: string): string[] 
   const user = home === "" ? [] : [`${home}/.nix-profile/bin`, `${home}/.local/bin`];
   return [...system, ...user];
 };
-
-const INSTALL_HINTS: Partial<Record<NodeJS.Platform, string>> = {
-  darwin: "Install it with `brew install gh`",
-  win32: "Install it with `winget install --id GitHub.cli`",
-};
-
-/**
- * The dialog text when no PATH has a working `gh`. Names the searched PATH so
- * a report of this dialog says where purr looked. `wslHasGh`: Windows only —
- * gh exists inside WSL, which purr (a Windows process) cannot run.
- */
-export const ghMissingMessage = ({
-  platform,
-  searched,
-  wslHasGh,
-}: {
-  platform: NodeJS.Platform;
-  searched: string;
-  wslHasGh: boolean;
-}): string => {
-  const install =
-    INSTALL_HINTS[platform] ?? "Install it (see https://github.com/cli/cli#installation)";
-  const lead = wslHasGh
-    ? "purr found the GitHub CLI (gh) inside WSL, but the purr app runs on Windows and needs gh there too.\n\n" +
-      `${install}, run \`gh auth login\`, then open purr again — or run purr from inside WSL instead.`
-    : "purr needs the GitHub CLI (gh) on your PATH.\n\n" +
-      `${install}, run \`gh auth login\`, then open purr again.`;
-  return `${lead}\n\nSearched: ${searched}`;
-};

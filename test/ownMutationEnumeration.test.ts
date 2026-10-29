@@ -81,6 +81,11 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["POST dependency-screen", "a read: many dependency screens in one body; mutates nothing"],
   ["POST outbox/adopt", "purr-local outbox state; the replay is its own off-path sync"],
   ["POST outbox/discard", "purr-local outbox state; drops local queued writes"],
+  ["POST /api/auth/device", "starts OAuth device flow; touches no PR state"],
+  ["DELETE /api/auth/device", "cancels active device flow; touches no PR state"],
+  ["POST /api/auth/gh", "selects gh source; touches no PR state"],
+  ["POST /api/auth/token", "activates personal access token; touches no PR state"],
+  ["POST /api/auth/sign-out", "signs out account; touches no PR state"],
 ];
 
 interface Delegate {

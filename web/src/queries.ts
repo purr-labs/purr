@@ -18,6 +18,7 @@ import type {
   NextCommitPayload,
   LineNavigation,
   LineHistoryStart,
+  AuthPayload,
   BlobPayload,
   BootPayload,
   ClonePayload,
@@ -774,6 +775,8 @@ export const isGitHubDerivedQuery = (query: Query): boolean => {
   );
 };
 
+export const authKey = ["auth"] as const;
+
 export const handleAccountRevisionChange = async (
   client: QueryClient = queryClient,
 ): Promise<void> => {
@@ -783,6 +786,7 @@ export const handleAccountRevisionChange = async (
   useUi.setState({ identities: {} });
   dropQueuedIntents();
   void client.invalidateQueries({ queryKey: ["boot"], refetchType: "all" });
+  void client.invalidateQueries({ queryKey: authKey, refetchType: "all" });
 };
 
 onAccountRevisionChange(async () => {
@@ -3181,6 +3185,19 @@ export const useBoot = (enabled: boolean): UseQueryResult<BootPayload> =>
     retry: (failures: number, error: Error) =>
       error instanceof DiscardedResponseError && failures < 5,
     retryDelay: (failures: number) => 250 * 2 ** failures,
+  });
+
+/** The account auth state (status, login, source, host, device flow, credentialStorage). */
+export const useAuth = (): UseQueryResult<AuthPayload> =>
+  useQuery({
+    queryKey: authKey,
+    queryFn: () => api<AuthPayload>("/api/auth"),
+    refetchInterval: (query) => {
+      if (query.state.data?.device?.state === "pending") {
+        return 1_000;
+      }
+      return query.state.data?.retryAfterMs ?? false;
+    },
   });
 
 /** Saved purr sessions plus the cwd repo's open PRs, for the landing list. */

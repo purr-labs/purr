@@ -604,3 +604,57 @@ void test("stack round-trips through the identity route; the offline floor never
   assert.equal(offline.remote.status, "offline");
   assert.equal("stack" in (offline.identities["octo/purr#7"] ?? {}), false);
 });
+
+/* ------------------------------------------------- 29: account changes */
+
+void test("signing back in re-asks GitHub instead of serving the signed-out answer", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "PrIdentityFields",
+    identityResponse({
+      p0: identityNode("Add widgets to the settings modal", {
+        stackEntry: { position: 1 },
+        stack: { number: 314, size: 2, baseRefName: "main", entries: { nodes: [] } },
+      }),
+    }),
+  );
+  const base = await startTestServer(t, gh);
+
+  await gh.account.signOut();
+  const signedOut = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(signedOut.remote.status, "error");
+
+  await gh.account.useGh();
+  const signedIn = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
+  assert.equal(signedIn.identities["octo/purr#7"]?.stack?.number, 314);
+});
+
+void test("a different user never gets the previous user's cached answer", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "PrIdentityFields",
+    identityResponse({ p0: identityNode("Add widgets to the settings modal") }),
+  );
+  const base = await startTestServer(t, gh);
+
+  await fetch(url(base, ["octo/purr#7"]));
+  assert.equal(identityRequests(gh).length, 1);
+
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  await fetch(url(base, ["octo/purr#7"]));
+  assert.equal(identityRequests(gh).length, 2, "a principal change must drop the identity cache");
+});

@@ -18,6 +18,7 @@ import {
   type FingerprintStore,
 } from "../src/account/fingerprints.ts";
 import { readGhToken } from "../src/account/ghSource.ts";
+import { createInMemorySettingsStore } from "../src/account/settings.ts";
 
 function createInMemoryFingerprintStore(): FingerprintStore {
   const store = new Map<string, Principal>();
@@ -470,7 +471,7 @@ void test("reportUnauthorized(stale) no-op; reportUnauthorized(current) re-reads
     generation: currentLease.generation - 1,
   };
 
-  await account.reportUnauthorized(staleLease);
+  await account.reportUnauthorized(staleLease, fingerprint(token));
   assert.equal(ghTokenReadCalls, readsAtStart, "stale lease must be a no-op");
   assert.deepEqual(account.state(), {
     kind: "signed-in",
@@ -479,7 +480,7 @@ void test("reportUnauthorized(stale) no-op; reportUnauthorized(current) re-reads
   });
 
   // Reporting current lease
-  await account.reportUnauthorized(currentLease);
+  await account.reportUnauthorized(currentLease, fingerprint(token));
   assert.equal(ghTokenReadCalls, readsAtStart + 1, "current lease re-reads gh token once");
   assert.deepEqual(account.state(), {
     kind: "signed-out",
@@ -802,8 +803,8 @@ void test("two concurrent reportUnauthorized(sameLease) → generation bumped ex
   });
 
   await Promise.all([
-    account.reportUnauthorized(currentLease),
-    account.reportUnauthorized(currentLease),
+    account.reportUnauthorized(currentLease, fingerprint(token)),
+    account.reportUnauthorized(currentLease, fingerprint(token)),
   ]);
 
   assert.equal(account.generation(), initialGen + 1);
@@ -1390,4 +1391,150 @@ void test("signed-in(U1) → unverified(T2) → T2 rejected fires onChange with 
   assert.equal(changes[1]?.previous, null);
   assert.equal(changes[1]?.next, null);
   assert.equal(changes[1]?.generation, 3);
+});
+
+void test("activate: cancellation scheduled between persistence and caller continuation leaves settings and secret unchanged", async () => {
+  const ctl = new AbortController();
+  const map = new Map([["github.com:U", "old"]]);
+  const settings = createInMemorySettingsStore();
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U", login: "u" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    settings,
+    now: Date.now,
+    secrets: (() => {
+      let chain: Promise<void> = Promise.resolve();
+      return {
+        kind: "keychain" as const,
+        get: async (k: string) => map.get(k) ?? null,
+        set: async (k: string, v: string) => {
+          map.set(k, v);
+          if (v === "cancelled") {
+            await new Promise<void>((resolve) => {
+              queueMicrotask(() => {
+                ctl.abort();
+                resolve();
+              });
+            });
+          }
+        },
+        delete: async (k: string) => {
+          map.delete(k);
+        },
+        exclusive<T>(fn: () => Promise<T>): Promise<T> {
+          const next = chain.then(fn, fn);
+          chain = next.then(
+            () => {},
+            () => {},
+          );
+          return next;
+        },
+      };
+    })(),
+  });
+  await account.ready;
+
+  await assert.rejects(
+    account.activate("app", "cancelled", { signal: ctl.signal }),
+    AccountChangedError,
+  );
+  assert.equal(account.state().kind, "signed-out");
+  assert.deepEqual(settings.get(), { mode: "auto", activeUserId: undefined });
+  assert.equal(map.get("github.com:U"), "old");
+});
+
+void test("activate: snapshot read failure rejects activation before writing and preserves existing secret on cancel", async () => {
+  const ctl = new AbortController();
+  let secret = "old";
+  let writeAttempted = false;
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U", login: "u" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: Date.now,
+    secrets: (() => {
+      let chain: Promise<void> = Promise.resolve();
+      return {
+        kind: "keychain" as const,
+        get: async () => {
+          throw new Error("read denied");
+        },
+        set: async (_k: string, v: string) => {
+          writeAttempted = true;
+          secret = v;
+          ctl.abort();
+        },
+        delete: async () => {
+          secret = "DELETED";
+        },
+        exclusive<T>(fn: () => Promise<T>): Promise<T> {
+          const next = chain.then(fn, fn);
+          chain = next.then(
+            () => {},
+            () => {},
+          );
+          return next;
+        },
+      };
+    })(),
+  });
+  await account.ready;
+
+  await assert.rejects(account.activate("app", "cancelled", { signal: ctl.signal }), /read denied/);
+  assert.equal(writeAttempted, false, "must not attempt secret write when snapshot read fails");
+  assert.equal(secret, "old", "original secret must be preserved untouched");
+  assert.equal(account.state().kind, "signed-out");
+});
+
+void test("activate: snapshot read failure rejects activation before writing and preserves existing secret on settings failure", async () => {
+  let secret = "old";
+  let writeAttempted = false;
+  const settings = createInMemorySettingsStore();
+  settings.set = () => {
+    throw new Error("settings write failed");
+  };
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U", login: "u" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    settings,
+    now: Date.now,
+    secrets: (() => {
+      let chain: Promise<void> = Promise.resolve();
+      return {
+        kind: "keychain" as const,
+        get: async () => {
+          throw new Error("read denied");
+        },
+        set: async (_k: string, v: string) => {
+          writeAttempted = true;
+          secret = v;
+        },
+        delete: async () => {
+          secret = "DELETED";
+        },
+        exclusive<T>(fn: () => Promise<T>): Promise<T> {
+          const next = chain.then(fn, fn);
+          chain = next.then(
+            () => {},
+            () => {},
+          );
+          return next;
+        },
+      };
+    })(),
+  });
+  await account.ready;
+
+  await assert.rejects(account.activate("app", "candidate"), /read denied/);
+  assert.equal(writeAttempted, false, "must not attempt secret write when snapshot read fails");
+  assert.equal(secret, "old", "original secret must be preserved untouched");
+  assert.equal(account.state().kind, "signed-out");
 });

@@ -10,11 +10,12 @@ if (process.env.PURR_PRINT_EXEC_ARGV === "1") {
 import { parseArgs } from "node:util";
 
 import * as review from "../src/review.ts";
-import { createGitHubContext, type GitHubContext } from "../src/github.ts";
+import { createGitHubContext } from "../src/github.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
-import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
+import { cacheDir, type PrRef } from "../src/sessions.ts";
+import { resolveLaunchTarget } from "../src/launchTarget.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
 import { runTui } from "../src/tui.ts";
@@ -135,41 +136,6 @@ const printStatus = async (session: Session): Promise<void> => {
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
-/** The repo the cwd's branch belongs to, split into a PR ref with `number`. */
-const refInCwdRepo = async (number: number, context: GitHubContext): Promise<PrRef> => {
-  const repo = await context.github.currentRepo();
-  const [owner, name] = repo.split("/");
-  if (!owner || !name) throw new Error(`unexpected repo name: ${repo}`);
-  // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
-  return { owner: owner.toLowerCase(), repo: name.toLowerCase(), number };
-};
-
-/**
- * An explicit `purr <pr>` argument: number, URL, owner/repo#N, or branch.
- * URLs and owner/repo#N resolve anywhere. Everything else — bare numbers and
- * branch names — resolves against the upstream/base repo, not `origin`.
- */
-const resolveTargetRef = async (spec: string, context: GitHubContext): Promise<PrRef> => {
-  const parsed = parsePrRef(spec);
-  if (parsed) return parsed;
-  if (!(await insideRepo())) {
-    throw new Error(
-      `cannot resolve "${spec}" — pass a PR URL or owner/repo#N, or run inside a clone`,
-    );
-  }
-  return refInCwdRepo((await context.github.pullRequest(spec)).number, context);
-};
-
-/** The fast path: on a PR branch inside a clone, pre-open that PR. */
-const inferRef = async (context: GitHubContext): Promise<PrRef | null> => {
-  if (!(await insideRepo())) return null;
-  try {
-    return await refInCwdRepo((await context.github.pullRequest()).number, context);
-  } catch {
-    return null; // no PR for this branch — launch sessionless
-  }
-};
-
 const main = async () => {
   const hostSelection = selectHost({
     env: process.env,
@@ -210,6 +176,12 @@ const main = async () => {
 
   const context = createGitHubContext({ host: hostSelection.host });
   await context.account.ready;
+
+  const isWebOrGc = command === "web" || command === "gc";
+  if (!isWebOrGc && context.account.state().kind === "signed-out") {
+    console.error("Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
+    process.exit(1);
+  }
 
   if (command === "status" || command === "sync") {
     loadWhitespaceMode();
@@ -291,9 +263,22 @@ const main = async () => {
         }
         process.env.PURR_HISTORY = options.history;
       }
+      let initial: PrRef | null = null;
+      let launchTarget: string | null = null;
+      const acctState = context.account.state();
+      if (acctState.kind === "signed-in") {
+        // Signed in at startup: resolve immediately via resolveLaunchTarget.
+        // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
+        initial = await resolveLaunchTarget(context.github, target);
+      } else {
+        // Not signed in at startup (signed-out OR unverified):
+        // Keep raw target as pending launch intent; do NOT attempt resolution yet.
+        launchTarget = target !== undefined ? target : (await insideRepo()) ? "" : null;
+      }
+
       const { server, stopBackground } = await launchWeb({
-        initial:
-          target !== undefined ? await resolveTargetRef(target, context) : await inferRef(context),
+        initial,
+        launchTarget,
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
         github: context.github,

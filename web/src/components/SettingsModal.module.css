@@ -42,3 +42,38 @@
   font-size: var(--fs-caption);
   color: var(--text-muted);
 }
+
+.settings-error {
+  margin: 0;
+  font-size: var(--fs-caption);
+  color: var(--red);
+}
+
+.settings-link {
+  color: var(--accent);
+  text-decoration: none;
+  font-size: var(--fs-caption);
+}
+
+.settings-link:hover {
+  text-decoration: underline;
+}
+
+.account-signed-in {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 8px);
+}
+
+.account-actions {
+  display: flex;
+  gap: var(--space-4, 8px);
+  align-items: center;
+}
+
+.account-options-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4, 8px);
+  margin-top: var(--space-4, 8px);
+}

@@ -6,7 +6,8 @@
 import { basename } from "node:path";
 
 import { describeGitFailure, GitError, RepoMissingError } from "./git.ts";
-import { AccountChangedError, SignedOutError } from "./account/account.ts";
+import { AccountChangedError, AuthAccountChangedError, SignedOutError } from "./account/account.ts";
+import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { AccountNotWritableError } from "./githubTransport.ts";
 import {
   describeGitHubFailure,
@@ -77,21 +78,34 @@ export const stringifyStderr = (value: unknown): string | undefined => {
   return undefined;
 };
 
-export interface ResponseErrorOptions {
-  accountHost?: string;
-  login?: string;
-  isPr?: boolean;
-}
-
 export interface ResponseError {
   error?: string;
   message: string;
   detail?: string;
+  hint?: string;
   code?: string;
   status?: number;
   login?: string;
   url?: string;
   org?: string;
+}
+
+export type RouteScope = "read:prs" | "read:contents" | "write:prs" | "write:contents";
+
+const HINT_BY_SCOPE: Record<RouteScope, string> = {
+  "write:contents": "contents write",
+  "write:prs": "pull requests write",
+  "read:prs": "pull requests read",
+  "read:contents": "contents read",
+};
+
+export interface ResponseErrorOptions {
+  accountHost?: string;
+  accountSource?: string;
+  scope?: RouteScope;
+  login?: string;
+  isPr?: boolean;
+  oauthClientId?: string;
 }
 
 export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
@@ -100,6 +114,7 @@ export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
     message: resp.message,
     ...(resp.code !== undefined && { code: resp.code }),
     ...(resp.detail !== undefined && { detail: resp.detail }),
+    ...(resp.hint !== undefined && { hint: resp.hint }),
     ...(resp.url !== undefined && { url: resp.url }),
     ...(resp.org !== undefined && { org: resp.org }),
     ...(resp.login !== undefined && { login: resp.login }),
@@ -109,6 +124,9 @@ export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
 export const responseError = (error: unknown, options?: ResponseErrorOptions): ResponseError => {
   if (error instanceof SignedOutError) {
     return { message: "signed out", code: "signed-out", status: 401 };
+  }
+  if (error instanceof AuthAccountChangedError) {
+    return { message: error.message, error: error.message, code: "account-changed", status: 409 };
   }
   if (error instanceof AccountChangedError) {
     return { message: "account changed", code: "account-changed", status: 409 };
@@ -162,11 +180,16 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
     if (orgRestr) {
       const org = orgRestr.org;
       const message = `${org} only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.`;
+      const clientId = options?.oauthClientId?.trim();
+      const url = clientId
+        ? `https://github.com/settings/connections/applications/${clientId}`
+        : undefined;
       return {
         status: 403,
         code: "org-restricted",
         org,
         message,
+        ...(url ? { url } : {}),
       };
     }
 
@@ -177,11 +200,13 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
         const message = cleanLogin
           ? `doesn't exist, or @${cleanLogin} can't see it`
           : "doesn't exist, or you can't see it";
+        const isPat = options?.accountSource === "token";
         return {
           status: 404,
           code: "not-found-or-inaccessible",
           ...(cleanLogin ? { login: cleanLogin } : {}),
           message,
+          ...(isPat ? { hint: "repository access" } : {}),
         };
       }
       return {
@@ -192,11 +217,19 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
 
     if (error.status === 403) {
       const detail = describeGitHubFailure(error);
+      const isPat = options?.accountSource === "token";
+      const hint =
+        isPat && options?.scope
+          ? HINT_BY_SCOPE[options.scope]
+          : isPat
+            ? "contents read"
+            : undefined;
       return {
         status: 403,
         code: "forbidden",
         message: "GitHub refused this request",
         ...(detail ? { detail } : {}),
+        ...(hint ? { hint } : {}),
       };
     }
 
@@ -227,6 +260,12 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
     return {
       status: 404,
       message: error.message || "subject not found",
+    };
+  }
+  if (error instanceof CredentialLockBusyError) {
+    return {
+      status: 503,
+      message: "Another purr is updating your sign-in. Try again.",
     };
   }
   if (error instanceof GitHubNetworkError) {

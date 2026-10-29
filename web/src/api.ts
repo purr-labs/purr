@@ -114,7 +114,7 @@ export class DiscardedResponseError extends Error {
   }
 }
 
-export type AdoptionKind = "boot" | "auth" | "normal";
+export type AdoptionKind = "boot" | "auth" | "authMutation" | "normal";
 
 export type AdoptionResult =
   | { decision: "adopt"; revision: string }
@@ -125,6 +125,9 @@ export type AdoptionResult =
 const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
   "/api/boot": "boot",
   "/api/auth": "auth",
+  "/api/auth/token": "authMutation",
+  "/api/auth/gh": "authMutation",
+  "/api/auth/sign-out": "authMutation",
 };
 
 export const pathKindOf = (path: string): AdoptionKind => {
@@ -158,7 +161,7 @@ export const adoptionOf = (
     return { decision: "pass" };
   }
 
-  if (kind === "auth") {
+  if (kind === "auth" || kind === "authMutation") {
     if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
       return {
         decision: "discard",
@@ -268,8 +271,8 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
   const isNonGet = method !== "GET" && method !== "HEAD";
   const pathKind = pathKindOf(path);
 
-  // If auth resync is running and this is not auth itself, wait for it
-  if (inFlightAuth !== null && pathKind === "normal") {
+  // If auth resync is running and this is not boot/auth read, wait for it
+  if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
     await inFlightAuth;
   }
 
@@ -373,7 +376,7 @@ export async function* apiNdjson<T extends { kind: string }>(
   signal: AbortSignal,
 ): AsyncGenerator<T> {
   const pathKind = pathKindOf(path);
-  if (inFlightAuth !== null && pathKind === "normal") {
+  if (inFlightAuth !== null && pathKind !== "boot" && pathKind !== "auth") {
     await inFlightAuth;
   }
   const requestRevision = currentRevision;

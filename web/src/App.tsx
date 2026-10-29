@@ -54,6 +54,7 @@ import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
+import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
 import { Toast } from "./components/Toast.tsx";
@@ -71,6 +72,7 @@ import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { findController } from "./lib/findController.ts";
 import {
   cachedSession,
+  useAuth,
   useBoot as useBootQuery,
   useClone,
   useReview,
@@ -78,6 +80,7 @@ import {
 } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
+import { patHintMessage } from "./lib/patHints.ts";
 import {
   closeTab,
   focusMergeBox,
@@ -279,13 +282,34 @@ const usePrRoute = (): boolean => {
   if (pr !== null && !restoredActiveTab) applied.current = true;
   const boot = useBootQuery(!applied.current);
   const initialPr = boot.data?.initialPr ?? null;
+  const isSignedIn = boot.data?.state === "signed-in";
+  const launchError = boot.data?.launchError ?? null;
+  const launchErrorHandled = useRef(false);
+
+  useEffect(() => {
+    if (launchError && !launchErrorHandled.current) {
+      launchErrorHandled.current = true;
+      if (!applied.current) {
+        toast(`Could not open ${launchError.target}: ${launchError.message}`);
+      }
+    }
+  }, [launchError]);
+
   const settled =
-    applied.current || boot.isError || (boot.data !== undefined && initialPr === null);
+    applied.current ||
+    boot.isError ||
+    (boot.data !== undefined && (initialPr === null || !isSignedIn || launchError !== null));
   useEffect(() => {
     if (applied.current || boot.data === undefined) return;
-    applied.current = true;
-    if (initialPr) openPr(initialPr);
-  }, [boot.data, initialPr]);
+    if (initialPr) {
+      applied.current = true;
+      openPr(initialPr);
+    } else if (launchError) {
+      applied.current = true;
+    } else if (isSignedIn) {
+      applied.current = true;
+    }
+  }, [boot.data, initialPr, isSignedIn, launchError]);
   // A boot that fails or times out (see `BOOT_TIMEOUT_MS`) must not wedge the
   // app: the route settles as "no CLI PR" and whatever was restored stands. Said
   // out loud, because silently ignoring the launch argument would otherwise look
@@ -1132,6 +1156,8 @@ export const App = (): ReactNode => {
   const sidebarOpen = useUi((state) => state.sidebarOpen);
   const settled = usePrRoute();
   const session = useSession();
+  const authQuery = useAuth();
+  const isSignedOut = authQuery.data?.state === "signed-out";
   const sidebarRef = useRef<HTMLElement | null>(null);
   const viewport = useViewportWidth();
   // Budgeted before the pane so the two can't chase each other: the sidebar
@@ -1216,114 +1242,134 @@ export const App = (): ReactNode => {
 
   const panelId = "active-pr-panel";
 
-  const content: ReactNode =
-    activeCommit !== null ? (
-      <CommitViewer
-        key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
-        commit={activeCommit}
-      />
-    ) : pr === null ? (
-      <Landing />
-    ) : session.data === undefined &&
-      session.isError &&
-      !(session.error instanceof DiscardedResponseError) ? (
-      <main
-        className="pr-loading"
-        role="alert"
-        id={panelId}
-        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
-      >
-        <p>
-          Could not open {pr.owner}/{pr.repo}#{pr.number}
-        </p>
-        <p className="pr-loading-hint">
-          {isCloneBusyError(session.error) ? (
-            // Not a failure and not an offline: this repo's history download is
-            // in its final fetch and holds the clone. `useCloneBusyRetry`
-            // above is already watching for that to end, so this line explains
-            // a wait rather than asking for anything.
-            "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
-          ) : isOwnershipError(session.error) ? (
-            (session.error?.message ?? "This PR is open in another purr window.")
-          ) : session.error instanceof ApiError &&
-            session.error.code === "sso-required" &&
-            typeof session.error.payload.url === "string" ? (
-            <a href={session.error.payload.url} target="_blank" rel="noreferrer">
-              {session.error.message}
-            </a>
-          ) : session.error instanceof ApiError &&
-            session.error.code === "forbidden" &&
-            typeof session.error.payload.detail === "string" ? (
-            `${session.error.message} — ${session.error.payload.detail}`
-          ) : isOfflineError(session.error) || isNetworkError(session.error) ? (
-            "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
-          ) : (
-            ((session.error as Error | null)?.message ?? "unknown error")
-          )}
-        </p>
-        <button type="button" className="btn" onClick={() => void session.refetch()}>
-          Try again
-        </button>
-        <MergeOperationsWithoutSession />
-      </main>
-    ) : session.data === undefined ? (
-      // A tab whose session is still building (a cold auto-clone can take tens of
-      // seconds) shows a lightweight loading view instead of empty PR chrome —
-      // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
-      // working while the build runs.
-      <main
-        className="pr-loading"
-        id={panelId}
-        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
-      >
-        <SessionLoadingView pr={pr} />
-        {/* A session that never finishes building must not hide a persisted
-            merge outcome either (async-merge spec §3.6). */}
-        <MergeOperationsWithoutSession />
-      </main>
-    ) : (
-      <main
-        className="layout"
-        id={panelId}
-        aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
-      >
-        {sidebarOpen && (
+  const content: ReactNode = isSignedOut ? (
+    <SignIn />
+  ) : activeCommit !== null ? (
+    <CommitViewer
+      key={`${activeCommit.owner}/${activeCommit.repo}@${activeCommit.oid}^${activeCommit.parent ?? ""}`}
+      commit={activeCommit}
+    />
+  ) : pr === null ? (
+    <Landing />
+  ) : session.data === undefined &&
+    session.isError &&
+    !(session.error instanceof DiscardedResponseError) ? (
+    <main
+      className="pr-loading"
+      role="alert"
+      id={panelId}
+      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+    >
+      <p>
+        Could not open {pr.owner}/{pr.repo}#{pr.number}
+      </p>
+      <p className="pr-loading-hint">
+        {isCloneBusyError(session.error) ? (
+          // Not a failure and not an offline: this repo's history download is
+          // in its final fetch and holds the clone. `useCloneBusyRetry`
+          // above is already watching for that to end, so this line explains
+          // a wait rather than asking for anything.
+          "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
+        ) : isOwnershipError(session.error) ? (
+          (session.error?.message ?? "This PR is open in another purr window.")
+        ) : session.error instanceof ApiError &&
+          session.error.code === "sso-required" &&
+          typeof session.error.payload.url === "string" ? (
+          <a href={session.error.payload.url} target="_blank" rel="noreferrer">
+            {session.error.message}
+          </a>
+        ) : session.error instanceof ApiError && session.error.code === "org-restricted" ? (
           <>
-            <Sidebar
-              sidebarRef={sidebarRef}
-              style={sidebarStyle}
-              splitHandleProps={splitHandle.handleProps}
-            />
-            <div
-              className="sidebar-resize-handle"
-              aria-label="Resize the sidebar"
-              title="Drag to resize (double-click to reset)"
-              {...widthHandle.handleProps}
-            />
+            {session.error.message}
+            {typeof session.error.payload.url === "string" ? (
+              <>
+                {" "}
+                <a href={session.error.payload.url} target="_blank" rel="noreferrer">
+                  Request approval
+                </a>
+                .
+              </>
+            ) : null}
           </>
+        ) : session.error instanceof ApiError &&
+          session.error.code === "forbidden" &&
+          typeof session.error.payload.detail === "string" ? (
+          `${session.error.message} — ${session.error.payload.detail}`
+        ) : isOfflineError(session.error) || isNetworkError(session.error) ? (
+          "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+        ) : (
+          ((session.error as Error | null)?.message ?? "unknown error")
         )}
-        <section className="content">
-          <JumpBar />
-          {/* Keyed per PR: each tab gets its own Dockview instance, restored
+      </p>
+      {session.error instanceof ApiError &&
+        (session.error.code === "not-found-or-inaccessible" ||
+          session.error.code === "forbidden") &&
+        typeof session.error.payload.hint === "string" && (
+          <p className="pr-loading-hint">{patHintMessage(session.error.payload.hint)}</p>
+        )}
+      <button type="button" className="btn" onClick={() => void session.refetch()}>
+        Try again
+      </button>
+      <MergeOperationsWithoutSession />
+    </main>
+  ) : session.data === undefined ? (
+    // A tab whose session is still building (a cold auto-clone can take tens of
+    // seconds) shows a lightweight loading view instead of empty PR chrome —
+    // the tab strip stays fully interactive, so other tabs (and ⌘K) keep
+    // working while the build runs.
+    <main
+      className="pr-loading"
+      id={panelId}
+      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+    >
+      <SessionLoadingView pr={pr} />
+      {/* A session that never finishes building must not hide a persisted
+            merge outcome either (async-merge spec §3.6). */}
+      <MergeOperationsWithoutSession />
+    </main>
+  ) : (
+    <main
+      className="layout"
+      id={panelId}
+      aria-label={pr ? `${pr.owner}/${pr.repo}#${pr.number}` : undefined}
+    >
+      {sidebarOpen && (
+        <>
+          <Sidebar
+            sidebarRef={sidebarRef}
+            style={sidebarStyle}
+            splitHandleProps={splitHandle.handleProps}
+          />
+          <div
+            className="sidebar-resize-handle"
+            aria-label="Resize the sidebar"
+            title="Drag to resize (double-click to reset)"
+            {...widthHandle.handleProps}
+          />
+        </>
+      )}
+      <section className="content">
+        <JumpBar />
+        {/* Keyed per PR: each tab gets its own Dockview instance, restored
               from its serialized layout when the tab is (re)activated. */}
-          <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
-        </section>
-        {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the
+        <PrDock key={prTabKey(pr)} prKey={prTabKey(pr)} />
+      </section>
+      {/* The Inspector is PR-level, so it sits OUTSIDE `.content`: the
             dock stays a diff-only surface, and toggling this column never
             touches a panel's file. */}
-        {inspectorOpen && (
-          <>
-            <div
-              className="inspector-resize-handle conversation-resize-handle"
-              aria-label="Resize the inspector"
-              title="Drag to resize (double-click to reset)"
-              {...inspectorHandle.handleProps}
-            />
-            <Inspector width={inspectorHandle.value} paneRef={inspectorRef} />
-          </>
-        )}
-      </main>
-    );
+      {inspectorOpen && (
+        <>
+          <div
+            className="inspector-resize-handle conversation-resize-handle"
+            aria-label="Resize the inspector"
+            title="Drag to resize (double-click to reset)"
+            {...inspectorHandle.handleProps}
+          />
+          <Inspector width={inspectorHandle.value} paneRef={inspectorRef} />
+        </>
+      )}
+    </main>
+  );
 
   return (
     <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>

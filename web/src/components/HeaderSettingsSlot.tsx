@@ -6,7 +6,7 @@ import { Tooltip } from "./Tooltip.tsx";
 
 /**
  * The header's top-right slot (row 1, flush with the title). It holds the
- * settings cogwheel: theme and color-vision live in the Settings modal
+ * settings cogwheel: GitHub account, theme, and color-vision live in the Settings modal
  * (`SettingsModal.tsx`, ⌘,) rather than inline, because they are settings,
  * not PR actions, and the header's real estate is scarce. Whatever this slot
  * renders, `Header.tsx` keeps rendering `<HeaderSettingsSlot />` — swapping
@@ -18,7 +18,7 @@ export const HeaderSettingsSlot = (): ReactNode => (
   // swap of this slot's contents can't silently regress it by reaching for
   // a child class that happens not to be `flex: none`.
   <span className="header-settings-slot">
-    <Tooltip content="Settings — theme, color vision (⌘,)">
+    <Tooltip content="Settings — GitHub account, theme, color vision (⌘,)">
       <button
         type="button"
         className="btn btn-icon-btn"

@@ -1,24 +1,61 @@
 import { randomUUID } from "node:crypto";
 import { hostProfile, type HostProfile } from "./hostProfile.ts";
 import { fingerprint, type FingerprintStore } from "./fingerprints.ts";
+import { type SecretStore } from "./secrets.ts";
+import {
+  createInMemorySettingsStore,
+  sourceOf,
+  type AccountMode,
+  type SettingsStore,
+} from "./settings.ts";
 import { isUnauthorized } from "../githubErrors.ts";
+import {
+  createAppCredential,
+  CredentialNeedsSignIn,
+  parseStoredCredential,
+  RefreshTransientError,
+  RETRY_MS,
+  serializeCredential,
+  signInCopy,
+  UNSAVED_ROTATION_WARNING,
+  type AppCredential,
+} from "./appCredential.ts";
 
+export type { AccountMode, SettingsStore };
 export type Source = "gh" | "app" | "token";
 export type Principal = { host: string; userId: string; login: string };
 export type Viewer = { id: string; login: string };
 
+export {
+  parseStoredCredential,
+  serializeCredential,
+  getAccessTokenUrl,
+  validateRefreshDestination,
+  sanitizeRefreshError,
+} from "./appCredential.ts";
+export type { AppCredential } from "./appCredential.ts";
 export const isSamePrincipal = (
   a: Principal | null | undefined,
   b: Principal | null | undefined,
 ): boolean => Boolean(a && b && a.host === b.host && a.userId === b.userId);
-export type AccountState =
-  | { kind: "signed-out"; reason: "none" | "user" | "rejected" }
-  | { kind: "unverified"; source: Source }
-  | { kind: "signed-in"; source: Source; principal: Principal };
 
+export const isGhMode = (mode: AccountMode): boolean => sourceOf(mode) === "gh";
+export type AccountState =
+  | {
+      kind: "signed-out";
+      reason: "none" | "user" | "rejected";
+      error?: string;
+      retryAfterMs?: number;
+    }
+  | { kind: "unverified"; source: Source }
+  | { kind: "signed-in"; source: Source; principal: Principal; warning?: string };
+
+// Rotation keeps the generation, so a current lease's token can change;
+// identity is fenced by generation and principal.
 export interface Lease {
   readonly kind: "current" | "candidate"; // candidate: viewer validation of a credential not yet active
   readonly generation: number;
+  readonly source?: Source;
   readonly profile: HostProfile;
   readonly principal: Principal | null;
   readonly writable: boolean; // captured: true only for a current lease of a signed-in account
@@ -29,6 +66,13 @@ export class AccountChangedError extends Error {
   constructor(message = "not dispatched") {
     super(message);
     this.name = "AccountChangedError";
+  }
+}
+
+export class AuthAccountChangedError extends AccountChangedError {
+  constructor(message = "Your GitHub account changed while signing in — try again.") {
+    super(message);
+    this.name = "AuthAccountChangedError";
   }
 }
 
@@ -49,7 +93,11 @@ export interface Account {
   isCurrent(lease: Lease): boolean;
   canWrite(): boolean; // signed-in only
   whenWritable(): Promise<void>;
-  reportUnauthorized(lease: Lease): Promise<void>;
+  reportUnauthorized(
+    lease: Lease,
+    sentFingerprint: string | null,
+    opts?: { allowRefresh?: boolean },
+  ): Promise<boolean>;
   ghAvailable(): boolean;
   lastKnownPrincipal(): Principal | null;
   onChange(
@@ -59,7 +107,20 @@ export interface Account {
       generation: number;
     }) => void,
   ): () => void;
+  useGh(): Promise<Principal>;
+  activate(
+    source: "app" | "token",
+    tokenOrCredential: string | AppCredential,
+    opts?: { expectedGeneration?: number; signal?: AbortSignal },
+  ): Promise<Principal>;
+  signOut(): Promise<void>;
+  mode(): "auto" | { source: Source } | "signed-out";
+  credentialStorage(): "keychain" | "file" | null;
+  retryStoredCredential(): Promise<void>;
 }
+
+const UNREADABLE_KEYCHAIN_COPY =
+  "purr can't read your GitHub sign-in from the keychain. Unlock it and purr will try again.";
 
 function authorizeUrl(token: string, profile: HostProfile, url: string): string | null {
   let parsed: URL;
@@ -105,20 +166,51 @@ export const createAccount = (deps: {
   fingerprints: FingerprintStore;
   now: () => number;
   ttlMs?: number;
+  settings?: SettingsStore;
+  secrets?: SecretStore;
+  clientId?: string;
+  fetch?: typeof fetch;
+  onRefreshNetworkError?: (err: RefreshTransientError) => void;
 }): Account => {
   const profile = hostProfile(deps.host);
   const ttlMs = deps.ttlMs ?? 60_000;
   const bootNonce = randomUUID();
+  const customFetch = deps.fetch ?? globalThis.fetch;
+
+  const settingsStore = deps.settings ?? createInMemorySettingsStore({ mode: "auto" });
+  let inMemoryChain: Promise<void> = Promise.resolve();
+  const inMemorySecrets: SecretStore = {
+    kind: "keychain",
+    async get(): Promise<string | null> {
+      return null;
+    },
+    async set(): Promise<void> {},
+    async delete(): Promise<void> {},
+    exclusive<T>(fn: () => Promise<T>): Promise<T> {
+      const next = inMemoryChain.then(fn, fn);
+      inMemoryChain = next.then(
+        () => {},
+        () => {},
+      );
+      return next;
+    },
+  };
+  const secretStore = deps.secrets ?? inMemorySecrets;
 
   let currentGeneration = 1;
   let state: AccountState = { kind: "signed-out", reason: "none" };
   let currentToken: string | null = null;
+  let appCredential: ReturnType<typeof createAppCredential> | null = null;
   let lastReadTime = 0;
   let lastViewerAttemptTime = 0;
   let lastPrincipal: Principal | null = null;
   let lastKnown: Principal | null = null;
   let lastRejectedToken: string | null = null;
+  let refreshedThenRefusedToken: string | null = null;
+  let refreshedDuringVerifyToken: string | null = null;
   let ghAvailable = false;
+  let bootReadFailed = false;
+  let lastCredentialReadTime = 0;
 
   const rejectedFingerprints = new Set<string>();
 
@@ -170,21 +262,25 @@ export const createAccount = (deps: {
     principal: Principal | null,
     gen = currentGeneration,
   ): Lease {
-    return {
+    const lease: Lease = {
       kind,
       generation: gen,
+      source: sourceOf(settingsStore.get().mode) ?? undefined,
       profile,
       principal,
       writable: kind === "current" && principal !== null,
       authorize(url: string) {
-        return authorizeUrl(token, profile, url);
+        const activeToken = kind === "current" ? (isCurrent(lease) ? currentToken : null) : token;
+        if (!activeToken) return null;
+        return authorizeUrl(activeToken, profile, url);
       },
     };
+    return lease;
   }
 
   interface InFlightVerification {
     readonly promise: Promise<void>;
-    readonly token: string;
+    token: string;
     readonly gen: number;
     wait(): Promise<void>;
     resolve(): void;
@@ -192,7 +288,7 @@ export const createAccount = (deps: {
   }
 
   let inFlightVerification: InFlightVerification | null = null;
-  const inFlightReportUnauthorizedByGen = new Map<number, Promise<void>>();
+  const inFlightReportUnauthorizedByGen = new Map<number, Promise<boolean>>();
 
   function clearInFlightVerification(nextState?: AccountState, nextToken?: string | null): void {
     if (!inFlightVerification) return;
@@ -210,11 +306,11 @@ export const createAccount = (deps: {
     }
   }
 
-  function startVerification(token: string, gen: number, fp: string): void {
+  function startVerification(source: Source, token: string, gen: number, fp: string): void {
     const waiters = new Set<{ resolve: () => void; reject: (err: Error) => void }>();
     let settled = false;
 
-    const verifyPromise = verifyCandidate(token, gen, fp);
+    const verifyPromise = verifyCandidate(source, token, gen, fp);
 
     const record: InFlightVerification = {
       promise: verifyPromise,
@@ -279,6 +375,15 @@ export const createAccount = (deps: {
 
     state = next;
     currentToken = token;
+    if (token !== refreshedThenRefusedToken) {
+      refreshedThenRefusedToken = null;
+    }
+    if (next.kind === "signed-in" || next.kind === "signed-out") {
+      refreshedDuringVerifyToken = null;
+    }
+    if (next.kind !== "signed-out" || next.retryAfterMs === undefined) {
+      bootReadFailed = false;
+    }
 
     let nextPrincipal: Principal | null = null;
     if (next.kind === "signed-in") {
@@ -289,6 +394,7 @@ export const createAccount = (deps: {
     } else {
       lastPrincipal = null;
       if (next.kind === "signed-out") {
+        appCredential = null;
         rejectWritableWaiters();
       }
     }
@@ -302,7 +408,12 @@ export const createAccount = (deps: {
     }
   }
 
-  async function verifyCandidate(token: string, gen: number, fp: string): Promise<void> {
+  async function verifyCandidate(
+    source: Source,
+    token: string,
+    gen: number,
+    fp: string,
+  ): Promise<void> {
     const candidateLease = makeLease("candidate", token, null, gen);
 
     try {
@@ -318,7 +429,7 @@ export const createAccount = (deps: {
         userId: viewer.id,
         login: viewer.login,
       };
-      transition({ kind: "signed-in", source: "gh", principal }, token);
+      transition({ kind: "signed-in", source, principal }, token);
 
       // I1: persistence failure is non-fatal; apply state transition first
       try {
@@ -333,9 +444,51 @@ export const createAccount = (deps: {
       }
 
       if (isUnauthorized(err)) {
+        if (source === "app") {
+          const credential = appCredential;
+          let currentCredToken: string | null = null;
+          if (credential) {
+            try {
+              currentCredToken = credential.current();
+            } catch {
+              currentCredToken = null;
+            }
+          }
+          if (
+            credential?.canRefresh() &&
+            currentCredToken === token &&
+            refreshedDuringVerifyToken !== token
+          ) {
+            let refreshed = false;
+            try {
+              refreshed = await refreshAppToken();
+            } catch {
+              lastViewerAttemptTime = deps.now();
+              return;
+            }
+            if (currentGeneration !== gen || state.kind === "signed-out") {
+              return;
+            }
+            if (refreshed && currentToken && currentToken !== token) {
+              refreshedDuringVerifyToken = currentToken;
+              if (
+                inFlightVerification &&
+                inFlightVerification.gen === gen &&
+                inFlightVerification.token === token
+              ) {
+                inFlightVerification.token = currentToken;
+              }
+              await verifyCandidate(source, currentToken, gen, fingerprint(currentToken));
+              return;
+            }
+          }
+          clearAndSignOutRejected(signInCopy("refused"));
+          return;
+        }
         // M3: Remember rejected token's fingerprint
         rejectedFingerprints.add(fp);
         lastRejectedToken = token;
+        appCredential = null;
         transition({ kind: "signed-out", reason: "rejected" }, null);
       } else {
         lastViewerAttemptTime = deps.now();
@@ -344,6 +497,7 @@ export const createAccount = (deps: {
   }
 
   async function handleTokenTransition(newToken: string | null): Promise<void> {
+    appCredential = null;
     if (!newToken) {
       transition({ kind: "signed-out", reason: "none" }, null);
       return;
@@ -364,7 +518,7 @@ export const createAccount = (deps: {
 
     // Unknown token: transition to unverified and emit onChange(next: null) if was signed in (M1)
     transition({ kind: "unverified", source: "gh" }, newToken);
-    startVerification(newToken, currentGeneration, fp);
+    startVerification("gh", newToken, currentGeneration, fp);
   }
 
   const readGhToken = async (host: string): Promise<string | null> => {
@@ -373,9 +527,125 @@ export const createAccount = (deps: {
     return token;
   };
 
+  function makeAppCredential(userId: string, initial: AppCredential) {
+    return createAppCredential({
+      key: `${profile.host}:${userId}`,
+      initial,
+      store: secretStore,
+      profile,
+      now: deps.now,
+      fetch: customFetch,
+      clientId: deps.clientId,
+      isSignedOut: () => {
+        const cur = settingsStore.get();
+        return (
+          cur.mode === "signed-out" || sourceOf(cur.mode) !== "app" || cur.activeUserId !== userId
+        );
+      },
+    });
+  }
+
+  async function loadStoredAppCredential(opts?: { boot?: boolean }): Promise<void> {
+    const boot = opts?.boot === true;
+    const saved = settingsStore.get();
+    const source = sourceOf(saved.mode);
+    if ((source !== "app" && source !== "token") || !saved.activeUserId) {
+      transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
+      return;
+    }
+    const keyName = `${profile.host}:${saved.activeUserId}`;
+    lastCredentialReadTime = deps.now();
+    let stored: string | null = null;
+    try {
+      stored = await secretStore.get(keyName);
+      bootReadFailed = false;
+    } catch {
+      bootReadFailed = source === "app";
+      if (boot) {
+        transition(
+          {
+            kind: "signed-out",
+            reason: "none",
+            ...(source === "app"
+              ? { error: UNREADABLE_KEYCHAIN_COPY, retryAfterMs: RETRY_MS }
+              : {}),
+          },
+          null,
+          { boot: true },
+        );
+      }
+      return;
+    }
+    if (!stored) {
+      transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
+      return;
+    }
+
+    let token = stored;
+    if (source === "app") {
+      appCredential = makeAppCredential(saved.activeUserId, parseStoredCredential(stored));
+      token = appCredential.current();
+      transition({ kind: "unverified", source }, token, { boot });
+      try {
+        await checkAndRefreshExpiry();
+        if (state.kind === "signed-out") return;
+        token = currentToken!;
+      } catch {
+        return;
+      }
+    }
+
+    const fp = fingerprint(token);
+    const known = deps.fingerprints.get(fp);
+    if (known) {
+      transition({ kind: "signed-in", source, principal: known }, token, { boot });
+      return;
+    }
+
+    transition({ kind: "unverified", source }, token, { boot });
+    startVerification(source, token, currentGeneration, fp);
+  }
+
+  async function retryStoredCredential(): Promise<void> {
+    await ready;
+    if (!bootReadFailed) return;
+    await enqueueStep(async () => {
+      if (!bootReadFailed) return;
+      const saved = settingsStore.get();
+      if (sourceOf(saved.mode) !== "app" || !saved.activeUserId) {
+        bootReadFailed = false;
+        return;
+      }
+      if (deps.now() - lastCredentialReadTime < RETRY_MS) return;
+      await loadStoredAppCredential();
+    });
+    try {
+      await awaitInFlightVerification();
+    } catch {
+      // Verification failure is non-fatal for retry
+    }
+  }
+
   async function runInitialLoad(): Promise<void> {
     lastReadTime = deps.now();
-    const token = await readGhToken(profile.host);
+    const saved = settingsStore.get();
+    const source = sourceOf(saved.mode);
+
+    // Check gh token to know ghAvailable
+    const ghTok = await readGhToken(profile.host);
+
+    if (saved.mode === "signed-out" || source === null) {
+      transition({ kind: "signed-out", reason: "user" }, null, { boot: true });
+      return;
+    }
+
+    if (source === "app" || source === "token") {
+      await loadStoredAppCredential({ boot: true });
+      return;
+    }
+
+    // Default: source === "gh" ("auto" or { source: "gh" })
+    const token = ghTok;
     if (!token) {
       transition({ kind: "signed-out", reason: "none" }, null, { boot: true });
       return;
@@ -389,10 +659,14 @@ export const createAccount = (deps: {
     }
 
     transition({ kind: "unverified", source: "gh" }, token, { boot: true });
-    startVerification(token, currentGeneration, fp);
+    startVerification("gh", token, currentGeneration, fp);
   }
 
   async function runTtlCheck(): Promise<void> {
+    const currentMode = settingsStore.get().mode;
+    if (!isGhMode(currentMode)) {
+      return;
+    }
     if (deps.now() - lastReadTime < ttlMs) {
       return;
     }
@@ -419,21 +693,149 @@ export const createAccount = (deps: {
     if (state.kind !== "unverified" || !currentToken) {
       return;
     }
-    if (deps.now() - lastViewerAttemptTime < 5_000) {
+    if (lastViewerAttemptTime !== 0 && deps.now() - lastViewerAttemptTime < 5_000) {
       return;
     }
     if (inFlightVerification !== null) {
       return;
     }
-    startVerification(currentToken, currentGeneration, fingerprint(currentToken));
+    startVerification(state.source, currentToken, currentGeneration, fingerprint(currentToken));
   }
 
-  async function runReportUnauthorized(lease: Lease): Promise<void> {
-    if (!isCurrent(lease)) return;
+  async function recheckViewer(token: string, gen: number): Promise<void> {
+    const candidateLease = makeLease("candidate", token, null, gen);
+    try {
+      await deps.fetchViewer(candidateLease);
+      if (currentToken !== token || currentGeneration !== gen) {
+        return;
+      }
+      if (refreshedThenRefusedToken === token) {
+        refreshedThenRefusedToken = null;
+      }
+    } catch (err: unknown) {
+      if (currentToken !== token || currentGeneration !== gen) {
+        return;
+      }
+      if (refreshedThenRefusedToken === token) {
+        refreshedThenRefusedToken = null;
+      }
+      if (isUnauthorized(err)) {
+        clearAndSignOutRejected(signInCopy("refused"));
+      }
+    }
+  }
+
+  function clearAndSignOutRejected(error?: string): void {
+    appCredential = null;
+    transition(
+      {
+        kind: "signed-out",
+        reason: "rejected",
+        ...(error !== undefined ? { error } : {}),
+      },
+      null,
+    );
+  }
+
+  async function refreshAppToken(): Promise<boolean> {
+    const credential = appCredential;
+    if (!credential?.canRefresh()) return false;
+    const gen = currentGeneration;
+    try {
+      await credential.refresh();
+      if (appCredential !== credential || currentGeneration !== gen) {
+        return false;
+      }
+      currentToken = credential.current();
+      if (state.kind === "signed-in") {
+        try {
+          deps.fingerprints.set(fingerprint(currentToken), state.principal);
+        } catch {
+          /* non-fatal */
+        }
+      }
+      return true;
+    } catch (err) {
+      if (appCredential !== credential || currentGeneration !== gen) {
+        return false;
+      }
+      if (err instanceof CredentialNeedsSignIn) {
+        if (err.reason === "elsewhere") {
+          appCredential = null;
+          transition({ kind: "signed-out", reason: "none" }, null);
+        } else {
+          clearAndSignOutRejected(signInCopy(err.reason));
+        }
+        return false;
+      }
+      if (err instanceof RefreshTransientError) {
+        deps.onRefreshNetworkError?.(err);
+      }
+      throw err;
+    }
+  }
+
+  async function checkAndRefreshExpiry(): Promise<void> {
+    if (appCredential?.expired()) {
+      await refreshAppToken();
+    } else if (appCredential?.expiresSoon()) {
+      void refreshAppToken().catch(() => {});
+    }
+  }
+
+  async function runReportUnauthorized(
+    lease: Lease,
+    sentFingerprint: string | null,
+    opts?: { allowRefresh?: boolean },
+  ): Promise<boolean> {
+    if (!isCurrent(lease)) return false;
+    const currentMode = settingsStore.get().mode;
+
+    if (sourceOf(currentMode) === "app") {
+      if (
+        sentFingerprint !== null &&
+        currentToken !== null &&
+        sentFingerprint !== fingerprint(currentToken)
+      ) {
+        return true;
+      }
+
+      if (currentToken !== null && refreshedThenRefusedToken === currentToken) {
+        return false;
+      }
+
+      if (opts?.allowRefresh === false) {
+        if (currentToken !== null) {
+          refreshedThenRefusedToken = currentToken;
+          void recheckViewer(currentToken, currentGeneration);
+        }
+        return false;
+      }
+
+      if (!appCredential?.canRefresh()) {
+        if (currentToken) {
+          rejectedFingerprints.add(fingerprint(currentToken));
+          lastRejectedToken = currentToken;
+        }
+        clearAndSignOutRejected();
+        return false;
+      }
+
+      return await refreshAppToken();
+    }
+
+    if (!isGhMode(currentMode)) {
+      if (currentToken) {
+        rejectedFingerprints.add(fingerprint(currentToken));
+        lastRejectedToken = currentToken;
+      }
+      transition({ kind: "signed-out", reason: "rejected" }, null);
+      return false;
+    }
+
     lastReadTime = deps.now();
     const newToken = await readGhToken(profile.host);
-    // I2: re-check isCurrent(lease) after await
-    if (!isCurrent(lease)) return;
+    if (!isCurrent(lease)) return false;
 
     if (newToken === currentToken) {
       if (currentToken) {
@@ -441,10 +843,11 @@ export const createAccount = (deps: {
         lastRejectedToken = currentToken;
       }
       transition({ kind: "signed-out", reason: "rejected" }, null);
-      return;
+      return false;
     }
 
     await handleTokenTransition(newToken);
+    return false; // gh mode never retries requests
   }
 
   function currentState(): AccountState {
@@ -473,12 +876,171 @@ export const createAccount = (deps: {
     return lease.generation === currentGeneration;
   };
 
+  async function verifyThen(
+    source: Source,
+    token: string,
+    candidateGen: number,
+    persist: (principal: Principal, token: string) => Promise<void> | void,
+    changeErrorMessage: string,
+    expectedGeneration?: number,
+    signal?: AbortSignal,
+  ): Promise<Principal> {
+    if (signal?.aborted) {
+      throw new AccountChangedError(changeErrorMessage);
+    }
+    const candidateLease = makeLease("candidate", token, null, candidateGen);
+
+    const viewer = await deps.fetchViewer(candidateLease);
+    const principal: Principal = {
+      host: profile.host,
+      userId: viewer.id,
+      login: viewer.login,
+    };
+
+    return await enqueueStep(async () => {
+      if (signal?.aborted || currentGeneration !== (expectedGeneration ?? candidateGen)) {
+        throw new AccountChangedError(changeErrorMessage);
+      }
+
+      await persist(principal, token);
+
+      try {
+        deps.fingerprints.set(fingerprint(token), principal);
+      } catch {
+        // ignore
+      }
+      return principal;
+    });
+  }
+
+  async function activate(
+    source: "app" | "token",
+    tokenOrCredential: string | AppCredential,
+    opts?: { expectedGeneration?: number; signal?: AbortSignal },
+  ): Promise<Principal> {
+    await ready;
+    const credential: AppCredential =
+      typeof tokenOrCredential === "string"
+        ? { accessToken: tokenOrCredential }
+        : tokenOrCredential;
+    const token = credential.accessToken;
+    const candidateGen = currentGeneration;
+    const targetGen = opts?.expectedGeneration ?? candidateGen;
+    const signal = opts?.signal;
+    return await verifyThen(
+      source,
+      token,
+      candidateGen,
+      async (principal) => {
+        const keyName = `${profile.host}:${principal.userId}`;
+        await secretStore.exclusive(async () => {
+          // Snapshot the previous credential before writing; if read fails, fail activation before any write
+          const previousSecret = await secretStore.get(keyName);
+
+          const undo = async (): Promise<void> => {
+            if (previousSecret !== null) {
+              try {
+                await secretStore.set(keyName, previousSecret);
+              } catch {
+                // best effort restore
+              }
+            } else {
+              try {
+                await secretStore.delete(keyName);
+              } catch {
+                // best effort deletion
+              }
+            }
+          };
+
+          const serialized = source === "app" ? serializeCredential(credential) : token;
+          // Keychain I/O runs inside enqueueStep on purpose: a stale activation must store nothing.
+          await secretStore.set(keyName, serialized);
+
+          // Commit point: check signal + generation, write settings (synchronous), transition (synchronous)
+          // with NO await between them so cancellation cannot be scheduled between persistence and commit.
+          if (signal?.aborted || currentGeneration !== targetGen) {
+            await undo();
+            throw new AccountChangedError("Account changed during activation");
+          }
+          try {
+            settingsStore.set({ mode: { source }, activeUserId: principal.userId });
+          } catch (settingsErr) {
+            await undo();
+            throw settingsErr;
+          }
+          appCredential = source === "app" ? makeAppCredential(principal.userId, credential) : null;
+          transition({ kind: "signed-in", source, principal }, token);
+        });
+      },
+      "Account changed during activation",
+      opts?.expectedGeneration,
+      opts?.signal,
+    );
+  }
+
+  async function signOut(): Promise<void> {
+    await ready;
+    await enqueueStep(async () => {
+      const current = state;
+      const saved = settingsStore.get();
+      let userIdToDelete: string | null = null;
+      if (
+        current.kind === "signed-in" &&
+        (current.source === "app" || current.source === "token")
+      ) {
+        userIdToDelete = current.principal.userId;
+      } else if (saved.activeUserId) {
+        userIdToDelete = saved.activeUserId;
+      }
+
+      settingsStore.set({ mode: "signed-out" });
+      appCredential = null;
+      transition({ kind: "signed-out", reason: "user" }, null);
+
+      if (userIdToDelete) {
+        const keyName = `${profile.host}:${userIdToDelete}`;
+        try {
+          await secretStore.exclusive(async () => {
+            await secretStore.delete(keyName);
+          });
+        } catch {
+          // best effort deletion
+        }
+      }
+    });
+  }
+
+  async function useGh(): Promise<Principal> {
+    await ready;
+    const candidateGen = currentGeneration;
+    const token = await readGhToken(profile.host);
+    if (!token) {
+      throw new SignedOutError(`Not signed in to GitHub CLI for host ${profile.host}`);
+    }
+
+    return await verifyThen(
+      "gh",
+      token,
+      candidateGen,
+      (principal) => {
+        settingsStore.set({ mode: { source: "gh" } });
+        appCredential = null;
+        transition({ kind: "signed-in", source: "gh", principal }, token);
+      },
+      "Account changed during useGh",
+    );
+  }
+
   return {
     ready,
     host(): HostProfile {
       return profile;
     },
     state(): AccountState {
+      if (state.kind === "signed-in" && appCredential?.unsaved()) {
+        return { ...state, warning: UNSAVED_ROTATION_WARNING };
+      }
       return state;
     },
     generation(): number {
@@ -495,6 +1057,23 @@ export const createAccount = (deps: {
     },
     async lease(): Promise<Lease> {
       await ready;
+      await retryStoredCredential();
+      if (appCredential) {
+        const cred = appCredential;
+        void cred
+          .retrySave()
+          .then(() => {
+            if (appCredential === cred) {
+              try {
+                currentToken = cred.current();
+              } catch {
+                // ignore
+              }
+            }
+          })
+          .catch(() => {});
+      }
+      await checkAndRefreshExpiry();
       await enqueueStep(async () => {
         await runTtlCheck();
         await runRetryCheck();
@@ -529,25 +1108,33 @@ export const createAccount = (deps: {
         writableWaiters.push({ resolve, reject });
       });
     },
-    async reportUnauthorized(lease: Lease): Promise<void> {
+    async reportUnauthorized(
+      lease: Lease,
+      sentFingerprint: string | null,
+      opts?: { allowRefresh?: boolean },
+    ): Promise<boolean> {
       if (!isCurrent(lease)) {
-        return;
+        return false;
+      }
+      if (opts?.allowRefresh === false) {
+        return await enqueueStep(async () => {
+          return await runReportUnauthorized(lease, sentFingerprint, opts);
+        });
       }
       // I2: dedupe concurrent calls per generation
       const gen = lease.generation;
       const existing = inFlightReportUnauthorizedByGen.get(gen);
       if (existing) {
-        await existing;
-        return;
+        return await existing;
       }
 
       const promise = enqueueStep(async () => {
-        await runReportUnauthorized(lease);
+        return await runReportUnauthorized(lease, sentFingerprint, opts);
       }).finally(() => {
         inFlightReportUnauthorizedByGen.delete(gen);
       });
       inFlightReportUnauthorizedByGen.set(gen, promise);
-      await promise;
+      return await promise;
     },
     onChange(
       listener: (c: {
@@ -560,6 +1147,22 @@ export const createAccount = (deps: {
       return () => {
         listeners.delete(listener);
       };
+    },
+    activate,
+    signOut,
+    useGh,
+    retryStoredCredential,
+    mode(): "auto" | { source: Source } | "signed-out" {
+      return settingsStore.get().mode;
+    },
+    credentialStorage(): "keychain" | "file" | null {
+      const src = sourceOf(settingsStore.get().mode);
+      if (state.kind === "signed-in" || state.kind === "unverified") {
+        if (src === "app" || src === "token") {
+          return secretStore.kind;
+        }
+      }
+      return null;
     },
   };
 };
