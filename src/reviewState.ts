@@ -9,6 +9,7 @@
 // one derivation now, not two call sites that could drift apart.
 
 import type {
+  AnonymousReviewPayload,
   LatestReviewPayload,
   PrGithubState,
   PrLifecyclePayload,
@@ -196,6 +197,19 @@ export const deriveReviewState = (input: DeriveReviewStateInput): ReviewStatePay
 
   const githubDecision = normalizeGithubDecision(input.reviewDecision);
 
+  let hasUnidentifiedAnonymousReviews = false;
+  const anonymousReviews: AnonymousReviewPayload[] = [];
+  for (const review of input.latestReviews) {
+    if (!review.author?.login) {
+      const id = review.id?.trim();
+      if (id) {
+        anonymousReviews.push({ id, state: normalizeReviewState(review.state) });
+      } else {
+        hasUnidentifiedAnonymousReviews = true;
+      }
+    }
+  }
+
   return {
     decision,
     githubDecision,
@@ -207,6 +221,8 @@ export const deriveReviewState = (input: DeriveReviewStateInput): ReviewStatePay
     awaiting,
     latest: latestReviewOf(reviewers),
     reviewers,
+    ...(anonymousReviews.length > 0 && { anonymousReviews }),
+    ...(hasUnidentifiedAnonymousReviews && { hasUnidentifiedAnonymousReviews: true }),
   };
 };
 

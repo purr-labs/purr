@@ -1254,9 +1254,19 @@ export const activityKey = (tabs: readonly PrRefPayload[]) =>
  */
 export const useActivity = (
   tabs: readonly PrRefPayload[],
+  active?: PrRefPayload | null,
+  visible?: boolean,
 ): UseQueryResult<Record<string, PrActivityPayload>> => {
+  const client = useQueryClient();
   const keys = tabs.map(prKey);
-  return useQuery({
+  const activeKey = active ? prKey(active) : null;
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+
+  // oxlint-disable-next-line @tanstack/query/exhaustive-deps -- shared activity cache key intentionally omits active/visibility parameters
+  const query = useQuery({
     queryKey: activityKey(tabs),
     enabled: keys.length > 0,
     refetchInterval: STATUS_POLL_INTERVAL_MS,
@@ -1264,11 +1274,39 @@ export const useActivity = (
     // never be. Same poller-memory read as `useStatus`, so re-asking is free.
     staleTime: 0,
     refetchOnWindowFocus: true,
-    queryFn: () =>
-      api<Record<string, PrActivityPayload>>(
-        `/api/activity?prs=${encodeURIComponent(keys.join(","))}`,
-      ),
+    queryFn: ({ signal }) => {
+      const isVisible = visibleRef.current;
+      const currentActive = activeRef.current;
+      let url = `/api/activity?prs=${encodeURIComponent(keys.join(","))}`;
+      if (isVisible !== false && isVisible !== undefined) {
+        const param = currentActive ? encodeURIComponent(prKey(currentActive)) : "";
+        url += `&active=${param}`;
+      }
+      return api<Record<string, PrActivityPayload>>(url, { signal });
+    },
   });
+
+  const { refetch } = query;
+  const isFirstRender = useRef(true);
+  const prevTrigger = useRef({ activeKey, visible });
+
+  useEffect(() => {
+    if (isFirstRender.current) {
+      isFirstRender.current = false;
+      return;
+    }
+    if (prevTrigger.current.activeKey !== activeKey || prevTrigger.current.visible !== visible) {
+      prevTrigger.current = { activeKey, visible };
+      if (keys.length > 0) {
+        void (async () => {
+          await client.cancelQueries({ queryKey: activityKey(tabs) });
+          void refetch({ cancelRefetch: true });
+        })();
+      }
+    }
+  }, [activeKey, visible, keys.length, refetch, client, tabs]);
+
+  return query;
 };
 
 /* ------------------------------------------------------------ tab identity */

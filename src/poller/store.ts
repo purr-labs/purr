@@ -1,0 +1,609 @@
+import type { PrActivityEvent, PrActivityPayload, PrIdentity } from "@purr/api-types";
+import type { Account } from "../account/account.ts";
+import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
+import { refKey, type PrRef } from "../sessions.ts";
+import {
+  comparableCommit,
+  diffSharedFields,
+  diffStatusOnly,
+  isOwnMerge,
+  pruneEvents,
+  toReleasedHeldEvent,
+  toStackSummary,
+  type EventBaseline,
+} from "./events.ts";
+import {
+  HELD_MERGE_RELEASE_MS,
+  type HeldTransition,
+  type HeldTransitionEntry,
+  type IdentityRecord,
+  type ObservationHandle,
+  type ObservationOutcome,
+  type ObservationTier,
+  type Poller,
+  type PrStatus,
+  type QueueObservation,
+  type StatusRecord,
+} from "./types.ts";
+
+export interface CommitExtras {
+  flightIsCurrent?: () => boolean;
+  heldTransitions?: HeldTransition[];
+  ownMergeDropped?: boolean;
+  preserveEventBaselineUpdatedAt?: boolean;
+  preserveBaselineHead?: boolean;
+  isAck?: boolean;
+}
+
+export interface ObservationStoreDeps {
+  pollerController: CurrencyController;
+  account?: Account;
+  now: () => number;
+  isMutating: (key: string) => boolean;
+  getBaseline: (key: string) => PrStatus | undefined;
+  onQueueSnapshot?: (key: string, nextSnapshot: QueueObservation) => void;
+}
+
+export interface ObservationStore {
+  beginObservation: (ref: PrRef) => ObservationHandle;
+  ingest: (
+    currency: CurrencyCheck,
+    tier: "status" | "identity",
+    ref: PrRef,
+    seq: number,
+    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    principal?: { host: string; login: string } | null,
+  ) => boolean;
+  observationCurrent: (handle: ObservationHandle, tier: "status" | "identity") => boolean;
+  commit: (
+    handle: ObservationHandle,
+    tier: "status" | "identity",
+    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    extras?: CommitExtras,
+  ) => boolean;
+  commitQueue: (
+    currency: CurrencyCheck,
+    key: string,
+    queueEvents: PrActivityEvent[],
+    nextSnapshot: QueueObservation,
+  ) => boolean;
+  observe: Poller["observe"];
+  releaseHeld: (
+    currency: CurrencyCheck,
+    key: string,
+    opId: string,
+    mergeCommitOid: string | null,
+  ) => void;
+  releaseMerged: (ref: PrRef, opId: string, mergeCommitOid: string | null) => void;
+  statusRecord: (ref: PrRef) => StatusRecord | null;
+  identityRecord: (ref: PrRef) => IdentityRecord | null;
+  activity: (ref: PrRef) => PrActivityPayload;
+  eventBaseline: (key: string) => EventBaseline | undefined;
+  isReleasedAsOwn: (status: PrStatus) => boolean;
+  clearAccountState: () => void;
+  clearPerPrSeq: () => void;
+  clearEventsAndBaseline: (key: string) => void;
+}
+
+export const createObservationStore = (deps: ObservationStoreDeps): ObservationStore => {
+  const acct = deps.account;
+  const now = deps.now;
+
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller status and identity records
+  const statusRecords = new Map<string, StatusRecord>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller status and identity records
+  const identityRecords = new Map<string, IdentityRecord>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller observation sequence numbers
+  const perPrSeq = new Map<string, number>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller shared event baseline
+  const eventBaselines = new Map<string, EventBaseline>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller per-PR event rings
+  const eventsByPr = new Map<string, PrActivityEvent[]>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller held merge transitions
+  const heldTransitionsByPr = new Map<string, HeldTransitionEntry[]>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 settled merge operations
+  const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
+
+  const beginObservation = (ref: PrRef): ObservationHandle => {
+    const key = refKey(ref);
+    const nextSeq = (perPrSeq.get(key) ?? 0) + 1;
+    perPrSeq.set(key, nextSeq);
+    const currency = captureCurrency(deps.pollerController, acct);
+    const curState = acct?.state();
+    const principal =
+      curState?.kind === "signed-in"
+        ? { host: curState.principal.host, login: curState.principal.login }
+        : null;
+    return { seq: nextSeq, currency, ref, principal };
+  };
+
+  const ingest = (
+    currency: CurrencyCheck,
+    tier: "status" | "identity",
+    ref: PrRef,
+    seq: number,
+    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    principal: { host: string; login: string } | null = null,
+  ): boolean => {
+    if (!currency.check()) return false;
+    const key = refKey(ref);
+    const current = now();
+    if (tier === "status") {
+      if (!("headOid" in value)) return false;
+      const existing = statusRecords.get(key);
+      if (existing && seq <= existing.seq) return false;
+      statusRecords.set(key, { seq, observedAt: current, value, principal });
+      return true;
+    }
+    if ("headOid" in value) return false;
+    const existing = identityRecords.get(key);
+    if (existing && seq <= existing.seq) return false;
+    identityRecords.set(key, {
+      seq,
+      observedAt: current,
+      value,
+      principal,
+    });
+    return true;
+  };
+
+  const observationCurrent = (handle: ObservationHandle, tier: "status" | "identity"): boolean => {
+    if (!handle.currency.check()) return false;
+    const key = refKey(handle.ref);
+    const rec = tier === "status" ? statusRecords.get(key) : identityRecords.get(key);
+    return (rec?.seq ?? -Infinity) <= handle.seq;
+  };
+
+  const resolveHeldTransitions = (
+    key: string,
+    statusCommit: string | undefined,
+    timestamp: number,
+    isTimeout = false,
+    ownMergeDropped = false,
+  ): PrActivityEvent[] => {
+    const heldEntries = heldTransitionsByPr.get(key);
+    if (!heldEntries || heldEntries.length === 0) return [];
+
+    const remainingHeld: HeldTransitionEntry[] = [];
+    const resolvedToPublish: PrActivityEvent[] = [];
+    for (const entry of heldEntries) {
+      if (isTimeout) {
+        clearTimeout(entry.timer);
+        const expected = comparableCommit(
+          entry.expectedCommit ?? released.get(entry.opId)?.mergeCommitOid,
+        );
+        if (statusCommit !== undefined && expected !== undefined && statusCommit === expected) {
+          // Stored evidence confirms own merge: drop it as own.
+        } else {
+          // Mismatch or no evidence at all: timeout publishes!
+          resolvedToPublish.push(toReleasedHeldEvent(entry, timestamp));
+        }
+        continue;
+      }
+
+      if (statusCommit !== undefined) {
+        if (ownMergeDropped) {
+          clearTimeout(entry.timer);
+          continue;
+        }
+        if (entry.state === "awaiting-evidence" || released.has(entry.opId)) {
+          clearTimeout(entry.timer);
+          const expected = comparableCommit(
+            entry.expectedCommit ?? released.get(entry.opId)?.mergeCommitOid,
+          );
+          if (expected !== undefined && statusCommit === expected) {
+            // Confirmed own merge: drop it as own.
+          } else {
+            // Mismatched / external merge: publish held MERGED event.
+            resolvedToPublish.push(toReleasedHeldEvent(entry, timestamp));
+          }
+        } else {
+          remainingHeld.push(entry);
+        }
+      } else {
+        remainingHeld.push(entry);
+      }
+    }
+    heldTransitionsByPr.set(key, remainingHeld);
+    return resolvedToPublish;
+  };
+
+  const releaseHeld = (
+    currency: CurrencyCheck,
+    key: string,
+    opId: string,
+    mergeCommitOid: string | null,
+    isTimeout = false,
+  ): void => {
+    if (!currency.check()) return;
+    const entries = heldTransitionsByPr.get(key);
+    if (!entries || entries.length === 0) return;
+
+    const currentStatus = statusRecords.get(key)?.value;
+    const statusCommit = comparableCommit(currentStatus?.lifecycle?.merged?.commitOid);
+    const ownCommit = comparableCommit(mergeCommitOid);
+
+    if (isTimeout) {
+      const timestamp = now();
+      const published = resolveHeldTransitions(key, statusCommit, timestamp, true);
+      if (published.length > 0) {
+        const currentEvents = eventsByPr.get(key) ?? [];
+        const updated = pruneEvents([...published, ...currentEvents], timestamp);
+        eventsByPr.set(key, updated);
+      }
+      return;
+    }
+
+    const matching: HeldTransitionEntry[] = [];
+    const remaining: HeldTransitionEntry[] = [];
+    for (const entry of entries) {
+      if (entry.opId === opId) {
+        if (statusCommit === undefined && ownCommit !== undefined) {
+          entry.state = "awaiting-evidence";
+          entry.expectedCommit = ownCommit;
+          remaining.push(entry);
+          continue;
+        }
+        matching.push(entry);
+      } else {
+        remaining.push(entry);
+      }
+    }
+    heldTransitionsByPr.set(key, remaining);
+
+    const timestamp = now();
+    for (const entry of matching) {
+      clearTimeout(entry.timer);
+      const expected =
+        entry.expectedCommit !== undefined ? entry.expectedCommit : (ownCommit ?? null);
+      const isOwn = statusCommit !== undefined && expected !== null && statusCommit === expected;
+
+      if (!isOwn) {
+        const heldEvent = toReleasedHeldEvent(entry, timestamp);
+        const currentEvents = eventsByPr.get(key) ?? [];
+        const updated = pruneEvents([heldEvent, ...currentEvents], timestamp);
+        eventsByPr.set(key, updated);
+      }
+    }
+  };
+
+  const commit = (
+    handle: ObservationHandle,
+    tier: "status" | "identity",
+    value: PrStatus | (PrIdentity & { headRefOid: string }) | { inaccessible: true },
+    extras?: CommitExtras,
+  ): boolean => {
+    if (!observationCurrent(handle, tier)) return false;
+    if (extras?.flightIsCurrent && !extras.flightIsCurrent()) return false;
+
+    const key = refKey(handle.ref);
+    const prevStatusRecord = statusRecords.get(key)?.value;
+
+    if ("inaccessible" in value) {
+      if (tier !== "identity") return false;
+      return ingest(
+        handle.currency,
+        "identity",
+        handle.ref,
+        handle.seq,
+        { inaccessible: true },
+        handle.principal,
+      );
+    }
+
+    const accepted = ingest(handle.currency, tier, handle.ref, handle.seq, value, handle.principal);
+    if (!accepted) return false;
+
+    const statusCommit =
+      tier === "status" && "lifecycle" in value
+        ? comparableCommit(value.lifecycle?.merged?.commitOid)
+        : undefined;
+
+    const timestamp = now();
+    const resolvedHeldEvents = resolveHeldTransitions(
+      key,
+      statusCommit,
+      timestamp,
+      false,
+      extras?.ownMergeDropped ?? false,
+    );
+
+    let baseline = eventBaselines.get(key);
+
+    const obsHead = "headOid" in value ? value.headOid : (value.headRefOid ?? "");
+    const obsBase = value.baseRefName;
+    const obsState = "headOid" in value ? value.prState : value.state;
+    const obsDraft = value.isDraft;
+    const obsStack = toStackSummary(value.stack);
+    const obsUpdatedAt = value.updatedAt;
+
+    if (!baseline) {
+      baseline = {
+        seq: handle.seq,
+        headOid: obsHead,
+        baseRefName: obsBase,
+        prState: obsState,
+        isDraft: obsDraft,
+        stack: obsStack,
+        updatedAt: obsUpdatedAt ?? "",
+      };
+      eventBaselines.set(key, baseline);
+      return true;
+    }
+
+    const at = new Date(now()).toISOString();
+    let sharedEvents: PrActivityEvent[] = [];
+    const sharedDiffAccepted = handle.seq > baseline.seq;
+    const prevBaselineUpdatedAt = baseline.updatedAt;
+
+    if (sharedDiffAccepted) {
+      const diffHead = extras?.preserveBaselineHead ? baseline.headOid : obsHead;
+      sharedEvents = diffSharedFields(
+        baseline,
+        {
+          headOid: diffHead,
+          baseRefName: obsBase,
+          prState: obsState,
+          isDraft: obsDraft,
+          stack: obsStack,
+          updatedAt: obsUpdatedAt,
+        },
+        at,
+      );
+
+      baseline.seq = handle.seq;
+      if (!extras?.preserveBaselineHead) {
+        baseline.headOid = obsHead;
+      }
+      if (obsBase !== undefined) baseline.baseRefName = obsBase;
+      if (obsState !== undefined) baseline.prState = obsState;
+      if (obsDraft !== undefined) baseline.isDraft = obsDraft;
+      if (obsStack !== undefined) baseline.stack = obsStack;
+      if (obsUpdatedAt !== undefined && !extras?.preserveEventBaselineUpdatedAt) {
+        baseline.updatedAt = obsUpdatedAt;
+      }
+    }
+
+    let statusOnlyEvents: PrActivityEvent[] = [];
+    if (tier === "status" && "headOid" in value && prevStatusRecord) {
+      statusOnlyEvents = diffStatusOnly(
+        prevStatusRecord,
+        value,
+        at,
+        handle.principal,
+        acct?.host().host,
+      );
+    }
+
+    const isMutating = deps.isMutating(key);
+    const withholdGeneric = isMutating || (extras?.isAck ?? false);
+    const typedObserved = sharedEvents.length > 0 || statusOnlyEvents.length > 0;
+    const typedEvents = [...sharedEvents, ...statusOnlyEvents];
+    if (
+      !withholdGeneric &&
+      sharedDiffAccepted &&
+      !typedObserved &&
+      obsUpdatedAt &&
+      obsUpdatedAt !== prevBaselineUpdatedAt
+    ) {
+      typedEvents.push({ type: "activity", at });
+    }
+
+    let keptEvents = typedEvents;
+    if (extras?.ownMergeDropped) {
+      keptEvents = keptEvents.filter((e) => !(e.type === "state" && e.to === "MERGED"));
+    }
+    if (resolvedHeldEvents.length > 0) {
+      keptEvents = [...resolvedHeldEvents, ...keptEvents];
+    }
+
+    if (extras?.heldTransitions && extras.heldTransitions.length > 0) {
+      if (sharedDiffAccepted) {
+        for (const h of extras.heldTransitions) {
+          const currentHeld = heldTransitionsByPr.get(key) ?? [];
+          const existing = currentHeld.find(
+            (e) => e.event.type === "state" && e.event.to === "MERGED",
+          );
+          if (existing) {
+            // An awaiting-lifecycle hold for a PR is unique:
+            // a second undecided MERGED candidate for the same PR updates the
+            // existing hold's evidence and expected commit; it never appends.
+            const updatedExpected = comparableCommit(h.expectedCommit);
+            if (updatedExpected !== undefined) {
+              existing.expectedCommit = updatedExpected;
+            } else if (h.expectedCommit === null) {
+              existing.expectedCommit = null;
+            }
+            if (h.state) {
+              existing.state = h.state;
+            }
+            if (h.opId) {
+              existing.opId = h.opId;
+            }
+            continue;
+          }
+          const timer = setTimeout(() => {
+            releaseHeld(handle.currency, key, h.opId, null, true);
+          }, HELD_MERGE_RELEASE_MS);
+          const entry: HeldTransitionEntry = {
+            event: h.event,
+            opId: h.opId,
+            observedAt: h.observedAt,
+            state: h.state ?? "awaiting-evidence",
+            expectedCommit: h.expectedCommit,
+            timer,
+            currency: handle.currency,
+          };
+          currentHeld.push(entry);
+          heldTransitionsByPr.set(key, currentHeld);
+          const settled = released.get(h.opId);
+          if (settled !== undefined) {
+            releaseHeld(handle.currency, key, h.opId, settled.mergeCommitOid);
+          }
+        }
+        keptEvents = keptEvents.filter(
+          (e) =>
+            !(
+              e.type === "state" &&
+              e.to === "MERGED" &&
+              extras.heldTransitions!.some(
+                (h) => h.event.type === "state" && h.event.to === "MERGED",
+              )
+            ),
+        );
+      } else {
+        keptEvents = keptEvents.filter((e) => !(e.type === "state" && e.to === "MERGED"));
+      }
+    }
+
+    if (keptEvents.length > 0) {
+      const currentEvents = eventsByPr.get(key) ?? [];
+      const updatedEvents = pruneEvents([...keptEvents, ...currentEvents], now());
+      eventsByPr.set(key, updatedEvents);
+    }
+
+    return true;
+  };
+
+  const commitQueue = (
+    currency: CurrencyCheck,
+    key: string,
+    queueEvents: PrActivityEvent[],
+    nextSnapshot: QueueObservation,
+  ): boolean => {
+    if (!currency.check()) return false;
+    deps.onQueueSnapshot?.(key, nextSnapshot);
+    if (queueEvents.length > 0) {
+      const currentEvents = eventsByPr.get(key) ?? [];
+      const updated = pruneEvents([...queueEvents, ...currentEvents], now());
+      eventsByPr.set(key, updated);
+    }
+    return true;
+  };
+
+  const observe = ((
+    handle: ObservationHandle,
+    tier: ObservationTier,
+    outcome: ObservationOutcome,
+  ): void => {
+    if (
+      typeof handle !== "object" ||
+      handle === null ||
+      !("currency" in handle) ||
+      !handle.currency
+    ) {
+      return;
+    }
+
+    if (outcome.kind === "ok") {
+      commit(handle, tier, outcome.value);
+    } else if (tier === "identity" && outcome.kind === "inaccessible") {
+      commit(handle, "identity", { inaccessible: true });
+    }
+  }) as Poller["observe"];
+
+  const releaseMerged = (ref: PrRef, opId: string, mergeCommitOid: string | null): void => {
+    const current = now();
+    released.set(opId, { mergeCommitOid, at: current });
+    for (const [id, entry] of released) {
+      if (current - entry.at > HELD_MERGE_RELEASE_MS) released.delete(id);
+    }
+    const key = refKey(ref);
+    const entries = heldTransitionsByPr.get(key) ?? [];
+    for (const entry of entries) {
+      if (entry.opId === opId) {
+        releaseHeld(entry.currency, key, opId, mergeCommitOid);
+      }
+    }
+  };
+
+  const activity = (ref: PrRef): PrActivityPayload => {
+    const key = refKey(ref);
+    const currentEvents = eventsByPr.get(key) ?? [];
+    const events = pruneEvents(currentEvents, now());
+    eventsByPr.set(key, events);
+    const publicEvents = events.filter((e) => !("own" in e && e.own === true));
+
+    const sRec = statusRecords.get(key);
+    const iRec = identityRecords.get(key);
+    const sSeq = sRec?.seq ?? -1;
+    const iSeq = iRec?.seq ?? -1;
+
+    if (iSeq > sSeq && iRec) {
+      if ("inaccessible" in iRec.value) {
+        return {
+          headOid: "",
+          updatedAt: "",
+          checksOverall: "none",
+          events: publicEvents,
+          inaccessible: true,
+        };
+      }
+      const id = iRec.value;
+      return {
+        headOid: id.headRefOid ?? "",
+        updatedAt: id.updatedAt ?? "",
+        checksOverall: "none",
+        events: publicEvents,
+        ...(id.state !== undefined && { prState: id.state }),
+        ...(id.isDraft !== undefined && { isDraft: id.isDraft }),
+        ...(id.title !== undefined && { title: id.title }),
+        ...(id.stack !== undefined && { stack: id.stack }),
+      };
+    }
+
+    if (sRec) {
+      const s = sRec.value;
+      return {
+        updatedAt: s.updatedAt,
+        headOid: s.headOid,
+        checksOverall: s.checks?.overall ?? "none",
+        events: publicEvents,
+        ...(s.prState !== undefined && { prState: s.prState }),
+        ...(s.isDraft !== undefined && { isDraft: s.isDraft }),
+        ...(s.title !== undefined && { title: s.title }),
+        ...(s.stack !== undefined && { stack: s.stack }),
+      };
+    }
+
+    return { updatedAt: "", headOid: "", checksOverall: "none", events: [] };
+  };
+
+  return {
+    beginObservation,
+    ingest,
+    observationCurrent,
+    commit,
+    commitQueue,
+    observe,
+    releaseHeld,
+    releaseMerged,
+    statusRecord: (ref) => statusRecords.get(refKey(ref)) ?? null,
+    identityRecord: (ref) => identityRecords.get(refKey(ref)) ?? null,
+    activity,
+    eventBaseline: (key) => eventBaselines.get(key),
+    isReleasedAsOwn: (status) => {
+      for (const entry of released.values()) {
+        if (isOwnMerge(status, entry.mergeCommitOid)) return true;
+      }
+      return false;
+    },
+    clearAccountState: () => {
+      statusRecords.clear();
+      identityRecords.clear();
+      eventBaselines.clear();
+      eventsByPr.clear();
+      for (const entries of heldTransitionsByPr.values()) {
+        for (const entry of entries) clearTimeout(entry.timer);
+      }
+      heldTransitionsByPr.clear();
+    },
+    clearPerPrSeq: () => {
+      perPrSeq.clear();
+    },
+    clearEventsAndBaseline: (key: string) => {
+      eventBaselines.delete(key);
+      eventsByPr.delete(key);
+    },
+  };
+};

@@ -158,11 +158,7 @@ void test("statusBaseline + pollObservationFrom wire a real retarget through the
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => ({
-      headOid: status.headRefOid,
-      updatedAt: status.updatedAt,
-      ...pollObservationFrom(status),
-    }),
+    fetchStatus: async () => pollObservationFrom(status),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());
@@ -219,11 +215,7 @@ void test("an empty baseRefName is omitted, never diffed into a phantom retarget
 
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
   const poller = createPoller({
-    fetchStatus: async () => ({
-      headOid: status.headRefOid,
-      updatedAt: status.updatedAt,
-      ...pollObservationFrom(status),
-    }),
+    fetchStatus: async () => pollObservationFrom(status),
     intervalMs: 1000,
   });
   t.after(() => poller.stop());

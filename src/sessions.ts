@@ -867,12 +867,19 @@ export const createSessionManager = (
           effectiveReviewPayload = undefined;
         }
 
+        const isViewerStale = principalChanged || cached.viewerStale;
+        if (!isViewerStale) {
+          // Viewed import is one per same-principal restore, possibly paginated,
+          // and NOT budget-admitted. A follow-up is needed.
+          void review.importViewedStates(session, reviewDeps);
+        }
+
         return build(
           session,
           commitViewsCache,
           effectiveReviewPayload,
           effectiveReviewPayload !== undefined,
-          principalChanged ? true : cached.viewerStale ? true : undefined,
+          isViewerStale ? true : undefined,
         );
       }
       // cached.outcome === "no-file": falls through to fresh build!

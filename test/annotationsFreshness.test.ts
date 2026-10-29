@@ -6,7 +6,7 @@ import { join } from "node:path";
 import http from "node:http";
 import type { Server } from "node:http";
 
-import { sessionsOf, startServer } from "../src/server.ts";
+import { pollerOf, sessionsOf, startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetEvents } from "../src/events.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -840,4 +840,162 @@ void test("Freshness: Session.commitChecks write is fenced across account transi
     "COMPLETED",
     "old-generation commitChecks must not overwrite session",
   );
+});
+
+void test("a stale hook abandoned by a newer flight does not write session.commitChecks or publish check-annotations-updated", async (t) => {
+  const root = tmpDir(t, "purr-annot-freshness-stale-hook-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  t.after(() => {
+    resetConnectivity();
+    resetEvents();
+    if (previousStateDir !== undefined) process.env.PURR_STATE_DIR = previousStateDir;
+    else delete process.env.PURR_STATE_DIR;
+    if (previousInterval !== undefined) process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    else delete process.env.PURR_POLL_INTERVAL_MS;
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  const initialCommitChecks = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "build",
+                          status: "IN_PROGRESS",
+                          conclusion: null,
+                          detailsUrl: null,
+                          startedAt: "2026-09-01T00:00:00Z",
+                          completedAt: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  const sseClient = await connectSse(base);
+  t.after(() => sseClient.close());
+
+  // Gate the re-read of commitChecksRollups
+  const updatedCommitChecks = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "build",
+                          status: "COMPLETED",
+                          conclusion: "SUCCESS",
+                          detailsUrl: null,
+                          startedAt: "2026-09-01T00:00:00Z",
+                          completedAt: "2026-09-01T00:03:00Z",
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  const gate = gh.respondWhenGated("commits(first:100)", updatedCommitChecks);
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Wait for the re-read of commitChecksRollups to reach the gate
+  await gate.reached();
+
+  // Flight 1 is paused in onPoll awaiting commitChecksRollups.
+  // Wait > intervalMs so pollNow will start a newer flight.
+  await new Promise((r) => setTimeout(r, 60));
+
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
+
+  // Flight 2 has completed; flight 1 is now abandoned / stale.
+  // Now release gate to let flight 1 finish its await.
+  gate.release();
+  await new Promise((r) => setTimeout(r, 60));
+
+  // The session's commitChecks must NOT have been updated to COMPLETED by the stale hook
+  const sessionObj = sessionsOf(server)?.peek({ owner: "octo", repo: "smoke", number: 1 });
+  assert.ok(sessionObj);
+  const run = sessionObj.commitChecks?.get(commit1Oid)?.[0];
+  assert.notEqual(run?.status, "COMPLETED", "stale-flight commitChecks must not overwrite session");
+
+  // Stale flight must not have published check-annotations-updated for commit1
+  const commit1Events = sseClient.events.filter(
+    (e) => e.name === "check-annotations-updated" && e.data?.commit === commit1Oid,
+  );
+  assert.equal(commit1Events.length, 0, "stale flight must not publish check-annotations-updated");
 });

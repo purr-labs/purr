@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
 
 import { eventLine } from "../lib/activity.ts";
 import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
@@ -16,14 +16,24 @@ import { markSeen, prTabKey, toast, upsertTabIdentity, useUi } from "../store.ts
  * advance resumes — design §4.3's "coming back to the window" guard. */
 export const FOCUS_GRACE_MS = 5000;
 
+const subscribeVisibility = (onStoreChange: () => void): (() => void) => {
+  if (typeof document === "undefined") return () => {};
+  document.addEventListener("visibilitychange", onStoreChange);
+  return () => document.removeEventListener("visibilitychange", onStoreChange);
+};
+
+const getVisibility = (): boolean =>
+  typeof document === "undefined" || document.visibilityState === "visible";
+
 export const SessionTelemetry = (): ReactNode => {
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
+  const visible = useSyncExternalStore(subscribeVisibility, getVisibility, () => true);
 
   useTabIdentities(tabs);
   useSessionIdentities(tabs);
   useStackIdentityRefresh();
-  const activityQuery = useActivity(tabs);
+  const activityQuery = useActivity(tabs, pr, visible);
   const activity = activityQuery.data;
   const activityFetchedAt = activityQuery.dataUpdatedAt;
   const settled = useFocusGrace(FOCUS_GRACE_MS);

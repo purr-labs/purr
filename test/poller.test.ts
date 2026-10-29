@@ -25,6 +25,7 @@ import type {
   ReviewerStatusPayload,
   ReviewStatePayload,
 } from "@purr/api-types";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 /** An empty, all-`none` review state — these tests only care about
  * checks/review/lifecycle as OPAQUE payloads the poller passes through
@@ -206,20 +207,19 @@ void test("touching (re-track with the same baseline) keeps a PR hot", async (t)
   const baseline = { headOid: "aaa", updatedAt: "t0" };
   poller.track(REF, baseline);
 
-  // Access again just before the idle window would lapse, every 4s, for 12s —
-  // never idle, so every tick's poll actually fires.
-  push({ headOid: "aaa", updatedAt: "t0" });
-  push({ headOid: "aaa", updatedAt: "t0" });
-  push({ headOid: "aaa", updatedAt: "t0" });
-  t.mock.timers.tick(4000);
-  poller.track(REF, baseline);
-  t.mock.timers.tick(4000);
-  poller.track(REF, baseline);
-  t.mock.timers.tick(4000);
-  await Promise.resolve();
-  await Promise.resolve();
+  // Access again just before the 5s idle window lapses (every 4s, for 12s total)
+  // Settle each interval's async poll so flights do not overlap.
+  for (let sec = 1; sec <= 12; sec++) {
+    push({ headOid: "aaa", updatedAt: "t0" });
+    t.mock.timers.tick(1000);
+    await Promise.resolve();
+    await Promise.resolve();
+    if (sec % 4 === 0) {
+      poller.track(REF, baseline);
+    }
+  }
 
-  assert.ok(calls.length >= 3, `expected several polls while hot, got ${calls.length}`);
+  assert.equal(calls.length, 12, "polled every second across 12s because re-track kept it hot");
 });
 
 void test("track() with a fresh baseline (refresh rebuild) resets any detected drift", async (t) => {
@@ -399,13 +399,18 @@ void test("a first check that straddles an own mutation never undoes its acknowl
       return calls === 1 ? first.promise : Promise.resolve(after);
     },
     intervalMs: 60_000,
+    mergesInFlight: new Set(["o/r#1"]),
   });
   t.after(() => poller.stop());
   poller.touch(REF, before);
 
   // purr's own merge lands while the first check (sent before it) is out.
   poller.beginOwnMutation(REF);
-  poller.acknowledgeOwnUpdate(REF, "t1", { prState: "MERGED" });
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    ...before,
+    updatedAt: "t1",
+    prState: "MERGED",
+  });
   poller.endOwnMutation(REF);
   first.resolve(before);
   await poller.settled(REF);
@@ -464,7 +469,9 @@ void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, u
 
   // A re-request-review mutation's acknowledgeOwnUpdate: fresher checks and
   // a newer `updatedAt`, head unchanged.
-  poller.acknowledgeOwnUpdate(REF, "t1-self", {
+  void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1-self",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
@@ -514,7 +521,10 @@ void test("acknowledgeOwnUpdate on an unchanged PR keeps status changed:false", 
   // A published mutation (reply, resolve, conversation comment, submit)
   // bumps the PR's real `updatedAt`; the route refetches and acknowledges
   // it so the poller's next tick never flags the user's own action.
-  poller.acknowledgeOwnUpdate(REF, "t1-self");
+  void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1-self",
+  });
   assert.deepEqual(poller.status(REF), {
     changed: false,
     headMoved: false,
@@ -527,7 +537,12 @@ void test("acknowledgeOwnUpdate is a no-op for an untracked ref", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
-  assert.doesNotThrow(() => poller.acknowledgeOwnUpdate(REF, "t1"));
+  assert.doesNotThrow(() => {
+    void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+      headOid: "aaa",
+      updatedAt: "t1",
+    });
+  });
   assert.deepEqual(poller.status(REF), {
     changed: false,
     headMoved: false,
@@ -558,7 +573,10 @@ void test("acknowledgeOwnUpdate advances updatedAt but leaves pre-existing headM
 
   // The user replies to a thread; the route refetches (now "t2-self", head
   // still "bbb" from the genuine push above) and acknowledges it.
-  poller.acknowledgeOwnUpdate(REF, "t2-self");
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "bbb",
+    updatedAt: "t2-self",
+  });
   assert.deepEqual(
     poller.status(REF),
     { changed: true, headMoved: true, baseMoved: false, updatedAt: "t2-self" },
@@ -634,7 +652,7 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
   });
 });
 
-void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own view immediately", (t) => {
+void test("acknowledgeOwnUpdate's checks/review update the poller's status record immediately", (t) => {
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
@@ -649,7 +667,9 @@ void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own
   // A re-request-review route refetches and hands the fresh view straight
   // to acknowledgeOwnUpdate, so the pill updates without waiting on the
   // next 60s tick.
-  poller.acknowledgeOwnUpdate(REF, "t1-self", {
+  void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1-self",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
@@ -662,7 +682,7 @@ void test("acknowledgeOwnUpdate's extra checks/review overwrite the poller's own
   });
 });
 
-void test("acknowledgeOwnUpdate without extra leaves the poller's existing checks/review untouched", async (t) => {
+void test("acknowledgeOwnUpdate preserving checks/review leaves the poller's existing status record untouched", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
@@ -681,9 +701,16 @@ void test("acknowledgeOwnUpdate without extra leaves the poller's existing check
   await Promise.resolve();
   assert.equal(poller.checks(REF).checks.overall, "failure");
 
-  // A plain reply/resolve/etc acknowledgement (no checks/review payload)
+  // A plain reply/resolve/etc acknowledgement supplying the current snapshot
   // must not clobber what the poll loop already observed.
-  poller.acknowledgeOwnUpdate(REF, "t1-self");
+  const current = poller.checks(REF);
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1-self",
+    checks: current.checks,
+    review: current.review,
+    lifecycle: current.lifecycle,
+  });
   assert.equal(poller.checks(REF).checks.overall, "failure");
 });
 
@@ -1165,7 +1192,7 @@ void test("a rename alone yields exactly one generic activity event — no new e
   );
 });
 
-void test("activity() for an already-tracked ref keeps it hot, exactly like touch()", async (t) => {
+void test("activity() for an already-tracked ref does not keep it hot", async (t) => {
   enableTimers(t);
   const { fetchStatus, calls, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000, idleMs: 2000 });
@@ -1173,13 +1200,17 @@ void test("activity() for an already-tracked ref keeps it hot, exactly like touc
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
 
   t.mock.timers.tick(2500); // past idleMs since the last (track) access
-  poller.activity(REF); // bumps lastAccess, same as touch() would
+  poller.activity(REF); // no longer bumps lastAccess
   await Promise.resolve();
   push({ headOid: "bbb", updatedAt: "t1" });
-  t.mock.timers.tick(1000); // one more tick, now within idleMs of the activity() read
+  t.mock.timers.tick(1000); // one more tick, still idle
   await Promise.resolve();
   await Promise.resolve();
-  assert.equal(calls.length, 1, "the tick right after activity() polls — it's no longer idle");
+  assert.equal(
+    calls.length,
+    0,
+    "the tick after activity() is skipped — activity() no longer heats",
+  );
 });
 
 void test("track()'s fresh reseed clears the event log — a refresh is its own acknowledgment", async (t) => {
@@ -1214,7 +1245,10 @@ void test("touch() and acknowledgeOwnUpdate never append to the event log", asyn
 
   // acknowledgeOwnUpdate bumps updatedAt (a self-caused change) without going
   // through diffStatus at all — it must never be read as upstream activity.
-  poller.acknowledgeOwnUpdate(REF, "t1-self");
+  void poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1-self",
+  });
   assert.deepEqual(poller.activity(REF).events, []);
 });
 
@@ -1331,10 +1365,12 @@ void test("activity() prunes events past the 24h TTL on READ too, not just on ap
 
 /* --------------------------------------- own-mutation vs. independent poll tick */
 
-void test("a scheduled poll tick during an own-mutation window is dropped, never diffed or kept", async (t) => {
+void test("a scheduled poll tick during an own-mutation window diffs typed events while withholding generic activity", async (t) => {
   enableTimers(t);
+  const gh = fakeGitHub(t, { login: "alice" });
+  await gh.account.lease();
   const { fetchStatus, push } = queuedFetch();
-  const poller = createPoller({ fetchStatus, intervalMs: 1000 });
+  const poller = createPoller({ account: gh.account, fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", review: reviewWith([]) });
 
@@ -1343,8 +1379,7 @@ void test("a scheduled poll tick during an own-mutation window is dropped, never
   poller.beginOwnMutation(REF);
 
   // A scheduled tick fires DURING that window and happens to observe the
-  // exact review the user just submitted — indistinguishable, from gh's
-  // response alone, from independent upstream activity.
+  // exact review the user just submitted — recognized as the user's own review.
   push({
     headOid: "aaa",
     updatedAt: "t1",
@@ -1354,16 +1389,14 @@ void test("a scheduled poll tick during an own-mutation window is dropped, never
   await Promise.resolve();
   await Promise.resolve();
 
-  // No event, and `latest` keeps what it had: an observation that overlaps
-  // the window may predate the mutation, so it is dropped rather than kept —
-  // keeping it could undo `acknowledgeOwnUpdate` (see "a first check that
-  // straddles an own mutation never undoes its acknowledgement").
+  // Own review approval is omitted from activity().
   assert.deepEqual(poller.activity(REF).events, []);
-  assert.equal(poller.activity(REF).updatedAt, "t0", "the overlapped observation is not kept");
 
   // acknowledgeOwnUpdate itself now runs (its own refetch resolved with the
   // same picture) and the window ends.
-  poller.acknowledgeOwnUpdate(REF, "t1", {
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1",
     review: reviewWith([diffReviewer("alice", "APPROVED")]),
   });
   poller.endOwnMutation(REF);
@@ -1396,7 +1429,7 @@ void test("a scheduled poll tick during an own-mutation window is dropped, never
   });
 });
 
-void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutations both must end before diffing resumes", async (t) => {
+void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutations both must end before generic activity resumes", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
@@ -1407,9 +1440,8 @@ void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutatio
   poller.beginOwnMutation(REF);
   poller.endOwnMutation(REF); // one of the two mutations finishes...
 
-  // ...but the other is still in flight — a concurrent tick must still be
-  // silently reseeded, not diffed.
-  push({ headOid: "bbb", updatedAt: "t1" });
+  // ...but the other is still in flight — generic activity is withheld
+  push({ headOid: "aaa", updatedAt: "t1" });
   t.mock.timers.tick(1000);
   await Promise.resolve();
   await Promise.resolve();
@@ -1417,13 +1449,13 @@ void test("beginOwnMutation/endOwnMutation are counters: two overlapping mutatio
 
   poller.endOwnMutation(REF); // now both have ended
 
-  push({ headOid: "ccc", updatedAt: "t2" });
+  push({ headOid: "aaa", updatedAt: "t2" });
   t.mock.timers.tick(1000);
   await Promise.resolve();
   await Promise.resolve();
   const events = poller.activity(REF).events;
   assert.equal(events.length, 1);
-  assert.equal(events[0]!.type, "commits");
+  assert.equal(events[0]!.type, "activity");
 });
 
 void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", (t) => {
@@ -1434,7 +1466,7 @@ void test("beginOwnMutation/endOwnMutation are no-ops for an untracked ref", (t)
   assert.doesNotThrow(() => poller.endOwnMutation(REF));
 });
 
-/* -------------------------------------- acknowledgeOwnUpdate's ring purge */
+/* -------------------------------------- acknowledgeOwnUpdate's event preservation */
 
 void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window untouched", async (t) => {
   enableTimers(t);
@@ -1454,19 +1486,21 @@ void test("acknowledgeOwnUpdate leaves events from BEFORE the mutation window un
   t.mock.timers.tick(500);
   poller.beginOwnMutation(REF);
   // ...and its own acknowledge reconciles.
-  poller.acknowledgeOwnUpdate(REF, "t2");
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "bbb",
+    updatedAt: "t2",
+  });
   poller.endOwnMutation(REF);
 
-  // The purge only ever drops events at/after the mutation's OWN start — the
-  // earlier, genuinely-independent event must survive.
+  // The earlier, genuinely-independent event must survive.
   assert.equal(
     poller.activity(REF).events.length,
     1,
-    "a pre-mutation event must not be swept up by the reconciliation's purge",
+    "a pre-mutation event must not be removed by reconciliation",
   );
 });
 
-void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unrelated acknowledgeOwnUpdate purges nothing", async (t) => {
+void test("ending an own mutation ensures a subsequent unrelated acknowledgeOwnUpdate preserves accumulated events", async (t) => {
   enableTimers(t);
   const { fetchStatus, push } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
@@ -1475,7 +1509,10 @@ void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unr
 
   // A first mutation, begun and ended cleanly.
   poller.beginOwnMutation(REF);
-  poller.acknowledgeOwnUpdate(REF, "t1");
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1",
+  });
   poller.endOwnMutation(REF);
 
   // A genuinely independent upstream event lands afterward, with no
@@ -1488,20 +1525,26 @@ void test("mutationStartedAt resets to null after endOwnMutation, so a LATER unr
 
   // A SECOND, unrelated acknowledgeOwnUpdate call (e.g. a reply on a
   // different thread) must not purge the event above just because it also
-  // happens to invoke the reconciliation path — `mutationStartedAt` was
-  // cleared back to null when the first mutation's window closed.
-  poller.acknowledgeOwnUpdate(REF, "t3");
+  // happens to invoke the reconciliation path — the mutation window was
+  // closed when the first mutation ended.
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "bbb",
+    updatedAt: "t3",
+  });
   assert.equal(
     poller.activity(REF).events.length,
     1,
-    "acknowledgeOwnUpdate outside any mutation window purges nothing",
+    "acknowledgeOwnUpdate outside any mutation window preserves existing events",
   );
 });
 
-void test("a tick whose fetch straddles the end of an own mutation is reseeded, not diffed", async (t) => {
+void test("a tick whose fetch straddles the end of an own mutation recognizes own review actions", async (t) => {
   enableTimers(t);
+  const gh = fakeGitHub(t, { login: "alice" });
+  await gh.account.lease();
   const held: { resolve: ((status: PrStatus) => void) | null } = { resolve: null };
   const poller = createPoller({
+    account: gh.account,
     fetchStatus: () =>
       new Promise<PrStatus>((resolve) => {
         held.resolve = resolve;
@@ -1517,13 +1560,17 @@ void test("a tick whose fetch straddles the end of an own mutation is reseeded, 
   await Promise.resolve();
   assert.ok(held.resolve, "the tick is fetching");
   // …the mutation finishes and acknowledges its own change…
-  poller.acknowledgeOwnUpdate(REF, "t1", { review: reviewWith([requested("alice")]) });
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    headOid: "aaa",
+    updatedAt: "t1",
+    review: reviewWith([diffReviewer("alice", "APPROVED")]),
+  });
   poller.endOwnMutation(REF);
   // …and only then does the tick's answer, which saw that change, come back.
   held.resolve({
     headOid: "aaa",
     updatedAt: "t1",
-    review: reviewWith([requested("alice")]),
+    review: reviewWith([diffReviewer("alice", "APPROVED")]),
   });
   await Promise.resolve();
   await Promise.resolve();
@@ -1852,7 +1899,10 @@ void test("purr's own enqueue, landed between two queue ticks, is not announced 
   await flush();
   poller.beginOwnMutation(REF);
   answer = observation({ queue: queueEntry(1) });
-  poller.acknowledgeOwnUpdate(REF, "t1");
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    ...STEADY,
+    updatedAt: "t1",
+  });
   poller.endOwnMutation(REF);
   t.mock.timers.tick(1000);
   await flush();
@@ -1962,7 +2012,10 @@ void test("a batch hung across purr's own dequeue does not produce a queue event
 
   // While batch 2 is hung, purr's own dequeue mutation runs
   poller.beginOwnMutation(REF);
-  poller.acknowledgeOwnUpdate(REF, "t1");
+  await poller.acknowledgeOwnUpdate(poller.beginObservation(REF), {
+    ...STEADY,
+    updatedAt: "t1",
+  });
   poller.endOwnMutation(REF);
 
   // Batch 2 now lands with its stale answer (predates the mutation)

@@ -63,6 +63,7 @@ import {
   drainFollowUpPages,
   mapGhPullRequestFromNode,
   mapGhPullRequestStatusFromNode,
+  stackHeaderFromNode,
   mapGhPullRequestListItem,
   unwrapPr,
   type RawPullRequestData,
@@ -175,6 +176,7 @@ export interface GhReviewRequest {
  * `reviews`, or null when neither knows.
  */
 export interface GhLatestReview {
+  id?: string;
   author: GhUser | null;
   state: string;
   submittedAt: string | null;
@@ -275,6 +277,7 @@ export interface PullRequestStatus {
    */
   mergeStateStatus: MergeStateStatus | null;
   mergeable: MergeableState | null;
+  stack?: PrStackSummary | null;
 }
 
 export interface PullRequestListItem {
@@ -602,41 +605,6 @@ const oneOf = <T extends string>(
 ): T | null => allowed.find((option) => option === value) ?? null;
 
 /**
- * The stack HEADER — `number`/`size`/`baseRefName`/`position` — parsed out of
- * one node's `stack`/`stackEntry` pair, with the same three-state rule
- * `PrIdentity.stack` needs: `undefined` when EITHER key is absent from the
- * node (a fragment/selection that never asked for one of the two, or an
- * older GHES without the preview), `null` when either key is present and
- * null, the header fields otherwise. Shared by `stackFromAlias` (identity —
- * adds `layers` off `stack.entries`) and `stackSummaryFromNode` (search — the
- * header alone; a search page's selection never asks for `stack{entries}`),
- * so the three-state parsing lives in exactly one place.
- */
-const stackHeaderFromNode = (
-  node: unknown,
-): { number: number; size: number; baseRefName: string; position: number } | null | undefined => {
-  if (!isRecord(node) || !("stack" in node) || !("stackEntry" in node)) return undefined;
-  const { stack, stackEntry } = node;
-  if (stack === null || stackEntry === null) return null;
-  if (!isRecord(stack) || !isRecord(stackEntry)) return undefined;
-  const { number, size, baseRefName } = stack as {
-    number?: unknown;
-    size?: unknown;
-    baseRefName?: unknown;
-  };
-  const { position } = stackEntry as { position?: unknown };
-  if (
-    typeof number !== "number" ||
-    typeof size !== "number" ||
-    typeof baseRefName !== "string" ||
-    typeof position !== "number"
-  ) {
-    return undefined;
-  }
-  return { number, size, baseRefName, position };
-};
-
-/**
  * A `PrStackSummary` off one SEARCH node's `stack`/`stackEntry` pair — no
  * `layers`, because `prSearchQuery` deliberately selects only
  * `stackEntry{position} stack{number size baseRefName}` (no `entries`): a
@@ -777,7 +745,7 @@ interface WireActor {
 }
 
 const PR_IDENTITY_FRAGMENT =
-  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefName baseRefName author{login __typename} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName}}}} }";
+  "fragment PrIdentityFields on PullRequest { title isDraft state updatedAt headRefOid headRefName baseRefName author{login __typename} stackEntry{position} stack{number size baseRefName entries(first:50){nodes{position pullRequest{number title state isDraft headRefName}}}} }";
 
 /**
  * The exact document one identity call sends. Exported so the route test can
@@ -798,6 +766,21 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
     .join("\n");
   return `query {\n${aliases}\n  rateLimit{cost remaining resetAt}\n}\n${PR_IDENTITY_FRAGMENT}`;
 };
+
+/**
+ * Outcome of one alias in a detailed batched identity fetch.
+ */
+export type DetailedIdentityOutcome =
+  | { kind: "ok"; identity: PrIdentity & { headRefOid: string } }
+  | { kind: "not-found" }
+  | { kind: "error" };
+
+export interface DetailedIdentitiesResult {
+  byKey: Record<string, DetailedIdentityOutcome>;
+  errorMessage?: string;
+  remaining?: number;
+  resetAt?: string;
+}
 
 /**
  * How many aliases one identity document may carry — the route's own
@@ -828,11 +811,28 @@ export const prIdentitiesQuery = (refs: readonly PrRefPayload[]): string => {
  */
 export const MAX_IDENTITY_ALIASES = 64;
 
+const isRateLimited = (error: { type?: string }): boolean =>
+  (error.type ?? "").toUpperCase() === "RATE_LIMITED";
+
+/**
+ * For `pullRequestIdentitiesDetailed`: whole-call failure only when there is no
+ * `data` or any error is `RATE_LIMITED`.
+ */
+const detailedIdentityBodyIsUsable = (
+  envelope: GraphqlEnvelope<Record<string, unknown>>,
+): boolean => {
+  if (!envelope.data) return false;
+  const errors = envelope.errors ?? [];
+  if (errors.some(isRateLimited)) return false;
+  return true;
+};
+
 interface WireIdentityNode {
   title?: string;
   isDraft?: boolean;
   state?: string;
   updatedAt?: string;
+  headRefOid?: string;
   headRefName?: string;
   baseRefName?: string;
   author?: WireActor | null;
@@ -2046,11 +2046,21 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
           throw new RepositoryMovedError("repository moved");
         }
         await drainFollowUpPages((query, variables) => graphql(lease, query, variables), retryPr);
-        return normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
+        const retryStatus = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(retryPr));
+        const retryStack = stackHeaderFromNode(retryPr);
+        if (retryStack !== undefined) {
+          retryStatus.stack = retryStack;
+        }
+        return retryStatus;
       }
 
       await drainFollowUpPages((query, variables) => graphql(lease, query, variables), pr);
-      return normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
+      const status = normalizePullRequestStatus(mapGhPullRequestStatusFromNode(pr));
+      const stack = stackHeaderFromNode(pr);
+      if (stack !== undefined) {
+        status.stack = stack;
+      }
+      return status;
     };
 
     /**
@@ -2187,7 +2197,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
         comments{totalCount}
         labels(first:5){nodes{name color}}
         reviewRequests(first:10){nodes{asCodeOwner requestedReviewer{__typename ... on User{login} ... on Team{slug}}}}
-        latestReviews(first:10){nodes{state submittedAt author{login}}}
+        latestReviews(first:10){nodes{id state submittedAt author{login}}}
         commits(last:1){nodes{commit{committedDate statusCheckRollup{state}}}}
         stackEntry{position} stack{number size baseRefName}
         ${withThreads ? REVIEW_THREADS_SELECTION : ""}
@@ -2691,16 +2701,28 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * alias answered nothing usable — a null repository/pullRequest (a deleted PR,
      * or a repo the viewer cannot see; GitHub reports those PER ALIAS, with an
      * `errors[].path` naming it) or a node carrying no title at all. */
-    const identityFromAlias = (value: unknown, asOf: string): PrIdentity | null => {
+    const identityFromAlias = (
+      value: unknown,
+      asOf: string,
+    ): (PrIdentity & { headRefOid: string }) | null => {
       if (typeof value !== "object" || value === null) return null;
       // oxlint-disable-next-line no-unsafe-type-assertion -- same trust boundary as JSON response: GitHub's own output, shaped by the fragment above
       const node = (value as WireIdentityAlias).pullRequest;
-      if (!node || typeof node.title !== "string") return null;
+      if (
+        !node ||
+        typeof node.title !== "string" ||
+        typeof node.headRefOid !== "string" ||
+        node.headRefOid.length === 0
+      ) {
+        return null;
+      }
       const authorIsBot = authorIsBotOf(node.author);
       const state = oneOf(PR_STATES, node.state);
       const stack = stackFromAlias(node);
+      const { headRefOid } = node;
       return {
         title: node.title,
+        headRefOid,
         // A present-but-null `author` is a ghost account — a CONFIRMED "nobody",
         // distinct from a source that simply doesn't know (the key absent).
         ...(node.author === undefined ? {} : { author: node.author?.login ?? null }),
@@ -2715,73 +2737,76 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       };
     };
 
-    /** Whether one alias actually resolved a pull request — the difference between
-     * "GitHub answered, some tabs are gone" and "GitHub refused the whole query". */
-    const aliasResolved = (value: unknown): boolean => identityFromAlias(value, "") !== null;
-
     /**
-     * Whether an identity response counts as an ANSWER (`runGhGraphql`'s `usable`).
-     *
-     * The subtle case, and the reason this is not just `Boolean(parsed.data)`: a
-     * `RATE_LIMITED` response can carry a `data` object (with `rateLimit` in it and
-     * every alias null). Accepting that as a partial success would report the whole
-     * batch as `ok`, never close the budget's bucket, and leave the client marking
-     * every tab answered — a rate limit silently costing every tab its identity for
-     * the rest of the page session. So: no `data` at all is not an answer; an
-     * explicit `RATE_LIMITED` is never an answer; and once `errors[]` is non-empty,
-     * at least ONE alias must have resolved.
+     * Detailed identity outcomes per ref, mapping aliases and classifying NOT_FOUND vs other errors.
      */
-    const identityBodyIsUsable = (envelope: GraphqlEnvelope<Record<string, unknown>>): boolean => {
-      if (!envelope.data) return false;
-      const errors = envelope.errors ?? [];
-      if (errors.some((error) => (error.type ?? "").toUpperCase() === "RATE_LIMITED")) return false;
-      if (errors.length === 0) return true;
-      return Object.entries(envelope.data).some(
-        ([alias, value]) => alias !== "rateLimit" && aliasResolved(value),
-      );
-    };
-
-    /**
-     * The identity of every ref in `refs`, from ONE GraphQL call, keyed by
-     * `owner/repo#number`. A ref GitHub could not answer is simply ABSENT from the
-     * result (per-alias failure is per-alias); a response that is not an answer at
-     * all (see `identityBodyIsUsable`) is a whole-call failure, and a rate limit
-     * throws `RateLimitedError` so the caller backs off instead of retrying
-     * (`src/prIdentity.ts`).
-     *
-     * Never chunks: `refs` is capped by the route (`MAX_PR_KEYS`) and by the
-     * client, which chunks at the same number; anything past
-     * `MAX_IDENTITY_ALIASES` rejects loudly here rather than sending a document
-     * nobody has measured.
-     */
-    const pullRequestIdentities = async (
+    const pullRequestIdentitiesDetailed = async (
       refs: readonly PrRefPayload[],
-    ): Promise<Record<string, PrIdentity>> => {
-      if (refs.length === 0) return {};
+    ): Promise<DetailedIdentitiesResult> => {
+      if (refs.length === 0) return { byKey: {} };
       if (refs.length > MAX_IDENTITY_ALIASES) {
         throw new Error(
           `too many PR identities for one call: ${refs.length} > ${MAX_IDENTITY_ALIASES}`,
         );
       }
       const lease = await getLease();
-      const { data } = await graphql<Record<string, unknown>>(
+      const { data, errors: rawErrors } = await graphql<Record<string, unknown>>(
         lease,
         prIdentitiesQuery(refs),
         {},
         {
-          usable: identityBodyIsUsable,
+          usable: detailedIdentityBodyIsUsable,
         },
       );
       const dataRecord = data ?? {};
+      const errors = rawErrors ?? [];
       const asOf = new Date().toISOString();
-      const identities: Record<string, PrIdentity> = {};
+      const byKey: Record<string, DetailedIdentityOutcome> = {};
+
       refs.forEach((ref, index) => {
+        const aliasKey = `p${index}`;
+        const key = `${ref.owner}/${ref.repo}#${ref.number}`;
+        const aliasErrors = errors.filter((e) => e.path?.[0] === aliasKey);
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identity alias mapping
-        const alias = dataRecord[`p${index}`] as WireIdentityAlias | undefined;
-        const identity = identityFromAlias(alias, asOf);
-        if (identity) identities[`${ref.owner}/${ref.repo}#${ref.number}`] = identity;
+        const alias = dataRecord[aliasKey] as WireIdentityAlias | undefined;
+
+        if (aliasErrors.length > 0) {
+          const isNodeNull =
+            alias === null ||
+            alias === undefined ||
+            alias.pullRequest === null ||
+            alias.pullRequest === undefined;
+          const allNotFound = aliasErrors.every(
+            (e) => (e.type ?? "").toUpperCase() === "NOT_FOUND",
+          );
+          if (isNodeNull && allNotFound) {
+            byKey[key] = { kind: "not-found" };
+          } else {
+            byKey[key] = { kind: "error" };
+          }
+        } else {
+          const identity = identityFromAlias(alias, asOf);
+          if (identity) {
+            byKey[key] = { kind: "ok", identity };
+          } else {
+            byKey[key] = { kind: "error" };
+          }
+        }
       });
-      return identities;
+      const firstNonNotFound = errors.find((e) => (e.type ?? "").toUpperCase() !== "NOT_FOUND");
+      const errorMessage = firstNonNotFound?.message;
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- GraphQL rateLimit shape
+      const rateLimit = dataRecord.rateLimit as
+        | { remaining?: number; resetAt?: string }
+        | undefined;
+      const remaining = typeof rateLimit?.remaining === "number" ? rateLimit.remaining : undefined;
+      const resetAt = typeof rateLimit?.resetAt === "string" ? rateLimit.resetAt : undefined;
+      return {
+        byKey,
+        ...(errorMessage !== undefined && { errorMessage }),
+        ...(remaining !== undefined && { remaining }),
+        ...(resetAt !== undefined && { resetAt }),
+      };
     };
 
     interface WireReviewComment {
@@ -5359,7 +5384,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       repositoryScale,
       defaultBranchCommitCount,
       mergeBaseFor,
-      pullRequestIdentities,
+      pullRequestIdentitiesDetailed,
       listReviewThreads,
       listConversationComments,
       listTimeline,

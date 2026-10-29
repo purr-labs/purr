@@ -87,6 +87,7 @@ void test("stackFromAlias: parses a stacked node, skips a layer with no pullRequ
 });
 
 const baseNode = {
+  headRefOid: "1111111111111111111111111111111111111111",
   isDraft: false,
   state: "OPEN",
   updatedAt: "2026-09-15T00:00:00Z",
@@ -94,7 +95,7 @@ const baseNode = {
   author: { login: "octocat", __typename: "User" },
 };
 
-void test("pullRequestIdentities carries a parsed stack for a stacked alias, null for a plain one", async (t) => {
+void test("pullRequestIdentitiesDetailed carries a parsed stack for a stacked alias, null for a plain one", async (t) => {
   const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "PrIdentityFields",
@@ -141,27 +142,35 @@ void test("pullRequestIdentities carries a parsed stack for a stacked alias, nul
       },
     }),
   );
-  const identities = await gh.github.pullRequestIdentities([
+  const result = await gh.github.pullRequestIdentitiesDetailed([
     { owner: "octo", repo: "purr", number: 128 },
     { owner: "octo", repo: "purr", number: 200 },
   ]);
-  assert.deepEqual(identities["octo/purr#128"]?.stack, {
-    number: 131,
-    size: 25,
-    position: 23,
-    baseRefName: "main",
-    layers: [
-      {
-        number: 128,
-        position: 23,
-        title: "fix(web): open multiline comments",
-        state: "OPEN",
-        isDraft: true,
-        headRefName: "v211/multiline",
-      },
-    ],
-  });
-  assert.equal(identities["octo/purr#200"]?.stack, null);
+  const p128 = result.byKey["octo/purr#128"];
+  assert.equal(p128?.kind, "ok");
+  if (p128?.kind === "ok") {
+    assert.deepEqual(p128.identity.stack, {
+      number: 131,
+      size: 25,
+      position: 23,
+      baseRefName: "main",
+      layers: [
+        {
+          number: 128,
+          position: 23,
+          title: "fix(web): open multiline comments",
+          state: "OPEN",
+          isDraft: true,
+          headRefName: "v211/multiline",
+        },
+      ],
+    });
+  }
+  const p200 = result.byKey["octo/purr#200"];
+  assert.equal(p200?.kind, "ok");
+  if (p200?.kind === "ok") {
+    assert.equal(p200.identity.stack, null);
+  }
 });
 
 void test("cwd repo resolution follows gh's base-repo pick, not the origin remote", async (t) => {

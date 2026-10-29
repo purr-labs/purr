@@ -170,12 +170,13 @@ export const eventLine = (event: PrActivityEvent, now: number = Date.now()): str
   switch (event.type) {
     case "commits":
       return `↑ new commits ${shortOid(event.from)} → ${shortOid(event.to)} · ${time}`;
-    case "review":
-      if (event.state === "CHANGES_REQUESTED")
-        return `✗ ${event.login} requested changes · ${time}`;
-      if (event.state === "APPROVED") return `✓ ${event.login} approved · ${time}`;
-      if (event.state === "COMMENTED") return `💬 ${event.login} commented · ${time}`;
-      return `– ${event.login}'s review dismissed · ${time}`;
+    case "review": {
+      const actor = event.login ?? "someone";
+      if (event.state === "CHANGES_REQUESTED") return `✗ ${actor} requested changes · ${time}`;
+      if (event.state === "APPROVED") return `✓ ${actor} approved · ${time}`;
+      if (event.state === "COMMENTED") return `💬 ${actor} commented · ${time}`;
+      return `– ${event.login ? `${event.login}'s` : "someone's"} review dismissed · ${time}`;
+    }
     case "review_requested":
       return `review requested from ${event.login} · ${time}`;
     case "checks":

@@ -1,0 +1,229 @@
+import type { PrActivityEvent } from "@purr/api-types";
+import type { Account } from "../account/account.ts";
+import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
+import { refKey, type PrRef } from "../sessions.ts";
+import type { ObservationStore } from "./store.ts";
+import {
+  DEFAULT_QUEUE_BATCH_TIMEOUT_MS,
+  queueIdentity,
+  queueSummary,
+  type QueueObservation,
+  type TrackedPr,
+} from "./types.ts";
+
+export interface QueueObserverDeps {
+  fetchQueueStatus?: (
+    refs: PrRef[],
+    signal?: AbortSignal,
+  ) => Promise<Map<string, QueueObservation>>;
+  queueBatchTimeoutMs?: number;
+  queueExists?: (ref: PrRef, branch: string) => Promise<boolean>;
+  log: (message: string) => void;
+  pollerController: CurrencyController;
+  account?: Account;
+  now: () => number;
+  isSignedOut: () => boolean;
+  watchedStates: () => TrackedPr[];
+  store: ObservationStore;
+  getTracked: (key: string) => TrackedPr | undefined;
+}
+
+export interface QueueObserver {
+  recordQueueTarget: (ref: PrRef, branch: string, exists: boolean) => void;
+  queueTarget: (ref: PrRef) => boolean | null;
+  triggerPromptQueue: () => void;
+  triggerQueueTargetLookup: (state: TrackedPr, target: string) => void;
+  queueTick: () => Promise<void>;
+  start: (intervalMs: number) => void;
+  stop: () => void;
+  reset: () => void;
+}
+
+export const createQueueObserver = (deps: QueueObserverDeps): QueueObserver => {
+  const acct = deps.account;
+  const now = deps.now;
+  const queueBatchTimeoutMs = deps.queueBatchTimeoutMs ?? DEFAULT_QUEUE_BATCH_TIMEOUT_MS;
+  const store = deps.store;
+
+  let queueTimer: ReturnType<typeof setInterval> | null = null;
+  let queueBatchStartedAt: number | null = null;
+  let queueBatchGeneration = 0;
+  let queueBatchErrored = false;
+  let queueBatchAbort: AbortController | null = null;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 in-flight queue lookups
+  const inFlightQueueLookups = new Map<string, object>();
+  let promptQueuePending = false;
+  let promptQueueFollowup = false;
+
+  const recordQueueTarget = (ref: PrRef, branch: string, exists: boolean): void => {
+    const key = refKey(ref);
+    const state = deps.getTracked(key);
+    if (!state) return;
+    if (state.queueTargetFor === branch && state.queueTarget === exists) return;
+    state.queueTargetFor = branch;
+    state.queueTarget = exists;
+  };
+
+  const queueTarget = (ref: PrRef): boolean | null =>
+    deps.getTracked(refKey(ref))?.queueTarget ?? null;
+
+  const triggerQueueTargetLookup = (state: TrackedPr, target: string): void => {
+    if (deps.queueExists === undefined || deps.isSignedOut()) return;
+    if (state.queueTargetFor === target) return;
+    const key = refKey(state.ref);
+    if (inFlightQueueLookups.has(key)) return;
+    const flight = {};
+    inFlightQueueLookups.set(key, flight);
+    const currency = captureCurrency(deps.pollerController, deps.account);
+    void (async () => {
+      try {
+        const exists = await deps.queueExists!(state.ref, target);
+        if (currency.check()) {
+          recordQueueTarget(state.ref, target, exists);
+        }
+      } catch {
+        // Left unread: later batches ask again when target still differs
+      } finally {
+        if (inFlightQueueLookups.get(key) === flight) {
+          inFlightQueueLookups.delete(key);
+        }
+      }
+    })();
+  };
+
+  const applyQueueObservation = async (
+    currency: CurrencyCheck,
+    state: TrackedPr,
+    observed: QueueObservation,
+  ): Promise<void> => {
+    if (!currency.check()) return;
+    const previous = state.queue;
+    const effectiveTarget = observed.stackBaseRefName ?? observed.baseRefName;
+    if (effectiveTarget !== state.queueTargetFor) {
+      triggerQueueTargetLookup(state, effectiveTarget);
+    }
+    const ownChange = state.mutating > 0 || state.mutationsBegun !== state.queueMutationsSeen;
+    state.queueMutationsSeen = state.mutationsBegun;
+    let queueEvents: PrActivityEvent[] = [];
+    if (previous !== null && !ownChange) {
+      const from = queueSummary(previous);
+      const to = queueSummary(observed);
+      if (queueIdentity(previous) !== queueIdentity(observed)) {
+        const timestamp = now();
+        queueEvents = [{ type: "queue", at: new Date(timestamp).toISOString(), from, to }];
+      }
+    }
+    store.commitQueue(currency, refKey(state.ref), queueEvents, observed);
+  };
+
+  const triggerPromptQueue = (): void => {
+    if (deps.fetchQueueStatus === undefined) return;
+    if (queueBatchStartedAt !== null) {
+      promptQueueFollowup = true;
+      return;
+    }
+    if (promptQueuePending) return;
+    promptQueuePending = true;
+    queueMicrotask(() => {
+      promptQueuePending = false;
+      void queueTick();
+    });
+  };
+
+  const queueTick = async (): Promise<void> => {
+    if (deps.fetchQueueStatus === undefined || deps.isSignedOut()) return;
+    if (queueBatchStartedAt !== null) {
+      if (Date.now() - queueBatchStartedAt < queueBatchTimeoutMs) return;
+      deps.log("purr: merge-queue status read timed out; reading again");
+      queueBatchAbort?.abort();
+    }
+    const states = deps.watchedStates();
+    if (states.length === 0) return;
+    const snapshots = new Map<TrackedPr, { busyAtStart: boolean; begunAtStart: number }>();
+    for (const state of states) {
+      snapshots.set(state, {
+        busyAtStart: state.mutating > 0,
+        begunAtStart: state.mutationsBegun,
+      });
+    }
+    const currency = captureCurrency(deps.pollerController, acct);
+    const generation = ++queueBatchGeneration;
+    queueBatchStartedAt = Date.now();
+    const abort = new AbortController();
+    queueBatchAbort = abort;
+    try {
+      const answers = await deps.fetchQueueStatus(
+        states.map((state) => state.ref),
+        abort.signal,
+      );
+      if (generation !== queueBatchGeneration || !currency.check()) return;
+      await Promise.all(
+        states.map(async (state) => {
+          const snapshot = snapshots.get(state);
+          const overlapped =
+            snapshot !== undefined &&
+            (snapshot.busyAtStart ||
+              state.mutating > 0 ||
+              state.mutationsBegun !== snapshot.begunAtStart);
+          if (overlapped) return;
+          const observed = answers.get(refKey(state.ref));
+          if (observed !== undefined) await applyQueueObservation(currency, state, observed);
+        }),
+      );
+      queueBatchErrored = false;
+    } catch (error) {
+      if (generation === queueBatchGeneration && currency.check()) {
+        if (!queueBatchErrored) {
+          queueBatchErrored = true;
+          const message = error instanceof Error ? error.message : String(error);
+          deps.log(`purr: merge-queue status failed: ${message}`);
+        }
+      }
+    } finally {
+      if (generation === queueBatchGeneration) {
+        queueBatchStartedAt = null;
+        if (promptQueueFollowup) {
+          promptQueueFollowup = false;
+          triggerPromptQueue();
+        }
+      }
+    }
+  };
+
+  return {
+    recordQueueTarget,
+    queueTarget,
+    triggerPromptQueue,
+    triggerQueueTargetLookup,
+    queueTick,
+    start: (intervalMs: number) => {
+      if (queueTimer === null && deps.fetchQueueStatus !== undefined) {
+        queueTimer = setInterval(() => {
+          void queueTick();
+        }, intervalMs);
+      }
+    },
+    stop: () => {
+      if (queueTimer !== null) {
+        clearInterval(queueTimer);
+        queueTimer = null;
+      }
+      queueBatchGeneration++;
+      queueBatchStartedAt = null;
+      promptQueuePending = false;
+      promptQueueFollowup = false;
+      queueBatchAbort?.abort();
+      queueBatchAbort = null;
+      inFlightQueueLookups.clear();
+    },
+    reset: () => {
+      queueBatchGeneration++;
+      queueBatchStartedAt = null;
+      queueBatchAbort?.abort();
+      queueBatchAbort = null;
+      promptQueuePending = false;
+      promptQueueFollowup = false;
+      inFlightQueueLookups.clear();
+    },
+  };
+};

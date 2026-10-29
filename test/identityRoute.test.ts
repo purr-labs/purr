@@ -17,6 +17,8 @@ import { mkdirSync } from "node:fs";
 
 import type { PrIdentitiesPayload } from "@purr/api-types";
 
+import { createPoller } from "../src/poller.ts";
+import { createPrIdentityProvider } from "../src/prIdentity.ts";
 import * as connectivity from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
@@ -77,6 +79,7 @@ const identityNode = (
 ): Record<string, unknown> => ({
   pullRequest: {
     title,
+    headRefOid: "1111111111111111111111111111111111111111",
     isDraft: false,
     state: "OPEN",
     updatedAt: "2026-09-02T10:00:00Z",
@@ -299,9 +302,10 @@ void test("a per-alias NOT_FOUND drops that key only — the rest of the strip s
 void test("offline answers 'offline' with the saved titles of every previously-opened tab", async (t) => {
   const stateDir = useTempStateDir(t);
   writeSavedState(stateDir, "octo/purr", 7, "Add widgets to the settings modal");
+  const conn = connectivity.createConnectivity();
   const gh = fakeGitHub(t, {
     defaultDeny: true,
-    connectivity: connectivity.defaultConnectivity,
+    connectivity: conn,
   });
   withHealthyBudget(t, gh);
   gh.respondWhen("PrIdentityFields", { reject: "network" });
@@ -442,40 +446,23 @@ void test("a body whose every alias failed is a failure, even with no RATE_LIMIT
 
 /* -------- a recovered partial body proves GitHub is reachable */
 
-void test("recovering a partial body reports GitHub as REACHABLE again", async (t) => {
+void test("offline due requests are skipped without dispatching to GitHub", async (t) => {
   useTempStateDir(t);
-  // Start from a genuinely offline verdict, the way a failed call leaves it…
-  connectivity.reportGitHubFailure(
-    new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"),
-  );
-  assert.equal(connectivity.isOnline(), false, "precondition: purr believes it is offline");
+  const conn = connectivity.createConnectivity();
+  conn.reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
+  assert.equal(conn.isOnline(), false, "precondition: purr believes it is offline");
   const gh = fakeGitHub(t, {
     defaultDeny: true,
-    connectivity: connectivity.defaultConnectivity,
+    connectivity: conn,
   });
   withHealthyBudget(t, gh);
-  gh.respondWhen(
-    "PrIdentityFields",
-    `!partial:${JSON.stringify({
-      data: {
-        p0: identityNode("Add widgets to the settings modal"),
-        p1: { pullRequest: null },
-        rateLimit: { cost: 1, remaining: 4996, resetAt: "2026-09-03T01:00:00Z" },
-      },
-      errors: [{ type: "NOT_FOUND", path: ["p1", "pullRequest"], message: "Could not resolve" }],
-    })}`,
-  );
 
   const base = await startTestServer(t, gh);
   const payload = await json<PrIdentitiesPayload>(
     await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
   );
-  assert.equal(payload.remote.status, "ok");
-  assert.equal(
-    connectivity.isOnline(),
-    true,
-    "gh exited non-zero, but GitHub ANSWERED — the offline verdict must be corrected, or the whole UI stays in offline mode because one tab points at a deleted PR",
-  );
+  assert.equal(payload.remote.status, "offline");
+  assert.equal(identityRequests(gh).length, 0, "offline due request must not dispatch to GitHub");
 });
 
 /* ------------------------------------------------- 27: key parsing and the cap */
@@ -499,21 +486,27 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
     connectivity: connectivity.defaultConnectivity,
   });
   withHealthyBudget(t, gh);
-  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("A") }));
-  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("A") }));
+  gh.respondAlways("PrIdentityFields", identityResponse({ p0: identityNode("A") }));
 
   const base = await startTestServer(t, gh);
   const keys = Array.from({ length: 70 }, (_, i) => `octo/purr#${i + 1}`);
   assert.equal((await fetch(url(base, keys))).status, 200);
-  const capped = queryOf(identityRequests(gh)[0]);
-  const aliasCount = capped.match(/\bp\d+: repository\(/g)?.length ?? 0;
-  assert.equal(aliasCount, 64, "70 requested keys, capped to MAX_PR_KEYS aliases");
-  assert.ok(capped.includes("pullRequest(number:64)"), "the 64th key is the last one sent");
-  assert.ok(!capped.includes("pullRequest(number:65)"), "keys past the cap are dropped");
+  const reqs = identityRequests(gh);
+  assert.equal(reqs.length, 2, "64 capped keys split into two batches of <= 50");
+  const sizes = reqs.map((r) => (queryOf(r).match(/\bp\d+: repository\(/g) ?? []).length);
+  assert.deepEqual(sizes, [50, 14], "batches of <= 50: [50, 14]");
+  assert.ok(
+    queryOf(reqs[1]).includes("pullRequest(number:64)"),
+    "the 64th key is the last one sent",
+  );
+  assert.ok(!queryOf(reqs[0]).includes("pullRequest(number:65)"), "keys past the cap are dropped");
+  assert.ok(!queryOf(reqs[1]).includes("pullRequest(number:65)"), "keys past the cap are dropped");
 
   const repeated = Array.from({ length: 5 }, () => "octo/gadgets#9");
   assert.equal((await fetch(url(base, repeated))).status, 200);
-  const deduped = queryOf(identityRequests(gh)[1]);
+  const dedupedReqs = identityRequests(gh);
+  assert.equal(dedupedReqs.length, 3);
+  const deduped = queryOf(dedupedReqs[2]);
   assert.equal(
     deduped.match(/\bp\d+: repository\(/g)?.length ?? 0,
     1,
@@ -557,9 +550,10 @@ void test("no prs param answers an empty payload without spawning anything", asy
 void test("stack round-trips through the identity route; the offline floor never invents one", async (t) => {
   const stateDir = useTempStateDir(t);
   writeSavedState(stateDir, "octo/purr", 7, "Add widgets to the settings modal");
+  const conn = connectivity.createConnectivity();
   const gh = fakeGitHub(t, {
     defaultDeny: true,
-    connectivity: connectivity.defaultConnectivity,
+    connectivity: conn,
   });
   withHealthyBudget(t, gh);
   gh.respondWhen(
@@ -672,4 +666,532 @@ void test("identity: rate-limited reservation preserves resetAt and sets nextAtt
   assert.equal(payload.remote.status, "rate-limited");
   assert.equal(payload.remote.resetAt, resetAt);
   assert.equal(payload.remote.nextAttemptAt, resetAt);
+});
+
+void test("two refs observed in two batches, one ok and one failed: remote.status reflects the more recent attempt; nextAttemptAt is the min deadline", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  // Batch 1: octo/purr#7 succeeds
+  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("PR 7") }));
+
+  const base = await startTestServer(t, gh);
+  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(first.remote.status, "ok");
+  assert.equal(first.identities["octo/purr#7"]?.title, "PR 7");
+
+  // Batch 2: octo/widgets#3 fails with error
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: { p0: null },
+      errors: [{ type: "FORBIDDEN", message: "Forbidden" }],
+    })}`,
+  );
+
+  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/widgets#3"])));
+  assert.equal(second.remote.status, "error");
+
+  // Now query both together: remote.status reflects the more recent attempt (error)
+  // and nextAttemptAt is the min deadline
+  const combined = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
+  );
+  assert.equal(
+    combined.remote.status,
+    "error",
+    "remote.status reflects the most recent attempt among requested refs",
+  );
+  assert.ok(combined.nextAttemptAt, "nextAttemptAt must be reported");
+  assert.equal(
+    combined.nextAttemptAt,
+    second.nextAttemptAt ?? second.remote.nextAttemptAt,
+    "nextAttemptAt is the min deadline among requested refs",
+  );
+  assert.equal(combined.identities["octo/purr#7"]?.title, "PR 7");
+});
+
+void test("repeated route calls inside a ref's failure backoff make no GitHub call", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: { p0: null },
+      errors: [{ type: "FORBIDDEN", message: "Forbidden" }],
+    })}`,
+  );
+
+  const base = await startTestServer(t, gh);
+  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(first.remote.status, "error");
+  assert.equal(identityRequests(gh).length, 1);
+
+  // Second call inside failure backoff (within 30s)
+  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(identityRequests(gh).length, 1, "no second GitHub call inside failure backoff");
+  assert.equal(second.remote.status, "error");
+});
+
+void test("after an account change the backoff is cleared and the open lease kept", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  // Fail under Account 1
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: { p0: null },
+      errors: [{ type: "FORBIDDEN", message: "Forbidden" }],
+    })}`,
+  );
+
+  const base = await startTestServer(t, gh);
+  await fetch(url(base, ["octo/purr#7"]));
+  assert.equal(identityRequests(gh).length, 1);
+
+  // Switch account to Account 2
+  gh.account.switchTo("token_user2", { id: "U_user2", login: "user2" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  // Succeed under Account 2
+  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("PR 7 for User 2") }));
+
+  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(
+    identityRequests(gh).length,
+    2,
+    "account switch clears failure backoff and makes new GitHub call",
+  );
+  assert.equal(second.remote.status, "ok");
+  assert.equal(second.identities["octo/purr#7"]?.title, "PR 7 for User 2");
+});
+
+void test("answers from records without a second GitHub call within the interval", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen("PrIdentityFields", identityResponse({ p0: identityNode("Title 1") }));
+
+  const base = await startTestServer(t, gh);
+  const first = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(first.identities["octo/purr#7"]?.title, "Title 1");
+  assert.equal(identityRequests(gh).length, 1);
+
+  // Repeated call within 5m interval
+  const second = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(second.identities["octo/purr#7"]?.title, "Title 1");
+  assert.equal(identityRequests(gh).length, 1, "served from records without second call");
+});
+
+void test("a never-observed PR is fetched once synchronously", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen(
+    "PrIdentityFields",
+    identityResponse({ p0: identityNode("Synchronous First Fetch") }),
+  );
+
+  const base = await startTestServer(t, gh);
+  const res = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#99"])));
+  assert.equal(res.identities["octo/purr#99"]?.title, "Synchronous First Fetch");
+  assert.equal(identityRequests(gh).length, 1);
+});
+
+void test("observedAt, inaccessible and nextAttemptAt are reported", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  withHealthyBudget(t, gh);
+  gh.respondWhen(
+    "PrIdentityFields",
+    `!partial:${JSON.stringify({
+      data: {
+        p0: identityNode("Available PR"),
+        p1: { pullRequest: null },
+        rateLimit: { cost: 1, remaining: 4990, resetAt: "2026-09-03T01:00:00Z" },
+      },
+      errors: [
+        {
+          type: "NOT_FOUND",
+          path: ["p1", "pullRequest"],
+          message: "Could not resolve",
+        },
+      ],
+    })}`,
+  );
+
+  const base = await startTestServer(t, gh);
+  const payload = await json<PrIdentitiesPayload>(
+    await fetch(url(base, ["octo/purr#1", "octo/purr#2"])),
+  );
+  assert.equal(payload.identities["octo/purr#1"]?.title, "Available PR");
+  assert.ok(payload.identities["octo/purr#1"]?.observedAt, "observedAt must be present");
+  assert.ok(payload.identities["octo/purr#1"]?.headRefOid, "headRefOid must be present");
+  assert.deepEqual(payload.inaccessible, ["octo/purr#2"], "NOT_FOUND PR is listed in inaccessible");
+  assert.equal(
+    payload.identities["octo/purr#2"],
+    undefined,
+    "inaccessible PR has no identities entry",
+  );
+  assert.ok(payload.nextAttemptAt !== undefined, "nextAttemptAt must be present on payload");
+});
+
+void test("signed out → nextAttemptAt null and saved titles", async (t) => {
+  const stateDir = useTempStateDir(t);
+  writeSavedState(stateDir, "octo/purr", 7, "Saved Title For Signed Out");
+  const gh = fakeGitHub(t, {
+    defaultDeny: true,
+    connectivity: connectivity.defaultConnectivity,
+  });
+  const base = await startTestServer(t, gh);
+
+  await gh.account.signOut();
+  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(payload.identities["octo/purr#7"]?.title, "Saved Title For Signed Out");
+  assert.equal(payload.nextAttemptAt, null, "signed out must report nextAttemptAt null");
+  assert.equal(identityRequests(gh).length, 0, "signed out makes no GitHub call");
+});
+
+const probeRefA = { owner: "o", repo: "r", number: 1 };
+const probeIdentity = (title = "remote") => ({
+  title,
+  headRefOid: "A",
+  asOf: "2026-01-01T00:00:00Z",
+});
+
+for (const reason of ["route", "activation"] as const) {
+  void test(`${reason} must skip offline calls, not merely back off after one`, async (t) => {
+    let calls = 0;
+    const p = createPoller({
+      now: () => 1000,
+      connectivity: { isOnline: () => false },
+      fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+      fetchIdentitiesDetailed: async () => {
+        calls++;
+        throw new Error("offline");
+      },
+    });
+    t.after(() => p.stop());
+    await p.identityTier.ensure([probeRefA], reason);
+    const deadline = p.identityTier.nextAttemptAt(probeRefA);
+    await p.identityTier.ensure([probeRefA], reason);
+    assert.equal(
+      p.identityTier.nextAttemptAt(probeRefA),
+      deadline,
+      "repeat within backoff must not extend it",
+    );
+    assert.equal(calls, 0, `${reason} cannot dispatch while offline`);
+  });
+}
+
+void test("route ensure batches at most fifty refs per reserved point", async (t) => {
+  const sizes: number[] = [];
+  let points = 0;
+  const budget = {
+    reserveFor: () => {
+      points++;
+      return { ok: true as const };
+    },
+    markExhausted: () => {},
+    snapshot: () => ({ remaining: 5000, limit: 5000, resetAt: null, exhaustedUntil: null }),
+  };
+  const p = createPoller({
+    budget,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async (refs) => {
+      sizes.push(refs.length);
+      return { byKey: {} };
+    },
+  });
+  t.after(() => p.stop());
+  await p.identityTier.ensure(
+    Array.from({ length: 64 }, (_, i) => ({ ...probeRefA, number: i + 1 })),
+    "route",
+  );
+  assert.deepEqual(sizes, [50, 14]);
+  assert.equal(points, 2);
+});
+
+void test("remote.remaining belongs to the chosen attempt, not an unrelated later budget state", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.lease();
+  let points = 900;
+  const budget = {
+    reserveFor: () => ({ ok: true as const }),
+    markExhausted: () => {},
+    snapshot: () => ({ remaining: points, limit: 5000, resetAt: null, exhaustedUntil: null }),
+  };
+  const p = createPoller({
+    account: gh.account,
+    budget,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async () => ({
+      byKey: { "o/r#1": { kind: "ok", identity: probeIdentity() } },
+    }),
+  });
+  t.after(() => p.stop());
+  const provider = createPrIdentityProvider({
+    poller: p,
+    account: gh.account,
+    saved: () => null,
+  });
+  const first = await provider([probeRefA]);
+  assert.equal(first.remote.remaining, 900);
+  points = 123;
+  const second = await provider([probeRefA]);
+  assert.equal(
+    second.remote.remaining,
+    900,
+    "unrelated spending must not rewrite attempt metadata",
+  );
+});
+
+void test("automatic scheduling refreshes a spread batch every identity interval", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval", "setTimeout"] });
+  let clock = 0;
+  const times: number[] = [];
+  const refs = Array.from({ length: 65 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async (batch) => {
+      if (batch.some((r) => r.number === 65)) times.push(clock);
+      return {
+        byKey: Object.fromEntries(
+          batch.map((r) => [
+            `o/r#${r.number}`,
+            { kind: "ok", identity: probeIdentity(String(r.number)) },
+          ]),
+        ),
+      };
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen(refs);
+  const advance = async (ms: number) => {
+    clock += ms;
+    t.mock.timers.tick(ms);
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+  };
+  await advance(300000);
+  await advance(150000);
+  p.noteOpen(refs);
+  await advance(150000);
+  p.noteOpen(refs);
+  await advance(150000);
+  await advance(150000);
+  assert.equal(times.length, 2);
+  assert.equal(
+    times[1]! - times[0]!,
+    300000,
+    "spread batches must not fall to a ten-minute cadence",
+  );
+});
+
+const flushAsync = async (): Promise<void> => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+
+void test("scheduled identity fetch cancelled by account reset produces no unhandled rejection", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.lease();
+  const entered = Promise.withResolvers<void>();
+  const p = createPoller({
+    account: gh.account,
+    identityIntervalMs: 5,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: () => {
+      entered.resolve();
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen([probeRefA]);
+  await entered.promise;
+  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  gh.account.advance(60000);
+  await gh.account.lease();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+void test("scheduled identity fetch cancelled by poller stop produces no unhandled rejection", async (t) => {
+  const entered = Promise.withResolvers<void>();
+  const p = createPoller({
+    identityIntervalMs: 5,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: () => {
+      entered.resolve();
+      return new Promise(() => {});
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen([probeRefA]);
+  await entered.promise;
+  p.stop();
+  await new Promise((resolve) => setTimeout(resolve, 20));
+});
+
+void test("regular open-list heartbeats do not indefinitely postpone the first observation", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 1000;
+  let calls = 0;
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async () => {
+      calls++;
+      return { byKey: { "o/r#1": { kind: "ok", identity: probeIdentity() } } };
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen([probeRefA]);
+  for (let i = 0; i < 8; i++) {
+    clock += 60000;
+    t.mock.timers.tick(60000);
+    await flushAsync();
+    p.noteOpen([probeRefA]);
+  }
+  assert.ok(
+    calls > 0,
+    "an open PR must be observed even while its open lease is refreshed every minute",
+  );
+});
+
+void test("account reset re-arms observation for surviving open leases", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 1000;
+  let calls = 0;
+  const gh = fakeGitHub(t);
+  await gh.account.lease();
+  const p = createPoller({
+    account: gh.account,
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async () => {
+      calls++;
+      return { byKey: { "o/r#1": { kind: "ok", identity: probeIdentity() } } };
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen([probeRefA]);
+  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  gh.account.advance(60000);
+  await gh.account.lease();
+  assert.equal(p.isOpen(probeRefA), true);
+  clock += 300000;
+  t.mock.timers.tick(300000);
+  await flushAsync();
+  assert.equal(calls, 1, "new account must observe surviving open ref without another route read");
+});
+
+void test("route offline backoff re-arms an earlier due timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 1000;
+  let online = false;
+  let calls = 0;
+  const p = createPoller({
+    now: () => clock,
+    connectivity: { isOnline: () => online },
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async () => {
+      calls++;
+      return { byKey: { "o/r#1": { kind: "ok", identity: probeIdentity() } } };
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen([probeRefA]);
+  await p.identityTier.ensure([probeRefA], "route");
+  assert.equal(p.identityTier.nextAttemptAt(probeRefA), 31000);
+  online = true;
+  clock = 31000;
+  t.mock.timers.tick(30000);
+  await flushAsync();
+  assert.equal(calls, 1, "retry should run at recorded backoff, not original five-minute wake");
+});
+
+void test("past equal deadlines coalesce and stop clears the remaining timer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let clock = 1000;
+  let calls = 0;
+  const refs = Array.from({ length: 50 }, (_, i) => ({ ...probeRefA, number: i + 1 }));
+  const p = createPoller({
+    now: () => clock,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async (batch) => {
+      calls++;
+      return {
+        byKey: Object.fromEntries(
+          batch.map((r) => [
+            `o/r#${r.number}`,
+            { kind: "ok", identity: probeIdentity(String(r.number)) },
+          ]),
+        ),
+      };
+    },
+  });
+  t.after(() => p.stop());
+  p.noteOpen(refs);
+  await p.identityTier.ensure(refs, "route");
+  assert.equal(calls, 1);
+  for (let i = 0; i < 100; i++) p.noteOpen(refs);
+  clock = 302000;
+  t.mock.timers.tick(301000);
+  await flushAsync();
+  t.mock.timers.tick(0);
+  await flushAsync();
+  assert.equal(calls, 2, "50 overdue refs should produce one batch, not a re-arm storm");
+  p.stop();
+  clock += 600000;
+  t.mock.timers.tick(600000);
+  await flushAsync();
+  assert.equal(calls, 2);
+});
+
+void test("rate-limited attempt reports its response remaining, not pre-dispatch headroom", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  await gh.account.lease();
+  const resetAt = new Date(Date.now() + 3600000).toISOString();
+  gh.github.budget.record("graphql", { remaining: 4000, resetAt });
+  gh.respondWhen("PrIdentityFields", {
+    status: 403,
+    headers: {
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(Math.floor(Date.parse(resetAt) / 1000)),
+    },
+    body: { message: "API rate limit exceeded" },
+  });
+  const p = createPoller({
+    account: gh.account,
+    connectivity: gh.connectivity,
+    budget: gh.github.budget,
+    fetchStatus: async () => ({ headOid: "A", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: (refs) => gh.github.pullRequestIdentitiesDetailed(refs),
+  });
+  t.after(() => p.stop());
+  const provider = createPrIdentityProvider({ poller: p, account: gh.account, saved: () => null });
+  const answer = await provider([probeRefA]);
+  assert.equal(answer.remote.status, "rate-limited");
+  assert.equal(gh.github.budget.snapshot("graphql").remaining, 0);
+  assert.equal(answer.remote.remaining, 0);
 });

@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from "node:fs";
 
-import type { LastReviewPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
+import type { LastReviewPayload, ReviewPayload, SessionPayload, PrIdentity } from "@purr/api-types";
+import { createPoller } from "../src/poller.ts";
 import type { PullRequest } from "../src/github.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
@@ -1515,27 +1516,33 @@ void test("a late old-generation response does not repopulate browse", async (_t
 void test("a late old-generation response does not repopulate tab identities", async (t) => {
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
   await account.ready;
-  const scope = createDisposerScope();
-  t.after(() => scope.dispose());
 
-  let resolveRemote!: (value: Record<string, never>) => void;
+  let resolveRemote!: (value: {
+    byKey: Record<string, { kind: "ok"; identity: PrIdentity & { headRefOid: string } }>;
+  }) => void;
   let remoteCalls = 0;
 
-  const identities = createPrIdentityProvider({
-    remote: () => {
+  const poller = createPoller({
+    account,
+    fetchStatus: async () => ({ headOid: "1111", updatedAt: "t0" }),
+    fetchIdentitiesDetailed: async () => {
       remoteCalls++;
       return new Promise((resolve) => {
         resolveRemote = resolve;
       });
     },
-    saved: () => null,
-    account,
-    scope,
     budget: {
       reserveFor: () => ({ ok: true as const }),
       markExhausted: () => {},
       snapshot: () => ({ remaining: 5000, resetAt: null, limit: 5000, exhaustedUntil: null }),
     },
+  });
+  t.after(() => poller.stop());
+
+  const identities = createPrIdentityProvider({
+    poller,
+    saved: () => null,
+    account,
   });
 
   const refs = [{ owner: "octo", repo: "purr", number: 7 }];
@@ -1547,10 +1554,22 @@ void test("a late old-generation response does not repopulate tab identities", a
   await account.lease();
   assert.ok(account.generation() > 1);
 
-  resolveRemote({});
-  await p1;
+  resolveRemote({
+    byKey: {
+      "octo/purr#7": {
+        kind: "ok",
+        identity: {
+          title: "PR 7",
+          headRefOid: "1111",
+          asOf: "2026-01-01T00:00:00Z",
+        },
+      },
+    },
+  });
+  await p1.catch(() => {});
 
-  void identities(refs);
+  const p2 = identities(refs);
+  p2.catch(() => {});
   assert.equal(remoteCalls, 2, "late old-generation answer must not repopulate the identity cache");
 });
 

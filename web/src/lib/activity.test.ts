@@ -220,6 +220,14 @@ describe("eventLine", () => {
     expect(line).toContain("✓ alice approved");
   });
 
+  it("formats an anonymous review with 'someone'", () => {
+    const line = eventLine(
+      { type: "review", at: "2026-09-01T00:00:00Z", login: null, state: "APPROVED" },
+      now,
+    );
+    expect(line).toContain("✓ someone approved");
+  });
+
   it("formats a checks-failing event", () => {
     const line = eventLine(
       { type: "checks", at: "2026-09-01T00:00:00Z", from: "running", to: "failure" },

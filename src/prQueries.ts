@@ -28,7 +28,12 @@
 // - api/reaction_groups.go:
 //   - ReactionGroups.MarshalJSON (filters totalCount > 0): lines 10-29
 
-import type { MergeableState, MergeStateStatus, PrGithubState } from "@purr/api-types";
+import type {
+  MergeableState,
+  MergeStateStatus,
+  PrGithubState,
+  PrStackSummary,
+} from "@purr/api-types";
 import type {
   PullRequest,
   PullRequestStatus,
@@ -230,6 +235,8 @@ export interface RawPullRequest {
   closedAt?: string | null;
   mergeStateStatus?: string | null;
   mergeable?: string | null;
+  stackEntry?: { position?: number } | null;
+  stack?: { number?: number; size?: number; baseRefName?: string } | null;
 }
 
 export interface RawPullRequestData {
@@ -358,6 +365,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
       }
       latestReviews(first: 100) {
         nodes {
+          id
           author {
             login
           }
@@ -495,6 +503,7 @@ query PurrPullRequestStatus($owner: String!, $repo: String!, $number: Int!) {
       }
       latestReviews(first: 100) {
         nodes {
+          id
           author {
             login
           }
@@ -558,6 +567,14 @@ query PurrPullRequestStatus($owner: String!, $repo: String!, $number: Int!) {
       closedAt
       mergeStateStatus
       mergeable
+      stackEntry {
+        position
+      }
+      stack {
+        number
+        size
+        baseRefName
+      }
     }
   }
 }
@@ -1019,6 +1036,35 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
  */
 export const mapGhPullRequest = (raw: unknown): GhPullRequestJson =>
   mapGhPullRequestFromNode(unwrapPr(raw));
+
+/**
+ * The stack HEADER — `number`/`size`/`baseRefName`/`position` — parsed out of
+ * one node's `stack`/`stackEntry` pair, with the three-state rule:
+ * `undefined` when EITHER key is absent from the node,
+ * `null` when either key is present and null,
+ * the header fields otherwise.
+ */
+export const stackHeaderFromNode = (node: unknown): PrStackSummary | null | undefined => {
+  if (!isRecord(node) || !("stack" in node) || !("stackEntry" in node)) return undefined;
+  const { stack, stackEntry } = node;
+  if (stack === null || stackEntry === null) return null;
+  if (!isRecord(stack) || !isRecord(stackEntry)) return undefined;
+  const { number, size, baseRefName } = stack as {
+    number?: unknown;
+    size?: unknown;
+    baseRefName?: unknown;
+  };
+  const { position } = stackEntry as { position?: unknown };
+  if (
+    typeof number !== "number" ||
+    typeof size !== "number" ||
+    typeof baseRefName !== "string" ||
+    typeof position !== "number"
+  ) {
+    return undefined;
+  }
+  return { number, size, baseRefName, position };
+};
 
 /**
  * Reproduces `gh pr view <number> --json <PR_STATUS_FIELDS>` output from unwrapped GraphQL PullRequest node.

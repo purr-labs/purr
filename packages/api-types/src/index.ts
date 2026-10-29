@@ -695,6 +695,11 @@ export interface LatestReviewPayload {
  * the rare disagreement fallback where GitHub is opinionated and purr's own
  * derivation has no names to show.
  */
+export interface AnonymousReviewPayload {
+  id: string;
+  state: string;
+}
+
 export interface ReviewStatePayload {
   decision: ReviewDecision;
   githubDecision: "APPROVED" | "CHANGES_REQUESTED" | "REVIEW_REQUIRED" | null;
@@ -706,6 +711,8 @@ export interface ReviewStatePayload {
   awaiting: string[];
   latest: LatestReviewPayload | null;
   reviewers: ReviewerStatusPayload[];
+  anonymousReviews?: AnonymousReviewPayload[];
+  hasUnidentifiedAnonymousReviews?: boolean;
 }
 
 /**
@@ -1913,6 +1920,7 @@ export interface PrIdentity {
   authorIsBot?: boolean;
   state?: PrGithubState;
   isDraft?: boolean;
+  headRefOid?: string;
   headRefName?: string;
   baseRefName?: string;
   /**
@@ -1933,6 +1941,8 @@ export interface PrIdentity {
    * (`web/src/lib/tabIdentity.ts`).
    */
   asOf: string;
+  /** ISO 8601 — when this identity record was observed by the poller. */
+  observedAt?: string;
 }
 
 /** The GET /api/prs/identity response. */
@@ -1950,6 +1960,10 @@ export interface PrIdentitiesPayload {
    * widened.
    */
   remote: RemoteSearchState;
+  /** Keys of requested PRs recorded inaccessible (GraphQL NOT_FOUND). */
+  inaccessible?: string[];
+  /** Earliest nextAttemptAt among the requested PRs; null while signed out or when every deadline is null. */
+  nextAttemptAt?: string | null;
 }
 
 /**
@@ -2374,12 +2388,13 @@ export interface PrChecksPayload {
  */
 export type PrActivityEvent =
   | { type: "commits"; at: string; from: string; to: string }
-  | { type: "review"; at: string; login: string; state: ReviewerState }
+  | { type: "review"; at: string; login: string | null; state: ReviewerState; own?: true }
   | { type: "review_requested"; at: string; login: string }
   | { type: "checks"; at: string; from: ChecksOverallState; to: ChecksOverallState }
   | { type: "state"; at: string; from: string; to: string; observedAt?: string } // "OPEN"→"MERGED", "draft"→"ready"; observedAt: first observation of a held transition
   | { type: "retarget"; at: string; from: string; to: string } // baseRefName changed — a cascade rebase after a lower stack layer merged
   | { type: "queue"; at: string; from: PrQueueSummary; to: PrQueueSummary } // merge-queue entry or auto-merge changed (async-merge §3.10)
+  | { type: "stack"; at: string; from: PrStackSummary | null; to: PrStackSummary | null }
   | { type: "activity"; at: string };
 
 /**
@@ -2406,6 +2421,8 @@ export interface PrActivityPayload {
   checksOverall: ChecksOverallState;
   /** Newest first. */
   events: PrActivityEvent[];
+  inaccessible?: boolean;
+  stack?: PrStackSummary | PrStack | null;
 }
 
 /** The result of the most recent completed outbox replay, for the "Synced N" snackbar. */

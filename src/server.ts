@@ -107,6 +107,7 @@ import {
   createPartitionedCache,
   createWeakCache,
   createWeakOwnerMemo,
+  DisposedError,
   registerAccountScoped,
   type Cache,
   type Classified,
@@ -2603,14 +2604,10 @@ export const statusBaseline = (session: Session): PrStatus => ({
 });
 
 /**
- * Everything one `gh pr view --json <PR_STATUS_FIELDS>` observation piggybacks
- * onto the poller besides the two drift fields (`headOid`/`updatedAt`) — the
- * exact shape `Poller.acknowledgeOwnUpdate`'s `extra` takes. The poll loop
- * (`fetchStatus`) and every mutation's own refetch both map through this: they
- * used to build the same object twice, so each new piggybacked field
- * (mergeability, most recently) was two edits with a silent-drift failure mode
- * if only one landed. Deliberately excludes `headOid`, which
- * `acknowledgeOwnUpdate` must NOT overwrite — see its contract in poller.ts.
+ * Maps one `gh pr view --json <PR_STATUS_FIELDS>` observation to `PrStatus` for
+ * the poller. The poll loop (`fetchStatus`) and every mutation's own refetch both
+ * map through this. Includes `headOid` and `updatedAt`, which
+ * `acknowledgeOwnUpdate` consumes through an observation handle.
  * Exported for direct unit-testing of the mapping's null→absent handling.
  *
  * `mergeStateStatus`/`mergeable` are `X | null` on the wire but ABSENT here when
@@ -2618,36 +2615,44 @@ export const statusBaseline = (session: Session): PrStatus => ({
  * say, fall back", and a `null` GitHub sent for a PR it hasn't computed
  * mergeability for yet means exactly that.
  */
-export const pollObservationFrom = (
-  status: PullRequestStatus,
-): Omit<PrStatus, "headOid" | "updatedAt"> => ({
-  checks: computeChecksRollup(status.statusCheckRollup),
-  review: deriveReviewState({
+export const pollObservationFrom = (status: PullRequestStatus): PrStatus => {
+  const reviewState = deriveReviewState({
     reviewRequests: status.reviewRequests,
     latestReviews: status.latestReviews,
     headOid: status.headRefOid,
     reviewDecision: status.reviewDecision,
-  }),
-  lifecycle: deriveLifecycle({
-    state: status.state,
-    mergedAt: status.mergedAt,
-    mergedBy: status.mergedBy,
-    mergeCommit: status.mergeCommit,
-    baseRefName: status.baseRefName,
-    closedAt: status.closedAt,
-  }),
-  prState: status.state,
-  isDraft: status.isDraft,
-  assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
-  // Absent, never `""`: a `gh` (or fixture) that didn't answer `title` must
-  // leave the tracked title alone rather than blanking an open tab's label.
-  ...(status.title === undefined || status.title === "" ? {} : { title: status.title }),
-  ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
-  ...(status.mergeable !== null && { mergeable: status.mergeable }),
-  // Absent, never `""` — same reason as `statusBaseline` above: an empty
-  // answer must read as "nothing to say", not as a base branch named "".
-  ...(status.baseRefName ? { baseRefName: status.baseRefName } : {}),
-});
+  });
+  return {
+    headOid: status.headRefOid,
+    updatedAt: status.updatedAt,
+    checks: computeChecksRollup(status.statusCheckRollup),
+    review: reviewState,
+    anonymousReviews: reviewState.anonymousReviews,
+    ...(reviewState.hasUnidentifiedAnonymousReviews && {
+      hasUnidentifiedAnonymousReviews: true,
+    }),
+    lifecycle: deriveLifecycle({
+      state: status.state,
+      mergedAt: status.mergedAt,
+      mergedBy: status.mergedBy,
+      mergeCommit: status.mergeCommit,
+      baseRefName: status.baseRefName,
+      closedAt: status.closedAt,
+    }),
+    prState: status.state,
+    isDraft: status.isDraft,
+    assignees: (status.assignees ?? []).map((user) => ({ login: user.login })),
+    // Absent, never `""`: a `gh` (or fixture) that didn't answer `title` must
+    // leave the tracked title alone rather than blanking an open tab's label.
+    ...(status.title === undefined || status.title === "" ? {} : { title: status.title }),
+    ...(status.mergeStateStatus !== null && { mergeStateStatus: status.mergeStateStatus }),
+    ...(status.mergeable !== null && { mergeable: status.mergeable }),
+    // Absent, never `""` — same reason as `statusBaseline` above: an empty
+    // answer must read as "nothing to say", not as a base branch named "".
+    ...(status.baseRefName ? { baseRefName: status.baseRefName } : {}),
+    ...(status.stack !== undefined ? { stack: status.stack } : {}),
+  };
+};
 
 /**
  * `poller.checks(ref)`'s `lifecycle.merged.into` is `gh pr view`'s
@@ -3349,6 +3354,8 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
 
 export type { ViewerRefreshOutcome };
 
+export type ReviewPayloadUpdateOutcome = "adopted" | "offline-fallback" | "superseded" | "failed";
+
 export interface RefreshViewerStateDeps {
   account: Account;
   connectivity: Connectivity;
@@ -3770,6 +3777,14 @@ export const startServer = async ({
   const rollupRefreshFailing = new Set<string>();
   /** PRs whose background review refresh is failing — the log fires once per streak, like the poller's. */
   const reviewRefreshFailing = new Set<string>();
+  let triggerBackgroundReviewRefresh: ((entry: SessionEntry, ref: PrRef) => void) | undefined;
+
+  /** After purr publishes a review GitHub records (see `src/reviewPublisher.ts`). */
+  const reviewPublished = createReviewPublisher({
+    served: (ref) => sessions.peek?.(ref),
+    reread: review.rereadLastReview,
+    publish: (event) => eventBroker.publishLastReviewChanged(event),
+  });
 
   const seedFingerprints = (ref: PrRef, session: Session): void => {
     const headKey = fingerprintKey(ref, session.head);
@@ -3895,6 +3910,10 @@ export const startServer = async ({
 
   const poller = createPoller({
     account,
+    budget: unadmittedRootGithub.budget,
+    connectivity,
+    mergesInFlight,
+    fetchIdentitiesDetailed: (refs) => unadmittedRootGithub.pullRequestIdentitiesDetailed(refs),
     // purr's own merge of a PR, from every process's records (async-merge spec
     // §3.9): a running one holds the PR's MERGED transition; one that merged
     // recently with the same commit makes the transition the user's own.
@@ -3906,16 +3925,16 @@ export const startServer = async ({
         ref.number,
         session ? { expectedPrId: session.pr.id } : undefined,
       );
-      return {
-        headOid: status.headRefOid,
-        updatedAt: status.updatedAt,
-        ...pollObservationFrom(status),
-      };
+      return pollObservationFrom(status);
     },
-    onPoll: async (ref, prev, next) => {
+    onPoll: async (ref, prev, next, stillCurrent) => {
+      if (!stillCurrent()) return;
+      const gen = account.generation();
+
       // Publishes when a commit's completed-run set moved since last seen (or,
       // unseen, since `previous`) — the one place a freshness event is decided.
       const publishIfChanged = (commit: string, checks: CheckStatusPayload[], previous: string) => {
+        if (!stillCurrent()) return;
         const key = fingerprintKey(ref, commit);
         const fingerprint = computeCompletedRunsFingerprint(checks);
         if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {
@@ -3948,18 +3967,17 @@ export const startServer = async ({
       const currentChecks = review.validCommitChecks(session, account.generation());
       const needsRefill = currentChecks === undefined || hasPendingCheckRun(currentChecks);
       if (!needsRefill) return;
-      const startGen = account.generation();
       try {
         const oldMap = currentChecks;
         const freshMap = await unadmittedRootGithub.commitChecksRollups(
           session.repo,
           session.pr.number,
         );
-        if (account.generation() !== startGen) {
+        if (!stillCurrent()) {
           return;
         }
         session.commitChecks = freshMap;
-        session.commitChecksGeneration = startGen;
+        session.commitChecksGeneration = gen;
         sessions.invalidateViews(ref);
         for (const [commit, items] of freshMap) {
           publishIfChanged(
@@ -3970,7 +3988,7 @@ export const startServer = async ({
         }
         rollupRefreshFailing.delete(refKey(ref));
       } catch (error) {
-        if (account.generation() !== startGen) {
+        if (!stillCurrent()) {
           return;
         }
         // Retried on the next tick. Logged once per failure streak: a
@@ -3989,7 +4007,8 @@ export const startServer = async ({
       unadmittedRootGithub.mergeQueueStatusFor(refs, signal === undefined ? {} : { signal }),
     queueExists: (ref, branch) =>
       unadmittedRootGithub.mergeQueueExists(`${ref.owner}/${ref.repo}`, branch),
-    onDiff: (ref) => {
+    onDiff: async (ref, stillCurrent) => {
+      if (!stillCurrent()) return;
       const entry = sessions.peekEntry(ref);
       if (entry) {
         entry.reviewPayloadStale = true;
@@ -3999,6 +4018,25 @@ export const startServer = async ({
           repo: ref.repo,
           number: ref.number,
         });
+        const session = sessions.peek(ref);
+        if (session) {
+          if (!stillCurrent()) return;
+          await reviewPublished(ref, session);
+        }
+      }
+    },
+    onHotTick: async (ref, stillCurrent) => {
+      if (!stillCurrent()) return;
+      const entry = sessions.peekEntry(ref);
+      if (!entry) return;
+      const key = refKey(ref);
+      if (reviewRefreshFailing.has(key)) {
+        if (!stillCurrent()) return;
+        triggerBackgroundReviewRefresh?.(entry, ref);
+      }
+      if (entry.viewerStale) {
+        if (!stillCurrent()) return;
+        triggerViewerRefresh(ref, entry, account, (r, e) => refreshViewerStateForEntry(r, e));
       }
     },
   });
@@ -4069,6 +4107,7 @@ export const startServer = async ({
     ref: PrRef,
     options?: { applyIf?: () => boolean },
   ): Promise<void> => {
+    const handle = poller.beginObservation(ref);
     try {
       const session = sessions.peek(ref);
       const status = await unadmittedRootGithub.pullRequestStatusFor(
@@ -4084,7 +4123,8 @@ export const startServer = async ({
       // chip to "merged" inside the own-mutation window, with no self-toast),
       // not just on the next 60s poll tick. `pollObservationFrom` is the SAME
       // mapping the poll loop uses, so the two can never drift.
-      poller.acknowledgeOwnUpdate(ref, status.updatedAt, pollObservationFrom(status));
+      const fullValue = pollObservationFrom(status);
+      await poller.acknowledgeOwnUpdate(handle, fullValue, options);
     } catch {
       // best-effort; see the comment above.
     }
@@ -4126,7 +4166,7 @@ export const startServer = async ({
    * their own action. Every mutation route wraps its `gh` call plus its
    * `acknowledgeOwnUpdate` in this. `finally` releases the flag even when
    * `mutate` throws (an offline fallback, a real gh error) — see
-   * `Poller.beginOwnMutation`'s own doc for the ring-purge this pairs with.
+   * `Poller.beginOwnMutation`'s own doc for generic-drift suppression and reconciliation.
    */
   const withOwnMutation = async <T>(ref: PrRef, mutate: () => Promise<T>): Promise<T> => {
     poller.beginOwnMutation(ref);
@@ -4296,11 +4336,9 @@ export const startServer = async ({
   // open tab, one budget reservation whatever N is, with the saved review-state
   // titles as the offline floor. See src/prIdentity.ts.
   const prIdentities = createPrIdentityProvider({
-    remote: (refs) => unadmittedRootGithub.pullRequestIdentities(refs),
+    poller,
     saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
-    budget: unadmittedRootGithub.budget,
     account,
-    scope: serverDisposerScope,
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -4612,13 +4650,6 @@ export const startServer = async ({
     );
   };
 
-  /** After purr publishes a review GitHub records (see `src/reviewPublisher.ts`). */
-  const reviewPublished = createReviewPublisher({
-    served: (ref) => sessions.peek?.(ref),
-    reread: review.rereadLastReview,
-    publish: (event) => eventBroker.publishLastReviewChanged(event),
-  });
-
   const makeReplayDeps = (gh: GitHub): outbox.ReplayDeps => ({
     addReviewComment: (repo, number, pullRequestId, input) =>
       addPendingReviewComment(repo, number, pullRequestId, input, gh),
@@ -4673,20 +4704,23 @@ export const startServer = async ({
     });
   };
 
-  const updateReviewPayload = async (
+  const readAndAdoptReviewPayload = async (
     entry: SessionEntry,
     ref: PrRef,
     reconcile = false,
-  ): Promise<ReviewPayload> => {
+  ): Promise<{
+    payload: ReviewPayload;
+    outcome: "adopted" | "offline-fallback" | "superseded";
+  }> => {
     const readSeq = ++entry.reviewReadSeq;
     const genAtStart = entry.reviewStaleGen;
     const accountGenAtStart = account.generation();
     const payload = await getReviewPayload(entry.session, reconcile);
     if (readSeq < entry.reviewAdoptedSeq) {
-      return payload;
+      return { payload, outcome: "superseded" };
     }
     if (account.generation() !== accountGenAtStart) {
-      return payload;
+      return { payload, outcome: "superseded" };
     }
     if (!payload.offline) {
       entry.reviewAdoptedSeq = readSeq;
@@ -4709,13 +4743,20 @@ export const startServer = async ({
       if (entry.reviewStaleGen === genAtStart) {
         entry.reviewPayloadStale = false;
       }
+      return { payload, outcome: "adopted" };
     }
-    return payload;
+    return { payload, outcome: "offline-fallback" };
   };
+
+  const updateReviewPayload = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    reconcile = false,
+  ): Promise<ReviewPayload> => (await readAndAdoptReviewPayload(entry, ref, reconcile)).payload;
 
   const inFlightReviewRefreshes = new Map<string, Promise<void>>();
 
-  const triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
+  triggerBackgroundReviewRefresh = (entry: SessionEntry, ref: PrRef): void => {
     if (!connectivity.isOnline()) return;
     const key = refKey(ref);
     if (inFlightReviewRefreshes.has(key)) return;
@@ -4724,16 +4765,40 @@ export const startServer = async ({
     let promise!: Promise<void>;
     promise = (async () => {
       try {
-        await updateReviewPayload(entry, ref, true);
+        let outcome: ReviewPayloadUpdateOutcome;
+        try {
+          const res = await readAndAdoptReviewPayload(entry, ref, true);
+          outcome = res.outcome;
+        } catch (error: unknown) {
+          if (
+            error instanceof AccountChangedError ||
+            error instanceof SignedOutError ||
+            error instanceof DisposedError ||
+            isUnauthorized(error)
+          ) {
+            throw error;
+          }
+          outcome = "failed";
+        }
         if (account.generation() !== genAtStart) {
           return;
         }
-        reviewRefreshFailing.delete(key);
-        eventBroker.publishReviewChanged({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
-        });
+        if (outcome === "adopted" || outcome === "superseded") {
+          reviewRefreshFailing.delete(key);
+          eventBroker.publishReviewChanged({
+            owner: ref.owner,
+            repo: ref.repo,
+            number: ref.number,
+          });
+        } else {
+          entry.reviewPayloadStale = true;
+          if (!reviewRefreshFailing.has(key)) {
+            reviewRefreshFailing.add(key);
+            if (outcome === "offline-fallback") {
+              console.error(`purr: background review refresh failed for ${key}: offline fallback`);
+            }
+          }
+        }
       } catch (error) {
         if (account.generation() !== genAtStart) {
           return;
@@ -6817,8 +6882,22 @@ export const startServer = async ({
      * deduping means a repeated key costs one `poller.activity()` call, not N.
      */
     "GET /api/activity": (url): Record<string, PrActivityPayload> => {
+      const prs = parsePrKeys(url.searchParams.get("prs"));
+      poller.noteOpen(prs.map(({ ref }) => ref));
+      if (url.searchParams.has("active")) {
+        const rawActive = url.searchParams.get("active");
+        if (!rawActive) {
+          poller.noteActivity(null);
+        } else {
+          const activeRef = parsePrRef(rawActive.trim());
+          if (!activeRef) throw new BadRequest(`invalid active PR key: ${rawActive}`);
+          poller.noteActivity(activeRef);
+        }
+      } else {
+        poller.noteActivity(undefined);
+      }
       const result: Record<string, PrActivityPayload> = {};
-      for (const { key, ref } of parsePrKeys(url.searchParams.get("prs"))) {
+      for (const { key, ref } of prs) {
         result[key] = poller.activity(ref);
       }
       return result;
@@ -6839,8 +6918,11 @@ export const startServer = async ({
      * offline/rate-limited/refused call answers 200 with saved titles and a
      * `remote.status` that says why (`src/prIdentity.ts`).
      */
-    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> =>
-      prIdentities(parsePrKeys(url.searchParams.get("prs")).map(({ ref }) => ref)),
+    "GET /api/prs/identity": async (url): Promise<PrIdentitiesPayload> => {
+      const prs = parsePrKeys(url.searchParams.get("prs"));
+      poller.noteOpen(prs.map(({ ref }) => ref));
+      return prIdentities(prs.map(({ ref }) => ref));
+    },
 
     /**
      * Uploads one pasted/dropped attachment and returns its hosted URL for

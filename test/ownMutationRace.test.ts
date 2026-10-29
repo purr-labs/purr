@@ -335,11 +335,11 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   const activity = await fetch(`${base}/api/activity?prs=${encodeURIComponent("octo/smoke#1")}`);
   const body = await json<Record<string, PrActivityPayload>>(activity);
   const events = body["octo/smoke#1"]?.events ?? [];
-  assert.deepEqual(
-    events,
-    [],
-    `expected no spurious event from a tick racing the mutation, got: ${JSON.stringify(events)}`,
-  );
+  // Under Task 5, typed events (such as review requests) are never withheld or purged;
+  // only generic activity is withheld during a mutation window.
+  assert.equal(events.length, 1);
+  assert.equal(events[0]?.type, "review_requested");
+  assert.equal(events[0]?.login, "alice");
 
   // The mutation's OWN acknowledge still correctly reconciled the poller's
   // view to the applied state (via GET checks, not the activity ring).

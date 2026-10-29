@@ -105,6 +105,25 @@ void test("computeReviewers skips a review with no author", () => {
   assert.deepEqual(computeReviewers([], [review({ author: null })], "head1"), []);
 });
 
+void test("deriveReviewState tracks anonymous reviews separately", () => {
+  const state = deriveReviewState({
+    reviewRequests: [],
+    latestReviews: [
+      {
+        id: "PRR_1",
+        author: null,
+        state: "APPROVED",
+        commit: { oid: "head1" },
+        submittedAt: "2026-08-31T00:00:00Z",
+      },
+    ],
+    headOid: "head1",
+    reviewDecision: "APPROVED",
+  });
+  assert.equal(state.reviewers.length, 0);
+  assert.deepEqual(state.anonymousReviews, [{ id: "PRR_1", state: "APPROVED" }]);
+});
+
 void test("computeReviewers only keeps the first (latest) review per login", () => {
   const reviewers = computeReviewers(
     [],

@@ -375,10 +375,12 @@ void test("disk session cache restores session and review instantly on reopen, r
     assert.equal(queueCalls.length, 1, "1 queue batch");
     const queueTargetCalls = allDuringRun2.filter((s) => s.includes("MergeBoxQueue"));
     assert.equal(queueTargetCalls.length, 1, "1 queue target lookup");
+    const viewedCalls = allDuringRun2.filter((s) => s.includes("viewerViewedState"));
+    assert.equal(viewedCalls.length, 1, "1 viewed import query");
     assert.equal(
       reqsDuringRun2.length,
-      8,
-      "exact total 8 gh calls: 1 status + 1 commit checks + 4 review + 1 queue batch + 1 queue target lookup",
+      9,
+      "exact total 9 gh calls: 1 status + 1 commit checks + 4 review + 1 queue batch + 1 queue target lookup + 1 viewed import",
     );
     const callsAfterRun2 = fakeGh.requests().length;
 
