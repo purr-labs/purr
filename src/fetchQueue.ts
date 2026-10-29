@@ -28,6 +28,8 @@
 // and the deepen job classifies that failure as `busy` and retries. purr
 // writes no lock file of its own.
 
+import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
+
 export interface RunExclusiveOptions {
   /**
    * A deepen step: admitted only when no foreground caller is running OR
@@ -61,6 +63,8 @@ export interface RunExclusiveOptions {
    * finishing `--unshallow` — no next step to wait for — does.
    */
   timeoutWhen?: () => boolean;
+  account?: Account;
+  lease?: Lease | null;
 }
 
 /**
@@ -145,6 +149,13 @@ export const createFetchQueue = (): FetchQueue => {
               lane.running = false;
               pump(dir, lane);
             };
+            if (options.account && options.lease !== undefined && options.lease !== null) {
+              if (!options.account.isCurrent(options.lease)) {
+                reject(new AccountChangedError());
+                release();
+                return;
+              }
+            }
             // `Promise.resolve().then(fn)` (rather than calling `fn` here)
             // keeps `fn`'s synchronous start off this tick, so admission
             // order and resolution order are both observable and stable.

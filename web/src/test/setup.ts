@@ -1,5 +1,8 @@
 // Without vitest globals, @testing-library/react cannot register its own
 // afterEach cleanup, so it is wired up here.
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach } from "vitest";
 import { cleanup } from "@testing-library/react";
 
@@ -19,6 +22,22 @@ import * as streams from "node:stream/web";
 // tests (e.g. lib/time.test.ts's exactTime assertions) assert a literal GMT
 // offset, which would otherwise depend on the host/CI environment's TZ.
 process.env.TZ = "UTC";
+
+// Isolate test state and cache directories so web tests never touch real developer directories (~/.local/state/purr, ~/.cache/purr).
+if (!process.env.PURR_STATE_DIR || !process.env.PURR_CACHE_DIR) {
+  const scratch = mkdtempSync(join(tmpdir(), "purr-web-test-dirs-"));
+  process.env.PURR_STATE_DIR ??= join(scratch, "state");
+  process.env.PURR_CACHE_DIR ??= join(scratch, "cache");
+  process.env.XDG_STATE_HOME ??= join(scratch, "xdg-state");
+  process.env.XDG_CACHE_HOME ??= join(scratch, "xdg-cache");
+  process.on("exit", () => {
+    try {
+      rmSync(scratch, { recursive: true, force: true });
+    } catch {
+      // Best-effort cleanup on process exit
+    }
+  });
+}
 
 afterEach(cleanup);
 
@@ -101,9 +120,14 @@ if (typeof globalThis.ResizeObserver === "undefined") {
   globalThis.ResizeObserver = ResizeObserverStub;
 }
 
+if (typeof globalThis.location === "undefined") {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  globalThis.location = new URL("http://localhost/#") as unknown as Location;
+}
+
 // jsdom has no layout engine, so `Element.prototype.scrollIntoView` (used by
 // the Notes-panel jump) is simply absent. A no-op is enough — scroll
 // position is meaningless in jsdom anyway.
-if (typeof Element.prototype.scrollIntoView === "undefined") {
+if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView === "undefined") {
   Element.prototype.scrollIntoView = () => {};
 }

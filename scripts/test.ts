@@ -1,8 +1,6 @@
 #!/usr/bin/env bun
 // `bun run test`, the gate: the server suite on Bun, in parallel, then the
-// fake-gh contract file again under the forced script fallback (serially,
-// outside the pool), then the web suite. Every `test/*.test.ts` runs on Bun;
-// nothing needs Node.
+// web suite. Every `test/*.test.ts` runs on Bun; nothing needs Node.
 //
 // Bun's --timeout and Vitest's testTimeout are per test; a worker stuck outside
 // a test, or spinning without yielding to a timer, would hang a run, so each
@@ -10,34 +8,44 @@
 // when it passes and when it ends, so stragglers a test left are reaped.
 
 import { spawn } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
-const DEADLINE_MS = 10 * 60_000;
-
-// One temp root per run, removed when this process ends: every child gets it
-// as TMPDIR. Bun's --parallel workers end without running `exit` handlers, so
-// a temp dir a test file removes only on exit would otherwise stay behind
-// (one per file per run); here it goes with the root.
-const runTmp = mkdtempSync(join(tmpdir(), "purr-test-run-"));
-process.env.TMPDIR = runTmp;
-process.on("exit", () => rmSync(runTmp, { recursive: true, force: true }));
+export const DEADLINE_MS = 10 * 60_000;
+export const PRELOAD = "./test/helpers/noRealGitHub.ts";
+export const LIVE_PRELOAD = "./test/helpers/liveGitHub.ts";
+export const USAGE =
+  "Usage: bun run test -- [--web | --perf [files...] | --live [files...] | <files...>]\n";
 
 /** Kills every running child's process group. */
 const running = new Set<() => void>();
 
-// Every child leads a process group of its own, so a Ctrl+C or SIGTERM that
-// ends this process, or a deadline, ends the child's descendants too.
-for (const [signal, code] of [
-  ["SIGINT", 130],
-  ["SIGTERM", 143],
-] as const) {
-  process.on(signal, () => {
-    for (const stop of running) stop();
-    process.exit(code);
-  });
-}
+let initialized = false;
+const initProcess = (): void => {
+  if (initialized) return;
+  initialized = true;
+  // One temp root per run, removed when this process ends: every child gets it
+  // as TMPDIR. Bun's --parallel workers end without running `exit` handlers, so
+  // a temp dir a test file removes only on exit would otherwise stay behind
+  // (one per file per run); here it goes with the root.
+  const runTmp = mkdtempSync(join(tmpdir(), "purr-test-run-"));
+  process.env.TMPDIR = runTmp;
+  process.on("exit", () => rmSync(runTmp, { recursive: true, force: true }));
+
+  // Every child leads a process group of its own, so a Ctrl+C or SIGTERM that
+  // ends this process, or a deadline, ends the child's descendants too.
+  for (const [signal, code] of [
+    ["SIGINT", 130],
+    ["SIGTERM", 143],
+  ] as const) {
+    process.on(signal, () => {
+      for (const stop of running) stop();
+      process.exit(code);
+    });
+  }
+};
 
 /**
  * Runs `cmd` to its end and returns its status, or 124 when it passed
@@ -46,28 +54,14 @@ for (const [signal, code] of [
 const run = (
   cmd: string,
   args: string[],
-  {
-    deadlineMs,
-    env,
-    capture,
-  }: { deadlineMs?: number; env?: NodeJS.ProcessEnv; capture?: Buffer[] } = {},
+  { deadlineMs, env }: { deadlineMs?: number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<number> =>
-  new Promise((resolve) => {
+  new Promise((resolveStatus) => {
     const child = spawn(cmd, args, {
-      stdio: capture ? ["inherit", "pipe", "pipe"] : "inherit",
+      stdio: "inherit",
       detached: true,
       env,
     });
-    // Output is shown as it arrives and, when asked, kept for checking.
-    for (const [stream, out] of [
-      [child.stdout, process.stdout],
-      [child.stderr, process.stderr],
-    ] as const) {
-      stream?.on("data", (chunk: Buffer) => {
-        capture?.push(chunk);
-        out.write(chunk);
-      });
-    }
     const stop = (): void => {
       try {
         process.kill(-child.pid!, "SIGKILL");
@@ -90,55 +84,126 @@ const run = (
       // A normal end can still leave processes a test started.
       stop();
       running.delete(stop);
-      resolve(timedOut ? 124 : (code ?? 1));
+      resolveStatus(timedOut ? 124 : (code ?? 1));
     });
   });
 
-// Top level only: helpers hold fixtures named *.test.ts that run only as
-// another test's child.
-const files = readdirSync("test")
-  .filter((name) => name.endsWith(".test.ts"))
-  .map((name) => `./test/${name}`);
+export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<number> => {
+  const args = rawArgs[0] === "--" ? rawArgs.slice(1) : rawArgs;
 
-const serverArgs = ["--timeout=60000", "--preload", "./test/helpers/noRealGh.ts"];
-const FORCED_FILE = "test/fakeGhContract.test.ts";
-
-const serverStatus = await run(process.execPath, ["test", "--parallel", ...serverArgs, ...files], {
-  deadlineMs: DEADLINE_MS,
-});
-
-/**
- * The contract file under the forced script fallback, outside the parallel
- * pool: the script client was the one chosen, and nothing was skipped, lost
- * or left over. Returns a status.
- */
-const forcedFallback = async (): Promise<number> => {
-  const chunks: Buffer[] = [];
-  // NO_COLOR keeps the summary lines free of escape codes.
-  const status = await run(process.execPath, ["test", ...serverArgs, `./${FORCED_FILE}`], {
-    deadlineMs: DEADLINE_MS,
-    env: { ...process.env, NO_COLOR: "1", PURR_FAKE_GH_FORCE_FALLBACK: "1" },
-    capture: chunks,
-  });
-  if (status !== 0) return status;
-  // Bun prints its summary on stderr; both streams were kept.
-  const output = Buffer.concat(chunks).toString("utf8");
-  const tally = (name: string): number =>
-    Number(new RegExp(`^\\s*(\\d+) ${name}$`, "m").exec(output)?.[1] ?? 0);
-  const ran = Number(/^Ran (\d+) tests? across/m.exec(output)?.[1] ?? -1);
-  const defined = readFileSync(FORCED_FILE, "utf8").match(/^void test\(/gm)?.length ?? 0;
-  const problems: string[] = [];
-  for (const name of ["skip", "todo", "fail"]) {
-    if (tally(name) !== 0) problems.push(`the forced-fallback run has ${tally(name)} ${name}`);
+  const flags = args.filter((a) => a.startsWith("-"));
+  const unknownFlag = flags.find((f) => f !== "--web" && f !== "--perf" && f !== "--live");
+  if (unknownFlag !== undefined) {
+    process.stderr.write(USAGE);
+    return 2;
   }
-  if (tally("pass") !== ran) problems.push("the forced-fallback run did not pass every test");
-  if (ran < defined) problems.push(`the forced-fallback run ran ${ran} of ${defined}+ tests`);
-  for (const problem of problems) process.stderr.write(`test: ${problem}\n`);
-  return problems.length === 0 ? 0 : 1;
-};
 
-const serverOk = serverStatus === 0 ? await forcedFallback() : serverStatus;
-process.exitCode =
-  serverOk !== 0
+  const modeCount = ["--web", "--perf", "--live"].filter((m) => args.includes(m)).length;
+  if (modeCount > 1) {
+    process.stderr.write(USAGE);
+    return 2;
+  }
+
+  if (args.includes("--web")) {
+    if (args.length > 1) {
+      process.stderr.write(USAGE);
+      return 2;
+    }
+    initProcess();
+    return await run(process.execPath, ["run", "test:web"], { deadlineMs: DEADLINE_MS });
+  }
+
+  if (args.includes("--perf")) {
+    const perfFiles = args.filter((a) => a !== "--perf");
+    const testDir = "test";
+    const files =
+      perfFiles.length > 0
+        ? perfFiles
+        : (existsSync(testDir) ? readdirSync(testDir) : [])
+            .filter((name) => name.endsWith(".perf.ts"))
+            .map((name) => `./${testDir}/${name}`);
+    if (files.length === 0) {
+      process.stderr.write("test: no perf test files\n");
+      return 1;
+    }
+    initProcess();
+    return await run(process.execPath, [
+      "test",
+      "--timeout=300000",
+      "--preload",
+      PRELOAD,
+      ...files,
+    ]);
+  }
+
+  if (args.includes("--live")) {
+    const liveFiles = args.filter((a) => a !== "--live");
+    const liveDir = "test/live";
+    const files =
+      liveFiles.length > 0
+        ? liveFiles
+        : (existsSync(liveDir) ? readdirSync(liveDir) : [])
+            .filter((name) => name.endsWith(".live.test.ts"))
+            .map((name) => `./${liveDir}/${name}`);
+    if (files.length === 0) {
+      process.stderr.write("test: no live test files\n");
+      return 1;
+    }
+    initProcess();
+    return await run(process.execPath, ["test", "--preload", LIVE_PRELOAD, ...files], {
+      deadlineMs: DEADLINE_MS,
+    });
+  }
+
+  const serverArgs = ["--timeout=60000", "--preload", PRELOAD];
+
+  if (args.length > 0) {
+    if (args.some((f) => f.includes(".live.test.ts"))) {
+      process.stderr.write(
+        "test: live tests cannot be run with bun run test (use bun run test:live)\n",
+      );
+      return 1;
+    }
+    initProcess();
+    return await run(process.execPath, ["test", "--parallel", ...serverArgs, ...args], {
+      deadlineMs: DEADLINE_MS,
+    });
+  }
+
+  initProcess();
+  // Top level only: helpers hold fixtures named *.test.ts that run only as
+  // another test's child.
+  const files = readdirSync("test")
+    .filter((name) => name.endsWith(".test.ts") && !name.endsWith(".live.test.ts"))
+    .map((name) => `./test/${name}`);
+
+  const serverStatus = await run(
+    process.execPath,
+    ["test", "--parallel", ...serverArgs, ...files],
+    {
+      deadlineMs: DEADLINE_MS,
+    },
+  );
+
+  const serverOk = serverStatus;
+  return serverOk !== 0
     ? serverOk
     : await run(process.execPath, ["run", "test:web"], { deadlineMs: DEADLINE_MS });
+};
+
+const isMain = Boolean(
+  process.argv[1] &&
+  (() => {
+    try {
+      return (
+        realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url))
+      );
+    } catch {
+      return resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+    }
+  })(),
+);
+
+if (isMain) {
+  process.exitCode = await main(process.argv.slice(2));
+}

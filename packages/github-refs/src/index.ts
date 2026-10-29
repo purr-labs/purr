@@ -277,21 +277,49 @@ export const parseGithubLink = (href: string): GithubLink | null => {
   return null;
 };
 
+/**
+ * Resolves the effective host from a repository or API URL.
+ * HTTP(S) preserves host:port; SSH transports keep only the hostname.
+ */
+export const urlHostOf = (url: URL): string =>
+  url.protocol === "https:" || url.protocol === "http:" ? url.host : url.hostname;
+
 /** No credentials, no explicit port, https only: the shape every proxied asset URL must have. */
 export const isPlainHttps = (url: URL): boolean =>
   url.protocol === "https:" && url.username === "" && url.password === "" && url.port === "";
 
 /**
- * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
- * (the only ones that need the user's token) and GitHub's user-content hosts.
- * Everything else on github.com, api.github.com included, is refused, so the
- * proxy is never a GitHub API client for whatever script runs in purr's page.
+ * A GitHub Enterprise Cloud tenant host: exactly one label before ghe.com
+ * (acme.ghe.com). Purr's deliberate tightening of gh's suffix check: a
+ * multi-label .ghe.com host is never a tenant. The one definition, used by
+ * the account's host profiles and the asset proxy.
  */
-export const assetProxyEntry = (url: URL): { sendToken: boolean } | null => {
+export const isTenantHost = (host: string): boolean => {
+  const parts = host.toLowerCase().split(".");
+  return parts.length === 3 && Boolean(parts[0]) && parts[1] === "ghe" && parts[2] === "com";
+};
+
+/**
+ * The URLs `/api/asset-proxy` starts from: comment attachments on github.com
+ * or tenant ghe.com (which need the user's token when matching accountHost) and
+ * GitHub's user-content hosts. Everything else on github.com or the tenant host,
+ * api endpoints included, is refused, so the proxy is never a GitHub API client
+ * for whatever script runs in purr's page.
+ */
+export const assetProxyEntry = (url: URL, accountHost: string): { sendToken: boolean } | null => {
   if (!isPlainHttps(url)) return null;
-  if (url.hostname === "github.com" && url.pathname.startsWith("/user-attachments/assets/")) {
+  const normalizedAccountHost = accountHost.trim().toLowerCase();
+  const host = url.hostname.toLowerCase();
+  if (host === "github.com" && url.pathname.startsWith("/user-attachments/assets/")) {
+    return { sendToken: normalizedAccountHost === "github.com" };
+  }
+  if (
+    isTenantHost(host) &&
+    host === normalizedAccountHost &&
+    url.pathname.startsWith("/user-attachments/assets/")
+  ) {
     return { sendToken: true };
   }
-  if (url.hostname.endsWith(".githubusercontent.com")) return { sendToken: false };
+  if (host.endsWith(".githubusercontent.com")) return { sendToken: false };
   return null;
 };

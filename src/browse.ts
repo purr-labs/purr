@@ -12,7 +12,7 @@
 //    a call: caching a cursor-keyed page would only save a double-click, and
 //    the client's own React Query cache already covers an accidental repeat
 //    of the exact same page.
-//  - the same `GhBudget` gate and failure classification the finder uses
+//  - the same `GitHubBudget` gate and failure classification the finder uses
 //    (rate limit vs offline vs error), so the two surfaces degrade
 //    identically and spend out of one shared budget.
 //
@@ -22,9 +22,11 @@
 
 import type { BrowsePrRow, FinderScope, PrInvolvement, RemoteSearchState } from "@purr/api-types";
 
+import type { Account } from "./account/account.ts";
 import { isNetworkError } from "./connectivity.ts";
-import { ghBudget, type GhBudget } from "./ghBudget.ts";
-import { RateLimitedError } from "./github.ts";
+import type { GitHubBudget } from "./githubBudget.ts";
+import { RateLimitedError, type GitHub } from "./github.ts";
+import { responseError } from "./responseErrors.ts";
 import { formatScopeParam } from "./search.ts";
 
 /** The dashboard's six involvement buttons — the single-select filter group. */
@@ -100,12 +102,17 @@ export interface PrBrowseRemoteOutcome {
 export interface PrBrowserDeps {
   /** The gh-backed search. Rejects; this module classifies. */
   remote: (request: PrBrowseRemoteRequest) => Promise<PrBrowseRemoteOutcome>;
-  budget?: Pick<GhBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  github?: GitHub;
+  account?: Account;
   ttlMs?: number;
   now?: () => number;
 }
 
-export type PrBrowser = (request: PrBrowseRequest) => Promise<PrBrowseOutcome>;
+export interface PrBrowser {
+  (request: PrBrowseRequest): Promise<PrBrowseOutcome>;
+  dropCache?: () => void;
+}
 
 /** Filter switches happen; runaway churn (many scopes in one session) should
  * not grow this cache without bound. */
@@ -122,7 +129,7 @@ const ERROR_TTL_MS = 10_000;
 
 /**
  * A `budget` refusal (F4) is PURR'S OWN reserve headroom saying no
- * (`GhBudget.reserveFor`'s `RESERVE[bucket]` floor) — not GitHub's actual
+ * (`GitHubBudget.reserveFor`'s `RESERVE[bucket]` floor) — not GitHub's actual
  * rate limit. The only `resetAt` a refusal carries is the current GraphQL
  * HOUR window's, from the LAST recorded report; caching the refusal until
  * then (as `rate-limited` legitimately does) would wedge this key for up to
@@ -156,10 +163,15 @@ interface CacheEntry {
  */
 export const createPrBrowser = ({
   remote,
-  budget = ghBudget,
+  budget: explicitBudget,
+  github,
+  account: explicitAccount,
   ttlMs = 60_000,
   now = Date.now,
 }: PrBrowserDeps): PrBrowser => {
+  const budget = explicitBudget ?? github?.budget;
+  if (!budget) throw new Error("createPrBrowser requires budget or github");
+  const account = explicitAccount ?? github?.account;
   const cache = new Map<string, CacheEntry>();
 
   const expiryFor = (outcome: PrBrowseOutcome): number => {
@@ -242,30 +254,46 @@ export const createPrBrowser = ({
       if (isNetworkError(error)) {
         return { rows: [], total: 0, remote: { status: "offline", remaining: remaining() } };
       }
+      const st = account?.state();
+      const classified = responseError(error, {
+        accountHost: account?.host().host,
+        login:
+          st?.kind === "signed-in"
+            ? st.principal.login
+            : (account?.lastKnownPrincipal()?.login ?? ""),
+      });
       return {
         rows: [],
         total: 0,
         remote: {
           status: "error",
-          message: error instanceof Error ? error.message : String(error),
+          message: classified.message,
+          ...(classified.code ? { code: classified.code } : {}),
+          ...(classified.url ? { url: classified.url } : {}),
+          ...(classified.org ? { org: classified.org } : {}),
           remaining: remaining(),
         },
       };
     }
   };
 
-  return async (request) => {
+  const browser: PrBrowser = async (request) => {
     if (request.after !== undefined) return run(request);
 
     const key = cacheKey(request);
     const hit = cache.get(key);
     if (hit && now() < hit.expiresAt) return hit.promise;
     sweep();
+    const startGen = account?.generation();
     const entry: CacheEntry = { expiresAt: now() + ttlMs, promise: run(request) };
     cache.set(key, entry);
     void entry.promise.then(
       (outcome) => {
         if (cache.get(key) !== entry) return;
+        if (account && account.generation() !== startGen) {
+          cache.delete(key);
+          return;
+        }
         entry.expiresAt = expiryFor(outcome);
       },
       () => {
@@ -274,4 +302,10 @@ export const createPrBrowser = ({
     );
     return entry.promise;
   };
+
+  browser.dropCache = () => {
+    cache.clear();
+  };
+
+  return browser;
 };

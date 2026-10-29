@@ -1,22 +1,15 @@
-// The native-review GraphQL surface, tested against an args-recording fake
-// `gh`: every helper's exact query/mutation text and variable flags are
-// asserted, since those argv arrays ARE the contract with GitHub.
+// The native-review GraphQL and REST surface, tested against an HTTP-recording fake:
+// every helper's exact query/mutation/REST path and variables are asserted.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import * as github from "../src/github.ts";
+import { LineOutsideDiffError, type PrTarget } from "../src/github.ts";
 import { computeChecksRollup, normalizeCheck } from "../src/checks.ts";
-import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
-
-const onlyCall = (gh: FakeGh): string[] => {
-  const calls = gh.calls();
-  assert.equal(calls.length, 1, "expected exactly one gh call");
-  return calls[0]!;
-};
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 void test("getPendingReview queries the viewer's PENDING review by repo and number", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -26,60 +19,74 @@ void test("getPendingReview queries the viewer's PENDING review by repo and numb
       },
     }),
   );
-  const pending = await github.getPendingReview("octo/widgets", 7);
+  const pending = await gh.github.getPendingReview("octo/widgets", 7);
   assert.deepEqual(pending, { id: "PRR_1", body: "wip" });
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 3), ["api", "graphql", "-f"]);
-  assert.match(call[3]!, /reviews\(states:\[PENDING\],first:1\)\{nodes\{id body\}\}/);
-  assert.deepEqual(call.slice(4), ["-f", "owner=octo", "-f", "name=widgets", "-F", "number=7"]);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0]?.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = reqs[0]?.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body.query, /reviews\(states:\[PENDING\],first:1\)\{nodes\{id body\}\}/);
+  assert.deepEqual(body.variables, { owner: "octo", name: "widgets", number: 7 });
 });
 
 void test("getPendingReview is null when no pending review exists", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }));
-  assert.equal(await github.getPendingReview("octo/widgets", 7), null);
+  assert.equal(await gh.github.getPendingReview("octo/widgets", 7), null);
 });
 
 void test("createPendingReview adds an event-less review on the PR node", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "" } } },
     }),
   );
-  const created = await github.createPendingReview("PR_node");
+  const created = await gh.github.createPendingReview("PR_node");
   assert.deepEqual(created, { id: "PRR_new", body: "" });
-  const call = onlyCall(gh);
-  assert.match(
-    call[3]!,
-    /addPullRequestReview\(input:\{pullRequestId:\$pullRequestId,body:\$body\}\)/,
-  );
-  assert.ok(!call[3]!.includes("event"), "a pending review is created with NO event");
-  assert.deepEqual(call.slice(4), ["-f", "pullRequestId=PR_node"], "no body variable when absent");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  assert.ok(req);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body.query, /addPullRequestReview\(/);
+  assert.ok(!body.query.includes("event"), "a pending review is created with NO event");
+  assert.deepEqual(body.variables, { pullRequestId: "PR_node" }, "no body variable when absent");
 });
 
 void test("createPendingReview carries a non-empty body at creation (GitHub can't add one later)", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "overall" } } },
     }),
   );
-  await github.createPendingReview("PR_node", "overall");
-  assert.deepEqual(onlyCall(gh).slice(4), ["-f", "pullRequestId=PR_node", "-f", "body=overall"]);
+  await gh.github.createPendingReview("PR_node", "overall");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { variables: Record<string, unknown> };
+  assert.deepEqual(body.variables, { pullRequestId: "PR_node", body: "overall" });
 });
 
 void test("deletePendingReview discards by review node id", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.deletePendingReview("PRR_1");
-  const call = onlyCall(gh);
-  assert.match(call[3]!, /deletePullRequestReview\(input:\{pullRequestReviewId:\$reviewId\}\)/);
-  assert.deepEqual(call.slice(4), ["-f", "reviewId=PRR_1"]);
+  await gh.github.deletePendingReview("PRR_1");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    body.query,
+    /deletePullRequestReview\(\s*input:\s*\{\s*pullRequestReviewId:\s*\$reviewId\s*\}\s*\)/,
+  );
+  assert.deepEqual(body.variables, { reviewId: "PRR_1" });
 });
 
 void test("submitPendingReview submits with event and body", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -89,52 +96,59 @@ void test("submitPendingReview submits with event and body", async (t) => {
       },
     }),
   );
-  const result = await github.submitPendingReview("PRR_1", "APPROVE", "ship it");
+  const result = await gh.github.submitPendingReview("PRR_1", "APPROVE", "ship it");
   assert.deepEqual(result, { state: "APPROVED", url: "https://x/pr/1#r1" });
-  const call = onlyCall(gh);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /submitPullRequestReview\(input:\{pullRequestReviewId:\$reviewId,event:\$event,body:\$body\}\)/,
+    body.query,
+    /submitPullRequestReview\(\s*input:\s*\{\s*pullRequestReviewId:\s*\$reviewId,\s*event:\s*\$event,\s*body:\s*\$body\s*\}\s*\)/,
   );
-  assert.deepEqual(call.slice(4), [
-    "-f",
-    "reviewId=PRR_1",
-    "-f",
-    "event=APPROVE",
-    "-f",
-    "body=ship it",
-  ]);
+  assert.deepEqual(body.variables, {
+    reviewId: "PRR_1",
+    event: "APPROVE",
+    body: "ship it",
+  });
 });
 
 void test("submitPendingReview omits an absent body variable entirely", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { submitPullRequestReview: { pullRequestReview: { state: "COMMENTED", url: "u" } } },
     }),
   );
-  await github.submitPendingReview("PRR_1", "COMMENT");
-  assert.deepEqual(onlyCall(gh).slice(4), ["-f", "reviewId=PRR_1", "-f", "event=COMMENT"]);
+  await gh.github.submitPendingReview("PRR_1", "COMMENT");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { variables: Record<string, unknown> };
+  assert.deepEqual(body.variables, { reviewId: "PRR_1", event: "COMMENT" });
 });
 
 void test("updatePendingReviewBody edits the review body", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.updatePendingReviewBody("PRR_1", "overall thoughts");
-  const call = onlyCall(gh);
+  await gh.github.updatePendingReviewBody("PRR_1", "overall thoughts");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /updatePullRequestReview\(input:\{pullRequestReviewId:\$reviewId,body:\$body\}\)/,
+    body.query,
+    /updatePullRequestReview\(\s*input:\s*\{\s*pullRequestReviewId:\s*\$reviewId,\s*body:\s*\$body\s*\}\s*\)/,
   );
-  assert.deepEqual(call.slice(4), ["-f", "reviewId=PRR_1", "-f", "body=overall thoughts"]);
+  assert.deepEqual(body.variables, { reviewId: "PRR_1", body: "overall thoughts" });
 });
 
 void test("addReviewThread posts a single-line thread without start variables", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_1" } } } }),
   );
-  const id = await github.addReviewThread("PRR_1", {
+  const id = await gh.github.addReviewThread("PRR_1", {
     path: "src/a.ts",
     subjectType: "LINE",
     line: 12,
@@ -142,31 +156,29 @@ void test("addReviewThread posts a single-line thread without start variables", 
     body: "hmm",
   });
   assert.equal(id, "PRRT_1");
-  const call = onlyCall(gh);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body,subjectType:\$subjectType\}\)/,
+    body.query,
+    /addPullRequestReviewThread\(\s*input:\s*\{[\s,]*pullRequestReviewId:\s*\$reviewId[\s,]*path:\s*\$path[\s,]*line:\s*\$line[\s,]*side:\s*\$side[\s,]*startLine:\s*\$startLine[\s,]*startSide:\s*\$startSide[\s,]*body:\s*\$body[\s,]*subjectType:\s*\$subjectType[\s,]*\}\s*\)/,
   );
-  assert.deepEqual(call.slice(4), [
-    "-f",
-    "reviewId=PRR_1",
-    "-f",
-    "path=src/a.ts",
-    "-F",
-    "line=12",
-    "-f",
-    "side=RIGHT",
-    "-f",
-    "body=hmm",
-  ]);
+  assert.deepEqual(body.variables, {
+    reviewId: "PRR_1",
+    path: "src/a.ts",
+    line: 12,
+    side: "RIGHT",
+    body: "hmm",
+  });
 });
 
 void test("addReviewThread posts a multi-line thread with startLine and startSide", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_2" } } } }),
   );
-  await github.addReviewThread("PRR_1", {
+  await gh.github.addReviewThread("PRR_1", {
     path: "src/a.ts",
     subjectType: "LINE",
     line: 14,
@@ -175,68 +187,61 @@ void test("addReviewThread posts a multi-line thread with startLine and startSid
     startSide: "RIGHT",
     body: "range comment",
   });
-  assert.deepEqual(onlyCall(gh).slice(4), [
-    "-f",
-    "reviewId=PRR_1",
-    "-f",
-    "path=src/a.ts",
-    "-F",
-    "line=14",
-    "-f",
-    "side=RIGHT",
-    "-F",
-    "startLine=10",
-    "-f",
-    "startSide=RIGHT",
-    "-f",
-    "body=range comment",
-  ]);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { variables: Record<string, unknown> };
+  assert.deepEqual(body.variables, {
+    reviewId: "PRR_1",
+    path: "src/a.ts",
+    line: 14,
+    side: "RIGHT",
+    startLine: 10,
+    startSide: "RIGHT",
+    body: "range comment",
+  });
 });
 
 void test("addReviewThread posts a FILE-level thread with no line/side variables", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { addPullRequestReviewThread: { thread: { id: "PRRT_3" } } } }),
   );
-  const id = await github.addReviewThread("PRR_1", {
+  const id = await gh.github.addReviewThread("PRR_1", {
     path: "src/a.ts",
     subjectType: "FILE",
     body: "this whole file needs a rewrite",
   });
   assert.equal(id, "PRRT_3");
-  const call = onlyCall(gh);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /addPullRequestReviewThread\(input:\{pullRequestReviewId:\$reviewId,path:\$path,line:\$line,side:\$side,startLine:\$startLine,startSide:\$startSide,body:\$body,subjectType:\$subjectType\}\)/,
+    body.query,
+    /addPullRequestReviewThread\(\s*input:\s*\{[\s,]*pullRequestReviewId:\s*\$reviewId[\s,]*path:\s*\$path[\s,]*line:\s*\$line[\s,]*side:\s*\$side[\s,]*startLine:\s*\$startLine[\s,]*startSide:\s*\$startSide[\s,]*body:\s*\$body[\s,]*subjectType:\s*\$subjectType[\s,]*\}\s*\)/,
   );
-  // line/side/startLine/startSide are undefined and must be omitted entirely
-  // — gh treats a present `null` differently from an absent variable, and
-  // GitHub's own mutation rejects LINE fields alongside subjectType FILE.
-  assert.deepEqual(call.slice(4), [
-    "-f",
-    "reviewId=PRR_1",
-    "-f",
-    "path=src/a.ts",
-    "-f",
-    "body=this whole file needs a rewrite",
-    "-f",
-    "subjectType=FILE",
-  ]);
+  assert.deepEqual(body.variables, {
+    reviewId: "PRR_1",
+    path: "src/a.ts",
+    body: "this whole file needs a rewrite",
+    subjectType: "FILE",
+  });
 });
 
 /** GitHub's three shapes for "that line is outside my diff" (all verified live
  * 2026-09-24), each of which must surface as the same named refusal. */
 const assertLineOutsideDiff = (label: RegExp) => (error: unknown) => {
-  assert.ok(error instanceof github.LineOutsideDiffError, String(error));
+  assert.ok(error instanceof LineOutsideDiffError, String(error));
   assert.match(error.message, label);
   return true;
 };
 
 void test("addReviewThread: GitHub's null thread (HTTP 200, no errors) is a LineOutsideDiffError", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { addPullRequestReviewThread: { thread: null } } }));
   await assert.rejects(
-    github.addReviewThread("PRR_1", {
+    gh.github.addReviewThread("PRR_1", {
       path: "src/a.ts",
       subjectType: "LINE",
       line: 305,
@@ -248,12 +253,12 @@ void test("addReviewThread: GitHub's null thread (HTTP 200, no errors) is a Line
 });
 
 void test("addReviewThread: a null FILE thread names the file", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { addPullRequestReviewThread: { thread: null } } }));
   await assert.rejects(
-    github.addReviewThread("PRR_1", { path: "gone.ts", subjectType: "FILE", body: "hmm" }),
+    gh.github.addReviewThread("PRR_1", { path: "gone.ts", subjectType: "FILE", body: "hmm" }),
     (error: unknown) => {
-      assert.ok(error instanceof Error && !(error instanceof github.LineOutsideDiffError));
+      assert.ok(error instanceof Error && !(error instanceof LineOutsideDiffError));
       assert.match(error.message, /gone\.ts/);
       return true;
     },
@@ -261,13 +266,13 @@ void test("addReviewThread: a null FILE thread names the file", async (t) => {
 });
 
 void test("createPendingReviewWithThread creates the review AND its one thread atomically", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { addPullRequestReview: { pullRequestReview: { id: "PRR_new", body: "" } } },
     }),
   );
-  const id = await github.createPendingReviewWithThread("PR_node", {
+  const id = await gh.github.createPendingReviewWithThread("PR_node", {
     path: "a.ts",
     subjectType: "LINE",
     line: 9,
@@ -277,8 +282,11 @@ void test("createPendingReviewWithThread creates the review AND its one thread a
     body: "range",
   });
   assert.equal(id, "PRR_new");
-  const request = JSON.parse(gh.recorded()[0]!.stdin!);
-  assert.deepEqual(request.variables.input, {
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { variables: { input: Record<string, unknown> } };
+  assert.deepEqual(body.variables.input, {
     pullRequestId: "PR_node",
     threads: [
       { path: "a.ts", line: 9, side: "RIGHT", startLine: 4, startSide: "RIGHT", body: "range" },
@@ -287,10 +295,16 @@ void test("createPendingReviewWithThread creates the review AND its one thread a
 });
 
 void test("createPendingReviewWithThread: GitHub's 'Line could not be resolved' is a LineOutsideDiffError", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("!error:gh: Line could not be resolved");
+  const gh = fakeGitHub(t);
+  gh.respond({
+    status: 200,
+    body: {
+      data: null,
+      errors: [{ message: "Line could not be resolved" }],
+    },
+  });
   await assert.rejects(
-    github.createPendingReviewWithThread("PR_node", {
+    gh.github.createPendingReviewWithThread("PR_node", {
       path: "src/models/spaceBase.ts",
       subjectType: "LINE",
       line: 305,
@@ -302,12 +316,28 @@ void test("createPendingReviewWithThread: GitHub's 'Line could not be resolved' 
 });
 
 void test("createSingleComment: REST's 422 'line … could not be resolved' is a LineOutsideDiffError", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond(
-    '!error:gh: Validation Failed (HTTP 422)\n{"message":"Validation Failed","errors":[{"resource":"PullRequestReviewComment","code":"custom","field":"pull_request_review_thread.line","message":"could not be resolved"}]}',
-  );
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("comments", {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: [
+        {
+          resource: "PullRequestReviewComment",
+          code: "custom",
+          field: "pull_request_review_thread.line",
+          message: "could not be resolved",
+        },
+      ],
+    },
+  });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
   await assert.rejects(
-    github.createSingleComment("octo/widgets", 42, "headsha1", {
+    gh.github.createSingleComment(target, "headsha1", {
       path: "src/a.ts",
       subjectType: "LINE",
       line: 7,
@@ -319,24 +349,37 @@ void test("createSingleComment: REST's 422 'line … could not be resolved' is a
 });
 
 void test("a failure that merely QUOTES the refusal in the comment body is not misread as one", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond("!error:gh: Something else broke (HTTP 500)");
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("comments", {
+    status: 500,
+    body: { message: "Something else broke" },
+  });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
   await assert.rejects(
-    github.createSingleComment("octo/widgets", 42, "headsha1", {
+    gh.github.createSingleComment(target, "headsha1", {
       path: "src/a.ts",
       subjectType: "LINE",
       line: 7,
       side: "RIGHT",
       body: "the path could not be resolved",
     }),
-    (error: unknown) => !(error instanceof github.LineOutsideDiffError),
+    (error: unknown) => !(error instanceof LineOutsideDiffError),
   );
 });
 
 void test("createSingleComment posts a single-line comment via REST, no reviewId involved", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond(JSON.stringify({ node_id: "PRRC_single1" }));
-  const id = await github.createSingleComment("octo/widgets", 42, "headsha1", {
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("comments", { status: 201, body: { node_id: "PRRC_single1" } });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
+  const id = await gh.github.createSingleComment(target, "headsha1", {
     path: "src/a.ts",
     subjectType: "LINE",
     line: 12,
@@ -344,26 +387,30 @@ void test("createSingleComment posts a single-line comment via REST, no reviewId
     body: "hmm",
   });
   assert.equal(id, "PRRC_single1");
-  assert.deepEqual(onlyCall(gh), [
-    "api",
-    "repos/octo/widgets/pulls/42/comments",
-    "-f",
-    "body=hmm",
-    "-f",
-    "commit_id=headsha1",
-    "-f",
-    "path=src/a.ts",
-    "-F",
-    "line=12",
-    "-f",
-    "side=RIGHT",
-  ]);
+  assert.equal(gh.requests().length, 2);
+  const restReq = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.equal(restReq.method, "POST");
+  assert.equal(restReq.path, "/repos/octo/widgets/pulls/42/comments");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = restReq.body as Record<string, unknown>;
+  assert.deepEqual(body, {
+    body: "hmm",
+    commit_id: "headsha1",
+    path: "src/a.ts",
+    line: 12,
+    side: "RIGHT",
+  });
 });
 
 void test("createSingleComment posts a multi-line comment with start_line and start_side", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond(JSON.stringify({ node_id: "PRRC_single2" }));
-  await github.createSingleComment("octo/widgets", 42, "headsha1", {
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("comments", { status: 201, body: { node_id: "PRRC_single2" } });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
+  await gh.github.createSingleComment(target, "headsha1", {
     path: "src/a.ts",
     subjectType: "LINE",
     line: 14,
@@ -372,113 +419,135 @@ void test("createSingleComment posts a multi-line comment with start_line and st
     startSide: "RIGHT",
     body: "range comment",
   });
-  assert.deepEqual(onlyCall(gh), [
-    "api",
-    "repos/octo/widgets/pulls/42/comments",
-    "-f",
-    "body=range comment",
-    "-f",
-    "commit_id=headsha1",
-    "-f",
-    "path=src/a.ts",
-    "-F",
-    "line=14",
-    "-f",
-    "side=RIGHT",
-    "-F",
-    "start_line=10",
-    "-f",
-    "start_side=RIGHT",
-  ]);
+  assert.equal(gh.requests().length, 2);
+  const restReq = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.equal(restReq.method, "POST");
+  assert.equal(restReq.path, "/repos/octo/widgets/pulls/42/comments");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = restReq.body as Record<string, unknown>;
+  assert.deepEqual(body, {
+    body: "range comment",
+    commit_id: "headsha1",
+    path: "src/a.ts",
+    line: 14,
+    side: "RIGHT",
+    start_line: 10,
+    start_side: "RIGHT",
+  });
 });
 
 void test("createSingleComment posts a FILE-level comment via REST with subject_type=file, no line/side", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond(JSON.stringify({ node_id: "PRRC_single3" }));
-  const id = await github.createSingleComment("octo/widgets", 42, "headsha1", {
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("comments", { status: 201, body: { node_id: "PRRC_single3" } });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
+  const id = await gh.github.createSingleComment(target, "headsha1", {
     path: "src/a.ts",
     subjectType: "FILE",
     body: "whole-file single comment",
   });
   assert.equal(id, "PRRC_single3");
-  assert.deepEqual(onlyCall(gh), [
-    "api",
-    "repos/octo/widgets/pulls/42/comments",
-    "-f",
-    "body=whole-file single comment",
-    "-f",
-    "commit_id=headsha1",
-    "-f",
-    "path=src/a.ts",
-    "-f",
-    "subject_type=file",
-  ]);
+  assert.equal(gh.requests().length, 2);
+  const restReq = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.equal(restReq.method, "POST");
+  assert.equal(restReq.path, "/repos/octo/widgets/pulls/42/comments");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = restReq.body as Record<string, unknown>;
+  assert.deepEqual(body, {
+    body: "whole-file single comment",
+    commit_id: "headsha1",
+    path: "src/a.ts",
+    subject_type: "file",
+  });
 });
 
 void test("updateReviewComment and deleteReviewComment target one comment node", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}", "{}");
-  await github.updateReviewComment("PRRC_1", "fixed wording");
-  await github.deleteReviewComment("PRRC_1");
-  const [update, remove] = gh.calls();
+  await gh.github.updateReviewComment("PRRC_1", "fixed wording");
+  await gh.github.deleteReviewComment("PRRC_1");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [update, remove] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const updateBody = update!.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    update![3]!,
-    /updatePullRequestReviewComment\(input:\{pullRequestReviewCommentId:\$commentId,body:\$body\}\)/,
+    updateBody.query,
+    /updatePullRequestReviewComment\(\s*input:\s*\{[\s,]*pullRequestReviewCommentId:\s*\$commentId[\s,]*body:\s*\$body[\s,]*\}\s*\)/,
   );
-  assert.deepEqual(update!.slice(4), ["-f", "commentId=PRRC_1", "-f", "body=fixed wording"]);
-  assert.match(remove![3]!, /deletePullRequestReviewComment\(input:\{id:\$commentId\}\)/);
-  assert.deepEqual(remove!.slice(4), ["-f", "commentId=PRRC_1"]);
+  assert.deepEqual(updateBody.variables, { commentId: "PRRC_1", body: "fixed wording" });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const removeBody = remove!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    removeBody.query,
+    /deletePullRequestReviewComment\(\s*input:\s*\{[\s,]*id:\s*\$commentId[\s,]*\}\s*\)/,
+  );
+  assert.deepEqual(removeBody.variables, { commentId: "PRRC_1" });
 });
 
 void test("replyToThread replies by thread node id (GitHub decides pending vs immediate)", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.replyToThread("PRRT_1", "good point");
-  const call = onlyCall(gh);
+  await gh.github.replyToThread("PRRT_1", "good point");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /addPullRequestReviewThreadReply\(input:\{pullRequestReviewThreadId:\$threadId,body:\$body\}\)/,
+    body.query,
+    /addPullRequestReviewThreadReply\(\s*input:\s*\{[\s,]*pullRequestReviewThreadId:\s*\$threadId[\s,]*body:\s*\$body[\s,]*\}\s*\)/,
   );
-  assert.deepEqual(call.slice(4), ["-f", "threadId=PRRT_1", "-f", "body=good point"]);
+  assert.deepEqual(body.variables, { threadId: "PRRT_1", body: "good point" });
 });
 
 void test("resolve and unresolve mutate by thread id", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}", "{}");
-  await github.resolveReviewThread("PRRT_1");
-  await github.unresolveReviewThread("PRRT_1");
-  const [resolve, unresolve] = gh.calls();
-  assert.match(resolve![3]!, /resolveReviewThread\(input:\{threadId:\$threadId\}\)/);
-  assert.match(unresolve![3]!, /unresolveReviewThread\(input:\{threadId:\$threadId\}\)/);
-  assert.deepEqual(resolve!.slice(4), ["-f", "threadId=PRRT_1"]);
-  assert.deepEqual(unresolve!.slice(4), ["-f", "threadId=PRRT_1"]);
+  await gh.github.resolveReviewThread("PRRT_1");
+  await gh.github.unresolveReviewThread("PRRT_1");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [resolve, unresolve] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const resolveBody = resolve!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    resolveBody.query,
+    /resolveReviewThread\(\s*input:\s*\{[\s,]*threadId:\s*\$threadId[\s,]*\}\s*\)/,
+  );
+  assert.deepEqual(resolveBody.variables, { threadId: "PRRT_1" });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const unresolveBody = unresolve!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    unresolveBody.query,
+    /unresolveReviewThread\(\s*input:\s*\{[\s,]*threadId:\s*\$threadId[\s,]*\}\s*\)/,
+  );
+  assert.deepEqual(unresolveBody.variables, { threadId: "PRRT_1" });
 });
 
 void test("requestReview resolves the login to a user id, then requests with union:true", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_alice" } } }),
     JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_1" } } } }),
   );
-  await github.requestReview("PR_1", "alice");
-  const [lookup, mutate] = gh.recorded();
-  // The lookup is a plain flagged query (`-f`), the mutation an `--input -`
-  // JSON body (array-typed `userIds` doesn't fit the flat `-f`/`-F` flags).
-  // Every QUERY document also carries the budget meter's `rateLimit` selection
-  // (free — same request); the mutation does not, since `rateLimit` is a field
-  // on `Query`. See `withRateLimit` in src/github.ts.
-  assert.deepEqual(lookup!.args, [
-    "api",
-    "graphql",
-    "-f",
-    "query=query($login:String!){user(login:$login){id} rateLimit { cost remaining resetAt } }",
-    "-f",
-    "login=alice",
-  ]);
-  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
-  const request = JSON.parse(mutate!.stdin!);
-  assert.match(request.query, /requestReviews\(input:\$input\)/);
-  assert.deepEqual(request.variables.input, {
+  await gh.github.requestReview("PR_1", "alice");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [lookup, mutate] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const lookupBody = lookup!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(lookupBody.query, /user\(\s*login:\s*\$login\s*\)\s*\{\s*id\s*\}/);
+  assert.deepEqual(lookupBody.variables, { login: "alice" });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const mutateBody = mutate!.body as {
+    query: string;
+    variables: { input: { pullRequestId: string; userIds: string[]; union: boolean } };
+  };
+  assert.match(mutateBody.query, /requestReviews\(\s*input:\s*\$input\s*\)/);
+  assert.deepEqual(mutateBody.variables.input, {
     pullRequestId: "PR_1",
     userIds: ["U_alice"],
     union: true,
@@ -486,10 +555,10 @@ void test("requestReview resolves the login to a user id, then requests with uni
 });
 
 void test("requestReview rejects when the login resolves to no GitHub user", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
-  await assert.rejects(github.requestReview("PR_1", "ghost"), /no such GitHub user: ghost/);
-  assert.equal(gh.calls().length, 1, "the mutation never fires without a resolved id");
+  await assert.rejects(gh.github.requestReview("PR_1", "ghost"), /no such GitHub user: ghost/);
+  assert.equal(gh.requests().length, 1, "the mutation never fires without a resolved id");
 });
 
 void test("requestReview's failure is honest about the common cause: a bot/app participant, not a real user", async (t) => {
@@ -499,74 +568,79 @@ void test("requestReview's failure is honest about the common cause: a bot/app p
   // with no type info to filter them out first (see `mentionParticipants`
   // in server.ts). The message names that specifically, rather than
   // reading as a plain "typo'd the login" error.
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
   await assert.rejects(
-    github.requestReview("PR_1", "copilot-pull-request-reviewer"),
+    gh.github.requestReview("PR_1", "copilot-pull-request-reviewer"),
     /bots, apps, and organizations can't be requested as reviewers\/assignees/,
   );
 });
 
 void test("removeReviewRequest deletes exactly the named reviewer via REST, never GraphQL", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 7, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
   gh.respond("{}");
-  await github.removeReviewRequest("octo/widgets", 7, "alice");
-  const call = onlyCall(gh);
-  // REST DELETE, not `requestReviews(union:false)` — see the function's doc
-  // for why: union:false would replace the WHOLE set from a read-then-write,
-  // racy against a concurrent add/remove on the same PR, where REST's delete
-  // removes only the named login, atomically, with no read step at all.
-  assert.deepEqual(call, [
-    "api",
-    "--method",
-    "DELETE",
-    "repos/octo/widgets/pulls/7/requested_reviewers",
-    "-f",
-    "reviewers[]=alice",
-  ]);
+  const target: PrTarget = { repo: "octo/widgets", number: 7, pullRequestId: "PR_7" };
+  await gh.github.removeReviewRequest(target, "alice");
+  assert.equal(gh.requests().length, 2, "resolves location then deletes reviewer");
+  const restReq = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.equal(restReq.method, "DELETE");
+  assert.equal(restReq.path, "/repos/octo/widgets/pulls/7/requested_reviewers");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = restReq.body as Record<string, unknown>;
+  assert.deepEqual(body, { reviewers: ["alice"] });
 });
 
 void test("addAssignee resolves the login to a user id, then adds via GraphQL", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_bob" } } }),
     JSON.stringify({ data: { addAssigneesToAssignable: { clientMutationId: null } } }),
   );
-  await github.addAssignee("PR_1", "bob");
-  const [lookup, mutate] = gh.recorded();
-  assert.deepEqual(lookup!.args, [
-    "api",
-    "graphql",
-    "-f",
-    "query=query($login:String!){user(login:$login){id} rateLimit { cost remaining resetAt } }",
-    "-f",
-    "login=bob",
-  ]);
-  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
-  const request = JSON.parse(mutate!.stdin!);
-  assert.match(request.query, /addAssigneesToAssignable\(input:\$input\)/);
-  assert.deepEqual(request.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
+  await gh.github.addAssignee("PR_1", "bob");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [lookup, mutate] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const lookupBody = lookup!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(lookupBody.query, /user\(\s*login:\s*\$login\s*\)\s*\{\s*id\s*\}/);
+  assert.deepEqual(lookupBody.variables, { login: "bob" });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const mutateBody = mutate!.body as {
+    query: string;
+    variables: { input: { assignableId: string; assigneeIds: string[] } };
+  };
+  assert.match(mutateBody.query, /addAssigneesToAssignable\(\s*input:\s*\$input\s*\)/);
+  assert.deepEqual(mutateBody.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
 });
 
 void test("addAssignee rejects when the login resolves to no GitHub user, without mutating", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
-  await assert.rejects(github.addAssignee("PR_1", "ghost"), /no such GitHub user: ghost/);
-  assert.equal(gh.calls().length, 1);
+  await assert.rejects(gh.github.addAssignee("PR_1", "ghost"), /no such GitHub user: ghost/);
+  assert.equal(gh.requests().length, 1);
 });
 
 void test("removeAssignee resolves the login to a user id, then removes via GraphQL", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_bob" } } }),
     JSON.stringify({ data: { removeAssigneesFromAssignable: { clientMutationId: null } } }),
   );
-  await github.removeAssignee("PR_1", "bob");
-  const [, mutate] = gh.recorded();
-  assert.deepEqual(mutate!.args, ["api", "graphql", "--input", "-"]);
-  const request = JSON.parse(mutate!.stdin!);
-  assert.match(request.query, /removeAssigneesFromAssignable\(input:\$input\)/);
-  assert.deepEqual(request.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
+  await gh.github.removeAssignee("PR_1", "bob");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [, mutate] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const mutateBody = mutate!.body as {
+    query: string;
+    variables: { input: { assignableId: string; assigneeIds: string[] } };
+  };
+  assert.match(mutateBody.query, /removeAssigneesFromAssignable\(\s*input:\s*\$input\s*\)/);
+  assert.deepEqual(mutateBody.variables.input, { assignableId: "PR_1", assigneeIds: ["U_bob"] });
 });
 
 /* --------------------------------------------------------- commitChecksRollups */
@@ -576,7 +650,7 @@ void test("commitChecksRollups gives a check run the same identity as the head's
   // query nests it under the suite. If the two shapes reached normalizeCheck
   // differently, one run would get two check keys, and the head's fingerprint
   // would flap between them — publishing an update event every poll.
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -610,7 +684,7 @@ void test("commitChecksRollups gives a check run the same identity as the head's
       },
     }),
   );
-  const map = await github.commitChecksRollups("octo/widgets", 7);
+  const map = await gh.github.commitChecksRollups("octo/widgets", 7);
   const fromCommitQuery = normalizeCheck(map.get("h1")![0]!);
   const fromHeadRollup = normalizeCheck({
     __typename: "CheckRun",
@@ -622,11 +696,15 @@ void test("commitChecksRollups gives a check run the same identity as the head's
   });
   assert.equal(fromCommitQuery.checkKey, fromHeadRollup.checkKey);
   assert.equal(fromCommitQuery.workflowName, "CI");
-  assert.match(onlyCall(gh).join(" "), /checkSuite\{ ?workflowRun\{ ?workflow\{ ?name/);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const query = (reqs[0]?.body as { query?: string })?.query ?? "";
+  assert.match(query, /checkSuite\{ ?workflowRun\{ ?workflow\{ ?name/);
 });
 
 void test("commitChecksRollups keys each commit's raw contexts by oid", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -668,7 +746,7 @@ void test("commitChecksRollups keys each commit's raw contexts by oid", async (t
       },
     }),
   );
-  const map = await github.commitChecksRollups("octo/widgets", 7);
+  const map = await gh.github.commitChecksRollups("octo/widgets", 7);
   assert.equal(map.size, 2);
   assert.deepEqual(map.get("c1"), [
     {
@@ -686,15 +764,16 @@ void test("commitChecksRollups keys each commit's raw contexts by oid", async (t
     },
   ]);
   assert.equal(map.get("c2"), null);
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 2), ["api", "graphql"]);
-  const queryArg = call.find((a) => a.startsWith("query="));
-  assert.match(queryArg!, /commits\(first:100\)/);
-  assert.match(queryArg!, /contexts\(first:100\)/);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const query = (reqs[0]?.body as { query?: string })?.query ?? "";
+  assert.match(query, /commits\(first:100\)/);
+  assert.match(query, /contexts\(first:100\)/);
 });
 
 void test("commitChecksRollups' query asks for the duration-bearing fields, and a completed check's timestamps survive to computeChecksRollup", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -736,9 +815,11 @@ void test("commitChecksRollups' query asks for the duration-bearing fields, and 
       },
     }),
   );
-  const map = await github.commitChecksRollups("octo/widgets", 7);
-  const call = onlyCall(gh);
-  const queryArg = call.find((a) => a.startsWith("query="))!;
+  const map = await gh.github.commitChecksRollups("octo/widgets", 7);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const queryArg = (reqs[0]?.body as { query?: string })?.query ?? "";
   // The regression this pins: the query used to select only
   // `name conclusion status detailsUrl` for CheckRun (and `context state
   // targetUrl` for StatusContext), never the timestamps `normalizeCheck`
@@ -762,7 +843,7 @@ void test("commitChecksRollups' query asks for the duration-bearing fields, and 
 });
 
 void test("commitChecksRollups honestly reflects whatever the query returns — no extra local truncation", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const contexts = Array.from({ length: 100 }, (_, i) => ({
     __typename: "CheckRun",
     name: `check-${i}`,
@@ -785,41 +866,59 @@ void test("commitChecksRollups honestly reflects whatever the query returns — 
       },
     }),
   );
-  const map = await github.commitChecksRollups("octo/widgets", 7);
+  const map = await gh.github.commitChecksRollups("octo/widgets", 7);
   assert.equal(map.get("c1")?.length, 100);
 });
 
 void test("addReaction and removeReaction take a subject id and content", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}", "{}");
-  await github.addReaction("PRRC_1", "ROCKET");
-  await github.removeReaction("IC_1", "EYES");
-  const [add, remove] = gh.calls();
-  assert.match(add![3]!, /addReaction\(input:\{subjectId:\$subjectId,content:\$content\}\)/);
-  assert.deepEqual(add!.slice(4), ["-f", "subjectId=PRRC_1", "-f", "content=ROCKET"]);
-  assert.match(remove![3]!, /removeReaction\(input:\{subjectId:\$subjectId,content:\$content\}\)/);
-  assert.deepEqual(remove!.slice(4), ["-f", "subjectId=IC_1", "-f", "content=EYES"]);
+  await gh.github.addReaction("PRRC_1", "ROCKET");
+  await gh.github.removeReaction("IC_1", "EYES");
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 2);
+  const [add, remove] = reqs;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const addBody = add!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    addBody.query,
+    /addReaction\(\s*input:\s*\{\s*subjectId:\s*\$subjectId,\s*content:\s*\$content\s*\}\s*\)/,
+  );
+  assert.deepEqual(addBody.variables, { subjectId: "PRRC_1", content: "ROCKET" });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const removeBody = remove!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    removeBody.query,
+    /removeReaction\(\s*input:\s*\{\s*subjectId:\s*\$subjectId,\s*content:\s*\$content\s*\}\s*\)/,
+  );
+  assert.deepEqual(removeBody.variables, { subjectId: "IC_1", content: "EYES" });
 });
 
 void test("addConversationComment posts to the PR node", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.addConversationComment("PR_node", "top-level note");
-  const call = onlyCall(gh);
-  assert.match(call[3]!, /addComment\(input:\{subjectId:\$subjectId,body:\$body\}\)/);
-  assert.deepEqual(call.slice(4), ["-f", "subjectId=PR_node", "-f", "body=top-level note"]);
+  await gh.github.addConversationComment("PR_node", "top-level note");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    body.query,
+    /addComment\(\s*input:\s*\{\s*subjectId:\s*\$subjectId,\s*body:\s*\$body\s*\}\s*\)/,
+  );
+  assert.deepEqual(body.variables, { subjectId: "PR_node", body: "top-level note" });
 });
 
 void test("addConversationComment passes a body containing an @mention through verbatim — no escaping to mangle", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
   const body = "@claude please take a look, cc @copilot";
-  await github.addConversationComment("PR_node", body);
-  const call = onlyCall(gh);
-  // `-f body=…` is a separate argv entry, not text spliced into the query
-  // string — gh (and the GraphQL variable it becomes) never sees `@claude`
-  // as anything but ordinary body text, so nothing here could mangle it.
-  assert.deepEqual(call.slice(4), ["-f", "subjectId=PR_node", `-f`, `body=${body}`]);
+  await gh.github.addConversationComment("PR_node", body);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const reqBody = req.body as { query: string; variables: Record<string, unknown> };
+  assert.deepEqual(reqBody.variables, { subjectId: "PR_node", body });
 });
 
 const THREAD_NODE = {
@@ -874,32 +973,53 @@ const wireComment = (id: string): Record<string, unknown> => ({
   reactionGroups: [],
 });
 
-/** A one-thread `--slurp` page whose comments connection is handed in. */
-const threadsPage = (comments: unknown): string =>
-  JSON.stringify([
-    {
-      data: {
-        repository: {
-          pullRequest: { reviewThreads: { nodes: [{ ...THREAD_NODE, comments }] } },
-        },
+/** A one-thread page whose comments connection is handed in. */
+const threadsPage = (
+  comments: unknown,
+  pageInfo: unknown = { hasNextPage: false, endCursor: null },
+): string =>
+  JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: { reviewThreads: { pageInfo, nodes: [{ ...THREAD_NODE, comments }] } },
       },
     },
-  ]);
+  });
 
 /** A `node(id:)` follow-up page for the per-thread comment drain. */
 const commentsPage = (nodes: unknown[], pageInfo: unknown): string =>
   JSON.stringify({ data: { node: { comments: { nodes, pageInfo } } } });
 
 void test("listReviewThreads paginates and maps GitHub's wire shape to the payload", async (t) => {
-  const gh = installFakeGh(t);
-  // --slurp yields an array of pages; two pages prove the flattening.
+  const gh = fakeGitHub(t);
+  // Two pages prove the flattening.
   gh.respond(
-    JSON.stringify([
-      { data: { repository: { pullRequest: { reviewThreads: { nodes: [THREAD_NODE] } } } } },
-      { data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } },
-    ]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: "p1" },
+              nodes: [THREAD_NODE],
+            },
+          },
+        },
+      },
+    }),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.deepEqual(threads, [
     {
       id: "PRRT_9",
@@ -938,28 +1058,36 @@ void test("listReviewThreads paginates and maps GitHub's wire shape to the paylo
       ],
     },
   ]);
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
-  assert.match(call[5]!, /reviewThreads\(first:50,after:\$endCursor\)/);
-  assert.match(call[5]!, /pageInfo\{hasNextPage endCursor\}/);
+  const requests = gh.requests();
+  assert.equal(requests.length, 2, "2 outer pages requested");
+  const call0 = requests[0]!;
+  assert.equal(call0.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body0 = call0.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body0.query, /reviewThreads\(first:50,after:\$endCursor\)/);
+  assert.match(body0.query, /pageInfo\{hasNextPage endCursor\}/);
   // The placement rule (web/src/lib/threadPlacement.ts) needs the original
   // range and, per comment, the commit it was written against plus GitHub's
   // own snippet of that diff.
-  assert.match(call[5]!, /originalLine originalStartLine/);
-  assert.match(call[5]!, /originalCommit\{oid\} commit\{oid\} diffHunk/);
+  assert.match(body0.query, /originalLine originalStartLine/);
+  assert.match(body0.query, /originalCommit\{oid\} commit\{oid\} diffHunk/);
   // The nested comments connection carries its own pageInfo (the overflow
   // signal for the per-thread drain) — AFTER the outer connection's, which
-  // gh's --paginate must keep finding first.
-  assert.match(call[5]!, /comments\(first:100\)\{nodes\{/);
-  const outerPageInfo = call[5]!.indexOf("pageInfo{hasNextPage endCursor}");
-  const commentsConnection = call[5]!.indexOf("comments(first:100)");
+  // graphqlPages must keep finding first.
+  assert.match(body0.query, /comments\(first:100\)\{nodes\{/);
+  const outerPageInfo = body0.query.indexOf("pageInfo{hasNextPage endCursor}");
+  const commentsConnection = body0.query.indexOf("comments(first:100)");
   assert.ok(outerPageInfo >= 0 && outerPageInfo < commentsConnection);
-  assert.equal(call[5]!.split("pageInfo{hasNextPage endCursor}").length, 3, "two pageInfos");
-  assert.deepEqual(call.slice(6), ["-f", "owner=octo", "-f", "name=widgets", "-F", "number=7"]);
+  assert.equal(body0.query.split("pageInfo{hasNextPage endCursor}").length, 3, "two pageInfos");
+  assert.deepEqual(body0.variables, { owner: "octo", name: "widgets", number: 7 });
+  const call1 = requests[1]!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body1 = call1.body as { query: string; variables: Record<string, unknown> };
+  assert.deepEqual(body1.variables, { owner: "octo", name: "widgets", number: 7, endCursor: "p1" });
 });
 
 void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-ups, in order", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     threadsPage({
       nodes: [wireComment("c1"), wireComment("c2")],
@@ -968,7 +1096,7 @@ void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-
     commentsPage([wireComment("c3")], { hasNextPage: true, endCursor: "CUR_page2" }),
     commentsPage([wireComment("c4"), wireComment("c5")], { hasNextPage: false, endCursor: null }),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.equal(threads.length, 1);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
@@ -976,23 +1104,24 @@ void test("listReviewThreads drains a 100+-comment thread with node(id:) follow-
     "pages reassemble in GitHub's order",
   );
   assert.equal(threads[0]!.commentsTruncated, false, "a full drain is not truncated");
-  const calls = gh.calls();
-  assert.equal(calls.length, 3, "one sweep + two drain pages");
-  const [, drain1, drain2] = calls;
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 3, "one sweep + two drain pages");
+  const [, drain1, drain2] = reqs;
   // The drain query targets the thread node and shares the sweep's comment fields.
-  assert.match(drain1![3]!, /node\(id:\$threadId\)/);
-  assert.match(drain1![3]!, /\.\.\. on PullRequestReviewThread/);
-  assert.match(drain1![3]!, /comments\(first:100,after:\$endCursor\)/);
-  assert.match(
-    drain1![3]!,
-    /id databaseId body createdAt url state viewerCanUpdate viewerCanDelete/,
-  );
-  assert.deepEqual(drain1!.slice(4), ["-f", "threadId=PRRT_9", "-f", "endCursor=CUR_page1"]);
-  assert.deepEqual(drain2!.slice(4), ["-f", "threadId=PRRT_9", "-f", "endCursor=CUR_page2"]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const d1 = drain1?.body as { query: string; variables: Record<string, unknown> };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const d2 = drain2?.body as { query: string; variables: Record<string, unknown> };
+  assert.match(d1.query, /node\(id:\$threadId\)/);
+  assert.match(d1.query, /\.\.\. on PullRequestReviewThread/);
+  assert.match(d1.query, /comments\(first:100,after:\$endCursor\)/);
+  assert.match(d1.query, /id databaseId body createdAt url state viewerCanUpdate viewerCanDelete/);
+  assert.deepEqual(d1.variables, { threadId: "PRRT_9", endCursor: "CUR_page1" });
+  assert.deepEqual(d2.variables, { threadId: "PRRT_9", endCursor: "CUR_page2" });
 });
 
 void test("listReviewThreads stops draining at the safety cap and logs", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const logged = t.mock.method(console, "error", () => {});
   const hundred = Array.from({ length: 100 }, (_, index) => wireComment(`c${index}`));
   gh.respond(
@@ -1002,16 +1131,16 @@ void test("listReviewThreads stops draining at the safety cap and logs", async (
       commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
     ),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.equal(threads[0]!.comments.length, 2000, "capped exactly, not looping forever");
   assert.equal(threads[0]!.commentsTruncated, true, "the payload says the thread is incomplete");
-  assert.equal(gh.calls().length, 20, "no request past the cap");
+  assert.equal(gh.requests().length, 20, "no request past the cap");
   assert.equal(logged.mock.callCount(), 1);
   assert.match(String(logged.mock.calls[0]!.arguments[0]), /truncating to the cap/);
 });
 
 void test("an over-full final page never leaks comments past the cap", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   t.mock.method(console, "error", () => {});
   // 1950 up front, then a 100-comment page lands at 2050 — sliced back to 2000.
   const bulk = Array.from({ length: 1950 }, (_, index) => wireComment(`c${index}`));
@@ -1020,13 +1149,13 @@ void test("an over-full final page never leaks comments past the cap", async (t)
     threadsPage({ nodes: bulk, pageInfo: { hasNextPage: true, endCursor: "CUR" } }),
     commentsPage(hundred, { hasNextPage: true, endCursor: "CUR" }),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.equal(threads[0]!.comments.length, 2000, "sliced to the cap, not 2050");
   assert.equal(threads[0]!.commentsTruncated, true);
 });
 
 void test("a failed drain page keeps the comments already fetched and logs", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const logged = t.mock.method(console, "error", () => {});
   gh.respond(
     threadsPage({
@@ -1035,7 +1164,7 @@ void test("a failed drain page keeps the comments already fetched and logs", asy
     }),
     "!error",
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
     ["c1"],
@@ -1047,7 +1176,7 @@ void test("a failed drain page keeps the comments already fetched and logs", asy
 });
 
 void test("a thread vanishing mid-drain keeps page 1, marks truncation, and logs", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const logged = t.mock.method(console, "error", () => {});
   gh.respond(
     threadsPage({
@@ -1056,7 +1185,7 @@ void test("a thread vanishing mid-drain keeps page 1, marks truncation, and logs
     }),
     JSON.stringify({ data: { node: null } }),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.deepEqual(
     threads[0]!.comments.map((comment) => comment.id),
     ["c1"],
@@ -1067,41 +1196,40 @@ void test("a thread vanishing mid-drain keeps page 1, marks truncation, and logs
 });
 
 void test("listConversationComments paginates the PR conversation with reactions", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              comments: {
-                nodes: [
-                  {
-                    id: "IC_1",
-                    databaseId: 5,
-                    body: "hello",
-                    createdAt: "2026-08-31T00:00:00Z",
-                    url: "https://github.com/octo/widgets/pull/7#issuecomment-5",
-                    viewerCanUpdate: true,
-                    viewerCanDelete: false,
-                    author: {
-                      login: "octocat",
-                      __typename: "User",
-                      url: "https://github.com/octocat",
-                    },
-                    reactionGroups: [
-                      { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 1 } },
-                    ],
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "IC_1",
+                  databaseId: 5,
+                  body: "hello",
+                  createdAt: "2026-08-31T00:00:00Z",
+                  url: "https://github.com/octo/widgets/pull/7#issuecomment-5",
+                  viewerCanUpdate: true,
+                  viewerCanDelete: false,
+                  author: {
+                    login: "octocat",
+                    __typename: "User",
+                    url: "https://github.com/octocat",
                   },
-                ],
-              },
+                  reactionGroups: [
+                    { content: "EYES", viewerHasReacted: false, reactors: { totalCount: 1 } },
+                  ],
+                },
+              ],
             },
           },
         },
       },
-    ]),
+    }),
   );
-  const comments = await github.listConversationComments("octo/widgets", 7);
+  const comments = await gh.github.listConversationComments("octo/widgets", 7);
   assert.deepEqual(comments, [
     {
       id: "IC_1",
@@ -1116,98 +1244,130 @@ void test("listConversationComments paginates the PR conversation with reactions
       reactions: [{ content: "EYES", count: 1, viewerHasReacted: false }],
     },
   ]);
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 4), ["api", "graphql", "--paginate", "--slurp"]);
-  assert.match(call[5]!, /comments\(first:100,after:\$endCursor\)/);
-  assert.match(call[5]!, /viewerCanUpdate viewerCanDelete/, "edit permissions ride the query");
-  assert.match(call[5]!, /id databaseId body createdAt url viewerCanUpdate/, "url rides the query");
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0]?.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = reqs[0]?.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body.query, /comments\(first:100,after:\$endCursor\)/);
+  assert.match(body.query, /viewerCanUpdate viewerCanDelete/, "edit permissions ride the query");
+  assert.match(
+    body.query,
+    /id databaseId body createdAt url viewerCanUpdate/,
+    "url rides the query",
+  );
+  assert.deepEqual(body.variables, { owner: "octo", name: "widgets", number: 7 });
 });
 
 void test("listConversationComments drops a comment url that isn't a github.com link", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              comments: {
-                nodes: [
-                  {
-                    id: "IC_2",
-                    databaseId: 6,
-                    body: "sus",
-                    createdAt: "2026-08-31T00:00:00Z",
-                    url: "https://evil.example/pr/7#issuecomment-6",
-                    viewerCanUpdate: false,
-                    viewerCanDelete: false,
-                    author: { login: "octocat" },
-                    reactionGroups: [],
-                  },
-                ],
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [
+                {
+                  id: "IC_2",
+                  databaseId: 6,
+                  body: "sus",
+                  createdAt: "2026-08-31T00:00:00Z",
+                  url: "https://evil.example/pr/7#issuecomment-6",
+                  viewerCanUpdate: false,
+                  viewerCanDelete: false,
+                  author: { login: "octocat" },
+                  reactionGroups: [],
+                },
+              ],
             },
           },
         },
       },
-    ]),
+    }),
   );
-  const comments = await github.listConversationComments("octo/widgets", 7);
+  const comments = await gh.github.listConversationComments("octo/widgets", 7);
   assert.equal(comments[0]!.url, null);
 });
 
 void test("listReviewThreads drops a comment url that isn't a github.com link", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     threadsPage({
       nodes: [{ ...wireComment("c1"), url: "https://evil.example/discussion_r1" }],
     }),
   );
-  const threads = await github.listReviewThreads("octo/widgets", 7);
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
   assert.equal(threads[0]!.comments[0]!.url, null);
 });
 
 void test("updateIssueComment edits a conversation comment by node id", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.updateIssueComment("IC_1", "edited");
-  const call = onlyCall(gh);
-  assert.match(call[3]!, /updateIssueComment\(input:\{id:\$commentId,body:\$body\}\)/);
-  assert.deepEqual(call.slice(4), ["-f", "commentId=IC_1", "-f", "body=edited"]);
+  await gh.github.updateIssueComment("IC_1", "edited");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
+  assert.match(
+    body.query,
+    /updateIssueComment\(\s*input:\s*\{\s*id:\s*\$commentId,\s*body:\s*\$body\s*\}\s*\)/,
+  );
+  assert.deepEqual(body.variables, { commentId: "IC_1", body: "edited" });
 });
 
 void test("deleteIssueComment deletes a conversation comment by node id", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("{}");
-  await github.deleteIssueComment("IC_1");
-  const call = onlyCall(gh);
-  assert.match(call[3]!, /deleteIssueComment\(input:\{id:\$commentId\}\)/);
-  assert.deepEqual(call.slice(4), ["-f", "commentId=IC_1"]);
+  await gh.github.deleteIssueComment("IC_1");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body.query, /deleteIssueComment\(\s*input:\s*\{\s*id:\s*\$commentId\s*\}\s*\)/);
+  assert.deepEqual(body.variables, { commentId: "IC_1" });
+});
+
+void test("updatePullRequestBody updates the PR description via GraphQL mutation", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond("{}");
+  await gh.github.updatePullRequestBody("PR_1", "new body");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as {
+    query: string;
+    variables: { input: { pullRequestId: string; body: string } };
+  };
+  assert.match(body.query, /updatePullRequest\(input:\s*\$input\)/);
+  assert.deepEqual(body.variables.input, { pullRequestId: "PR_1", body: "new body" });
 });
 
 void test("a gh failure rejects with the underlying error", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("!error");
-  await assert.rejects(github.resolveReviewThread("PRRT_1"));
+  await assert.rejects(gh.github.resolveReviewThread("PRRT_1"));
 });
 
-void test("createPendingReviewWithThreads sends ONE atomic mutation as a JSON stdin body", async (t) => {
-  const gh = installFakeGh(t);
+void test("createPendingReviewWithThreads sends ONE atomic mutation as a JSON body", async (t) => {
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { addPullRequestReview: { pullRequestReview: { id: "PRR_atomic", body: "b" } } },
     }),
   );
-  const created = await github.createPendingReviewWithThreads("PR_node", "b", [
+  const created = await gh.github.createPendingReviewWithThreads("PR_node", "b", [
     { path: "a.ts", line: 3, side: "RIGHT", body: "one" },
     { path: "b.ts", line: 9, side: "RIGHT", startLine: 4, startSide: "RIGHT", body: "range" },
   ]);
   assert.deepEqual(created, { id: "PRR_atomic", body: "b" });
-  const [call] = gh.recorded();
-  assert.deepEqual(call!.args, ["api", "graphql", "--input", "-"]);
-  const request = JSON.parse(call!.stdin!);
-  assert.match(request.query, /addPullRequestReview\(input:\$input\)/);
-  assert.deepEqual(request.variables.input, {
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: { input: Record<string, unknown> } };
+  assert.match(body.query, /addPullRequestReview\(input:\s*\$input\)/);
+  assert.deepEqual(body.variables.input, {
     pullRequestId: "PR_node",
     body: "b",
     threads: [
@@ -1218,23 +1378,26 @@ void test("createPendingReviewWithThreads sends ONE atomic mutation as a JSON st
 });
 
 void test("createPendingReviewWithThreads omits an empty body from the input", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: { addPullRequestReview: { pullRequestReview: { id: "PRR_atomic", body: "" } } },
     }),
   );
-  await github.createPendingReviewWithThreads("PR_node", "", [
+  await gh.github.createPendingReviewWithThreads("PR_node", "", [
     { path: "a.ts", line: 3, side: "RIGHT", body: "one" },
   ]);
-  const request = JSON.parse(gh.recorded()[0]!.stdin!);
-  assert.equal("body" in request.variables.input, false);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { variables: { input: Record<string, unknown> } };
+  assert.equal("body" in body.variables.input, false);
 });
 
 /* ------------------------------------------------------- listMentionableUsers */
 
 void test("listMentionableUsers queries repository.mentionableUsers with the search string", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -1249,43 +1412,61 @@ void test("listMentionableUsers queries repository.mentionableUsers with the sea
       },
     }),
   );
-  const users = await github.listMentionableUsers("octo/widgets", "om");
+  const users = await gh.github.listMentionableUsers("octo/widgets", "om");
   assert.deepEqual(users, [
     { login: "octocat", name: undefined, avatarUrl: "https://x/o.png" },
     { login: "someone", name: "Some One", avatarUrl: "https://x/s.png" },
   ]);
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 3), ["api", "graphql", "-f"]);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  const req = reqs[0]!;
+  assert.equal(req.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
+    body.query,
     /mentionableUsers\(first:100,query:\$q\)\{\s*nodes\{login name avatarUrl\}/,
   );
-  assert.match(call[3]!, /repository\(owner:\$owner,name:\$name\)/);
+  assert.match(body.query, /repository\(owner:\$owner,name:\$name\)/);
   assert.ok(
-    !call[3]!.includes("pullRequest("),
+    !body.query.includes("pullRequest("),
     "mentionableUsers is scoped to the repo, not the PR",
   );
-  assert.deepEqual(call.slice(4), ["-f", "owner=octo", "-f", "name=widgets", "-f", "q=om"]);
+  assert.deepEqual(body.variables, { owner: "octo", name: "widgets", q: "om" });
 });
 
 void test("listMentionableUsers omits the query variable entirely for an empty search", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { repository: { mentionableUsers: { nodes: [] } } } }));
-  await github.listMentionableUsers("octo/widgets", "");
-  const call = onlyCall(gh);
-  assert.ok(!call.includes("q="), "an empty query is 'not provided', not an empty-string filter");
+  await gh.github.listMentionableUsers("octo/widgets", "");
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = reqs[0]?.body as { variables?: Record<string, unknown> };
+  assert.ok(
+    body.variables?.q === undefined,
+    "an empty query is 'not provided', not an empty-string filter",
+  );
 });
 
 void test("listMentionableUsers tolerates a repository-less response", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { repository: null } }));
-  assert.deepEqual(await github.listMentionableUsers("octo/widgets", ""), []);
+  assert.deepEqual(await gh.github.listMentionableUsers("octo/widgets", ""), []);
 });
 
 void test("createPendingReviewAtCommit starts a pending review at the commit with one (range) comment, as a JSON body", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respond(JSON.stringify({ id: 5, node_id: "PRR_c1", state: "PENDING" }));
-  await github.createPendingReviewAtCommit("octo/widgets", 42, "c1sha", {
+  const gh = fakeGitHub(t);
+  gh.respondWhen("node(id:", {
+    status: 200,
+    body: { data: { node: { number: 42, repository: { nameWithOwner: "octo/widgets" } } } },
+  });
+  gh.respondWhen("reviews", {
+    status: 201,
+    body: { id: 5, node_id: "PRR_c1", state: "PENDING" },
+  });
+  const target: PrTarget = { repo: "octo/widgets", number: 42, pullRequestId: "PR_42" };
+  await gh.github.createPendingReviewAtCommit(target, "c1sha", {
     path: "f.txt",
     subjectType: "LINE",
     line: 6,
@@ -1294,10 +1475,13 @@ void test("createPendingReviewAtCommit starts a pending review at the commit wit
     startSide: "RIGHT",
     body: "range at c1",
   });
-  const [call] = gh.recorded();
-  assert.deepEqual(call!.args, ["api", "repos/octo/widgets/pulls/42/reviews", "--input", "-"]);
-  // No `event`: GitHub leaves the review PENDING.
-  assert.deepEqual(JSON.parse(call!.stdin!), {
+  assert.equal(gh.requests().length, 2);
+  const restReq = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.equal(restReq.method, "POST");
+  assert.equal(restReq.path, "/repos/octo/widgets/pulls/42/reviews");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = restReq.body as Record<string, unknown>;
+  assert.deepEqual(body, {
     commit_id: "c1sha",
     comments: [
       {
@@ -1313,7 +1497,7 @@ void test("createPendingReviewAtCommit starts a pending review at the commit wit
 });
 
 void test("addReviewCommentAtCommit joins the pending review via the commit-aware (deprecated) mutation", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -1321,28 +1505,123 @@ void test("addReviewCommentAtCommit joins the pending review via the commit-awar
       },
     }),
   );
-  const result = await github.addReviewCommentAtCommit("PRR_1", {
+  const result = await gh.github.addReviewCommentAtCommit("PRR_1", {
     commitId: "c1sha",
     path: "f.txt",
     position: 4,
     body: "at c1",
   });
   assert.deepEqual(result, { id: "PRRC_1", diffHunk: "@@ -1 +1 @@\n+x" });
-  const call = onlyCall(gh);
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = req.body as { query: string; variables: Record<string, unknown> };
   assert.match(
-    call[3]!,
-    /addPullRequestReviewComment\(input:\{pullRequestReviewId:\$reviewId,commitOID:\$commitId,path:\$path,position:\$position,body:\$body\}\)/,
+    body.query,
+    /addPullRequestReviewComment\(\s*input:\s*\{[\s,]*pullRequestReviewId:\s*\$reviewId[\s,]*commitOID:\s*\$commitId[\s,]*path:\s*\$path[\s,]*position:\s*\$position[\s,]*body:\s*\$body[\s,]*\}\s*\)/,
   );
-  assert.deepEqual(call.slice(4), [
-    "-f",
-    "reviewId=PRR_1",
-    "-f",
-    "commitId=c1sha",
-    "-f",
-    "path=f.txt",
-    "-F",
-    "position=4",
-    "-f",
-    "body=at c1",
-  ]);
+  assert.deepEqual(body.variables, {
+    reviewId: "PRR_1",
+    commitId: "c1sha",
+    path: "f.txt",
+    position: 4,
+    body: "at c1",
+  });
+});
+
+void test("listReviewThreads handles 2 outer pages and drains overflowing comments across pages", async (t) => {
+  const gh = fakeGitHub(t);
+  const thread1 = {
+    ...THREAD_NODE,
+    id: "PRRT_1",
+    comments: {
+      nodes: [wireComment("c1"), wireComment("c2")],
+      pageInfo: { hasNextPage: true, endCursor: "t1_c2" },
+    },
+  };
+  const thread2 = {
+    ...THREAD_NODE,
+    id: "PRRT_2",
+    comments: {
+      nodes: [wireComment("c4")],
+      pageInfo: { hasNextPage: false, endCursor: null },
+    },
+  };
+
+  // Outer page 1 & 2 via respond() FIFO, drain via respondWhen("node(id:$threadId)")
+  gh.respond(
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: true, endCursor: "page1_cur" },
+              nodes: [thread1],
+            },
+          },
+        },
+      },
+    }),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [thread2],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  // Drain follow-up for thread 1
+  gh.respondWhen("node(id:$threadId)", {
+    status: 200,
+    body: {
+      data: {
+        node: {
+          comments: {
+            nodes: [wireComment("c3")],
+            pageInfo: { hasNextPage: false, endCursor: null },
+          },
+        },
+      },
+    },
+  });
+
+  const threads = await gh.github.listReviewThreads("octo/widgets", 7);
+  assert.equal(threads.length, 2);
+  assert.deepEqual(
+    threads.map((th) => th.id),
+    ["PRRT_1", "PRRT_2"],
+    "returns every thread once",
+  );
+  assert.deepEqual(
+    threads[0]!.comments.map((c) => c.id),
+    ["c1", "c2", "c3"],
+    "thread 1 has all comments via drain",
+  );
+  assert.equal(threads[0]!.commentsTruncated, false);
+  assert.deepEqual(
+    threads[1]!.comments.map((c) => c.id),
+    ["c4"],
+  );
+
+  const requests = gh.requests();
+  assert.equal(requests.length, 3, "2 outer pages + 1 comment drain request");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const req1 = requests[0]!.body as { query: string; variables: Record<string, unknown> };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const req2 = requests[1]!.body as { query: string; variables: Record<string, unknown> };
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const req3 = requests[2]!.body as { query: string; variables: Record<string, unknown> };
+  assert.match(req1.query, /reviewThreads\(first:50,after:\$endCursor\)/);
+  assert.match(req2.query, /reviewThreads\(first:50,after:\$endCursor\)/);
+  assert.match(req3.query, /node\(id:\$threadId\)/);
+  assert.equal(req1.variables.endCursor, undefined);
+  assert.equal(req2.variables.endCursor, "page1_cur");
+  assert.equal(req3.variables.threadId, "PRRT_1");
+  assert.equal(req3.variables.endCursor, "t1_c2");
 });

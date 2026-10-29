@@ -14,7 +14,7 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 import type { TestContext } from "node:test";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { initShallowClone, makeScratchRemote } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { startServer } from "../src/server.ts";
@@ -67,9 +67,22 @@ const useTempEnv = (t: TestContext): { root: string; stateDir: string; cacheDir:
 
 const startTestServer = async (
   t: TestContext,
-  options: { deepen?: Deepener; storage?: ReturnType<typeof createStorageJanitor> } = {},
+  options: {
+    deepen?: Deepener;
+    storage?: ReturnType<typeof createStorageJanitor>;
+    gh?: FakeGitHub;
+  } = {},
 ): Promise<string> => {
-  const server: Server = await startServer({ initial: null, port: 0, open: false, ...options });
+  const { gh: optGh, ...serverOptions } = options;
+  const gh = optGh ?? fakeGitHub(t, { defaultDeny: true });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    ...serverOptions,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -80,9 +93,9 @@ const startTestServer = async (
 
 void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no gh call at all", async (t) => {
   useTempEnv(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(null) });
-  const base = await startTestServer(t, { deepen });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(null), github: gh.github });
+  const base = await startTestServer(t, { deepen, gh });
 
   const missing = await fetch(`${base}/api/storage/clone/octo/never-opened`);
   assert.equal(missing.status, 404);
@@ -104,13 +117,13 @@ void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no
   const traversal = await fetch(`${base}/api/storage/clone/octo/..`);
   assert.equal(traversal.status, 404);
 
-  assert.deepEqual(gh.calls(), [], "a clone poll must never spawn gh");
+  assert.deepEqual(gh.requests(), [], "a clone poll must never spawn gh");
 });
 
 void test("without a Deepener the clone routes 503 deepen_disabled", async (t) => {
   useTempEnv(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
-  const base = await startTestServer(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const base = await startTestServer(t, { gh });
 
   const read = await fetch(`${base}/api/storage/clone/octo/anything`);
   assert.equal(read.status, 503);
@@ -118,12 +131,12 @@ void test("without a Deepener the clone routes 503 deepen_disabled", async (t) =
   const write = await fetch(`${base}/api/storage/clone/octo/anything/deepen`, { method: "POST" });
   assert.equal(write.status, 503);
   assert.equal((await json<{ code: string }>(write)).code, "deepen_disabled");
-  assert.deepEqual(gh.calls(), []);
+  assert.deepEqual(gh.requests(), []);
 });
 
 void test("GET /api/storage/clone reports a real shallow clone, and POST starts a job that finishes", async (t) => {
   const { root } = useTempEnv(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
   const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
@@ -134,11 +147,11 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: gh.account },
   );
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(21) });
-  const base = await startTestServer(t, { deepen });
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(21), github: gh.github });
+  const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
 
   const before = await json<ClonePayload>(await fetch(path));
@@ -163,7 +176,7 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
   // A second POST on a complete clone is a no-op, not a new job.
   const again = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));
   assert.equal(again.state, "full");
-  assert.deepEqual(gh.calls(), [], "the whole exchange needed no gh call");
+  assert.deepEqual(gh.requests(), [], "the whole exchange needed no gh call");
 });
 
 /**
@@ -178,7 +191,7 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
  */
 void test("GET /api/storage reflects a download the instant it starts, whatever the inventory cache says", async (t) => {
   const { root } = useTempEnv(t);
-  installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
   const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
@@ -189,11 +202,12 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: gh.account },
   );
 
   // A step that never settles, so the job stays `deepening` for the whole test.
   const deepen = createDeepener({
+    github: gh.github,
     commitsTotal: () => Promise.resolve(9),
     spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
   });
@@ -201,7 +215,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   const storage = createStorageJanitor();
   storage.attachDeepen(() => deepen.activeDirs());
   storage.attachCloneState((cloneDir, repo) => deepen.state(cloneDir, repo));
-  const base = await startTestServer(t, { deepen, storage });
+  const base = await startTestServer(t, { deepen, storage, gh });
   const repo = `${fixture.owner}/${fixture.repo}`;
   const rowOf = async (): Promise<{ history: string } | undefined> =>
     (await json<StoragePayload>(await fetch(`${base}/api/storage`))).repos.find(
@@ -226,6 +240,7 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
 
 void test("a dir with a job in flight is protected from eviction, however idle it looks", async (t) => {
   const { root, cacheDir } = useTempEnv(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 8, prCommits: 2 });
   const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
@@ -238,7 +253,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: gh.account },
   );
   // Idle by every clock: a FETCH_HEAD aged well past any TTL and grace floor.
   const fetchHead = join(dir, "FETCH_HEAD");
@@ -248,6 +263,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
 
   // A job in flight, held open by a step that never settles.
   const deepen = createDeepener({
+    github: gh.github,
     commitsTotal: () => Promise.resolve(9),
     spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
   });
@@ -312,7 +328,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
 
 void test("storage.json: history round-trips, a pre-feature file reads as after-open, PURR_HISTORY wins", async (t) => {
   const { stateDir } = useTempEnv(t);
-  installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
 
   // A file written before this feature existed — no `history` key at all.
   writeFileSync(
@@ -340,7 +356,7 @@ void test("storage.json: history round-trips, a pre-feature file reads as after-
   // Through the route: `history` persists, and a body that omits it leaves the
   // saved value alone rather than resetting it.
   const storage = createStorageJanitor();
-  const base = await startTestServer(t, { storage });
+  const base = await startTestServer(t, { storage, gh });
   const put = async (body: unknown): Promise<StoragePolicy> =>
     json<StoragePolicy>(
       await fetch(`${base}/api/storage/policy`, {
@@ -377,7 +393,7 @@ void test("storage.json: history round-trips, a pre-feature file reads as after-
 
 void test("a symlinked cache slot is refused by both clone verbs — purr never fetches inside the user's own repo", async (t) => {
   const { root } = useTempEnv(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 10, prCommits: 2 });
   // The user's own clone, and a cache slot symlinked at it — a supported layout
   // the janitor explicitly refuses to delete for exactly this reason. The clone
@@ -389,8 +405,8 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
   mkdirSync(join(slot, ".."), { recursive: true });
   symlinkSync(own, slot);
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(11) });
-  const base = await startTestServer(t, { deepen });
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(11), github: gh.github });
+  const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
 
   for (const [label, response] of [
@@ -402,7 +418,7 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
     assert.equal((await json<{ code: string }>(response)).code, "clone_unmanaged", label);
   }
   assert.deepEqual(deepen.activeDirs(), new Set(), "nothing may have started");
-  assert.deepEqual(gh.calls(), []);
+  assert.deepEqual(gh.requests(), []);
 });
 
 void test("a cache slot that is a git WORKTREE of the user's repo is refused too", async (t) => {
@@ -414,7 +430,7 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   // deepen would have fetched the whole history into their repo, and `purr gc`
   // would have deleted their worktree.
   const { root } = useTempEnv(t);
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const owner = "octo";
   const repo = "worktreed";
   // A real (non-bare) repo of the user's, with one commit so a worktree can be
@@ -446,8 +462,8 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   );
   assert.equal(isManagedCloneDir(slot), false, "purr must not claim to own a worktree");
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(2) });
-  const base = await startTestServer(t, { deepen });
+  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(2), github: gh.github });
+  const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${owner}/${repo}`;
   for (const [label, response] of [
     ["read", await fetch(path)],
@@ -457,14 +473,14 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
     assert.equal((await json<{ code: string }>(response)).code, "clone_unmanaged", label);
   }
   assert.deepEqual(deepen.activeDirs(), new Set(), "nothing may have started");
-  assert.deepEqual(gh.calls(), []);
+  assert.deepEqual(gh.requests(), []);
   // Their worktree is intact, and still theirs.
   assert.equal(existsSync(join(slot, "f.txt")), true);
 });
 
 void test("POST …/cancel stops a running download and leaves it resumable", async (t) => {
   const { root } = useTempEnv(t);
-  installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const fixture = makeScratchRemote(join(root, "remote"), { baseCommits: 20, prCommits: 3 });
   const dir = cloneCachePath({ owner: fixture.owner, repo: fixture.repo });
   mkdirSync(join(dir, ".."), { recursive: true });
@@ -475,11 +491,12 @@ void test("POST …/cancel stops a running download and leaves it resumable", as
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: gh.account },
   );
 
   // A step that never settles on its own, so the cancel is what ends it.
   const deepen = createDeepener({
+    github: gh.github,
     commitsTotal: () => Promise.resolve(21),
     spawn: () => {
       let settle: ((result: { status: null; signal: string; stderr: string }) => void) | null =
@@ -493,7 +510,7 @@ void test("POST …/cancel stops a running download and leaves it resumable", as
     },
   });
   t.after(() => deepen.stopAll());
-  const base = await startTestServer(t, { deepen });
+  const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
 
   const started = await json<ClonePayload>(await fetch(`${path}/deepen`, { method: "POST" }));

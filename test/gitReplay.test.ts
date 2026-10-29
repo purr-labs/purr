@@ -10,6 +10,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import {
   fetchOid,
   hasObject,
@@ -89,11 +90,12 @@ void test("fetchOid fetches a commit by oid from origin, and is false when origi
   mkdirSync(join(clones, "c"));
   sh(clones, `git init -q c && git -C c remote add origin ${root}`);
   const clone = join(clones, "c");
+  const account = fakeAccount({ host: "github.com" });
   assert.equal(await hasObject(onlyOrigin, clone), false);
   sh(root, "git config uploadpack.allowAnySHA1InWant true");
-  assert.equal(await fetchOid(onlyOrigin, clone), true);
+  assert.equal(await fetchOid(onlyOrigin, clone, { account }), true);
   assert.equal(await hasObject(onlyOrigin, clone), true);
-  assert.equal(await fetchOid("e".repeat(40), clone), false);
+  assert.equal(await fetchOid("e".repeat(40), clone, { account }), false);
 });
 
 void test("fetchOid leaves FETCH_HEAD naming the PR head it already named", async (t) => {
@@ -104,9 +106,10 @@ void test("fetchOid leaves FETCH_HEAD naming the PR head it already named", asyn
   const clones = tmpDir(t, "purr-git-replay-clone-");
   sh(clones, `git init -q c && git -C c remote add origin ${root}`);
   const clone = join(clones, "c");
+  const account = fakeAccount({ host: "github.com" });
   // purr's clones keep no refs: FETCH_HEAD is how they name the PR head.
   sh(clone, `git fetch -q origin ${base}`);
-  assert.equal(await fetchOid(onlyOrigin, clone), true);
+  assert.equal(await fetchOid(onlyOrigin, clone, { account }), true);
   assert.equal(sh(clone, "git rev-parse FETCH_HEAD"), base);
 });
 

@@ -18,6 +18,7 @@ import { createDeepener, MAX_DEEPEN_STEPS, reapTempPacks, spawnDeepenStep } from
 import type { Deepener, DeepenerOptions, DeepenSpawn } from "../src/deepen.ts";
 import { createFetchQueue } from "../src/fetchQueue.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { sizeOfDir } from "../src/storage.ts";
 import {
   initShallowClone,
@@ -71,10 +72,11 @@ const until = async (
  * exactly when it bites.
  */
 let liveDeepeners: Deepener[] = [];
+const defaultGh = fakeGitHub();
 
 /** `createDeepener`, tracked for the hook above. */
-const newDeepener = (options: DeepenerOptions = {}): Deepener => {
-  const deepener = createDeepener(options);
+const newDeepener = (options: Partial<DeepenerOptions> = {}): Deepener => {
+  const deepener = createDeepener({ github: defaultGh.github, ...options });
   liveDeepeners.push(deepener);
   return deepener;
 };
@@ -99,7 +101,7 @@ const shallowFixture = (
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: defaultGh.account },
   ).then(async () => {
     assert.equal(await isShallowRepository(dir), true, "the fixture clone must start shallow");
     return { fixture, dir, repo };

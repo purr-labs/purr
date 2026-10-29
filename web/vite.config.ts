@@ -118,8 +118,17 @@ export default defineConfig({
           // most of the suite's CPU.
           name: "vm",
           include: ["src/**/*.test.{ts,tsx}"],
-          exclude: [...configDefaults.exclude, ...NEEDS_FULL_WORKER],
+          exclude: [...configDefaults.exclude, ...NEEDS_FULL_WORKER, "src/queries.account.test.ts"],
           pool: vmPool ? "vmForks" : "forks",
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: "node",
+          environment: "node",
+          include: ["src/queries.account.test.ts"],
+          pool: "forks",
         },
       },
       { extends: true, test: { name: "worker", include: NEEDS_FULL_WORKER } },

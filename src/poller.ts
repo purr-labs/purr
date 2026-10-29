@@ -11,6 +11,7 @@
 
 import { refKey, type PrRef } from "./sessions.ts";
 import { terminalSafe } from "./terminalText.ts";
+import type { Account } from "./account/account.ts";
 import type {
   AssigneePayload,
   ChecksOverallState,
@@ -256,6 +257,7 @@ export type OwnMergeState =
   | { opId: string; settled: true; mergeCommitOid: string | null };
 
 export interface PollerDeps {
+  account?: Account;
   /** `gh pr view --json headRefOid,updatedAt`, faked in tests. */
   fetchStatus: (ref: PrRef) => Promise<PrStatus>;
   /** How often a hot PR is re-polled. Defaults to `PURR_POLL_INTERVAL_MS`, or 60s. */
@@ -565,6 +567,8 @@ const isOwnMerge = (state: TrackedPr, mergeCommitOid: string | null): boolean =>
   mergeCommitOid !== null && state.latest.lifecycle?.merged?.commitOid === mergeCommitOid;
 
 export const createPoller = (deps: PollerDeps): Poller => {
+  const acct = deps.account;
+  const isSignedOut = (): boolean => acct?.state().kind === "signed-out";
   const intervalMs = deps.intervalMs ?? defaultIntervalMs();
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
   const settleTimeoutMs = deps.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
@@ -608,7 +612,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const triggerQueueTargetLookup = (state: TrackedPr, target: string): void => {
-    if (deps.queueExists === undefined) return;
+    if (deps.queueExists === undefined || isSignedOut()) return;
     if (state.queueTargetFor === target) return;
     const key = refKey(state.ref);
     if (inFlightQueueLookups.has(key)) return;
@@ -671,7 +675,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const queueTick = async (): Promise<void> => {
-    if (deps.fetchQueueStatus === undefined) return;
+    if (deps.fetchQueueStatus === undefined || isSignedOut()) return;
     // A batch older than its deadline is abandoned, never waited on forever: a
     // read that hangs must not stop queue observation for every PR (§3.10).
     if (queueBatchStartedAt !== null) {
@@ -798,6 +802,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   };
 
   const pollOnce = async (ref: PrRef, key: string): Promise<void> => {
+    if (isSignedOut()) return;
     const state = tracked.get(key);
     if (!state) return; // stopped/evicted between scheduling and firing
     if (Date.now() - state.lastAccess >= idleMs) return; // idle: no `gh` call
@@ -926,6 +931,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     },
 
     settled: (ref) => {
+      if (isSignedOut()) return Promise.resolve();
       const state = tracked.get(refKey(ref));
       if (!state) return Promise.resolve();
       return new Promise((resolve) => {
@@ -974,6 +980,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
     currentHeadOid: async (ref) => {
       const key = refKey(ref);
       const state = tracked.get(key);
+      if (isSignedOut()) return state?.latest.headOid ?? "";
       if (state && Date.now() - state.latestAt < intervalMs) return state.latest.headOid;
       // Single-flight per PR: concurrent checks (two batches dispatching
       // close together) share one `gh` call — cheaper, and their answers

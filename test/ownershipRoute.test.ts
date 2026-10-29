@@ -8,6 +8,7 @@ import { createPrOwners } from "../src/prOwners.ts";
 import { tryLock } from "../src/prLock.ts";
 import { NotOwnerError } from "../src/ledger.ts";
 import { startServer } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const fixture = (t: import("node:test").TestContext) => {
   const repo = initRepo(t, "purr-own-");
@@ -97,10 +98,13 @@ void test("a launch on a PR another process owns still serves, and the PR names 
   const opts = fixture(t);
   const first = await startPrServer(t, opts);
   assert.equal((await fetch(`${first.pr}/session`)).status, 200);
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const server = await startServer({
     initial: { owner: "octo", repo: "smoke", number: 1 },
     port: 0,
     open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const address = server.address();

@@ -27,15 +27,17 @@ import {
 } from "../src/incarnations.ts";
 import { asMarkBatchBody, asMarkBody, asMarkChange, startServer } from "../src/server.ts";
 import { ABSENT_BLOB, load, type ReviewState } from "../src/state.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import * as review from "../src/review.ts";
 import { type Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { commitFile, initRepo, postJson, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { testLedger, withLedger } from "./helpers/ledger.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 /* ------------------------------------------------------------- state / isolation */
 
@@ -543,6 +545,7 @@ const dummySession = (state: ReviewState): Session => ({
   state,
   ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: "",
+  account: fakeAccount(),
 });
 
 void test("projectMarks identity: lines in newRange covered when target blob is identical", async () => {
@@ -1342,8 +1345,14 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(async () => {
     resetViewedSync();
     resetConnectivity();
@@ -1356,7 +1365,7 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
   const pr = `${base}/api/pr/octo/renamesmoke/1`;
 
   gh.respondWhen(
-    "viewer",
+    "viewer { id login }",
     JSON.stringify({
       data: {
         viewer: { login: "author" },
@@ -1365,41 +1374,39 @@ void test("POST /marks/batch handles LEFT marks on renamed file using destinatio
     }),
   );
 
-  gh.respondWhen(
-    "pr view",
-    JSON.stringify({
-      id: "PR_smoke1",
-      number: 1,
-      title: "PR 1",
-      body: "",
-      url: "https://github.com/octo/renamesmoke/pull/1",
-      author: { login: "author" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: 1,
-      deletions: 1,
-      changedFiles: 1,
-      commits: [
-        {
-          oid: headOid,
-          messageHeadline: "rename and edit",
-          authoredDate: "2026-09-01T00:00:00Z",
-          committedDate: "2026-09-01T00:00:00Z",
-          authors: [{ login: "author" }],
-        },
-      ],
-      files: [{ path: "new.ts", additions: 1, deletions: 1 }],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:01:00Z",
-    }),
-  );
+  const prPayload = rawPrResponse({
+    id: "PR_smoke1",
+    number: 1,
+    title: "PR 1",
+    body: "",
+    url: "https://github.com/octo/renamesmoke/pull/1",
+    author: { login: "author" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "rename and edit",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "author" }],
+      },
+    ],
+    files: [{ path: "new.ts", additions: 1, deletions: 1 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:01:00Z",
+  });
+  gh.respondWhen("PurrPullRequest", prPayload);
 
   // Mark LEFT side (the deletion at line 5) passing the display path "new.ts"
   const res = await postJson(`${pr}/marks/batch`, {
@@ -1564,6 +1571,7 @@ void test("a file removed by a first commit whose parent is not the session base
     head: c1,
     ...withLedger(freshState(), { repo: "octo/repo", number: 1 }),
     dir: root,
+    account: fakeAccount(),
   };
   assert.equal(
     fileIncarnation(
@@ -1618,6 +1626,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     state,
     ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
+    account: fakeAccount(),
   };
 
   const cov = await projectMarks(session, "head", "shown");
@@ -1697,6 +1706,7 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
     state,
     ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
+    account: fakeAccount(),
   };
 
   // The pre-image at base places it.
@@ -1762,6 +1772,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     state,
     ledger: testLedger(state),
     dir: root,
+    account: fakeAccount(),
   };
 
   // Initially, line 5 is covered at head (c2)

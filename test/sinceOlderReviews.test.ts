@@ -8,12 +8,14 @@ import assert from "node:assert/strict";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
+  defaultConnectivity,
   isOnline,
-  reportGhFailure,
+  reportGitHubFailure,
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { BadRequest, requireSince } from "../src/scope.ts";
 import { ensureScopesForRequest, ALL_SCOPE_PARAMS } from "../src/server.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
@@ -33,7 +35,8 @@ const olderReviewsSession = (t: import("node:test").TestContext) => {
   const session = sessionFor(root, s2, []);
   session.reviewCommitsBefore = "cursor-1";
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE(
@@ -60,7 +63,7 @@ void test("an oid only on an older page resolves once ensureScopesForRequest pag
     ALL_SCOPE_PARAMS,
   );
 
-  assert.equal(gh.calls().length, 1, "exactly one extra GraphQL call");
+  assert.equal(gh.requests().length, 1, "exactly one extra GraphQL call");
   assert.deepEqual(session.reviewCommits, [olderReviewOid]);
   assert.equal(session.reviewCommitsBefore, "cursor-2");
   assert.ok(
@@ -102,7 +105,8 @@ void test("a second request for another missing oid, once paging has already com
   // Paging already reached the start on a previous request.
   session.reviewCommitsBefore = null;
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
 
   await ensureScopesForRequest(
     session,
@@ -111,7 +115,7 @@ void test("a second request for another missing oid, once paging has already com
     ALL_SCOPE_PARAMS,
   );
 
-  assert.equal(gh.calls().length, 0, "no network at all once paging is known to be done");
+  assert.equal(gh.requests().length, 0, "no network at all once paging is known to be done");
   // Never a known candidate (not a PR commit, the base, or a known review
   // commit) once paging is done: `requireSince` 400s, same as any bogus oid.
   assert.throws(
@@ -130,7 +134,7 @@ void test("a second request for another missing oid, once paging has already com
 void test("ensureScopesForRequest never pages older reviews while offline", async (t) => {
   resetConnectivity();
   t.after(resetConnectivity);
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal(isOnline(), false);
 
   const root = tmpDir(t, "purr-since-older-reviews-offline-");
@@ -138,7 +142,8 @@ void test("ensureScopesForRequest never pages older reviews while offline", asyn
   const session = sessionFor(root, s1, []);
   session.reviewCommitsBefore = "cursor-1";
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
 
   await ensureScopesForRequest(
     session,
@@ -147,7 +152,7 @@ void test("ensureScopesForRequest never pages older reviews while offline", asyn
     ALL_SCOPE_PARAMS,
   );
 
-  assert.equal(gh.calls().length, 0, "offline: no gh call at all");
+  assert.equal(gh.requests().length, 0, "offline: no gh call at all");
   assert.equal(session.reviewCommitsBefore, "cursor-1", "left untouched");
 });
 
@@ -159,7 +164,8 @@ void test("two concurrent requests missing the same oid share one paging run: on
   const session = sessionFor(root, s2, []);
   session.reviewCommitsBefore = "cursor-1";
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE(
@@ -177,7 +183,7 @@ void test("two concurrent requests missing the same oid share one paging run: on
     ensureScopesForRequest(session, url, null, ALL_SCOPE_PARAMS),
   ]);
 
-  assert.equal(gh.calls().length, 1, "one shared paging run, not one per request");
+  assert.equal(gh.requests().length, 1, "one shared paging run, not one per request");
   assert.deepEqual(session.reviewCommits, [s2.reviewed]);
 });
 
@@ -195,7 +201,8 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
   const session = sessionFor(root, s2, []);
   session.reviewCommitsBefore = "cursor-1";
 
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
   gh.respondWhen(
     "reviews(last:100,before:",
     OLDER_REVIEWS_RESPONSE([{ submittedAt: "2026-08-01T00:00:00Z", commit: { oid: oidA } }], {
@@ -217,7 +224,7 @@ void test("two concurrent requests missing DIFFERENT oids on different older pag
   ]);
 
   assert.equal(
-    gh.calls().length,
+    gh.requests().length,
     2,
     "exactly two paging calls total: one per page actually needed",
   );

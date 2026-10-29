@@ -2,6 +2,7 @@ import { create } from "zustand";
 import type { PrRefPayload } from "@purr/api-types";
 import { ApiError, api } from "../api.ts";
 import { prPath } from "../queries.ts";
+import { toast } from "../store.ts";
 import { epochOf, seeEpoch } from "./reviewOwners.ts";
 import { needAll, queueActivity } from "./reviewReads.ts";
 import type { PendingReview } from "./pendingReview.ts";
@@ -240,4 +241,24 @@ export const resetReviewQueue = (): void => {
   activeDrains.clear();
   landedRunningPrs.clear();
   useWaitingStore.setState({ waiting: new Set() });
+};
+
+export const dropQueuedIntents = (): void => {
+  let hadItems = false;
+  for (const queue of queues.values()) {
+    if (queue.length > 0) {
+      hadItems = true;
+      for (const item of queue) {
+        item.resolve({
+          kind: "refused",
+          reason: "Account changed — pending review actions were dropped",
+          code: "account-changed",
+        });
+      }
+    }
+  }
+  resetReviewQueue();
+  if (hadItems) {
+    toast("Account changed — pending review actions were dropped");
+  }
 };

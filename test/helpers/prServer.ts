@@ -12,6 +12,7 @@ import { join, dirname } from "node:path";
 import { tmpDir } from "./tmp.ts";
 import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
 import { writeStateFile } from "./stateFile.ts";
+import { storageRoot } from "../../src/hostStorage.ts";
 import { startServer } from "../../src/server.ts";
 import { resetForTests as resetConnectivity } from "../../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../../src/viewedSync.ts";
@@ -19,8 +20,11 @@ import type { Session } from "../../src/review.ts";
 import type { ReviewState } from "../../src/state.ts";
 import type { PrOwners } from "../../src/prOwners.ts";
 import type { PrRef } from "../../src/sessions.ts";
+import type { Account } from "../../src/account/account.ts";
+import { fakeAccount } from "./fakeGitHubEngine.ts";
 import { testLedger } from "./ledger.ts";
 import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
+import { rawPrResponse } from "./rawPrFixture.ts";
 
 const git = (root: string, ...args: string[]): string =>
   execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
@@ -94,6 +98,7 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     state,
     ledger: testLedger(state),
     dir: root,
+    account: fakeAccount(),
   };
   session.ledger.replace(session);
   return session;
@@ -118,6 +123,9 @@ export const startPrServer = async (
     owners?: PrOwners;
     /** Package insight service (fake or injected). */
     insight?: import("../../src/dependencies/insight.ts").InsightService;
+    gh?: FakeGitHub;
+    account?: Account;
+    cloneRemoteUrl?: (repo: string) => string;
   },
 ): Promise<{
   pr: string;
@@ -152,7 +160,8 @@ export const startPrServer = async (
       repoPath: opts.repoDir,
       ...opts.state,
     };
-    writeStateFile(stateDirectory, "octo/smoke", 1, stateExtra);
+    const host = opts.account ? opts.account.host().host : "github.com";
+    writeStateFile(storageRoot("state", host), "octo/smoke", 1, stateExtra);
   }
   let server: Server;
   let closed: Promise<void> | null = null;
@@ -167,15 +176,17 @@ export const startPrServer = async (
     if (prevCache === undefined) delete process.env.PURR_CACHE_DIR;
     else process.env.PURR_CACHE_DIR = prevCache;
   });
-  const gh = fakeGitHub(t);
+  const gh = opts.gh ?? fakeGitHub(t);
   server = await startServer({
     initial: null,
     port: 0,
     open: false,
     github: gh.github,
     connectivity: gh.connectivity,
+    ...(opts.account ? { account: opts.account } : {}),
     ...(opts.owners ? { owners: opts.owners } : {}),
     ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
+    ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
@@ -186,7 +197,7 @@ export const startPrServer = async (
     byRule = false,
   ): void => {
     gh.respondWhen(
-      "viewer",
+      "viewer { id login }",
       JSON.stringify({
         data: {
           viewer: { login: "author" },
@@ -194,34 +205,50 @@ export const startPrServer = async (
         },
       }),
     );
-    gh.respondWhen(
-      "headRefOid,updatedAt",
+    const statusPayload = rawPrResponse({
+      id: "PR_smoke1",
+      number: 1,
+      headRefOid: opts.headOid,
+      updatedAt: "2026-09-01T00:09:00Z",
+      statusCheckRollup: [],
+      reviewRequests: [],
+      latestReviews: [],
+      reviews: [],
+      assignees: [],
+      reviewDecision: null,
+      baseRefName: "main",
+      mergedAt: null,
+      mergedBy: null,
+      mergeCommit: null,
+      closedAt: null,
+      mergeStateStatus: "CLEAN",
+      mergeable: "MERGEABLE",
+      state: "OPEN",
+      isDraft: false,
+    });
+    gh.respondWhen("PurrPullRequestStatus", statusPayload);
+    gh.respondWhen("headRefOid,updatedAt", statusPayload);
+    gh.respondAlways(
+      "node(id:",
       JSON.stringify({
-        id: "PR_smoke1",
-        number: 1,
-        headRefOid: opts.headOid,
-        updatedAt: "2026-09-01T00:09:00Z",
-        statusCheckRollup: [],
-        reviewRequests: [],
-        latestReviews: [],
-        reviews: [],
-        assignees: [],
-        reviewDecision: null,
-        baseRefName: "main",
-        mergedAt: null,
-        mergedBy: null,
-        mergeCommit: null,
-        closedAt: null,
-        mergeStateStatus: "CLEAN",
-        mergeable: "MERGEABLE",
-        state: "OPEN",
-        isDraft: false,
+        data: {
+          node: {
+            number: 1,
+            repository: { nameWithOwner: "octo/smoke" },
+          },
+        },
       }),
     );
-    const answer = (payload: string): void =>
-      byRule ? gh.respondWhen("--json id,number,title", payload) : gh.respond(payload);
+    const answer = (payload: string): void => {
+      gh.respondWhen("PurrPullRequest", payload);
+      if (byRule) {
+        gh.respondWhen("--json id,number,title", payload);
+      } else {
+        gh.respond(payload);
+      }
+    };
     answer(
-      JSON.stringify({
+      rawPrResponse({
         id: "PR_smoke1",
         number: 1,
         title: "PR 1",
@@ -254,6 +281,10 @@ export const startPrServer = async (
     );
   };
   answerBuild(opts.headOid, opts.commits);
+  lastPrServerAccount = gh.account;
+  t.after(() => {
+    lastPrServerAccount = null;
+  });
   const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
   /**
    * A push the running server learns of by Refresh: the PR head moves to
@@ -284,6 +315,8 @@ export const startPrServer = async (
   };
 };
 
+export let lastPrServerAccount: Account | null = null;
+
 /**
  * Posts JSON to a write route, adding `mode: "shown"` when the body has no `mode`.
  */
@@ -293,10 +326,17 @@ export const postJson = (
   init?: RequestInit,
 ): Promise<Response> => {
   const payload = !("mode" in body) ? { ...body, mode: "shown" } : body;
+  const headers = new Headers(init?.headers);
+  if (!headers.has("Content-Type") && !headers.has("content-type")) {
+    headers.set("Content-Type", "application/json");
+  }
+  if (lastPrServerAccount && !headers.has("x-purr-account") && !headers.has("X-Purr-Account")) {
+    headers.set("X-Purr-Account", lastPrServerAccount.revision());
+  }
   return fetch(url, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers,
     body: JSON.stringify(payload),
   });
 };

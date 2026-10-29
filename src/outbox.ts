@@ -22,11 +22,14 @@ import {
 import { randomUUID } from "node:crypto";
 import { join, resolve } from "node:path";
 
-import { stateDir } from "./state.ts";
+import { storageRoot, stateDir } from "./hostStorage.ts";
 import { isNetworkError } from "./connectivity.ts";
+import type { PrTarget } from "./github.ts";
+import { isSamePrincipal, type Principal } from "./account/account.ts";
 import type {
   CommentMode,
   ConversationCommentPayload,
+  HeldOutboxGroup,
   OutboxSyncResult,
   ReviewCommentPayload,
   ReviewPayload,
@@ -76,6 +79,10 @@ interface OutboxEntryBase {
   createdAt: string;
   /** Set when a replay attempt failed with a real API error (not offline). */
   syncError?: string;
+  /** Owner principal at enqueue time; missing on legacy entries written before Task 26. */
+  owner?: { host: string; userId: string; login: string };
+  /** Host this legacy entry was imported into from the unqualified namespace. */
+  importedTo?: string;
 }
 
 /** What each mutation queues — an entry minus the outbox-assigned id/createdAt. */
@@ -96,6 +103,7 @@ export interface Outbox {
   number: number;
   pullRequestId: string;
   entries: OutboxEntry[];
+  host?: string;
 }
 
 /* ------------------------------------------------------------ local ids */
@@ -115,8 +123,11 @@ const OUTBOX_SUFFIX = ".outbox.json";
 
 // Same lowercasing as `state.fileFor`: GitHub names are case-insensitive and
 // one PR's outbox must never split across case-variant files.
-const fileFor = (repo: string, number: number, store: string = stateDir()): string =>
-  join(store, `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
+const fileFor = (
+  repo: string,
+  number: number,
+  store: string = storageRoot("state", "github.com"),
+): string => join(store, `${repo.toLowerCase().replace("/", "__")}__${number}${OUTBOX_SUFFIX}`);
 
 export const loadOutbox = (
   repo: string,
@@ -172,9 +183,22 @@ export const listOutboxes = (store: string = stateDir()): Outbox[] => {
     );
 };
 
-/** Total queued entries across every PR, for the connectivity payload. */
-export const outboxCount = (store: string = stateDir()): number =>
-  listOutboxes(store).reduce((count, outbox) => count + outbox.entries.length, 0);
+/** Queued entries the current principal can send, across every PR, for the
+ * connectivity payload. Held (foreign or ownership-unknown) entries never count. */
+export const outboxCount = (store: string, currentPrincipal: Principal | null): number => {
+  if (currentPrincipal === null) return 0;
+  return listOutboxes(store).reduce(
+    (count, outbox) =>
+      count +
+      outbox.entries.filter(
+        (entry) =>
+          entry.importedTo === undefined &&
+          entry.owner !== undefined &&
+          isSamePrincipal(entry.owner, currentPrincipal),
+      ).length,
+    0,
+  );
+};
 
 /**
  * Appends an entry to the PR's outbox (creating it if needed) and persists.
@@ -185,12 +209,33 @@ export const addEntry = (
   number: number,
   pullRequestId: string,
   entry: OutboxEntryInput,
+  owner: Principal | undefined,
   store: string = stateDir(),
 ): OutboxEntry => {
   const outbox = loadOutbox(repo, number, store) ?? { repo, number, pullRequestId, entries: [] };
-  // The node id can't change for a PR, but an old empty file could predate it.
-  outbox.pullRequestId = pullRequestId;
-  const stored: OutboxEntry = { ...entry, id: randomUUID(), createdAt: new Date().toISOString() };
+  // The container's pullRequestId is not overwritten by an entry from another principal's host (§4.6/§4.7).
+  // Consider legacy-only containers by using the container's recorded host,
+  // the first entry with an owner, or the first entry of any kind (legacy unqualified namespace belongs to github.com).
+  const containerHost =
+    outbox.host ??
+    outbox.entries.find((e) => e.owner?.host)?.owner?.host ??
+    (outbox.pullRequestId && outbox.entries.length > 0 ? "github.com" : undefined);
+  const isDifferentHost = Boolean(containerHost && owner?.host && containerHost !== owner.host);
+  if (!outbox.pullRequestId || !isDifferentHost) {
+    outbox.pullRequestId = pullRequestId;
+    if (owner?.host && !outbox.host) {
+      outbox.host = owner.host;
+    }
+  }
+
+  // Strip any owner smuggled via ...entry
+  const { owner: _smuggled, ...cleanEntry } = entry as OutboxEntryInput & { owner?: unknown };
+  const stored: OutboxEntry = {
+    ...cleanEntry,
+    id: randomUUID(),
+    createdAt: new Date().toISOString(),
+    ...(owner ? { owner } : {}),
+  };
   outbox.entries.push(stored);
   saveOutbox(outbox, store);
   return stored;
@@ -325,6 +370,49 @@ const syntheticConversation = (
 });
 
 /**
+ * Groups outbox entries held for other users (or ownership-unknown legacy entries)
+ * for the review payload. Entries marked `importedTo` are ignored (§4.7).
+ */
+export const computeHeldOutbox = (
+  outbox: Outbox | null,
+  currentPrincipal: Principal | null,
+): HeldOutboxGroup[] => {
+  if (!outbox || outbox.entries.length === 0) return [];
+  const groups: HeldOutboxGroup[] = [];
+  const byLogin = new Map<string, HeldOutboxGroup>();
+  let unknownGroup: HeldOutboxGroup | null = null;
+
+  for (const entry of outbox.entries) {
+    if (entry.importedTo !== undefined) continue;
+    const isOwn =
+      currentPrincipal !== null &&
+      entry.owner !== undefined &&
+      isSamePrincipal(entry.owner, currentPrincipal);
+    if (isOwn) continue;
+
+    if (!entry.owner) {
+      if (!unknownGroup) {
+        unknownGroup = { owner: null, count: 0, entryIds: [] };
+        groups.push(unknownGroup);
+      }
+      unknownGroup.count += 1;
+      unknownGroup.entryIds.push(entry.id);
+    } else {
+      const login = entry.owner.login;
+      let grp = byLogin.get(login);
+      if (!grp) {
+        grp = { owner: { login }, count: 0, entryIds: [] };
+        byLogin.set(login, grp);
+        groups.push(grp);
+      }
+      grp.count += 1;
+      grp.entryIds.push(entry.id);
+    }
+  }
+  return groups;
+};
+
+/**
  * Merges a PR's outbox into its review payload as synthetic `local: true`
  * comments: a queued new thread becomes a whole synthetic thread (its
  * comment `pending` — it will join the pending review on replay, and the
@@ -335,11 +423,32 @@ const syntheticConversation = (
  * conversation comment is appended to the conversation. Pure: the input
  * payload is not mutated.
  */
-export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): ReviewPayload => {
-  if (!outbox || outbox.entries.length === 0) return payload;
+export const mergeOutbox = (
+  payload: ReviewPayload,
+  outbox: Outbox | null,
+  currentPrincipal: Principal | null,
+): ReviewPayload => {
+  const heldOutbox = computeHeldOutbox(outbox, currentPrincipal);
+  if (!outbox || outbox.entries.length === 0) {
+    return { ...payload, heldOutbox: [] };
+  }
   const threads = payload.threads.map((thread) => ({ ...thread, comments: [...thread.comments] }));
   const conversation = [...payload.conversation];
-  for (const entry of outbox.entries) {
+
+  // When a principal is known (currentPrincipal !== null), merge only entries owned by currentPrincipal.
+  // Legacy entries and foreign entries appear ONLY in the held prompt.
+  // When currentPrincipal is null (signed out), no entries merge into threads/conversation.
+  const entriesToMerge =
+    currentPrincipal === null
+      ? []
+      : outbox.entries.filter(
+          (entry) =>
+            entry.importedTo === undefined &&
+            entry.owner !== undefined &&
+            isSamePrincipal(entry.owner, currentPrincipal),
+        );
+
+  for (const entry of entriesToMerge) {
     if (entry.kind === "comment") {
       threads.push(syntheticThread(entry));
     } else if (entry.kind === "conversation") {
@@ -372,7 +481,7 @@ export const mergeOutbox = (payload: ReviewPayload, outbox: Outbox | null): Revi
       }
     }
   }
-  return { ...payload, threads, conversation };
+  return { ...payload, threads, conversation, heldOutbox };
 };
 
 /* ----------------------------------------------------------------- replay */
@@ -392,8 +501,7 @@ export interface ReplayDeps {
   ) => Promise<unknown>;
   /** REST create-review-comment: posts one comment immediately, no pending review involved. */
   addSingleComment: (
-    repo: string,
-    number: number,
+    target: PrTarget,
     commitId: string,
     input: OutboxCommentInput,
   ) => Promise<unknown>;
@@ -459,8 +567,7 @@ const dispatchEntry = async (
         throw new Error("outbox: a single-comment entry is missing its commitId");
       }
       await deps.addSingleComment(
-        outbox.repo,
-        outbox.number,
+        { repo: outbox.repo, number: outbox.number, pullRequestId: outbox.pullRequestId },
         comment.commitId,
         threadInputOf(comment),
       );
@@ -503,12 +610,25 @@ export interface ReplayOutcome {
 export const replayOutbox = async (
   outbox: Outbox,
   deps: ReplayDeps,
+  currentPrincipal: Principal | null,
   store: string = stateDir(),
 ): Promise<ReplayOutcome> => {
   const outcome: ReplayOutcome = { synced: 0, failed: 0, aborted: false };
+  // Replay runs only for entries owned by the current principal while writable.
+  // Foreign entries are kept; legacy (no owner) entries are never auto-replayed.
+  const entriesToReplay =
+    currentPrincipal === null
+      ? []
+      : outbox.entries.filter(
+          (entry) =>
+            entry.importedTo === undefined &&
+            entry.owner !== undefined &&
+            isSamePrincipal(entry.owner, currentPrincipal),
+        );
+
   // `removeEntry`/`saveOutbox` below work on fresh disk loads, never on this
   // array — iterating it directly is safe.
-  for (const entry of outbox.entries) {
+  for (const entry of entriesToReplay) {
     try {
       await dispatchEntry(outbox, entry, deps);
       removeEntry(outbox.repo, outbox.number, entry.id, store);
@@ -551,6 +671,7 @@ export const isReplaying = (store: string = stateDir()): boolean =>
 
 export interface ReplayAllOptions {
   stateDir?: string;
+  currentPrincipal: Principal | null;
   onSyncResult?: (result: OutboxSyncResult) => void;
 }
 
@@ -562,9 +683,9 @@ export interface ReplayAllOptions {
  */
 export const replayAllOutboxes = async (
   deps: ReplayDeps,
-  options?: ReplayAllOptions,
+  options: ReplayAllOptions,
 ): Promise<void> => {
-  const store = options?.stateDir ?? stateDir();
+  const store = options.stateDir ?? stateDir();
   const canonical = canonicalStore(store);
   if (replayingStores.has(canonical)) return;
   replayingStores.add(canonical);
@@ -575,7 +696,7 @@ export const replayAllOutboxes = async (
     let failed = 0;
     let aborted = false;
     for (const outbox of outboxes) {
-      const outcome = await replayOutbox(outbox, deps, canonical);
+      const outcome = await replayOutbox(outbox, deps, options.currentPrincipal, canonical);
       synced += outcome.synced;
       failed += outcome.failed;
       if (outcome.aborted) {
@@ -588,13 +709,12 @@ export const replayAllOutboxes = async (
     if (!aborted) {
       const result: OutboxSyncResult = { synced, failed, at: new Date().toISOString() };
       lastSync = result;
-      options?.onSyncResult?.(result);
+      options.onSyncResult?.(result);
     }
   } finally {
     replayingStores.delete(canonical);
   }
 };
-
 /** Test-only: clears the replay bookkeeping between tests. */
 export const resetReplayForTests = (): void => {
   replayingStores.clear();

@@ -9,6 +9,7 @@ import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor, buildSinceScenarios } from "./helpers/sinceScenarios.ts";
 import * as git from "../src/git.ts";
 import { BadRequest } from "../src/scope.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { commitViews, lastReviewPayloadFor, rangeView, warmMergeCommits } from "../src/review.ts";
 import { reconcileScopes } from "../src/server.ts";
 import {
@@ -138,6 +139,7 @@ void test("a since scope with a pruned R that is re-fetched successfully recover
     head: s4.head,
     pr: { commits: [] },
     reviewCommits: [s4.reviewed],
+    account: fakeAccount(),
   } as ScopeSession;
 
   const objectPath = join(root, ".git", "objects", s4.reviewed.slice(0, 2), s4.reviewed.slice(2));

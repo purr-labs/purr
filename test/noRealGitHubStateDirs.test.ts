@@ -1,7 +1,6 @@
-// The test bootstrap (test/helpers/noRealGh.ts) keeps purr's state and caches
-// out of the user's real directories: a test that forgot its own override
-// used to replay real queued comments through a fake GitHub and overwrite
-// real preferences.
+// The test bootstrap (test/helpers/noRealGitHub.ts) keeps purr's state and
+// caches out of the user's real directories: a test that forgot its own override used to replay real
+// queued comments through a fake GitHub and overwrite real preferences.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -15,7 +14,7 @@ void test("purr's state and cache roots are throwaway in every test process", ()
     process.execPath,
     [
       "--import",
-      "./test/helpers/noRealGh.ts",
+      "./test/helpers/noRealGitHub.ts",
       "--input-type=module",
       "-e",
       `const { stateDir } = await import("./src/state.ts");

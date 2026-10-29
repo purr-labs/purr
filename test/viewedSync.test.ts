@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
+  createViewedSync,
   hasPendingUnmark,
   needsReconcile,
   pushViewedChanges,
@@ -11,6 +12,7 @@ import {
   syncStatus,
 } from "../src/viewedSync.ts";
 import type { ViewedPusher } from "../src/viewedSync.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 /** Records every call; a set of `path`s configured to reject simulates gh failures. */
 const recordingPusher = (
@@ -750,4 +752,94 @@ void test("queueViewedChanges skipIfAlreadyPushed skips redundant true pushes ba
     [["PR_id", "d.ts", true]],
     "write-driven pushes are never skipped",
   );
+});
+
+void test("stop() isolates active push count so in-flight releases do not drive concurrency negative", async (t) => {
+  const sync = createViewedSync();
+  t.after(() => sync.stop());
+
+  let releaseInFlight!: () => void;
+  const inFlightPromise = new Promise<void>((r) => {
+    releaseInFlight = r;
+  });
+
+  const inFlightPusher: ViewedPusher = async () => {
+    await inFlightPromise;
+  };
+
+  // Start a push that remains in flight
+  const pushPromise = sync.pushViewedChanges(
+    "o/r#1",
+    "PR_id",
+    [{ path: "a.ts", reviewed: true }],
+    inFlightPusher,
+  );
+
+  // Stop while push is in flight
+  sync.stop();
+
+  let concurrent = 0;
+  let maxConcurrent = 0;
+  let releaseSecond!: () => void;
+  const secondPromise = new Promise<void>((r) => {
+    releaseSecond = r;
+  });
+
+  // Start a push in the new generation while old push is still in flight
+  const newGenPusher: ViewedPusher = async () => {
+    concurrent++;
+    maxConcurrent = Math.max(maxConcurrent, concurrent);
+    await secondPromise;
+    concurrent--;
+  };
+
+  const slowPusher: ViewedPusher = async () => {
+    concurrent++;
+    maxConcurrent = Math.max(maxConcurrent, concurrent);
+    await new Promise((r) => setTimeout(r, 15));
+    concurrent--;
+  };
+
+  const secondPush = sync.pushViewedChanges(
+    "o/r#2",
+    "PR_id",
+    [{ path: "b.ts", reviewed: true }],
+    newGenPusher,
+  );
+
+  // Release the in-flight push from the old generation
+  releaseInFlight();
+  await pushPromise;
+
+  // Launch 5 more pushes simultaneously while secondPush is still active
+  const pushes = Array.from({ length: 5 }, (_, i) =>
+    sync.pushViewedChanges(`o/r#3`, "PR_id", [{ path: `file${i}.ts`, reviewed: true }], slowPusher),
+  );
+
+  // Let them run, then release second push
+  await new Promise((r) => setTimeout(r, 5));
+  releaseSecond();
+  await secondPush;
+  await Promise.all(pushes);
+
+  assert.equal(maxConcurrent, 3, "concurrency limit of 3 was strictly enforced after stop()");
+});
+
+void test("Viewed queue TTL switch discovered at dispatch does not mark as B", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  const sync = createViewedSync({ github: gh.github });
+  t.after(() => sync.stop());
+  gh.account.onChange(() => sync.stop());
+  gh.respondWhen(
+    "markFileAsViewed",
+    JSON.stringify({ data: { markFileAsViewed: { pullRequest: { id: "PR" } } } }),
+  );
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60001);
+  await sync.pushViewedChanges("o/r#1", "PR", [{ path: "a.ts", reviewed: true }]);
+  const markRequests = gh
+    .requests()
+    .filter((r) => JSON.stringify(r.body).includes("markFileAsViewed"));
+  assert.equal(markRequests.length, 0, "must not push Viewed changes under account B");
 });

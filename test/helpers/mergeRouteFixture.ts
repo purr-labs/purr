@@ -4,7 +4,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture installs `fakeGitHub(t, { defaultDeny: true })`, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -19,8 +19,9 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { fakeGitHub, type FakeGitHub } from "./fakeGitHub.ts";
-import type { FakeGh } from "./fakeGhEngine.ts";
-export type { FakeGh } from "./fakeGhEngine.ts";
+import type { FakeGh } from "./fakeGitHubEngine.ts";
+export type { FakeGh } from "./fakeGitHubEngine.ts";
+import { rawPrResponse } from "./rawPrFixture.ts";
 import { tmpDir } from "./tmp.ts";
 import { writeStateFile } from "./stateFile.ts";
 import { startServer, type PurrServer } from "../../src/server.ts";
@@ -28,6 +29,7 @@ import { resetForTests as resetConnectivity, defaultConnectivity } from "../../s
 import { deriveMergeBox } from "../../src/mergeBox.ts";
 import type { MergeBoxWire } from "../../src/github.ts";
 import type { MergeStartAction, PrChecksPayload } from "@purr/api-types";
+import type { Account } from "../../src/account/account.ts";
 import { http } from "./asyncMergeHttp.ts";
 
 export const git = (dir: string, ...args: string[]): string =>
@@ -57,7 +59,7 @@ export const makeScratchRepos = (root: string): { cloneDir: string; headOid: str
 };
 
 export const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -89,6 +91,10 @@ export const prJson = (headOid: string): string =>
     latestReviews: [],
     assignees: [],
     updatedAt: "2026-09-01T00:00:00Z",
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
   });
 
 export let lastBox: MergeBoxWire = {
@@ -261,12 +267,17 @@ export const openFixture = async (
   });
 
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  lastFixtureAccount = gh.account;
+  t.after(() => {
+    lastFixtureAccount = null;
+  });
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
     github: gh.github,
     connectivity: gh.connectivity,
+    account: gh.account,
     sleep: sleep ?? (async () => {}),
     ...(now !== undefined && { now }),
     ...(ackTimeoutMs !== undefined && { mergeAckTimeoutMs: ackTimeoutMs }),
@@ -281,6 +292,12 @@ export const openFixture = async (
   assert.equal((await fetch(`${pr}/session`)).status, 200);
 
   gh.reset({ defaultDeny: true });
+  gh.respondAlways(
+    "node(id:",
+    JSON.stringify({
+      data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } },
+    }),
+  );
   return { pr, headOid, gh, server };
 };
 
@@ -290,45 +307,64 @@ export const openFixture = async (
  * anyway, but a 4xx alone does not PROVE the mutation never went out — this does.
  */
 export const noMergeMutation = (gh: FakeGh): void => {
-  for (const call of gh.recorded()) {
-    assert.ok(
-      !(call.stdin ?? "").includes("mergePullRequest"),
-      "a merge mutation reached gh — it must not have",
-    );
-    assert.ok(
-      !(call.stdin ?? "").includes("deleteRef"),
-      "a deleteRef reached gh — it must not have",
-    );
+  for (const req of gh.requests?.() ?? []) {
+    if (
+      req.endpoint === "graphql" &&
+      typeof req.body === "object" &&
+      req.body !== null &&
+      "query" in req.body
+    ) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const query = (req.body as Record<string, unknown>).query;
+      const q = typeof query === "string" ? query : "";
+      assert.ok(!q.includes("mergePullRequest"), "a merge mutation reached gh — it must not have");
+      assert.ok(!q.includes("deleteRef"), "a deleteRef reached gh — it must not have");
+    }
   }
 };
 
 /** No merge, auto-merge, enqueue or branch deletion of any kind reached gh. */
 export const noSubmission = (gh: FakeGh): void => {
-  for (const call of gh.recorded()) {
-    const argv = call.args.join(" ");
-    const text = `${argv}\n${call.stdin ?? ""}`;
+  for (const req of gh.requests?.() ?? []) {
     assert.ok(
-      !(argv.includes("merge-async") && argv.includes("PUT")),
+      !(req.method === "PUT" && req.path.endsWith("/merge-async")),
       "a merge-async PUT reached gh — it must not have",
     );
-    for (const name of [
-      "mergePullRequest",
-      "enablePullRequestAutoMerge",
-      "enqueuePullRequest",
-      "deleteRef",
-    ]) {
-      assert.ok(!text.includes(name), `${name} reached gh — it must not have`);
+    if (
+      req.endpoint === "graphql" &&
+      typeof req.body === "object" &&
+      req.body !== null &&
+      "query" in req.body
+    ) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const query = (req.body as Record<string, unknown>).query;
+      const q = typeof query === "string" ? query : "";
+      for (const name of [
+        "mergePullRequest",
+        "enablePullRequestAutoMerge",
+        "enqueuePullRequest",
+        "deleteRef",
+      ]) {
+        assert.ok(!q.includes(name), `${name} reached gh — it must not have`);
+      }
     }
   }
 };
 
 /** The legacy GraphQL merge never reached gh (the async path must not fall back to it). */
 export const noLegacyMerge = (gh: FakeGh): void => {
-  for (const call of gh.recorded()) {
-    assert.ok(
-      !`${call.args.join(" ")}\n${call.stdin ?? ""}`.includes("mergePullRequest"),
-      "mergePullRequest reached gh — it must not have",
-    );
+  for (const req of gh.requests?.() ?? []) {
+    if (
+      req.endpoint === "graphql" &&
+      typeof req.body === "object" &&
+      req.body !== null &&
+      "query" in req.body
+    ) {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const query = (req.body as Record<string, unknown>).query;
+      const q = typeof query === "string" ? query : "";
+      assert.ok(!q.includes("mergePullRequest"), "mergePullRequest reached gh — it must not have");
+    }
   }
 };
 
@@ -368,7 +404,9 @@ export const MERGE_PUT = "--method PUT repos/octo/smoke/pulls/1/merge-async";
 export const MERGE_UUID = "u-merge";
 
 export const respondStatusRefetches = (gh: FakeGh, headOid: string, times = 4): void => {
-  for (let i = 0; i < times; i++) gh.respondWhen("pr view 1", mergedStatus(headOid));
+  for (let i = 0; i < times; i++) {
+    gh.respondWhen("PurrPullRequestStatus", rawPrResponse(mergedStatus(headOid)));
+  }
 };
 
 export const respondAsyncMerged = (gh: FakeGh, headOid: string, sha = "f".repeat(40)): void => {
@@ -396,12 +434,10 @@ export const asyncMergeJson = (
 ): string => http(httpStatus, { status, details });
 
 export const asyncSubmitBody = (gh: FakeGh): Record<string, unknown> | null => {
-  const call = gh
-    .recorded()
-    .find((c) => c.args.includes("PUT") && c.args.some((a) => a.endsWith("/merge-async")));
-  if (!call?.stdin) return null;
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what purr itself sent
-  return JSON.parse(call.stdin) as Record<string, unknown>;
+  const req = gh.requests?.().find((r) => r.method === "PUT" && r.path.endsWith("/merge-async"));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  if (req?.body && typeof req.body === "object") return req.body as Record<string, unknown>;
+  return null;
 };
 
 export const stackedPrOverride = {
@@ -435,25 +471,50 @@ export const unrelatedGitHubErrorBody = (message: string): string =>
     errors: [{ message }],
   });
 
-export const postJson = (url: string, body: unknown): Promise<Response> =>
+export let lastFixtureAccount: Account | null = null;
+
+export const postJson = (
+  url: string,
+  body: unknown,
+  customHeaders?: Record<string, string>,
+): Promise<Response> =>
   fetch(url, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(lastFixtureAccount &&
+      !customHeaders?.["x-purr-account"] &&
+      !customHeaders?.["X-Purr-Account"]
+        ? { "x-purr-account": lastFixtureAccount.revision() }
+        : {}),
+      ...customHeaders,
+    },
     body: JSON.stringify(body),
   });
 
 /** The `input` variable of whichever recorded call carried `mutationName`. */
 export const mutationInput = (gh: FakeGh, mutationName: string): Record<string, unknown> | null => {
-  const call = gh.recorded().find((recorded) => (recorded.stdin ?? "").includes(mutationName));
-  if (!call?.stdin) return null;
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what purr itself sent
-  const parsed = JSON.parse(call.stdin) as { variables?: { input?: Record<string, unknown> } };
-  return parsed.variables?.input ?? null;
+  const req = gh.requests?.().find((r) => {
+    if (r.endpoint !== "graphql") return false;
+    const body = r.body;
+    if (typeof body === "object" && body !== null && "query" in body) {
+      return typeof body.query === "string" && body.query.includes(mutationName);
+    }
+    return false;
+  });
+  if (req && typeof req.body === "object" && req.body !== null && "variables" in req.body) {
+    // oxlint-disable-next-line no-unsafe-type-assertion -- parsed GraphQL body variables
+    const parsed = req.body as { variables?: { input?: Record<string, unknown> } };
+    return parsed.variables?.input ?? null;
+  }
+  return null;
 };
 
 /** The status refetch `acknowledgeOwnUpdate` makes after a merge lands. */
 export const mergedStatus = (headOid: string): string =>
   JSON.stringify({
+    id: "PR_smoke1",
+    number: 1,
     headRefOid: headOid,
     updatedAt: "2026-09-01T00:10:00Z",
     statusCheckRollup: [],

@@ -1,0 +1,611 @@
+/**
+ * In-memory GitHub test engine providing HTTP and CLI simulation.
+ *
+ * Note on GraphQL matching: `respondWhen` matches GraphQL query bodies directly
+ * (via body substring or operation name such as `PurrPullRequest`,
+ * `PurrPullRequestStatus`, or mutations) because PR operations now dispatch
+ * directly over HTTP GraphQL rather than CLI `gh pr view` invocations.
+ */
+
+import {
+  type Account,
+  createAccount,
+  type Lease,
+  type Principal,
+  type Viewer,
+} from "../../src/account/account.ts";
+import { fingerprint, type FingerprintStore } from "../../src/account/fingerprints.ts";
+import { isGitNetworkErrorText } from "../../src/git.ts";
+import {
+  GitHubAbortError,
+  GitHubNetworkError,
+  GitHubTimeoutError,
+} from "../../src/githubErrors.ts";
+import {
+  type GitHubRequest,
+  type GitHubResponse,
+  type GitHubTransport,
+  validateDispatch,
+  validatePathAndBuildUrl,
+} from "../../src/githubTransport.ts";
+
+const makeImmutableHeaders = (headers: Headers): Headers =>
+  new Proxy(headers, {
+    get(target, prop, receiver) {
+      if (prop === "set" || prop === "append" || prop === "delete") {
+        return () => {
+          throw new TypeError("Failed to execute: Headers are immutable");
+        };
+      }
+      const val = Reflect.get(target, prop, receiver);
+      return typeof val === "function" ? val.bind(target) : val;
+    },
+  });
+
+const isGraphqlQueryBody = (body: unknown): body is { query: string } => {
+  if (typeof body !== "object" || body === null) return false;
+  return "query" in body && typeof body.query === "string";
+};
+
+export type FakeAnswer =
+  | string
+  | { status: number; body?: string | object; headers?: Record<string, string> }
+  | { reject: "network" | "abort" | "timeout" };
+
+export interface FakeRecordedRequest {
+  method: string;
+  endpoint: string;
+  path: string;
+  headers?: Record<string, string>;
+  query?: Record<string, string>;
+  body?: unknown;
+  signal?: AbortSignal;
+  generation: number;
+}
+
+export interface FakeGh {
+  /** Every HTTP request so far. */
+  requests: () => FakeRecordedRequest[];
+  /**
+   * Queues stdout payloads, consumed FIFO by calls that don't match any
+   * `respondWhen` rule. `"!error"` fails the call with a generic stderr;
+   * `"!error:<stderr>"` fails it with that exact stderr (e.g. a network
+   * shape for connectivity-classifier tests); `"!partial:<body>"` answers
+   * `<body>` on stdout AND exits non-zero with gh's own
+   * `gh: <first errors[].message>` line — which is exactly what real gh does
+   * for a GraphQL 200 carrying both `data` and per-alias `errors[]` (verified
+   * live against a 50-alias document; see `github.pullRequestIdentities`).
+   * Fine for one gh call per test; concurrent calls should use `respondWhen`
+   * instead, since FIFO order across concurrently-spawned processes is not
+   * deterministic.
+   */
+  respond: (...payloads: FakeAnswer[]) => void;
+  /**
+   * Answers only calls whose content contains `match`: the GraphQL query text (from
+   * `-f query=...` or the `--input -` stdin body) for a GraphQL call, and the joined
+   * ARGV for everything else — so a REST call can be named too, which is what makes
+   * it possible to exercise a REST write under `defaultDeny` at all.
+   *
+   * Rules are tried in the order registered and each is consumed at most once —
+   * register one per expected concurrent call.
+   */
+  respondWhen: (match: string, payload: FakeAnswer) => void;
+  /**
+   * Like `respondWhen`, but repeats indefinitely without being consumed.
+   * Matching calls always receive this payload (latest-registered repeat rule wins),
+   * unless overridden by a matching one-time `respondWhen` rule.
+   */
+  respondAlways: (match: string, payload: FakeAnswer) => void;
+  /**
+   * `respondWhen`, but the matching call holds its answer until `release()`:
+   * the process signals `reached()` once it has matched, then waits. Lets a
+   * test act while a caller is awaiting that exact call. Teardown releases
+   * held calls with payload so a failing test never leaves a child waiting.
+   */
+  respondWhenGated: (
+    match: string,
+    payload: FakeAnswer,
+  ) => { reached: () => Promise<void>; release: () => void };
+  idle: (timeoutMs?: number) => Promise<void>;
+  reset: (options?: FakeGhOptions) => void;
+}
+
+export interface FakeGhOptions {
+  /**
+   * Refuses (exit 1 or HTTP 599), for a test that means to exercise READS only:
+   *
+   *   1. any call no `respondWhen` rule and no queued FIFO payload answers;
+   *   2. any GraphQL body containing `mutation` that no `respondWhen` rule
+   *      matched — the FIFO queue does NOT satisfy this one;
+   *   3. any REST WRITE that no rule matched — `gh api --method POST|PATCH|PUT|
+   *      DELETE`, and the implicit-POST form `gh api <endpoint> -f x=y` (gh
+   *      switches to POST as soon as a field is supplied, with no `--method` to
+   *      grep for).
+   */
+  defaultDeny?: boolean;
+}
+
+export interface FakeGitHubEngine extends FakeGh {
+  httpTransport: (opts: {
+    account: Account;
+    isCurrent?: (lease: Lease) => boolean;
+  }) => GitHubTransport;
+  fakeAccount: (opts?: {
+    login?: string;
+    userId?: string;
+    host?: string;
+    token?: string;
+    ttlMs?: number;
+  }) => Account & {
+    switchTo(token: string, viewer: Viewer): void;
+    advance(ms: number): void;
+  };
+  dispose: () => void;
+}
+
+export type FakeGhEngine = FakeGitHubEngine;
+
+export class Gate {
+  private reached = false;
+  private released = false;
+  private readonly reachedWaiters: (() => void)[] = [];
+  private readonly releaseWaiters: (() => void)[] = [];
+
+  signalReached(): void {
+    this.reached = true;
+    for (const waiter of this.reachedWaiters) waiter();
+    this.reachedWaiters.length = 0;
+  }
+
+  release(): void {
+    this.released = true;
+    for (const waiter of this.releaseWaiters) waiter();
+    this.releaseWaiters.length = 0;
+  }
+
+  async waitForReached(deadline: number, matchName: string): Promise<void> {
+    if (this.reached) return;
+    return new Promise<void>((resolve, reject) => {
+      const timer = setInterval(() => {
+        if (this.reached) {
+          clearInterval(timer);
+          resolve();
+        } else if (Date.now() > deadline) {
+          clearInterval(timer);
+          reject(new Error(`no gh call matched gated rule "${matchName}"`));
+        }
+      }, 5);
+      this.reachedWaiters.push(() => {
+        clearInterval(timer);
+        resolve();
+      });
+    });
+  }
+
+  async waitForRelease(): Promise<void> {
+    if (this.released) return;
+    return new Promise<void>((resolve) => {
+      this.releaseWaiters.push(resolve);
+    });
+  }
+}
+
+export const fakeAccount = (opts?: {
+  login?: string;
+  userId?: string;
+  host?: string;
+  token?: string;
+  ttlMs?: number;
+}): Account & {
+  switchTo(token: string, viewer: Viewer): void;
+  advance(ms: number): void;
+} => {
+  const host = opts?.host ?? "github.com";
+  const login = opts?.login ?? "octocat";
+  const userId = opts?.userId ?? "U_octocat";
+  const initialToken = opts?.token ?? `token_${login}`;
+  const ttlMs = opts?.ttlMs ?? 60_000;
+
+  let currentTime = 1_000_000;
+  let activeToken: string | null = initialToken;
+  let activeViewer: Viewer = { id: userId, login };
+
+  const initialPrincipal: Principal = { host, userId, login };
+  const store = new Map<string, Principal>();
+  store.set(fingerprint(initialToken), initialPrincipal);
+
+  const fingerprints: FingerprintStore = {
+    get(fp: string): Principal | null {
+      return store.get(fp) ?? null;
+    },
+    set(fp: string, p: Principal): void {
+      store.set(fp, p);
+    },
+  };
+
+  const account = createAccount({
+    host,
+    readGhToken: async () => activeToken,
+    fetchViewer: async () => activeViewer,
+    fingerprints,
+    now: () => currentTime,
+    ttlMs,
+  });
+
+  return Object.assign(account, {
+    switchTo(token: string, viewer: Viewer): void {
+      activeToken = token;
+      activeViewer = viewer;
+    },
+    advance(ms: number): void {
+      currentTime += ms;
+    },
+  });
+};
+
+export const createFakeGitHubEngine = ({
+  defaultDeny = false,
+}: FakeGhOptions = {}): FakeGitHubEngine => {
+  const queue: FakeAnswer[] = [];
+  interface RuleEntry {
+    match: string;
+    payload: FakeAnswer;
+    gate?: Gate;
+    repeat?: boolean;
+    claimed?: boolean;
+  }
+  const allRules: RuleEntry[] = [];
+  const allGates: Gate[] = [];
+  const recordedRequests: FakeRecordedRequest[] = [];
+  const deniedCalls: string[] = [];
+  let callCounter = 0;
+  let inFlight = 0;
+
+  const httpTransport = (opts: {
+    account: Account;
+    isCurrent?: (lease: Lease) => boolean;
+  }): GitHubTransport => {
+    const isCurrent = opts.isCurrent ?? ((l: Lease) => opts.account.isCurrent(l));
+
+    return async (lease: Lease, request: GitHubRequest): Promise<GitHubResponse> => {
+      inFlight++;
+      try {
+        validateDispatch(lease, request, isCurrent);
+        validatePathAndBuildUrl(lease, request);
+
+        if (request.signal?.aborted) {
+          throw new GitHubAbortError("GitHub request aborted", {
+            cause: request.signal.reason,
+          });
+        }
+
+        const callIndex = callCounter++;
+
+        let bodyText = "";
+        let parsedBody: unknown;
+        if (request.body !== undefined) {
+          if (typeof request.body === "string") {
+            bodyText = request.body;
+          } else if (request.body instanceof Uint8Array) {
+            bodyText = Buffer.from(request.body).toString("utf8");
+          }
+          if (bodyText) {
+            try {
+              parsedBody = JSON.parse(bodyText);
+            } catch {
+              parsedBody = request.body;
+            }
+          }
+        }
+
+        let queryText: string | undefined;
+        if (request.endpoint === "graphql" && isGraphqlQueryBody(parsedBody)) {
+          queryText = parsedBody.query;
+        }
+
+        const queryRecord: Record<string, string> | undefined = request.query
+          ? Object.fromEntries(Object.entries(request.query).map(([k, v]) => [k, String(v)]))
+          : undefined;
+
+        recordedRequests.push({
+          method: request.method,
+          endpoint: request.endpoint,
+          path: request.path,
+          ...(request.headers ? { headers: request.headers } : {}),
+          ...(queryRecord ? { query: queryRecord } : {}),
+          ...(parsedBody !== undefined ? { body: parsedBody } : {}),
+          ...(request.signal ? { signal: request.signal } : {}),
+          generation: lease.generation,
+        });
+
+        // Match target: GraphQL query text (same for argv and HTTP calls), else "<METHOD> <path> <json body>"
+        let matchTarget: string;
+        if (request.endpoint === "graphql") {
+          matchTarget = queryText !== undefined ? `${queryText}\n${bodyText}` : bodyText;
+        } else {
+          matchTarget = [request.method, request.path, bodyText].filter(Boolean).join(" ");
+        }
+
+        const matchTargetWithSlash = request.path.startsWith("/")
+          ? matchTarget
+          : [request.method, `/${request.path}`, bodyText].filter(Boolean).join(" ");
+        const matchTargetWithoutSlash = request.path.startsWith("/")
+          ? [request.method, request.path.replace(/^\/+/, ""), bodyText].filter(Boolean).join(" ")
+          : matchTarget;
+
+        const matchesRule = (ruleMatch: string): boolean => {
+          const stripped = ruleMatch.replace(/^--method\s+/, "");
+          return (
+            matchTarget.includes(ruleMatch) ||
+            matchTarget.includes(stripped) ||
+            matchTargetWithSlash.includes(ruleMatch) ||
+            matchTargetWithSlash.includes(stripped) ||
+            matchTargetWithoutSlash.includes(ruleMatch) ||
+            matchTargetWithoutSlash.includes(stripped)
+          );
+        };
+
+        let next: FakeAnswer | undefined;
+        let matched = false;
+        let matchedGate: Gate | undefined;
+
+        // 1. One-shot rules oldest-first
+        for (let i = 0; i < allRules.length; i++) {
+          const rule = allRules[i]!;
+          if (rule.repeat) continue;
+          if (!matchesRule(rule.match)) continue;
+          if (rule.claimed) continue;
+          rule.claimed = true;
+          next = rule.payload;
+          matched = true;
+          matchedGate = rule.gate;
+          break;
+        }
+
+        // 2. Repeat rules newest-first
+        if (!matched) {
+          for (let i = allRules.length - 1; i >= 0; i--) {
+            const rule = allRules[i]!;
+            if (!rule.repeat) continue;
+            if (!matchesRule(rule.match)) continue;
+            next = rule.payload;
+            matched = true;
+            break;
+          }
+        }
+
+        // 3. Queue[callIndex]
+        if (!matched) {
+          next = queue[callIndex];
+        }
+
+        const waitForGateIfAny = async (): Promise<void> => {
+          if (matchedGate) {
+            matchedGate.signalReached();
+            if (request.signal) {
+              if (request.signal.aborted) {
+                throw new GitHubAbortError("GitHub request aborted", {
+                  cause: request.signal.reason,
+                });
+              }
+              let onAbort: (() => void) | undefined;
+              const abortPromise = new Promise<never>((_, reject) => {
+                onAbort = () =>
+                  reject(
+                    new GitHubAbortError("GitHub request aborted", {
+                      cause: request.signal?.reason,
+                    }),
+                  );
+                request.signal?.addEventListener("abort", onAbort, { once: true });
+              });
+              try {
+                await Promise.race([matchedGate.waitForRelease(), abortPromise]);
+              } finally {
+                if (onAbort) request.signal.removeEventListener("abort", onAbort);
+              }
+            } else {
+              await matchedGate.waitForRelease();
+            }
+          }
+        };
+
+        const deny = async (reason: string): Promise<GitHubResponse> => {
+          deniedCalls.push(reason);
+          await waitForGateIfAny();
+          return {
+            status: 599,
+            headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+            body: JSON.stringify({ message: "fake: denied" }),
+            generation: lease.generation,
+          };
+        };
+
+        // 4. defaultDeny
+        if (defaultDeny) {
+          const isMutation =
+            request.endpoint === "graphql" && /mutation/.test(queryText ?? bodyText);
+          if (isMutation && !matched) {
+            return await deny("refused an unregistered mutation body");
+          }
+
+          const isRestWrite =
+            request.endpoint !== "graphql" && (request.write || request.method !== "GET");
+          if (isRestWrite && !matched) {
+            return await deny(
+              `refused an unregistered REST write: ${request.method} ${request.path}`,
+            );
+          }
+
+          if (next === undefined) {
+            return await deny(`no rule for: ${request.method} ${request.path}`);
+          }
+        }
+
+        await waitForGateIfAny();
+
+        if (request.signal?.aborted) {
+          throw new GitHubAbortError("GitHub request aborted", {
+            cause: request.signal.reason,
+          });
+        }
+
+        // 5. Payload forms
+        if (next === undefined) {
+          return {
+            status: 200,
+            headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+            body: "{}",
+            generation: lease.generation,
+          };
+        }
+
+        if (typeof next === "object" && next !== null && "reject" in next) {
+          if (next.reject === "network") {
+            throw new GitHubNetworkError("fake: network error");
+          }
+          if (next.reject === "abort") {
+            throw new GitHubAbortError("fake: request aborted");
+          }
+          throw new GitHubTimeoutError("fake: request timed out");
+        }
+
+        if (typeof next === "string") {
+          if (next.startsWith("!error")) {
+            const errMsg = next.startsWith("!error:")
+              ? next.slice("!error:".length)
+              : "fake: error";
+            if (isGitNetworkErrorText(errMsg)) {
+              throw new GitHubNetworkError(errMsg);
+            }
+            if (request.endpoint === "graphql") {
+              return {
+                status: 200,
+                headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+                body: JSON.stringify({ errors: [{ message: errMsg }] }),
+                generation: lease.generation,
+              };
+            }
+            const statusMatch = /HTTP (\d{3})/i.exec(errMsg);
+            const status = statusMatch ? Number(statusMatch[1]) : 500;
+            return {
+              status,
+              headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+              body: JSON.stringify({ message: errMsg }),
+              generation: lease.generation,
+            };
+          }
+          let str = next;
+          if (str.startsWith("!partial:")) {
+            str = str.slice("!partial:".length);
+          }
+          if (str.startsWith("HTTP/")) {
+            const crlf = str.indexOf("\r\n\r\n");
+            const split = crlf >= 0 ? crlf : str.indexOf("\n\n");
+            const head = split >= 0 ? str.slice(0, split) : str;
+            const match = /^HTTP\/[\d.]+ (\d{3})/.exec(head);
+            const status = match ? Number(match[1]) : 200;
+            const text = split >= 0 ? str.slice(split + (crlf >= 0 ? 4 : 2)).trim() : "";
+            return {
+              status,
+              headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+              body: text,
+              generation: lease.generation,
+            };
+          }
+          return {
+            status: 200,
+            headers: makeImmutableHeaders(new Headers({ "content-type": "application/json" })),
+            body: str,
+            generation: lease.generation,
+          };
+        }
+
+        const respHeaders = new Headers(next.headers);
+        if (!respHeaders.has("content-type")) {
+          respHeaders.set("content-type", "application/json");
+        }
+        let respBody = "";
+        if (typeof next.body === "object" && next.body !== null) {
+          respBody = JSON.stringify(next.body);
+        } else if (typeof next.body === "string") {
+          respBody = next.body;
+        }
+
+        return {
+          status: next.status,
+          headers: makeImmutableHeaders(respHeaders),
+          body: respBody,
+          generation: lease.generation,
+        };
+      } finally {
+        inFlight--;
+      }
+    };
+  };
+
+  return {
+    requests: (): FakeRecordedRequest[] => recordedRequests.map((r) => ({ ...r })),
+    respond: (...payloads: FakeAnswer[]): void => {
+      queue.push(...payloads);
+    },
+    respondWhen: (match: string, payload: FakeAnswer): void => {
+      allRules.push({ match, payload });
+    },
+    respondAlways: (match: string, payload: FakeAnswer): void => {
+      allRules.push({ match, payload, repeat: true });
+    },
+    respondWhenGated: (
+      match: string,
+      payload: FakeAnswer,
+    ): { reached: () => Promise<void>; release: () => void } => {
+      const gate = new Gate();
+      allGates.push(gate);
+      allRules.push({ match, payload, gate });
+      return {
+        reached: async (): Promise<void> => {
+          const deadline = Date.now() + 10_000;
+          await gate.waitForReached(deadline, match);
+        },
+        release: (): void => {
+          gate.release();
+        },
+      };
+    },
+    idle: async (timeoutMs = 5_000): Promise<void> => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (inFlight === 0) {
+          if (deniedCalls.length > 0) {
+            const first = deniedCalls[0];
+            deniedCalls.length = 0;
+            throw new Error(`fake gh (default-deny): ${first}`);
+          }
+          return;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 5));
+      }
+      throw new Error("Timed out waiting for fake gh to be idle");
+    },
+    reset: (newOpts?: FakeGhOptions): void => {
+      callCounter = 0;
+      queue.length = 0;
+      allRules.length = 0;
+      recordedRequests.length = 0;
+      deniedCalls.length = 0;
+      if (newOpts?.defaultDeny !== undefined) {
+        defaultDeny = newOpts.defaultDeny;
+      }
+    },
+    httpTransport,
+    fakeAccount: (opts) => {
+      return fakeAccount(opts);
+    },
+    dispose: (): void => {
+      for (const gate of allGates) {
+        gate.release();
+      }
+    },
+  };
+};
+
+export const createFakeGhEngine = createFakeGitHubEngine;

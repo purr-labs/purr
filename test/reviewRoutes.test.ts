@@ -7,10 +7,11 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import {
   asCommentDeleteBody,
   asCommentEditBody,
@@ -534,9 +535,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 /** A live server with octo/smoke#1's session open — authored by the viewer, "smoke". */
-const openOwnPrSession = async (
-  t: TestContext,
-): Promise<{ pr: string; gh: ReturnType<typeof installFakeGh> }> => {
+const openOwnPrSession = async (t: TestContext): Promise<{ pr: string; gh: FakeGitHub }> => {
   const root = tmpDir(t, "purr-submit-own-pr-");
   const stateDir = join(root, "state");
   mkdirSync(stateDir);
@@ -551,8 +550,14 @@ const openOwnPrSession = async (
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -570,7 +575,7 @@ const openOwnPrSession = async (
     }),
   );
   gh.respondWhen(
-    "rateLimit",
+    "viewer { id login }",
     JSON.stringify({
       data: {
         viewer: { login: "smoke" },
@@ -580,59 +585,56 @@ const openOwnPrSession = async (
   );
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
-  );
-  gh.respond(
-    JSON.stringify({
-      id: "PR_smoke1",
-      number: 1,
-      title: "PR 1",
-      body: "",
-      url: "https://github.com/octo/smoke/pull/1",
-      author: { login: "smoke" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: 1,
-      deletions: 1,
-      changedFiles: 1,
-      commits: [
-        {
-          oid: headOid,
-          messageHeadline: "c1",
-          authoredDate: "2026-09-01T00:00:00Z",
-          committedDate: "2026-09-01T00:00:00Z",
-          authors: [{ login: "smoke" }],
-        },
-      ],
-      files: [{ path: "file.txt", additions: 1, deletions: 1 }],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:00:00Z",
     }),
-    "{}", // commitChecks
   );
+  const prPayload = rawPrResponse({
+    id: "PR_smoke1",
+    number: 1,
+    title: "PR 1",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: headOid,
+        messageHeadline: "c1",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "smoke" }],
+      },
+    ],
+    files: [{ path: "file.txt", additions: 1, deletions: 1 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:00:00Z",
+  });
+  gh.respondWhen("PurrPullRequest", prPayload);
+  gh.respond(prPayload, "{}");
 
   const sessionRes = await fetch(`${pr}/session`);
-  assert.equal(sessionRes.status, 200);
+  assert.equal(sessionRes.status, 200, await sessionRes.text());
   return { pr, gh };
 };
 
@@ -642,7 +644,7 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   // POST review/submit with APPROVE: should reject with 400
   const submitRes = await fetch(`${pr}/review/submit`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ event: "APPROVE", body: "self approval attempt" }),
   });
   assert.equal(submitRes.status, 400);
@@ -651,9 +653,9 @@ void test("POST review/submit rejects self-approval with 400 before creating pen
   assert.match(submitBody.error ?? "", /GitHub does not allow approving your own pull request/);
 
   // Assert ensurePendingReview / submitPullRequestReview never ran
-  const calls = gh.calls();
-  assert.ok(!calls.some((c) => c.some((arg) => arg.includes("submitPullRequestReview"))));
-  assert.ok(!calls.some((c) => c.some((arg) => arg.includes("addPullRequestReview"))));
+  const reqs = gh.requests();
+  assert.ok(!reqs.some((r) => JSON.stringify(r.body ?? "").includes("submitPullRequestReview")));
+  assert.ok(!reqs.some((r) => JSON.stringify(r.body ?? "").includes("addPullRequestReview")));
 });
 
 void test("POST review/submit names GitHub's refusal of a review with nothing in it", async (t) => {
@@ -668,12 +670,20 @@ void test("POST review/submit names GitHub's refusal of a review with nothing in
   // the event is COMMENT.
   gh.respondWhen(
     "submitPullRequestReview",
-    "!error:gh: Could not comment for pull request review. You need to leave a comment indicating the requested changes.",
+    JSON.stringify({
+      data: null,
+      errors: [
+        {
+          message:
+            "Could not comment for pull request review. You need to leave a comment indicating the requested changes.",
+        },
+      ],
+    }),
   );
 
   const submitRes = await fetch(`${pr}/review/submit`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ event: "COMMENT", body: "" }),
   });
   assert.equal(submitRes.status, 400);
@@ -691,19 +701,22 @@ void test("POST review/submit does not read GitHub's empty-review wording out of
       data: { repository: { pullRequest: { reviews: { nodes: [{ id: "PRR_1", body: "" }] } } } },
     }),
   );
-  gh.respondWhen("submitPullRequestReview", "!error:gh: Bad credentials (HTTP 401)");
+  gh.respondWhen("submitPullRequestReview", {
+    status: 422,
+    body: { message: "Something else broke" },
+  });
 
   // The failed command's message carries its arguments, body included.
   const submitRes = await fetch(`${pr}/review/submit`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ event: "COMMENT", body: "You need to leave a comment here." }),
   });
   assert.notEqual(submitRes.status, 400);
   // oxlint-disable-next-line no-unsafe-type-assertion -- test-side trust boundary for server JSON response
   const submitBody = (await submitRes.json()) as { error?: string; detail?: string };
   assert.doesNotMatch(submitBody.error ?? "", /empty review/);
-  assert.match(submitBody.detail ?? "", /Bad credentials/);
+  assert.match(submitBody.error ?? "", /Something else broke/);
 });
 
 void test("asDescriptionBody accepts an empty or non-empty string body", () => {

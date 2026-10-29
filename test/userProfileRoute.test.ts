@@ -84,7 +84,7 @@ void test("GET /api/user/:login rejects a login outside GitHub's charset with 40
   assert.deepEqual(await response.json(), {
     error: "login must be a valid GitHub username",
   });
-  assert.equal(gh.calls().length, 0, "an invalid login must never reach gh");
+  assert.equal(gh.requests().length, 0, "an invalid login must never reach gh");
 });
 
 void test("GET /api/user/:login rejects malformed percent-encoding with 400, not a 500", async (t) => {
@@ -100,5 +100,5 @@ void test("GET /api/user/:login rejects malformed percent-encoding with 400, not
   assert.deepEqual(await response.json(), {
     error: "login must be a valid GitHub username",
   });
-  assert.equal(gh.calls().length, 0, "malformed percent-encoding must never reach gh");
+  assert.equal(gh.requests().length, 0, "malformed percent-encoding must never reach gh");
 });

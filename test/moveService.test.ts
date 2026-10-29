@@ -8,9 +8,10 @@ import type { Server } from "node:http";
 
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import {
   MoveService,
   StaleScopeError,
@@ -162,7 +163,7 @@ export function calculateMetrics(items: number[]): number {
 };
 
 const prJson = (baseOid: string, c1Oid: string, c2Oid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_movesmoke1",
     number: 1,
     title: "Move smoke PR",
@@ -503,8 +504,14 @@ void test("HTTP routes: GET /api/pr/:owner/:repo/:number/moves and moves/compare
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

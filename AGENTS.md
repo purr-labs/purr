@@ -92,7 +92,13 @@ When fixing a bug:
 `bun run test` runs the server suite on Bun (`bun test`, in parallel), then
 the web suite (Vitest, under Bun). Use it while working too. Note that
 `bun test` on its own is Bun's bare runner: it skips the suite's preload
-(`test/helpers/noRealGh.ts`), so always go through `bun run test`.
+(`test/helpers/noRealGitHub.ts`), so always go through `bun run test`.
+
+Targeted and mode runs:
+
+- `bun run test -- <files...>` runs only those server test files (and skips the web suite).
+- `bun run test -- --web` runs only the web suite.
+- `bun run test:live` runs live tests under `test/live/` with `test/helpers/liveGitHub.ts`.
 
 Before committing or creating a PR, run the required project checks:
 
@@ -169,28 +175,35 @@ The exception is **syntax, not identity**: a symbolic revision such as `<oid>^` 
 
 ## 6. The GitHub Token Goes Only Where We Chose to Send It
 
-The token from `gh auth token` (`ghTokenAsync` in `src/github.ts`) grants access to every repository the user can reach. Several security fixes have closed the same hole: the token attached to a request whose destination came from somewhere we do not control. Treat every new use of the token as security-sensitive.
+One server-owned module (`account`, in `src/account/account.ts`) is the only place that holds credentials, host profiles, and user identity. Every authenticated operation takes an immutable lease from `account.lease()`. Treat every use of the token as security-sensitive.
 
 ### 6.1 Rules
 
-- **Prefer `gh` itself.** Calls through the `gh` transport let `gh` pick the host and attach credentials. Read the token directly only when `gh` cannot make the request.
-- **Fixed destination, checked before sending.** The token goes only to a destination fixed in code: `https`, an exact host (`githubHost()` or the API host derived from it) and, where it matters, port and path prefix. Compare parsed `URL` parts exactly. Never use substring, suffix or wildcard matches (`*.github.com`, `endsWith("github.com")`, `includes(...)`).
-- **Untrusted URLs never carry the token.** A URL from PR content, comments, markdown, attachments, a manifest, a config file, an environment override, the client's request, or a response body is untrusted. Fetch it without the token, or refuse it. Unsigned data does not become trusted because it was downloaded from a trusted host.
-- **Redirects:** use `redirect: "manual"`. Re-check each hop, and send the token only on the first hop to the fixed destination (see `walkAssetRedirects` in `src/server.ts`). Never let `fetch` follow redirects automatically with an `Authorization` header set.
+- **Every authenticated operation takes a lease.** The transport (`fetchGitHubTransport`), the asset proxy, and git operations take a lease snapshot (`Lease`), never a raw or mutable token.
+- **The token is read only through `lease.authorize(url)`.** Code outside `lease.authorize` never reads or formats the token. `lease.authorize(url)` returns the token only when the parsed URL has no userinfo and its protocol, host, and port match one of the lease's host profile entries exactly (authorization is host-level; endpoint and path confinement is enforced by the transport's `validatePathAndBuildUrl`).
+- **The host profile is the only place token-bearing URLs are defined.** A token is sent only to its own host's profile (`rest`, `graphql`, `uploads`, `web`). Compare parsed `URL` components exactly; never use substring, suffix, or wildcard matches (`*.github.com`, `endsWith("github.com")`, `includes(...)`).
+- **Fixed no-token destinations.** The only fixed destinations purr deliberately calls without a token are the keyless endpoints `github.com/login/device/code` and `github.com/login/oauth/access_token`.
+- **Git credential handling.** A git child process receives the token only via `PURR_GIT_TOKEN` in that child process's environment for Purr's inline credential helper, after its effective remote URL has passed `lease.authorize`. Every other git authentication input is explicitly reset (`credential.https://<host>.helper=`, `http.extraHeader`, URL-scoped `http.<url>.extraHeader`, userinfo in URLs refused). The token is never passed in `argv` or written to global or repository git configuration.
+- **Untrusted URLs never carry the token.** URLs from PR content, markdown, comments, attachments, config files, manifests, environment overrides, client requests, or responses are untrusted. Fetch them without credentials or refuse them. Unsigned data does not become trusted because it was downloaded from a trusted host.
+- **Redirects:** Use `redirect: "manual"`. Re-check each hop; send the token only on the first hop to the fixed destination (see `walkAssetRedirects` in `src/server.ts`). Never allow `fetch` to follow redirects automatically with credentials.
 - **Overrides are not trust.** Test or debug overrides of a token-bearing endpoint must not exist in release builds, or must be limited to loopback.
-- **The token never leaves the server.** It does not go to the web client, logs, errors, URLs or query strings, or into subprocess arguments.
+- **Generations and currency:** Before dispatching an HTTP request, the transport verifies the lease is current (`isCurrent(lease)`). A stale lease never dispatches and rejects with `AccountChangedError`. No response, 401 status, or rate-limit header from an older generation ever writes to a cache, updates the budget, or invalidates the current account. Writes are never retried across generations. Web mutations must carry the opaque `X-Purr-Account` revision, which the server enforces.
+- **The desktop updater exception:** The desktop updater's `gh auth token --hostname github.com` command in `desktop/src/update.rs` is the one bounded exception outside the account context while release artifacts remain private. It checks only `github.com` so an Enterprise host's credential can never reach `api.github.com`.
+- **The token never leaves the server.** The token is never transmitted to the browser, logs, error messages, query strings, URLs, or into subprocess arguments.
 
 ### 6.2 Red Flags
 
-- `Authorization` or `token` set in a `fetch` whose URL is a variable that is not checked in the same function.
-- A host allowlist with a wildcard, suffix or substring match.
-- `redirect: "follow"` (the default) on a request that carries the token.
-- A new caller of `ghTokenAsync`. Explain in the PR where its URL comes from.
+- Setting an `Authorization` header outside the transport or the asset proxy.
+- Reading or resolving a token outside `account`.
+- A host allowlist with a wildcard, suffix, or substring match.
+- `redirect: "follow"` (the default) on a request carrying credentials.
+- Retrying an operation across an account change or lease generation mismatch.
+- Passing a token in subprocess arguments or URL query parameters.
 
 ### 6.3 Past Incidents
 
-- The asset proxy attached the token to any `*.github.com` URL the page asked for, which made it an authenticated GitHub API reader for any script running in purr's page. It also followed redirects without re-checking them.
-- The desktop updater (`desktop/src/update.rs`) sent `Authorization` to whatever download URL the unsigned `latest.json` manifest named. A swapped manifest could have collected every user's token.
+- The asset proxy attached the token to any `*.github.com` URL requested by the page, which made it an authenticated GitHub API reader for scripts running in Purr's page. It also followed redirects without re-checking destination hosts.
+- The desktop updater (`desktop/src/update.rs`) sent an `Authorization` header to whatever download URL the unsigned `latest.json` manifest specified. A compromised manifest could have exfiltrated credentials.
 
 ---
 

@@ -13,7 +13,7 @@ import { join } from "node:path";
 import { request as httpRequest, type Server } from "node:http";
 import type { TestContext } from "node:test";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
@@ -23,6 +23,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 import { createStorageJanitor, DEFAULT_POLICY } from "../src/storage.ts";
 import type { GcResult, SessionPayload, StoragePayload, StoragePolicy } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -106,7 +107,7 @@ const makeIdleClone = (cacheDir: string, owner: string, repo: string): string =>
 };
 
 const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -149,13 +150,16 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 
 const startTestServer = async (
   t: TestContext,
-  opts: { withStorage: boolean },
+  opts: { withStorage: boolean; gh?: FakeGitHub },
 ): Promise<{ base: string; storage: ReturnType<typeof createStorageJanitor> | null }> => {
+  const gh = opts.gh ?? fakeGitHub(t);
   const storage = opts.withStorage ? createStorageJanitor() : null;
   const server: Server = await startServer({
     initial: null,
     port: 0,
     open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
     ...(storage ? { storage } : {}),
   });
   t.after(() => server.close());
@@ -165,11 +169,7 @@ const startTestServer = async (
 };
 
 /** Opens the octo/smoke#1 session via the real route — the queued `gh pr view` plus the two best-effort last-review calls. */
-const openSession = async (
-  base: string,
-  gh: ReturnType<typeof installFakeGh>,
-  headOid: string,
-): Promise<void> => {
+const openSession = async (base: string, gh: FakeGitHub, headOid: string): Promise<void> => {
   gh.respond(prJson(headOid), "{}", "{}");
   const response = await fetch(`${base}/api/pr/octo/smoke/1/session`);
   assert.equal(response.status, 200);
@@ -193,7 +193,6 @@ void test("GET /api/storage reports inventory and evictable idle clones, before 
   // show ("idle with nothing holding it" before a session is opened).
   const old = daysAgo(400);
   utimesSync(statePath, old, old);
-  installFakeGh(t);
   const { base } = await startTestServer(t, { withStorage: true });
 
   const payload = await json<StoragePayload>(await fetch(`${base}/api/storage`));
@@ -215,8 +214,8 @@ void test("GET /api/storage reports inventory and evictable idle clones, before 
 void test("GET /api/storage marks a clone protected once its session is live", async (t) => {
   const { cacheDir } = useTempEnv(t);
   const { headOid } = makeSessionClone(cacheDir, "octo", "smoke");
-  const gh = installFakeGh(t);
-  const { base } = await startTestServer(t, { withStorage: true });
+  const gh = fakeGitHub(t);
+  const { base } = await startTestServer(t, { withStorage: true, gh });
 
   await openSession(base, gh, headOid);
 
@@ -273,8 +272,8 @@ void test("POST /api/storage/gc removes the idle clone and never the one held by
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { cloneDir, headOid } = makeSessionClone(cacheDir, "octo", "smoke");
-  const gh = installFakeGh(t);
-  const { base } = await startTestServer(t, { withStorage: true });
+  const gh = fakeGitHub(t);
+  const { base } = await startTestServer(t, { withStorage: true, gh });
 
   await openSession(base, gh, headOid);
 
@@ -300,7 +299,6 @@ void test("POST /api/storage/gc removes the idle clone and never the one held by
 });
 
 void test("startServer without storage performs no fs access under the cache — the routes 503, the cache dir is never even created", async (t) => {
-  installFakeGh(t);
   const { cacheDir } = useTempEnv(t);
   const { base } = await startTestServer(t, { withStorage: false });
 
@@ -368,7 +366,6 @@ const rawRequest = (
   });
 
 void test("a DNS-rebinding-shaped request — real loopback TCP, a non-loopback Host the attacker's DNS pointed here — is rejected before it can evict anything", async (t) => {
-  installFakeGh(t);
   const { cacheDir } = useTempEnv(t);
   const idleDir = makeIdleClone(cacheDir, "idleowner", "idlerepo");
   const { base } = await startTestServer(t, { withStorage: true });

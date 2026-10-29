@@ -23,11 +23,13 @@ import {
 } from "../src/sessions.ts";
 import { parsePrPath, startServer } from "../src/server.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
+import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createScopeDeps, defaultScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import type { Ledger } from "../src/ledger.ts";
 import { createPrOwners, OwnedElsewhereError } from "../src/prOwners.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tryLock } from "../src/prLock.ts";
 import * as store from "../src/state.ts";
 import type { Mark } from "../src/state.ts";
@@ -46,12 +48,12 @@ beforeEach((t) => {
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
 const createSessionManager: typeof createManager = (openFn, cache, owners) =>
   createManager(
-    async (ref, ledger, previous) => adopt(await openFn!(ref, ledger, previous), ledger),
+    async (ref, ledger, previous) => adopt(await openFn(ref, ledger, previous), ledger),
     cache?.load
       ? {
           ...cache,
-          load: async (ref, ledger) => {
-            const found = await cache.load!(ref, ledger);
+          load: async (ref, ledger, account) => {
+            const found = await cache.load!(ref, ledger, account);
             if (!found) return found;
             if ("session" in found) return { ...found, session: adopt(found.session, ledger) };
             return adopt(found, ledger);
@@ -550,6 +552,7 @@ const fakeSession = (ref: PrRef, ledger = testLedger(emptyReviewState())): Sessi
   state: ledger.state,
   ledger,
   dir: "/tmp/fake",
+  account: fakeAccount(),
 });
 
 void test("the session manager opens once per ref and reopens after invalidate", async () => {
@@ -1063,7 +1066,15 @@ void test("a restored session with the default transport forbidden still rereads
     () => assert.fail("cache hit must not call openFn"),
     { load: (_r, l) => ({ session: adopt(rawSession, l) }) },
     testOwners(),
-    { github: fake.github, connectivity: fake.connectivity },
+    {
+      github: fake.github,
+      connectivity: fake.connectivity,
+      baseChangeDeps: createBaseChangeDeps({
+        github: fake.github,
+        connectivity: fake.connectivity,
+        account: fake.account,
+      }),
+    },
   );
 
   const entry = await manager.open(ref);
@@ -1218,7 +1229,10 @@ void test("injected-offline session's revision-only read never calls the default
     isOnline: () => false,
   };
 
-  const offlineScopeDeps = createScopeDeps({ connectivity: offlineConnectivity });
+  const offlineScopeDeps = createScopeDeps({
+    connectivity: offlineConnectivity,
+    account: session.account,
+  });
 
   // Pre-seed the resolved since scope with reason "offline"
   await ensureScope(session, { kind: "since", oid: missingOid }, offlineScopeDeps);

@@ -128,6 +128,7 @@ import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
+import { DiscardedResponseError } from "../api.ts";
 import {
   ImageDiffView,
   isImageFilename,
@@ -7144,7 +7145,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     null;
 
   const body = (): ReactNode => {
-    if (session.isError) {
+    if (session.isError && !(session.error instanceof DiscardedResponseError)) {
       return (
         <div className="empty">
           {session.error instanceof Error ? session.error.message : String(session.error)}

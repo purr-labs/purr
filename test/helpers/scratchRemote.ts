@@ -21,6 +21,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { builderGit } from "./fixtureGit.ts";
+import { rawPrResponse } from "./rawPrFixture.ts";
 
 export interface ScratchRemoteOptions {
   /** Commits on `main` before the PR branches off. */
@@ -381,7 +382,7 @@ export interface PrJsonOverrides {
  * oldest-first order gh emits. `baseRefOid: null` drops the key entirely —
  * the "a gh too old to emit it" case.
  */
-export const prJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = {}): string => {
+export const flatPrJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = {}): string => {
   const number = overrides.number ?? fixture.number;
   const commits = overrides.commits ?? fixture.prCommits.map((oid) => ({ oid }));
   const headRefOid = overrides.headRefOid ?? fixture.headOid;
@@ -419,3 +420,6 @@ export const prJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = {}):
     updatedAt: FIXED_DATE,
   });
 };
+
+export const prJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = {}): string =>
+  rawPrResponse(flatPrJson(fixture, overrides));

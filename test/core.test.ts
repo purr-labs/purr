@@ -32,6 +32,7 @@ import {
 } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { withEnv } from "./helpers/env.ts";
 
 /* ------------------------------------------------------------ diff parsing */
@@ -920,6 +921,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 
@@ -967,6 +969,7 @@ void test("shapeFor names each file's change regions and counts its changed line
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
@@ -1010,6 +1013,7 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
@@ -1038,6 +1042,7 @@ void test("diffsFor answers each path exactly as diffFor does for that path alon
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");
@@ -1089,6 +1094,7 @@ void test("diffFor detects renames without changes and with changes when queried
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
 

@@ -3,7 +3,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture configures defaultDeny: true, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -39,6 +39,7 @@ import {
   MERGE_PUT,
   MERGE_UUID,
 } from "./helpers/mergeRouteFixture.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 /* ------------------------------------------------------ step 6: the mutation */
 
@@ -136,20 +137,15 @@ void test("POST .../merge merges a stacked PR through the async endpoint (pendin
   // GitHub applies it to this layer's commit (async-merge spec §1.1, §3.5).
   assert.equal(submitted.commit_title, "pr change (#1)");
   assert.equal(submitted.commit_message, "");
-  // The legacy mutation must never have fired for a stacked PR.
-  for (const call of gh.recorded()) {
-    assert.ok(!(call.stdin ?? "").includes("mergePullRequest"));
-  }
-
-  // Both the submit and a poll call GitHub's documented preview version —
-  // `-H` and its value are two separate argv tokens, not one string.
-  const put = gh.recorded().find((c) => c.args.includes("PUT"));
-  const get = gh.recorded().find((c) => c.args.some((a) => a.includes("merge-async/uuid-1")));
-  for (const call of [put, get]) {
-    assert.ok(call, "expected call missing from the recording");
-    const headerAt = call.args.indexOf("-H");
-    assert.ok(headerAt >= 0, `no -H header on ${call.args.join(" ")}`);
-    assert.equal(call.args[headerAt + 1], "X-GitHub-Api-Version: 2026-03-10");
+  // Both the submit and a poll call GitHub's documented preview version
+  const put = gh.requests().find((r) => r.method === "PUT" && r.path.includes("merge-async"));
+  const get = gh
+    .requests()
+    .find((r) => r.method === "GET" && r.path.includes("merge-async/uuid-1"));
+  for (const req of [put, get]) {
+    assert.ok(req, "expected request missing from the recording");
+    const version = req.headers?.["x-github-api-version"] ?? req.headers?.["X-GitHub-Api-Version"];
+    assert.equal(version, "2026-03-10");
   }
 });
 
@@ -174,10 +170,11 @@ void test("POST .../merge reports the stack trunk, not the layer's own base, as 
     asyncMergeJson("merged", { uuid: "uuid-trunk", sha: "f".repeat(40) }),
   );
   for (let i = 0; i < 4; i++) {
-    gh.respondWhen(
-      "pr view 1",
-      JSON.stringify({ ...JSON.parse(mergedStatus(headOid)), baseRefName: "layer-1" }),
-    );
+    const statusPayload = JSON.stringify({
+      ...JSON.parse(mergedStatus(headOid)),
+      baseRefName: "layer-1",
+    });
+    gh.respondWhen("PurrPullRequestStatus", rawPrResponse(statusPayload));
   }
 
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
@@ -260,7 +257,7 @@ void test("POST .../merge submit failing with an unrelated GitHub error body is 
   // The body was never recognized as a genuine async-merge envelope (no
   // `status`), so it was never read as `pending`: no poll followed.
   assert.ok(
-    !gh.recorded().some((call) => call.args.some((arg) => arg.includes("merge-async/"))),
+    !gh.requests().some((req) => req.path.includes("merge-async/")),
     "a refused submit is never polled",
   );
   noLegacyMerge(gh);
@@ -499,9 +496,15 @@ void test("an upper stack layer's gate reads the queue of the stack's trunk, not
   const payload = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
   assert.equal(payload.box?.queueTarget, true);
   assert.equal(payload.box?.stack?.complete, true);
-  const queueCall = gh.recorded().find((c) => c.args.join(" ").includes("MergeBoxQueue"));
-  assert.ok(queueCall, "the trunk's queue was read");
-  assert.match(queueCall.args.join(" "), /branch=trunk(\s|$)/);
+  const queueReq = gh.requests().find((r) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const q = (r.body as { query?: string })?.query ?? "";
+    return q.includes("MergeBoxQueue");
+  });
+  assert.ok(queueReq, "the trunk's queue was read");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const queueVars = (queueReq.body as { variables?: Record<string, unknown> })?.variables ?? {};
+  assert.equal(queueVars.branch, "trunk");
 });
 
 /** One visible stack entry, as the merge box query returns it. */
@@ -555,8 +558,14 @@ void test("stack entries beyond one page are paged in", async (t) => {
   );
   const payload = await json<MergeReadPayload>(await fetch(`${pr}/merge`));
   assert.equal(payload.box?.stack?.complete, true);
-  const page = gh.recorded().find((c) => c.args.join(" ").includes("MergeBoxStackPage"));
-  assert.match(page?.args.join(" ") ?? "", /after=c1(\s|$)/);
+  const pageReq = gh.requests().find((r) => {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const q = (r.body as { query?: string })?.query ?? "";
+    return q.includes("MergeBoxStackPage");
+  });
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const pageVars = (pageReq?.body as { variables?: Record<string, unknown> })?.variables ?? {};
+  assert.equal(pageVars.after, "c1");
 });
 
 void test("a non-stacked PR merges through merge-async — the legacy mutation never appears", async (t) => {

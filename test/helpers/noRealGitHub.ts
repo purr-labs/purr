@@ -3,7 +3,7 @@
 // real directories, prevents test suites from reaching the real `gh` binary
 // on the PATH, and disables automatic git maintenance in test repositories.
 
-import { writeFileSync, chmodSync, readFileSync, existsSync } from "node:fs";
+import { writeFileSync, chmodSync, readFileSync, existsSync, mkdirSync } from "node:fs";
 import { join, delimiter } from "node:path";
 import { processTmpDir } from "./tmp.ts";
 
@@ -49,6 +49,10 @@ process.env.PURR_STATE_DIR = join(scratchHome, "state");
 process.env.PURR_CACHE_DIR = join(scratchHome, "cache");
 process.env.XDG_STATE_HOME = join(scratchHome, "xdg-state");
 process.env.XDG_CACHE_HOME = join(scratchHome, "xdg-cache");
+mkdirSync(process.env.PURR_STATE_DIR, { recursive: true });
+mkdirSync(process.env.PURR_CACHE_DIR, { recursive: true });
+mkdirSync(process.env.XDG_STATE_HOME, { recursive: true });
+mkdirSync(process.env.XDG_CACHE_HOME, { recursive: true });
 
 // 1. Disable automatic git maintenance and gc for test repositories
 // Inherited config entries were dropped in step 0: these are the only ones.
@@ -86,3 +90,69 @@ writeFileSync(ghScript, script, { mode: 0o755 });
 chmodSync(ghScript, 0o755);
 
 process.env.PATH = dir + (process.env.PATH ? `${delimiter}${process.env.PATH}` : "");
+
+// 3. Disallow remote git transports by default (opt-in per test for loopback HTTPS)
+process.env.GIT_ALLOW_PROTOCOL = "file";
+
+// 4. Block fetch to non-loopback hosts
+const originalFetch = globalThis.fetch;
+const isLoopbackHost = (hostname: string): boolean => {
+  return (
+    hostname === "localhost" ||
+    hostname === "127.0.0.1" ||
+    hostname === "::1" ||
+    hostname === "[::1]" ||
+    hostname === "0.0.0.0" ||
+    /^127\.\d+\.\d+\.\d+$/.test(hostname)
+  );
+};
+
+globalThis.fetch = function (input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  let urlStr: string;
+  if (typeof input === "string") {
+    urlStr = input;
+  } else if (input instanceof URL) {
+    urlStr = input.href;
+  } else if (typeof input === "object" && input !== null && "url" in input) {
+    urlStr = input.url;
+  } else {
+    urlStr = String(input);
+  }
+
+  try {
+    const parsed = new URL(urlStr);
+    if (!isLoopbackHost(parsed.hostname)) {
+      process.stderr.write(`purr tests: blocked fetch to non-loopback host: ${parsed.hostname}\n`);
+      process.exitCode = 1;
+      return Promise.reject(
+        new Error(`purr tests: blocked fetch to non-loopback host: ${parsed.hostname}`),
+      );
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith("purr tests:")) {
+      return Promise.reject(err);
+    }
+    // If URL parsing fails, let the original fetch handle or reject it
+  }
+
+  return originalFetch.call(globalThis, input, init);
+};
+
+// 5. Block real Bun.secrets access
+// oxlint-disable-next-line typescript/no-unsafe-type-assertion
+const bunGlobal = (globalThis as Record<string, unknown>).Bun as
+  | { secrets?: Record<string, unknown> }
+  | undefined;
+if (bunGlobal) {
+  bunGlobal.secrets = {
+    get: () => {
+      throw new Error("purr tests: real Bun.secrets access is blocked");
+    },
+    set: () => {
+      throw new Error("purr tests: real Bun.secrets access is blocked");
+    },
+    delete: () => {
+      throw new Error("purr tests: real Bun.secrets access is blocked");
+    },
+  };
+}

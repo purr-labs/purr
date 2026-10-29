@@ -1,0 +1,2580 @@
+{
+  "assignees": [],
+  "baseRefName": "gh/guilhermeleobas/577/base",
+  "closedAt": null,
+  "headRefOid": "123c8cb3188c99b581fc7620de18de1206c93c96",
+  "isDraft": false,
+  "latestReviews": [
+    {
+      "id": "",
+      "author": {
+        "login": "pytorchgreenlight"
+      },
+      "authorAssociation": "NONE",
+      "body": "",
+      "submittedAt": "2026-10-15T18:58:40Z",
+      "includesCreatedEdit": false,
+      "reactionGroups": [],
+      "state": "APPROVED",
+      "commit": {
+        "oid": ""
+      }
+    }
+  ],
+  "mergeCommit": null,
+  "mergeStateStatus": "CLEAN",
+  "mergeable": "MERGEABLE",
+  "mergedAt": null,
+  "mergedBy": null,
+  "reviewDecision": "APPROVED",
+  "reviewRequests": [],
+  "reviews": [
+    {
+      "id": "PRR_kwDOA-j9z88AAAABSh1Y2g",
+      "author": {
+        "login": "pytorchgreenlight"
+      },
+      "authorAssociation": "NONE",
+      "body": "",
+      "submittedAt": "2026-10-15T18:58:40Z",
+      "includesCreatedEdit": false,
+      "reactionGroups": [],
+      "state": "APPROVED",
+      "commit": {
+        "oid": "123c8cb3188c99b581fc7620de18de1206c93c96"
+      }
+    }
+  ],
+  "state": "OPEN",
+  "statusCheckRollup": [
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549628/job/116610250489",
+      "name": "check-ci / check-ci",
+      "startedAt": "2026-10-15T18:54:53Z",
+      "status": "COMPLETED",
+      "workflowName": "BC Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549540/job/116610250331",
+      "name": "ghstack-mergeability-check",
+      "startedAt": "2026-10-15T18:54:53Z",
+      "status": "COMPLETED",
+      "workflowName": "Check mergeability of ghstack PR"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610251125",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:54:53Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549702/job/116610252451",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:54:53Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610256144",
+      "name": "before-test / get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:51Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789543740/job/116610232921",
+      "name": "capture",
+      "startedAt": "2026-10-15T18:54:51Z",
+      "status": "COMPLETED",
+      "workflowName": "Hardened PR Review"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:52Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789546695/job/116610242099",
+      "name": "capture",
+      "startedAt": "2026-10-15T18:54:52Z",
+      "status": "COMPLETED",
+      "workflowName": "Hardened PR Review"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:04Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550534/job/116610259649",
+      "name": "check-ci / check-ci",
+      "startedAt": "2026-10-15T18:54:59Z",
+      "status": "COMPLETED",
+      "workflowName": "BC Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:57:10Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550381/job/116610257779",
+      "name": "ghstack-mergeability-check",
+      "startedAt": "2026-10-15T18:54:58Z",
+      "status": "COMPLETED",
+      "workflowName": "Check mergeability of ghstack PR"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:16Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610263332",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:00Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550621/job/116610264323",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:00Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:20Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610301541",
+      "name": "unit-test / get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:04Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610271632",
+      "name": "before-test / get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:00Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549628/job/116610258210",
+      "name": "bc_linter",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "BC Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610266957",
+      "name": "before-test / llm-retrieval",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259695",
+      "name": "Get changed files",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549702/job/116610260316",
+      "name": "linux-jammy-py3.11-gcc11",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:57:04Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550534/job/116610336945",
+      "name": "bc_linter",
+      "startedAt": "2026-10-15T18:55:08Z",
+      "status": "COMPLETED",
+      "workflowName": "BC Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:24Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434984",
+      "name": "Get changed files / get-changed-files",
+      "startedAt": "2026-10-15T18:55:21Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:01:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550621/job/116610425299",
+      "name": "linux-jammy-py3.11-gcc11 / build",
+      "startedAt": "2026-10-15T18:56:03Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471702",
+      "name": "unit-test / inductor-build-cuda132 / build",
+      "startedAt": "2026-10-15T18:57:11Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:01:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610425334",
+      "name": "before-test / llm-retrieval",
+      "startedAt": "2026-10-15T18:56:12Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610255860",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259429",
+      "name": "quick-checks",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549702/job/116610262146",
+      "name": "linux-docs",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:00:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434800",
+      "name": "quick-checks / lint",
+      "startedAt": "2026-10-15T18:55:44Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:07:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550621/job/116613456981",
+      "name": "linux-docs / build-docs-cpp-false",
+      "startedAt": "2026-10-15T19:02:21Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:06Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471756",
+      "name": "unit-test / inductor-halide-build / build",
+      "startedAt": "2026-10-15T18:57:06Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610270927",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:00Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:18:04Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550621/job/116613457117",
+      "name": "linux-docs / build-docs-python-false",
+      "startedAt": "2026-10-15T19:01:48Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259633",
+      "name": "pr-sanity-checks",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610268986",
+      "name": "before-test",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:57:12Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434352",
+      "name": "pr-sanity-checks",
+      "startedAt": "2026-10-15T18:55:22Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:02:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550621/job/116613457649",
+      "name": "linux-docs / memory-viz-tests",
+      "startedAt": "2026-10-15T19:01:43Z",
+      "status": "COMPLETED",
+      "workflowName": "docs-build"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:01Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471708",
+      "name": "unit-test / inductor-triton-cpu-build / build",
+      "startedAt": "2026-10-15T18:57:08Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:02:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116613514978",
+      "name": "before-test / get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T19:01:51Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259892",
+      "name": "workflow-checks",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:58:57Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434746",
+      "name": "workflow-checks / lint",
+      "startedAt": "2026-10-15T18:55:43Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:49Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471790",
+      "name": "unit-test / inductor-cpu-build / build",
+      "startedAt": "2026-10-15T18:57:36Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:27Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116613736892",
+      "name": "before-test / target-determination",
+      "startedAt": "2026-10-15T19:03:24Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610260166",
+      "name": "toc",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267242",
+      "name": "job-filter",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:59:01Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434656",
+      "name": "toc / lint",
+      "startedAt": "2026-10-15T18:55:42Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:03:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471868",
+      "name": "unit-test / inductor-cpu-core-build (3.11) / build",
+      "startedAt": "2026-10-15T18:57:18Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:25Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610441970",
+      "name": "job-filter / compute",
+      "startedAt": "2026-10-15T18:55:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:02:53Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471802",
+      "name": "unit-test / inductor-cpu-core-build (3.12) / build",
+      "startedAt": "2026-10-15T18:57:03Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:03:12Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610471803",
+      "name": "unit-test / inductor-cpu-core-build (3.13) / build",
+      "startedAt": "2026-10-15T18:57:02Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259818",
+      "name": "Test tools",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610266568",
+      "name": "linux-jammy-py3.14t-clang21",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:00:57Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434908",
+      "name": "Test tools / lint",
+      "startedAt": "2026-10-15T18:56:04Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T22:28:32Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615769549",
+      "name": "unit-test / inductor-test-cuda132 / test (inductor_distributed, 1, 1, mt-l-x86aavx2-45-167-a10g-4)",
+      "startedAt": "2026-10-15T21:32:09Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:05:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610442192",
+      "name": "linux-jammy-py3.14t-clang21 / build",
+      "startedAt": "2026-10-15T18:56:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T21:00:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615769764",
+      "name": "unit-test / inductor-test-cuda132 / test (inductor_cpp_wrapper, 1, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:18:55Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T21:01:55Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615769733",
+      "name": "unit-test / inductor-test-cuda132 / test (inductor_cpp_wrapper, 2, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:18:52Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259947",
+      "name": "Test collect_env",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610266677",
+      "name": "dynamo-cpython-build",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:57:49Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434514",
+      "name": "Test collect_env (with_torch, linux.24_04.4x)",
+      "startedAt": "2026-10-15T18:55:21Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:01:16Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615586083",
+      "name": "unit-test / inductor-halide-test / test (inductor-halide, 1, 1, mt-l-x86iavx512-48-384)",
+      "startedAt": "2026-10-15T19:06:18Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:05:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610441898",
+      "name": "dynamo-cpython-build / build",
+      "startedAt": "2026-10-15T18:56:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:56:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434602",
+      "name": "Test collect_env (without_torch, linux.24_04.4x)",
+      "startedAt": "2026-10-15T18:55:22Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:56:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434941",
+      "name": "Test collect_env (older_python_version, linux.24_04.4x)",
+      "startedAt": "2026-10-15T18:55:22Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259747",
+      "name": "Link checks",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267611",
+      "name": "linux-jammy-py3.11-gcc11",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:00:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610435354",
+      "name": "Link checks / lint-urls / lint",
+      "startedAt": "2026-10-15T18:57:15Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:17:56Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615554715",
+      "name": "unit-test / linux-jammy-cpu-py3.12-gcc11-inductor-triton-cpu / test (inductor-triton-cpu, 1, 1, mt-l-x86iamx-32-128)",
+      "startedAt": "2026-10-15T19:07:18Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:03:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506618",
+      "name": "linux-jammy-py3.11-gcc11 / build",
+      "startedAt": "2026-10-15T18:57:25Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267047",
+      "name": "linux-jammy-aarch64-py3.11",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:00:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610435231",
+      "name": "Link checks / lint-xrefs / lint",
+      "startedAt": "2026-10-15T18:56:12Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:58:39Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615930187",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 1, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:09:24Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:01:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506494",
+      "name": "linux-jammy-aarch64-py3.11 / build",
+      "startedAt": "2026-10-15T18:56:23Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:07:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615929954",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 2, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:09:24Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:02:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615929906",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 3, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:09:06Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:00:44Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615929977",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 4, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:09:55Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:25:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615930037",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 5, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:08:58Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:59:25Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615930063",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 6, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:09:56Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:54:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615929945",
+      "name": "unit-test / inductor-cpu-test / test (inductor_amx, 7, 7, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:08:45Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:53Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615930018",
+      "name": "unit-test / inductor-cpu-test / test (inductor_aoti_fallback, 1, 2, mt-l-x86iamx-8-64, unstable)",
+      "startedAt": "2026-10-15T19:09:24Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:26:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116615929982",
+      "name": "unit-test / inductor-cpu-test / test (inductor_aoti_fallback, 2, 2, mt-l-x86iamx-8-64, unstable)",
+      "startedAt": "2026-10-15T19:08:47Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "CANCELLED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610259370",
+      "name": "doc-redirects-check",
+      "startedAt": "2026-10-15T18:54:54Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267408",
+      "name": "linux-jammy-py3.11-gcc11-no-ops",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:57:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610434502",
+      "name": "doc-redirects-check",
+      "startedAt": "2026-10-15T18:55:22Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230635",
+      "name": "unit-test / inductor-cpu-core-test (3.11) / test (inductor_core, 1, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:04:04Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:03:05Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506487",
+      "name": "linux-jammy-py3.11-gcc11-no-ops / build",
+      "startedAt": "2026-10-15T18:57:26Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230851",
+      "name": "unit-test / inductor-cpu-core-test (3.11) / test (inductor_core, 2, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:56Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:41Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230670",
+      "name": "unit-test / inductor-cpu-core-test (3.12) / test (inductor_core, 1, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:55Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:37:25Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230786",
+      "name": "unit-test / inductor-cpu-core-test (3.12) / test (inductor_core, 2, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:04:06Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:34:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230742",
+      "name": "unit-test / inductor-cpu-core-test (3.13) / test (inductor_core, 1, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:54Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:35:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116614230771",
+      "name": "unit-test / inductor-cpu-core-test (3.13) / test (inductor_core, 2, 2, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:04:00Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610261304",
+      "name": "lintrunner-clang-partial",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:24Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610500265",
+      "name": "lintrunner-clang-partial",
+      "startedAt": "2026-10-15T18:55:25Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610269209",
+      "name": "linux-jammy-py3.11-clang21-asan",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:55:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610300864",
+      "name": "get-label-type / runner-determinator",
+      "startedAt": "2026-10-15T18:55:04Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:10:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506344",
+      "name": "linux-jammy-py3.11-clang21-asan / build",
+      "startedAt": "2026-10-15T18:57:24Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610261365",
+      "name": "lintrunner-pyrefly-partial",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267265",
+      "name": "linux-jammy-py3.11-clang21",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:01:56Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610498366",
+      "name": "lintrunner-pyrefly-partial / lint",
+      "startedAt": "2026-10-15T18:57:25Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:07:09Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610483569",
+      "name": "inductor-build-cuda132 / build",
+      "startedAt": "2026-10-15T18:57:22Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:04:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506217",
+      "name": "linux-jammy-py3.11-clang21 / build",
+      "startedAt": "2026-10-15T18:57:09Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:54Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549661/job/116610261373",
+      "name": "lintrunner-noclang-partial",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610268539",
+      "name": "linux-jammy-py3.14-clang21",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:01:49Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550554/job/116610498039",
+      "name": "lintrunner-noclang-partial / lint",
+      "startedAt": "2026-10-15T18:57:09Z",
+      "status": "COMPLETED",
+      "workflowName": "Lint"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:08:04Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610483420",
+      "name": "inductor-build-cuda134 / build",
+      "startedAt": "2026-10-15T18:57:34Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:03:05Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506192",
+      "name": "linux-jammy-py3.14-clang21 / build",
+      "startedAt": "2026-10-15T18:57:25Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267864",
+      "name": "linux-jammy-cuda13.2-cudnn9-py3.11-clang20",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:07:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116610483584",
+      "name": "inductor-cpu-build / build",
+      "startedAt": "2026-10-15T18:57:33Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:07:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506164",
+      "name": "linux-jammy-cuda13.2-cudnn9-py3.11-clang20 / build",
+      "startedAt": "2026-10-15T18:57:33Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267147",
+      "name": "linux-jammy-py3.11-gcc11-mobile-lightweight-dispatch-build",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:35:35Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616087080",
+      "name": "inductor-test-cuda132 / test (inductor_huggingface, 1, 1, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:13Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:06:41Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506381",
+      "name": "linux-jammy-py3.11-gcc11-mobile-lightweight-dispatch-build / build",
+      "startedAt": "2026-10-15T18:57:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:43:21Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616086951",
+      "name": "inductor-test-cuda132 / test (inductor_timm, 1, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:19:50Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:48:36Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616087085",
+      "name": "inductor-test-cuda132 / test (inductor_timm, 2, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:04Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:48:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616086949",
+      "name": "inductor-test-cuda132 / test (inductor_torchbench, 1, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:20:02Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:30:49Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616086908",
+      "name": "inductor-test-cuda132 / test (inductor_torchbench, 2, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:20:33Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610268915",
+      "name": "linux-jammy-rocm-py3.11",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:37:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616516675",
+      "name": "inductor-test-cuda134 / test (inductor_huggingface, 1, 1, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:51Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506364",
+      "name": "linux-jammy-rocm-py3.11 / build",
+      "startedAt": "2026-10-15T18:57:33Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:49:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616516505",
+      "name": "inductor-test-cuda134 / test (inductor_timm, 1, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:22:25Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:52:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616516415",
+      "name": "inductor-test-cuda134 / test (inductor_timm, 2, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:34Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:54:42Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616516414",
+      "name": "inductor-test-cuda134 / test (inductor_torchbench, 1, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:08Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:30:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616516637",
+      "name": "inductor-test-cuda134 / test (inductor_torchbench, 2, 2, mt-l-x86aavx2-11-41-a10g)",
+      "startedAt": "2026-10-15T19:21:52Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267357",
+      "name": "linux-noble-xpu-n-py3.11",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:59:48Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237693",
+      "name": "inductor-cpu-test / test (cpu_inductor_torchbench, 1, 2, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:11:00Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:10:08Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116610506587",
+      "name": "linux-noble-xpu-n-py3.11 / build",
+      "startedAt": "2026-10-15T18:57:25Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:29:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237666",
+      "name": "inductor-cpu-test / test (cpu_inductor_torchbench, 2, 2, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:10:39Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:32:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237754",
+      "name": "inductor-cpu-test / test (cpu_inductor_huggingface, 1, 1, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:10:32Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:22:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237884",
+      "name": "inductor-cpu-test / test (cpu_inductor_timm, 1, 2, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:10:32Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:23:53Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237658",
+      "name": "inductor-cpu-test / test (cpu_inductor_timm, 2, 2, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:10:02Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:03Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789563214/job/116616237721",
+      "name": "inductor-cpu-test / test (inductor_torchbench_cpu_smoketest_perf, 1, 1, mt-l-bx86iamx-92-167)",
+      "startedAt": "2026-10-15T19:09:48Z",
+      "status": "COMPLETED",
+      "workflowName": "inductor"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610269216",
+      "name": "linux-jammy-py3.14t-clang21",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:50:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755247",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 1, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:19Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:46:39Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755071",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 2, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:16Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755120",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 3, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:14Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755256",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 4, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755249",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 5, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:26Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755367",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 6, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:26Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:19Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755238",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 7, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:41:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755358",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 8, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:20Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:06Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755430",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 9, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:27Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755219",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 10, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:25Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:45:45Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755346",
+      "name": "linux-jammy-py3.14t-clang21 / test (default, 11, 11, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:17Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:34:03Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755527",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 1, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:26:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755428",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 2, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:21Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:28:08Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755513",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 3, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:16Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755565",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 4, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:26Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:56Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755260",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 5, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755540",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 6, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:26Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755461",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 7, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:21Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:27:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755499",
+      "name": "linux-jammy-py3.14t-clang21 / test (dynamo_wrapped, 8, 8, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:15:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755392",
+      "name": "linux-jammy-py3.14t-clang21 / test (einops, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:12Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:12:20Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755561",
+      "name": "linux-jammy-py3.14t-clang21 / test (openreg, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:06:58Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610267982",
+      "name": "dynamo-cpython-test",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:22:52Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615316719",
+      "name": "dynamo-cpython-test / test (dynamo_cpython, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:06:00Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610270173",
+      "name": "linux-jammy-py3.11-gcc11",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:51:58Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755519",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 1, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:14Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:46:13Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755592",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 2, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:12Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755736",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 3, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:20Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:39:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755469",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 4, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:14Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755763",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 5, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:27Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:04Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755732",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 6, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:27Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755716",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 7, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:17Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:48Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755893",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 8, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:21Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:42:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755685",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 9, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:14Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:41:26Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755721",
+      "name": "linux-jammy-py3.11-gcc11 / test (default, 10, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:33:44Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755436",
+      "name": "linux-jammy-py3.11-gcc11 / test (docs_test, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:00Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:12:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755975",
+      "name": "linux-jammy-py3.11-gcc11 / test (jit_legacy, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:18:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755767",
+      "name": "linux-jammy-py3.11-gcc11 / test (backwards_compat, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:06Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:33:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755680",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 1, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:24Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755731",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 2, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:34Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:03Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755523",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 3, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:23Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:28:06Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755637",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 4, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:29Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:23:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755995",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 5, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:48Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:30:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755841",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 6, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:40Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755921",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 7, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:44Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:39:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755796",
+      "name": "linux-jammy-py3.11-gcc11 / test (distributed, 8, 8, mt-l-x86iamx-8-64)",
+      "startedAt": "2026-10-15T19:07:45Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:14:14Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755608",
+      "name": "linux-jammy-py3.11-gcc11 / test (numpy_2_x, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:01Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:12:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755692",
+      "name": "linux-jammy-py3.11-gcc11 / test (libtorch_agnostic_targetting, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:06Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:13:50Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756029",
+      "name": "linux-jammy-py3.11-gcc11 / test (openreg, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610269045",
+      "name": "linux-jammy-aarch64-py3.11",
+      "startedAt": "2026-10-15T18:54:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:33:54Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755254",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 1, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:41Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:32:58Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755006",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 2, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:25Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615754931",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 3, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:51Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:28:31Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615754902",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 4, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:27Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:33:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615754984",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 5, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:32Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:26:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615754862",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 6, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:01Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:26:36Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755210",
+      "name": "linux-jammy-aarch64-py3.11 / test (default, 7, 7, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:32Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:12:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615754967",
+      "name": "linux-jammy-aarch64-py3.11 / test (openreg, 1, 1, mt-l-arm64g4-16-62)",
+      "startedAt": "2026-10-15T19:07:31Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610270386",
+      "name": "linux-jammy-py3.11-clang21-asan",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:45:06Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617697099",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 1, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:48:24Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696780",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 2, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:17Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:09Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696927",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 3, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:41:01Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696922",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 4, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:40Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:37Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696817",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 5, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:33Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696999",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 6, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:25Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696853",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 7, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:39Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:10Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696828",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 8, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:43:24Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696785",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 9, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:22Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:37:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696761",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 10, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:34Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617697667",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 11, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:55Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:42:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696903",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 12, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:39Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:39Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696775",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 13, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:23Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:55Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696912",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 14, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:39Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:42:51Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696872",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 15, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:29Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:42:41Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617697161",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 16, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:38Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:41:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696958",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 17, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:35Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617696836",
+      "name": "linux-jammy-py3.11-clang21-asan / test (default, 18, 18, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:30Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:22:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116617697086",
+      "name": "linux-jammy-py3.11-clang21-asan / test (openreg, 1, 1, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:12:38Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610269248",
+      "name": "linux-jammy-py3.11-clang21",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755755",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 1, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:20Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:50Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755807",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 2, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:19Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:47Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755914",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 3, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:24Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:05Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755913",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 4, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:29Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:40:29Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755977",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 5, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:28Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:38:24Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755984",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 6, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:28Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:44:21Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756173",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 7, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:28Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:37:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756062",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 8, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:28Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:41:16Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755963",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 9, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:24Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:46:00Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755862",
+      "name": "linux-jammy-py3.11-clang21 / test (default, 10, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:09:23Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:33:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756003",
+      "name": "linux-jammy-py3.11-clang21 / test (crossref, 1, 5, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:26:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755820",
+      "name": "linux-jammy-py3.11-clang21 / test (crossref, 2, 5, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:38Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:17:15Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755928",
+      "name": "linux-jammy-py3.11-clang21 / test (crossref, 3, 5, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:18Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:17Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755813",
+      "name": "linux-jammy-py3.11-clang21 / test (crossref, 4, 5, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:34Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:24:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755687",
+      "name": "linux-jammy-py3.11-clang21 / test (crossref, 5, 5, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:12Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:25:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755922",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 1, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:14Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:24:54Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755934",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 2, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:23:42Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755999",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 3, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:13Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:22:55Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756263",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 4, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:40Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:21:33Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755960",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 5, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:27Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:23:40Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755954",
+      "name": "linux-jammy-py3.11-clang21 / test (dynamo_wrapped, 6, 6, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:35Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:15:23Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615755908",
+      "name": "linux-jammy-py3.11-clang21 / test (einops, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:31Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:14:44Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116615756071",
+      "name": "linux-jammy-py3.11-clang21 / test (openreg, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:07:38Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:54:55Z",
+      "conclusion": "SKIPPED",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789549832/job/116610269468",
+      "name": "linux-jammy-py3.14-clang21",
+      "startedAt": "2026-10-15T18:54:56Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155143",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 1, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:41Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:32:02Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155084",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 2, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:39Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:29:50Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155264",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 3, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:42Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:31:27Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155047",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 4, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:41Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:32:22Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155182",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 5, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:43Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:32Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155038",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 6, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:40Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:20Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155067",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 7, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:41Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:29:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155202",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 8, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:42Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:36:12Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155318",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 9, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:43Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:39:18Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155098",
+      "name": "linux-jammy-py3.14-clang21 / test (default, 10, 10, mt-l-x86iavx512-16-128)",
+      "startedAt": "2026-10-15T19:03:41Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:21:34Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155174",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 1, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:46Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T20:01:59Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155246",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 2, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:17:58Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155070",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 3, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:45Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:55:11Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155162",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 4, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:37Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:17:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155535",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 5, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:49Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:20:28Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155096",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 6, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:46Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:21:38Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155042",
+      "name": "linux-jammy-py3.14-clang21 / test (dynamo_wrapped, 7, 7, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:43Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:14:06Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155361",
+      "name": "linux-jammy-py3.14-clang21 / test (einops, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:50Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T19:09:03Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://github.com/pytorch/pytorch/actions/runs/38789550778/job/116614155431",
+      "name": "linux-jammy-py3.14-clang21 / test (openreg, 1, 1, mt-l-x86iavx512-8-64)",
+      "startedAt": "2026-10-15T19:03:36Z",
+      "status": "COMPLETED",
+      "workflowName": "pull"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T22:34:39Z",
+      "conclusion": "NEUTRAL",
+      "detailsUrl": "https://github.com/pytorch",
+      "name": "Dr.CI",
+      "startedAt": "2026-10-15T22:34:39Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    },
+    {
+      "__typename": "StatusContext",
+      "context": "EasyCLA",
+      "startedAt": "2026-10-15T18:55:04Z",
+      "state": "SUCCESS",
+      "targetUrl": "https://easycla.lfx.linuxfoundation.org/#/?version=2"
+    },
+    {
+      "__typename": "CheckRun",
+      "completedAt": "2026-10-15T18:56:03Z",
+      "conclusion": "SUCCESS",
+      "detailsUrl": "https://code.facebook.com",
+      "name": "Meta Internal-Only Changes Check",
+      "startedAt": "2026-10-15T18:56:03Z",
+      "status": "COMPLETED",
+      "workflowName": ""
+    }
+  ],
+  "title": "[dynamo] Skip linalg.inv repro tests when PyTorch is built without LAPACK",
+  "updatedAt": "2026-10-15T22:33:37Z"
+}

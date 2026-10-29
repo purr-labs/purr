@@ -19,9 +19,10 @@ import { join } from "node:path";
 import { lastReviewPayloadFor, openSessionFor } from "../src/review.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import { applyReviewWrite } from "../src/reviewWrites.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testOwners } from "./helpers/ledger.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -54,7 +55,7 @@ const oid = (dir: string, rev = "HEAD"): string => shell(dir, `git rev-parse ${r
  * built inline the way `test/review.test.ts`'s own `prJson` helper does.
  */
 const prJson = (opts: { baseRefName: string; headRefOid: string; commitOids: string[] }): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_stackmerge2",
     number: 2,
     title: "layer 2",
@@ -88,7 +89,7 @@ const prJson = (opts: { baseRefName: string; headRefOid: string; commitOids: str
 
 void test("cascade rebase: reviewed marks survive, range narrows to one commit, since baseline replays onto the new base", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = tmpDir(t, "purr-stackmerge-");
 
   // The bare origin, built via a throwaway work clone (never used as the
@@ -135,6 +136,8 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     number: 2,
     dir: cloneDir,
     ledger: await testOwners().acquire("octo/stack", 2),
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   assert.equal(first.base, layer1B, "the merge base is layer-1's tip, not main's");
   assert.equal(first.head, layer2C);
@@ -182,6 +185,8 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
     number: 2,
     dir: cloneDir,
     ledger: await testOwners().acquire("octo/stack", 2),
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   rebuilt.reviewCommits = [layer2C];
 
@@ -226,7 +231,7 @@ void test("cascade rebase: reviewed marks survive, range narrows to one commit, 
 
 void test("cascade rebase on a MANAGED shallow clone: the shallow file stays internally consistent", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = tmpDir(t, "purr-stackmerge-shallow-");
 
   const originDir = join(root, "github.com", "octo", "stackshallow.git");
@@ -265,15 +270,19 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
 
   // `mergeBaseFor`'s REST call, faked by argv (a REST call carries no
   // GraphQL body — `respondWhen` matches the joined argv instead, per
-  // `installFakeGh`'s own doc). Both the merge-base compare call and the
+  // `fakeGitHub`'s own doc). Both the merge-base compare call and the
   // `gh pr view` call go through `respondWhen` rather than mixing in the
-  // plain FIFO `respond` queue: `installFakeGh`'s FIFO queue is indexed by
+  // plain FIFO `respond` queue: `fakeGitHub`'s FIFO queue is indexed by
   // EVERY call's global position (matched-by-rule or not), so a `respond`
   // queued between two `respondWhen`-matched calls lands on the wrong
   // invocation the moment a second round of both calls happens. Matching
   // the PR payload by its own distinctive field-list content sidesteps that
   // entirely and keeps each round's answer paired with the round it belongs to.
   gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: layer1B } }));
+  gh.respondWhen(
+    "PurrPullRequest",
+    prJson({ baseRefName: "layer-1", headRefOid: layer2C, commitOids: [layer2C] }),
+  );
   gh.respondWhen(
     "id,number,title",
     prJson({ baseRefName: "layer-1", headRefOid: layer2C, commitOids: [layer2C] }),
@@ -284,6 +293,8 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     dir: managedDir,
     ledger: await testOwners().acquire("octo/stack", 2),
     managed: true,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   assert.equal(first.base, layer1B);
   assert.equal(first.head, layer2C);
@@ -310,6 +321,10 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
   // as `fetchPullRequestShallow`'s own doc describes.
   gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: mainM } }));
   gh.respondWhen(
+    "PurrPullRequest",
+    prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }),
+  );
+  gh.respondWhen(
     "id,number,title",
     prJson({ baseRefName: "main", headRefOid: layer2C2, commitOids: [layer2C2] }),
   );
@@ -319,6 +334,8 @@ void test("cascade rebase on a MANAGED shallow clone: the shallow file stays int
     dir: managedDir,
     ledger: await testOwners().acquire("octo/stack", 2),
     managed: true,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
 
   assert.equal(

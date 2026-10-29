@@ -10,7 +10,8 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { T0, claim, accepted } from "./helpers/mergeOpFixtures.ts";
 import { createMergeOpStore, MergeOpStoreError } from "../src/mergeOps.ts";
 import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
-import { GhTimeoutError, type AsyncMergeResponse } from "../src/github.ts";
+import type { AsyncMergeResponse } from "../src/github.ts";
+import { GitHubTimeoutError } from "../src/githubErrors.ts";
 
 const watched = () => [{ owner: "o", repo: "r", number: 1 }];
 const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconciler>[0]> = {}) => {
@@ -62,7 +63,7 @@ void test("pending → transport error → pending records the recovery", async 
   const answers: (() => Promise<AsyncMergeResponse>)[] = [
     async () => ({ httpStatus: 200, status: "pending" }),
     async () => {
-      throw new GhTimeoutError("x");
+      throw new GitHubTimeoutError("x");
     },
     async () => ({ httpStatus: 200, status: "pending" }),
   ];

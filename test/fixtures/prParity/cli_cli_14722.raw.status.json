@@ -1,0 +1,839 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_kwDODKw3uc8AAAABI7rK9Q",
+        "number": 14722,
+        "headRefOid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a",
+        "updatedAt": "2026-10-16T21:43:29Z",
+        "statusCheckRollup": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:24Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203700042"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:45Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204209933"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:49Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204233183"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Code Scanning"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:08Z",
+                        "completedAt": "2026-10-16T21:23:57Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754482/job/117201648201"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:08Z",
+                        "completedAt": "2026-10-16T21:22:57Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754484/job/117201648843"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external / label_issues",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:21:12Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201653325"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (ubuntu-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649730"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL-Build (actions, none, security-and-quality)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Code Scanning"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:22:05Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754482/job/117201648600"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (windows-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:30:50Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649846"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (macos-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:15Z",
+                        "completedAt": "2026-10-16T21:28:46Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649628"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-from-default-branch",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:20Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203673245"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-from-default-branch",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:46Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204217584"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-from-default-branch",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:49Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204233249"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-from-default-branch / close-from-default-branch",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201655350"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "govulncheck",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:21:34Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754484/job/117201648391"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (ubuntu-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:08Z",
+                        "completedAt": "2026-10-16T21:22:29Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649439"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (windows-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:09Z",
+                        "completedAt": "2026-10-16T21:23:10Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649601"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (macos-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:15Z",
+                        "completedAt": "2026-10-16T21:22:44Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968754670/job/117201649851"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / check-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201655086"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / check-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:14Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203634160"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / check-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:46Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204214142"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / check-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:49Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204233046"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201655105"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:21Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203680743"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:39Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204170659"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:49Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204233190"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201655314"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:24Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203696400"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:47Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204220272"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:59Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204295542"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-no-help-wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201655174"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-no-help-wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:14Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203633662"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-no-help-wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:39Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204169976"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-no-help-wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:48Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204232237"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "ready-for-review",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:21:06Z",
+                        "completedAt": "2026-10-16T21:21:06Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38968755309/job/117201654932"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "ready-for-review",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:26:19Z",
+                        "completedAt": "2026-10-16T21:26:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969358554/job/117203670005"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "ready-for-review",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:45Z",
+                        "completedAt": "2026-10-16T21:27:38Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969518720/job/117204208266"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "ready-for-review",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-16T21:27:49Z",
+                        "completedAt": "2026-10-16T21:27:48Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38969537532/job/117204232909"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL",
+                        "checkSuite": {
+                          "workflowRun": null
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-16T21:21:55Z",
+                        "completedAt": "2026-10-16T21:21:58Z",
+                        "detailsUrl": "https://github.com/cli/cli/runs/117201960297"
+                      }
+                    ],
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "Mzk"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reviewRequests": {
+          "nodes": [
+            {
+              "requestedReviewer": {
+                "__typename": "User",
+                "login": "niik",
+                "name": "Markus Olsson"
+              }
+            }
+          ]
+        },
+        "latestReviews": {
+          "nodes": [
+            {
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "authorAssociation": "CONTRIBUTOR",
+              "submittedAt": "2026-10-16T21:22:40Z",
+              "body": "<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nThe focused help-text change clarifies existing behavior, with no unresolved findings.\n\n**No open issues** 🎉\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nClarifies release creation atomicity and immutability in `gh release create` help without changing command behavior.\n\n**Changes:**\n- Explains that draft creation, asset uploads, and publication are not atomic.\n- Clarifies that `--draft` leaves the release unpublished.\n- States that authorized users and workflows can modify drafts before publication.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/​cmd/​release/​create/​create.go` | Updates help text describing release creation phases and draft mutability. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+              "state": "COMMENTED"
+            },
+            {
+              "author": {
+                "login": "babakks"
+              },
+              "authorAssociation": "MEMBER",
+              "submittedAt": "2026-10-16T21:30:54Z",
+              "body": "",
+              "state": "APPROVED"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_kwDODKw3uc8AAAABSwjouQ",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "authorAssociation": "CONTRIBUTOR",
+              "submittedAt": "2026-10-16T21:22:40Z",
+              "body": "<!-- ccr-overview-v2 -->\n\n### 🟢 Approval recommended\n\nThe focused help-text change clarifies existing behavior, with no unresolved findings.\n\n**No open issues** 🎉\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nClarifies release creation atomicity and immutability in `gh release create` help without changing command behavior.\n\n**Changes:**\n- Explains that draft creation, asset uploads, and publication are not atomic.\n- Clarifies that `--draft` leaves the release unpublished.\n- States that authorized users and workflows can modify drafts before publication.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/​cmd/​release/​create/​create.go` | Updates help text describing release creation phases and draft mutability. |\n</details>\n\n<sub>Review effort: Balanced</sub>",
+              "state": "COMMENTED",
+              "commit": {
+                "oid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a"
+              },
+              "reactionGroups": [
+                {
+                  "content": "THUMBS_UP",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "THUMBS_DOWN",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "LAUGH",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HOORAY",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "CONFUSED",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HEART",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "ROCKET",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "EYES",
+                  "users": {
+                    "totalCount": 0
+                  }
+                }
+              ]
+            },
+            {
+              "id": "PRR_kwDODKw3uc8AAAABSwoq0A",
+              "author": {
+                "login": "babakks"
+              },
+              "authorAssociation": "MEMBER",
+              "submittedAt": "2026-10-16T21:30:54Z",
+              "body": "",
+              "state": "APPROVED",
+              "commit": {
+                "oid": "9e1e1c929f882fd93e1c67ea520a4529352aab9a"
+              },
+              "reactionGroups": [
+                {
+                  "content": "THUMBS_UP",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "THUMBS_DOWN",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "LAUGH",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HOORAY",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "CONFUSED",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HEART",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "ROCKET",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "EYES",
+                  "users": {
+                    "totalCount": 0
+                  }
+                }
+              ]
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xNlQyMTozMDo1NFq0MjAyNi0xMC0xNlQyMTozMDo1NFrPAAAAAUsKKtA="
+          },
+          "totalCount": 2
+        },
+        "state": "MERGED",
+        "isDraft": false,
+        "title": "Clarify release creation atomicity and immutability",
+        "assignees": {
+          "nodes": [],
+          "totalCount": 0
+        },
+        "reviewDecision": "APPROVED",
+        "baseRefName": "trunk",
+        "mergedAt": "2026-10-16T21:43:26Z",
+        "mergedBy": {
+          "login": "bdehamer",
+          "id": "MDQ6VXNlcjM5ODAyNw==",
+          "name": "Brian DeHamer"
+        },
+        "mergeCommit": {
+          "oid": "fa92838bef95fe4a29c1587693885d5e9bdb6cf1"
+        },
+        "closedAt": "2026-10-16T21:43:26Z",
+        "mergeStateStatus": "UNKNOWN",
+        "mergeable": "UNKNOWN"
+      }
+    }
+  }
+}

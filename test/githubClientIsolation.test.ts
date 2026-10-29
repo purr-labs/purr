@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
@@ -16,31 +17,6 @@ import {
 } from "../src/server.ts";
 import { addEntry, replayAllOutboxes, lastSyncResult, resetReplayForTests } from "../src/outbox.ts";
 import type { ConnectivityPayload, ReviewPayload } from "@purr/api-types";
-
-void test("isolation: cached gh auth token is scoped to each client", async (t) => {
-  const fakeA = fakeGitHub(t);
-  const fakeB = fakeGitHub(t);
-
-  fakeA.respond("token-alpha\n");
-  fakeB.respond("token-beta\n");
-
-  const tokenA1 = await fakeA.client.ghTokenAsync();
-  const tokenB1 = await fakeB.client.ghTokenAsync();
-
-  assert.equal(tokenA1, "token-alpha");
-  assert.equal(tokenB1, "token-beta");
-
-  // Subsequent reads read from each client's own cache without consuming new payloads
-  const tokenA2 = await fakeA.client.ghTokenAsync();
-  const tokenB2 = await fakeB.client.ghTokenAsync();
-
-  assert.equal(tokenA2, "token-alpha");
-  assert.equal(tokenB2, "token-beta");
-
-  // Client A only consumed 1 payload; client B only consumed 1 payload
-  assert.equal(fakeA.calls().length, 1);
-  assert.equal(fakeB.calls().length, 1);
-});
 
 void test("isolation: repository-id cache and eviction are scoped to each client", async (t) => {
   const fakeA = fakeGitHub(t);
@@ -59,13 +35,13 @@ void test("isolation: repository-id cache and eviction are scoped to each client
     JSON.stringify({ url: "https://github.com/user-attachments/assets/uuid-b" }),
   );
 
-  const urlA = await fakeA.client.uploadUserAttachmentAsync({
+  const urlA = await fakeA.github.uploadUserAttachmentAsync({
     repo: "org/repo",
     name: "photo.png",
     contentType: "image/png",
     bytes: Buffer.from("image-a"),
   });
-  const urlB = await fakeB.client.uploadUserAttachmentAsync({
+  const urlB = await fakeB.github.uploadUserAttachmentAsync({
     repo: "org/repo",
     name: "photo.png",
     contentType: "image/png",
@@ -76,14 +52,18 @@ void test("isolation: repository-id cache and eviction are scoped to each client
   assert.equal(urlB, "https://github.com/user-attachments/assets/uuid-b");
 
   // Client A upload recorded repository_id=101
-  const [aRepoCall, aAssetCall] = fakeA.recorded();
-  assert(aRepoCall?.args.includes("repos/org/repo"));
-  assert(aAssetCall?.args.some((arg) => arg.includes("repository_id=101")));
+  const [aRepoReq, aAssetReq] = fakeA.requests();
+  assert.equal(aRepoReq?.endpoint, "rest");
+  assert.equal(aRepoReq?.path, "/repos/org/repo");
+  assert.equal(aAssetReq?.endpoint, "uploads");
+  assert.equal(aAssetReq?.query?.repository_id, "101");
 
   // Client B upload recorded repository_id=202
-  const [bRepoCall, bAssetCall] = fakeB.recorded();
-  assert(bRepoCall?.args.includes("repos/org/repo"));
-  assert(bAssetCall?.args.some((arg) => arg.includes("repository_id=202")));
+  const [bRepoReq, bAssetReq] = fakeB.requests();
+  assert.equal(bRepoReq?.endpoint, "rest");
+  assert.equal(bRepoReq?.path, "/repos/org/repo");
+  assert.equal(bAssetReq?.endpoint, "uploads");
+  assert.equal(bAssetReq?.query?.repository_id, "202");
 });
 
 void test("isolation: in-flight search deduplication does not bleed across clients", async (t) => {
@@ -126,8 +106,8 @@ void test("isolation: in-flight search deduplication does not bleed across clien
 
   const req = { scope: { kind: "repo", owner: "org", repo: "repo" } as const };
 
-  const promiseA = fakeA.client.searchPrs(req);
-  const promiseB = fakeB.client.searchPrs(req);
+  const promiseA = fakeA.github.searchPrs(req);
+  const promiseB = fakeB.github.searchPrs(req);
 
   await gateA.reached();
   await gateB.reached();
@@ -146,17 +126,17 @@ void test("isolation: one budget shared by all surfaces within a context, separa
   const fakeB = fakeGitHub(t);
 
   // Both clients have their own budget on client.budget
-  assert.notEqual(fakeA.client.budget, fakeB.client.budget);
+  assert.notEqual(fakeA.github.budget, fakeB.github.budget);
 
   // Surface within Context A: exhausting Context A's budget
   const futureResetAt = new Date(Date.now() + 60_000).toISOString();
-  fakeA.client.budget.markExhausted("graphql", futureResetAt);
+  fakeA.github.budget.markExhausted("graphql", futureResetAt);
 
   // Discretionary surface within Context A is refused immediately
-  const reservationA = fakeA.client.budget.reserveFor("graphql", 1);
+  const reservationA = fakeA.github.budget.reserveFor("graphql", 1);
   assert.equal(reservationA.ok, false);
   assert.equal(reservationA.reason, "rate-limited");
-  assert.equal(await fakeA.client.getViewerLogin(), null);
+  assert.equal(await fakeA.github.getViewerLogin(), null);
 
   // Context B is completely unaffected
   fakeB.respond(
@@ -168,13 +148,20 @@ void test("isolation: one budget shared by all surfaces within a context, separa
     }),
   );
 
-  const reservationB = fakeB.client.budget.reserveFor("graphql", 1);
+  const reservationB = fakeB.github.budget.reserveFor("graphql", 1);
   assert.equal(reservationB.ok, true);
-  const loginB = await fakeB.client.getViewerLogin();
+  const loginB = await fakeB.github.getViewerLogin();
   assert.equal(loginB, "user-b");
 });
 
 void test("isolation: connectivity tracker is isolated per context and tracked() restores online on success", async (t) => {
+  const root = tmpDir(t, "purr-iso-repo-");
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/org/repo.git"]);
+  const cwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(cwd));
+
   const fakeA = fakeGitHub(t);
   const fakeB = fakeGitHub(t);
 
@@ -188,9 +175,9 @@ void test("isolation: connectivity tracker is isolated per context and tracked()
   fakeB.connectivity.onTransition((online) => transitionsB.push(online));
 
   // Context A experiences a network failure
-  fakeA.respond("!error:dial tcp: lookup api.github.com: no such host");
+  fakeA.respond({ reject: "network" });
   await assert.rejects(async () => {
-    await fakeA.client.currentRepo();
+    await fakeA.github.currentRepo();
   });
 
   assert.equal(fakeA.connectivity.isOnline(), false);
@@ -201,8 +188,8 @@ void test("isolation: connectivity tracker is isolated per context and tracked()
   assert.deepEqual(transitionsB, []);
 
   // Now Context A performs a successful tracked() call
-  fakeA.respond(JSON.stringify({ nameWithOwner: "org/repo" }));
-  const repoA = await fakeA.client.currentRepo();
+  fakeA.respond(JSON.stringify({ data: { repository: { nameWithOwner: "org/repo" } } }));
+  const repoA = await fakeA.github.currentRepo();
   assert.equal(repoA, "org/repo");
 
   // tracked() must report success, restoring connectivity to online
@@ -212,22 +199,42 @@ void test("isolation: connectivity tracker is isolated per context and tracked()
 });
 
 void test("isolation: tearing down one context leaves the other context functioning", async (t) => {
+  const rootB = tmpDir(t, "purr-iso-repob-");
+  execFileSync("git", ["-C", rootB, "init", "-q"]);
+  execFileSync("git", [
+    "-C",
+    rootB,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/org/working.git",
+  ]);
+  const cwdB = process.cwd();
+  process.chdir(rootB);
+  t.after(() => process.chdir(cwdB));
+
   const fakeA = fakeGitHub(t);
   const fakeB = fakeGitHub(t);
 
   // Setup gated call in Context A
   const gateA = fakeA.respondWhenGated("gated-target", "payload-a");
-  const callA = fakeA.transport(["api", "gated-target"]);
+  const leaseA = await fakeA.account.lease();
+  const callA = fakeA.http(leaseA, {
+    method: "GET",
+    endpoint: "rest",
+    path: "gated-target",
+    write: false,
+  });
   await gateA.reached();
 
   // Teardown Context A
   fakeA.engine.dispose();
   const resA = await callA;
-  assert.equal(resA.stdout, "payload-a");
+  assert.equal(resA.body, "payload-a");
 
   // Context B remains operational and answers calls
-  fakeB.respond(JSON.stringify({ nameWithOwner: "org/working" }));
-  const repoB = await fakeB.client.currentRepo();
+  fakeB.respond(JSON.stringify({ data: { repository: { nameWithOwner: "org/working" } } }));
+  const repoB = await fakeB.github.currentRepo();
   assert.equal(repoB, "org/working");
 });
 
@@ -432,6 +439,20 @@ void test("isolation: one server shutdown leaves the other server running", asyn
     }
   });
 
+  const rootC = tmpDir(t, "purr-iso-repoc-");
+  execFileSync("git", ["-C", rootC, "init", "-q"]);
+  execFileSync("git", [
+    "-C",
+    rootC,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/org/repo-a.git",
+  ]);
+  const cwdC = process.cwd();
+  process.chdir(rootC);
+  t.after(() => process.chdir(cwdC));
+
   const fakeA = fakeGitHub(t);
   const fakeB = fakeGitHub(t);
 
@@ -461,9 +482,15 @@ void test("isolation: one server shutdown leaves the other server running", asyn
   const portB = addressB.port;
 
   // Each server queries its own injected GitHub client
-  fakeA.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-a" }));
+  fakeA.respondAlways(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "org/repo-a" } } }),
+  );
   fakeA.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
-  fakeB.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-b" }));
+  fakeB.respondAlways(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "org/repo-b" } } }),
+  );
   fakeB.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
 
   const bootResA = await fetch(`http://127.0.0.1:${portA}/api/boot`);
@@ -538,11 +565,13 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
 
   // Run a global replay to set global outbox.lastSync
   const globalStore = tmpDir(t, "purr-global-outbox-");
+  const globalOwner = { host: "github.com", userId: "U_global", login: "global" };
   addEntry(
     "octo/global",
     1,
     "PR_global",
     { kind: "conversation", body: "global outbox entry" },
+    globalOwner,
     globalStore,
   );
   await replayAllOutboxes(
@@ -552,13 +581,16 @@ void test("isolation: server /api/connectivity uses app dispatch lastSync withou
       replyToThread: () => Promise.resolve(),
       addConversationComment: () => Promise.resolve(),
     },
-    { stateDir: globalStore },
+    { stateDir: globalStore, currentPrincipal: globalOwner },
   );
 
   assert.ok(lastSyncResult() !== null, "global outbox lastSync must be non-null");
 
   const fakeA = fakeGitHub(t);
-  fakeA.respondAlways("repo view", JSON.stringify({ nameWithOwner: "org/repo-a" }));
+  fakeA.respondAlways(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "org/repo-a" } } }),
+  );
   fakeA.respondAlways("version", "gh version 2.50.0 (2026-01-01)");
 
   const serverA = await startServer({

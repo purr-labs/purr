@@ -15,14 +15,16 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { fakeGitHub } from "./helpers/fakeGitHub.ts";
-import type { FakeGh } from "./helpers/fakeGhEngine.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { FakeGh } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
 import { startServer } from "../src/server.ts";
 import * as connectivity from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { ReviewPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -70,7 +72,7 @@ const makeRepos = (root: string): Repo => {
 };
 
 const prJson = (repo: Repo): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -114,18 +116,40 @@ const answerReviewRead = (gh: FakeGh, pendingId: string | null): void => {
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(pendingId));
   gh.respondWhen(
     "reviewThreads(first:50",
-    JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   gh.respondWhen(
     "comments(first:100,after:$endCursor)",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
 };
 
 const setup = async (
   t: TestContext,
 ): Promise<{
-  gh: FakeGh;
+  gh: FakeGitHub;
   repo: Repo;
   prUrl: string;
   post: (body: object) => Promise<Response>;
@@ -158,14 +182,18 @@ const setup = async (
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
-  gh.respondWhen("pr view", prJson(repo));
+  gh.respondWhen("PurrPullRequest", prJson(repo));
   const opened = await fetch(`${pr}/session`);
   assert.equal(opened.status, 200, await opened.clone().text());
   gh.reset();
+  gh.respondAlways(
+    "node(id:",
+    JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
+  );
   const post = (body: object): Promise<Response> =>
     fetch(`${pr}/review/comments`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
       body: JSON.stringify(body),
     });
   return { gh, repo, prUrl: pr, post };
@@ -174,8 +202,47 @@ const setup = async (
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
-const callMatching = (gh: FakeGh, needle: string) =>
-  gh.recorded().find((call) => [...call.args, call.stdin ?? ""].join(" ").includes(needle));
+const callMatching = (gh: FakeGh, needle: string) => {
+  const req = gh.requests().find((r) => {
+    if (r.endpoint === "graphql") {
+      const q =
+        typeof r.body === "object" &&
+        r.body !== null &&
+        "query" in r.body &&
+        typeof (r.body as Record<string, unknown>).query === "string"
+          ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+            ((r.body as Record<string, unknown>).query as string)
+          : "";
+      return q.includes(needle);
+    }
+    return r.path.includes(needle);
+  });
+  if (!req) return undefined;
+  if (req.endpoint === "rest") {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const bodyRecord = (req.body ?? {}) as Record<string, unknown>;
+    const args = [
+      "api",
+      req.path,
+      ...Object.entries(bodyRecord).map(([k, v]) => `${k}=${String(v)}`),
+    ];
+    return { args, stdin: JSON.stringify(req.body) };
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const gBody = (req.body ?? {}) as { query?: string; variables?: Record<string, unknown> };
+  const vars = gBody.variables ?? {};
+  const args = [
+    "api",
+    "graphql",
+    gBody.query ?? "",
+    ...Object.entries(vars).map(([k, v]) => {
+      const s =
+        typeof v === "object" ? JSON.stringify(v) : typeof v === "string" ? v : JSON.stringify(v);
+      return `${k}=${s}`;
+    }),
+  ];
+  return { args, stdin: JSON.stringify(req.body) };
+};
 
 void test("single comment at an earlier commit: REST create-comment with commit_id = that commit", async (t) => {
   const { gh, repo, post } = await setup(t);
@@ -328,7 +395,9 @@ void test("the PR base, or a commit outside the PR, is not an anchor", async (t)
 
 void test("offline: a single comment at an earlier commit queues with that commit; a review one is refused", async (t) => {
   const { repo, post } = await setup(t);
-  connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  connectivity.reportGitHubFailure(
+    new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"),
+  );
   assert.equal(connectivity.isOnline(), false);
   const queued = await post({
     path: "f.txt",
@@ -391,10 +460,13 @@ void test("a withdrawal that itself fails says the misplaced comment is still in
 void test("a review started elsewhere in the meantime: the create's 422 falls back to joining it", async (t) => {
   const { gh, repo, post } = await setup(t);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
-  gh.respondWhen(
-    "pulls/1/reviews",
-    '!error:gh: Validation Failed (HTTP 422)\n{"message":"Validation Failed","errors":[{"message":"user_id can only have one pending review per pull request"}]}',
-  );
+  gh.respondWhen("pulls/1/reviews", {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: [{ message: "user_id can only have one pending review per pull request" }],
+    },
+  });
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer("PRR_other"));
   gh.respondWhen(
     "addPullRequestReviewComment",
@@ -412,7 +484,10 @@ void test("a review started elsewhere in the meantime: the create's 422 falls ba
   assert.ok(callMatching(gh, "addPullRequestReviewComment")?.args.includes("reviewId=PRR_other"));
 });
 
-const ONE_PENDING = "!error:gh: user_id can only have one pending review per pull request";
+const ONE_PENDING = JSON.stringify({
+  data: null,
+  errors: [{ message: "user_id can only have one pending review per pull request" }],
+});
 
 void test("an ordinary head comment whose review create loses a race joins the review that won", async (t) => {
   const { gh, post } = await setup(t);
@@ -438,7 +513,7 @@ void test("a review body saved while another client starts the review sets the b
   answerReviewRead(gh, "PRR_won");
   const response = await fetch(`${prUrl}/review/body`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ body: "overall" }),
   });
   assert.equal(response.status, 200, await response.clone().text());
@@ -447,10 +522,12 @@ void test("a review body saved while another client starts the review sets the b
 
 void test("a single comment GitHub refuses because a review is pending says so in the shared words", async (t) => {
   const { gh, post } = await setup(t);
-  gh.respondWhen(
-    "pulls/1/comments",
-    "!error:gh: user_id can only have one pending review per pull request",
-  );
+  gh.respondWhen("pulls/1/comments", {
+    status: 422,
+    body: {
+      message: "user_id can only have one pending review per pull request",
+    },
+  });
   const response = await post({
     path: "f.txt",
     line: 11,
@@ -489,14 +566,19 @@ void test("a head comment with no pending review creates the review AND its thre
 void test("the first comment of a review on a line outside GitHub's diff: 400 naming it, no review left behind", async (t) => {
   const { gh, post } = await setup(t);
   gh.respondWhen("reviews(states:[PENDING]", pendingAnswer(null));
-  gh.respondWhen("addPullRequestReview(input", "!error:gh: Line could not be resolved");
+  gh.respondWhen(
+    "addPullRequestReview(input",
+    JSON.stringify({ data: null, errors: [{ message: "Line could not be resolved" }] }),
+  );
   const response = await post({ path: "f.txt", line: 2, side: "RIGHT", body: "unchanged line" });
   assert.equal(response.status, 400);
   assert.match(await response.text(), /R2: it only/);
   // The failed atomic create is the only write: no bare review was opened.
-  const writes = gh
-    .recorded()
-    .filter((call) => [...call.args, call.stdin ?? ""].join(" ").includes("mutation"));
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const fake = gh as unknown as { requests: () => { endpoint: string; body?: unknown }[] };
+  const writes = fake
+    .requests()
+    .filter((r) => r.endpoint === "graphql" && JSON.stringify(r.body).includes("mutation"));
   assert.equal(writes.length, 1);
 });
 
@@ -514,10 +596,13 @@ void test("joining a pending review on a line outside GitHub's diff (null thread
 
 void test("a single comment on a line outside GitHub's diff: 400 naming it", async (t) => {
   const { gh, post } = await setup(t);
-  gh.respondWhen(
-    "pulls/1/comments",
-    '!error:gh: Validation Failed (HTTP 422)\n{"errors":[{"field":"pull_request_review_thread.line","message":"could not be resolved"}]}',
-  );
+  gh.respondWhen("pulls/1/comments", {
+    status: 422,
+    body: {
+      message: "Validation Failed",
+      errors: [{ field: "pull_request_review_thread.line", message: "could not be resolved" }],
+    },
+  });
   const response = await post({
     path: "f.txt",
     line: 2,

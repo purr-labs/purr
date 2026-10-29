@@ -18,6 +18,7 @@ import {
   resolveDiffPaths,
   summary,
   syncViewed,
+  migrateLocalDrafts,
 } from "../src/review.ts";
 import {
   applyReviewWrite,
@@ -27,14 +28,24 @@ import {
 } from "../src/reviewWrites.ts";
 import { fileReviewedAt } from "../src/coverage.ts";
 import { resetForTests as resetUndo, stackDepth, topTransactionId } from "../src/reviewUndo.ts";
-import type { Session } from "../src/review.ts";
+import type { ReviewDeps, Session } from "../src/review.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { StatusCheckRollupItem } from "../src/github.ts";
 import { setWhitespaceMode } from "../src/whitespaceMode.ts";
 import * as connectivity from "../src/connectivity.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { addNote, listSessions, load, save, ABSENT_BLOB, type ReviewState } from "../src/state.ts";
+import {
+  addNote,
+  listSessions,
+  load,
+  save,
+  ABSENT_BLOB,
+  legacyLocalDrafts,
+  type ReviewState,
+} from "../src/state.ts";
 import * as marks from "../src/marks.ts";
 import { buildIncarnations, type RelationTarget } from "../src/incarnations.ts";
 import { resolvedScope } from "../src/scopeResolver.ts";
@@ -42,6 +53,7 @@ import * as git from "../src/git.ts";
 import { queueViewedChanges, resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { DiffFile, LineMapPayload } from "@purr/api-types";
 import { testLedger, testOwners, withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 const dummySession = (state: ReviewState): Session => ({
   repo: "o/r",
@@ -52,6 +64,7 @@ const dummySession = (state: ReviewState): Session => ({
   state,
   ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: "",
+  account: fakeAccount(),
 });
 
 const targetFor = (
@@ -110,7 +123,7 @@ const buildFixture = (t: TestContext) => {
   return { root, base, first, head };
 };
 
-const fakeSession = (root: string, base: string, head: string): Session => ({
+const fakeSession = (root: string, base: string, head: string, deps?: ReviewDeps): Session => ({
   repo: "o/r",
   // Only `.id` is read (for the GitHub Viewed push); the rest of the real
   // shape is irrelevant to a head-scope review write.
@@ -120,6 +133,8 @@ const fakeSession = (root: string, base: string, head: string): Session => ({
   base,
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
+  account: deps?.github?.account ?? fakeAccount(),
+  ...(deps ? { deps } : {}),
 });
 
 const freshState = (): ReviewState => ({
@@ -135,8 +150,9 @@ const fakeSessionWithCommits = (
   base: string,
   head: string,
   commits: { oid: string }[],
+  deps?: ReviewDeps,
 ): Session => ({
-  ...fakeSession(root, base, head),
+  ...fakeSession(root, base, head, deps),
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
 });
@@ -546,7 +562,9 @@ void test("commitViews' checks carries every context it's given, honestly — no
 void test("attachCommitChecks is a no-op while offline, carrying the previous map forward", async (t) => {
   isolateState(t);
   connectivity.resetForTests();
-  connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  connectivity.reportGitHubFailure(
+    new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"),
+  );
   t.after(() => connectivity.resetForTests());
   const { root, base, second } = buildCommitChurnFixture(t);
   const session = fakeSession(root, base, second);
@@ -580,13 +598,13 @@ void test("headView enriches each file with its own additions/deletions/generate
  * a bare origin with a `refs/pull/1/head` ref, fetched exactly as
  * `git.fetchPullRequest` does in production — with only `gh pr view` faked
  * (the codebase's own established seam for this, per
- * `test/helpers/fakeGh.ts` and every other *Route.test.ts file), so the
+ * `test/helpers/fakeGitHub.ts` and every other *Route.test.ts file), so the
  * PR's title differing between the two opens is under direct control.
  */
 
 void test("reopening a PR whose title changed upstream does not promote it in recents", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = tmpDir(t, "purr-review-mtime-");
   const originDir = join(root, "github.com", "octo", "smoke.git");
   mkdirSync(originDir, { recursive: true });
@@ -607,7 +625,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
   shell(cloneDir, `git checkout -qB main ${baseOid}`);
 
   const prJson = (title: string): string =>
-    JSON.stringify({
+    rawPrResponse({
       id: "PR_smoke1",
       number: 1,
       title,
@@ -646,6 +664,8 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     number: 1,
     dir: cloneDir,
     ledger: await testOwners().acquire("octo/smoke", 1),
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   const afterFirstOpen = load("octo/smoke", 1);
   assert.equal(afterFirstOpen.title, "Original title");
@@ -675,6 +695,8 @@ void test("reopening a PR whose title changed upstream does not promote it in re
     number: 1,
     dir: cloneDir,
     ledger: await testOwners().acquire("octo/smoke", 1),
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   const afterSecondOpen = load("octo/smoke", 1);
   assert.equal(afterSecondOpen.title, "Renamed upstream", "the title itself still refreshes");
@@ -692,7 +714,7 @@ void test("reopening a PR whose title changed upstream does not promote it in re
 
 void test("openSessionFor shares one review state across sessions of the PR", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = tmpDir(t, "purr-review-shared-state-");
   const originDir = join(root, "github.com", "octo", "smoke.git");
   mkdirSync(originDir, { recursive: true });
@@ -712,7 +734,7 @@ void test("openSessionFor shares one review state across sessions of the PR", as
   shell(cloneDir, `git push -q origin ${headOid}:refs/pull/1/head`);
   shell(cloneDir, `git checkout -qB main ${baseOid}`);
 
-  const prJson = JSON.stringify({
+  const prJson = rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -747,9 +769,23 @@ void test("openSessionFor shares one review state across sessions of the PR", as
 
   const ledger = await testOwners().acquire("octo/smoke", 1);
   gh.respond(prJson);
-  const a = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir, ledger });
+  const a = await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: cloneDir,
+    ledger,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   gh.respond(prJson);
-  const b = await openSessionFor({ repo: "octo/smoke", number: 1, dir: cloneDir, ledger });
+  const b = await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: cloneDir,
+    ledger,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   assert.equal(a.state, b.state, "one state per PR");
 });
 
@@ -865,6 +901,7 @@ void test("diffFor with path filter: renamed+extracted file preserves rename sta
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     ledger: testLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir: root,
+    account: fakeAccount(),
   };
 
   // 1. Requesting the renamed file by its new path in commit scope
@@ -935,6 +972,7 @@ void test("diffFor names each side's blob oid, null for a side that is absent", 
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     ledger: testLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir: root,
+    account: fakeAccount(),
   };
   const blob = (rev: string, path: string): string =>
     shell(root, `git rev-parse ${rev}:${path}`).trim();
@@ -1247,29 +1285,30 @@ void test("push projection: destination edit invalidates only modified lines, un
 
 void test("importViewedStates checks files marked VIEWED on GitHub in All changes and persists them", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "stable.ts", viewerViewedState: "VIEWED" },
-                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "stable.ts", viewerViewedState: "VIEWED" },
+                { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1288,7 +1327,7 @@ void test("importViewedStates checks files marked VIEWED on GitHub in All change
 
 void test("importViewedStates does not import a file finished only in hidden mode when whitespace is shown", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   t.after(async () => {
     await setWhitespaceMode("shown");
   });
@@ -1308,7 +1347,10 @@ void test("importViewedStates does not import a file finished only in hidden mod
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   // Finish hidden.ts ONLY in hidden mode with hidden-only ticks covering every hidden changed line
   await setWhitespaceMode("hidden");
@@ -1334,27 +1376,25 @@ void test("importViewedStates does not import a file finished only in hidden mod
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "hidden.ts", viewerViewedState: "VIEWED" },
-                  { path: "plain.ts", viewerViewedState: "VIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "hidden.ts", viewerViewedState: "VIEWED" },
+                { path: "plain.ts", viewerViewedState: "VIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   const reopened = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, { github: gh.github, connectivity: gh.connectivity }),
     ...withLedger(load(session.repo, session.pr.number), {
       repo: session.repo,
       number: session.pr.number,
@@ -1385,28 +1425,29 @@ void test("importViewedStates does not import a file finished only in hidden mod
 
 void test("importViewedStates is a background write: it leaves the reviewer's Undo in place", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   const { transactionId } = await check(session, "churn.ts", true);
   const depth = stackDepth(reviewKey(session));
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
   await importViewedStates(session);
   assert.equal((await summary(session, "shown")).reviewed, 2);
@@ -1420,9 +1461,12 @@ void test("importViewedStates is a background write: it leaves the reviewer's Un
 
 void test("importViewedStates does not unmark already checked files when remote is UNVIEWED", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   // Check stable.ts locally in purr first
   await check(session, "stable.ts", true);
@@ -1431,20 +1475,18 @@ void test("importViewedStates does not unmark already checked files when remote 
   // GitHub reports stable.ts as UNVIEWED
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "stable.ts", viewerViewedState: "UNVIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "UNVIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1461,9 +1503,12 @@ void test("importViewedStates does not unmark already checked files when remote 
 
 void test("importViewedStates preserves lastInteractionAt and does not bump recents order", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   const oldStamp = "2026-08-01T00:00:00.000Z";
   session.state.lastInteractionAt = oldStamp;
@@ -1471,20 +1516,18 @@ void test("importViewedStates preserves lastInteractionAt and does not bump rece
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1500,7 +1543,9 @@ void test("importViewedStates preserves lastInteractionAt and does not bump rece
 void test("importViewedStates is a no-op when offline", async (t) => {
   isolateState(t);
   connectivity.resetForTests();
-  connectivity.reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  connectivity.reportGitHubFailure(
+    new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"),
+  );
   t.after(() => connectivity.resetForTests());
 
   const { root, base, head } = buildFixture(t);
@@ -1513,9 +1558,12 @@ void test("importViewedStates is a no-op when offline", async (t) => {
 
 void test("importViewedStates gracefully handles empty or failing GitHub responses without throwing", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   gh.respondWhen("viewerViewedState", "!error:API error");
   await importViewedStates(session);
@@ -1526,9 +1574,12 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
   isolateState(t);
   resetViewedSync();
   t.after(resetViewedSync);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   // Buffer a pending unmark for stable.ts via viewedSync
   const sessionKey = `${session.repo}#${session.pr.number}`.toLowerCase();
@@ -1542,20 +1593,18 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
   // GitHub still returns VIEWED because the unmark hasn't settled yet
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1571,20 +1620,18 @@ void test("importViewedStates does not resurrect a file with a pending unmark in
 });
 
 /** GitHub's Viewed states for the fixture: stable.ts VIEWED. */
-const stableViewed = JSON.stringify([
-  {
-    data: {
-      repository: {
-        pullRequest: {
-          files: {
-            nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
-            pageInfo: { hasNextPage: false, endCursor: null },
-          },
+const stableViewed = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        files: {
+          nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+          pageInfo: { hasNextPage: false, endCursor: null },
         },
       },
     },
   },
-]);
+});
 
 /**
  * Runs `importViewedStates(session)` with its GitHub fetch held open, and
@@ -1592,7 +1639,7 @@ const stableViewed = JSON.stringify([
  * serving the PR keeps saving gestures.
  */
 const importWhile = async (
-  gh: ReturnType<typeof installFakeGh>,
+  gh: FakeGitHub,
   session: Session,
   during: () => Promise<void>,
 ): Promise<void> => {
@@ -1606,16 +1653,17 @@ const importWhile = async (
 
 void test("importViewedStates keeps a gesture the serving session makes during the fetch", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
   // Both sessions of the PR hold its one state, as `stateFor` gives it.
   const state = freshState();
+  const deps = { github: gh.github, connectivity: gh.connectivity };
   const serving = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   const building = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   await importWhile(gh, building, async () => {
@@ -1641,15 +1689,16 @@ void test("importViewedStates keeps a gesture the serving session makes during t
 
 void test("importViewedStates does not re-check a file the serving session unchecked during the fetch", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
+  const deps = { github: gh.github, connectivity: gh.connectivity };
   const serving = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   const building = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   await check(serving, "stable.ts", true);
@@ -1661,15 +1710,16 @@ void test("importViewedStates does not re-check a file the serving session unche
 
 void test("importViewedStates still checks a Viewed file nobody touched during the fetch", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
+  const deps = { github: gh.github, connectivity: gh.connectivity };
   const serving = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   const building = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   await importWhile(gh, building, async () => {
@@ -1685,11 +1735,12 @@ void test("importViewedStates still checks a Viewed file nobody touched during t
 
 void test("importViewedStates waiting behind an uncheck does not re-check the file", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
   const state = freshState();
+  const deps = { github: gh.github, connectivity: gh.connectivity };
   const building = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   // One reviewed line: the file isn't reviewed yet, so GitHub's Viewed would
@@ -1703,7 +1754,7 @@ void test("importViewedStates waiting behind an uncheck does not re-check the fi
   // A session that hasn't read the diff yet: its uncheck takes the PR's write
   // turn and holds it on that read.
   const serving = {
-    ...fakeSession(root, base, head),
+    ...fakeSession(root, base, head, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   serving.ledger.replace(serving);
@@ -1723,7 +1774,7 @@ void test("importViewedStates waiting behind an uncheck does not re-check the fi
 
 void test("importViewedStates keeps an acknowledgement committed to disk during the fetch", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, first, head: second } = buildFixture(t);
   // A mode-only commit: churn.ts is line-less in that commit's view, so a
   // check there writes an ack.
@@ -1732,12 +1783,13 @@ void test("importViewedStates keeps an acknowledgement committed to disk during 
   const head = shell(root, "git rev-parse HEAD").trim();
   const commits = [{ oid: first }, { oid: second }, { oid: head }];
   const state = freshState();
+  const deps = { github: gh.github, connectivity: gh.connectivity };
   const session = {
-    ...fakeSessionWithCommits(root, base, head, commits),
+    ...fakeSessionWithCommits(root, base, head, commits, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   const serving = {
-    ...fakeSessionWithCommits(root, base, head, commits),
+    ...fakeSessionWithCommits(root, base, head, commits, deps),
     ...withLedger(state, { repo: "o/r", number: 1 }),
   };
   await importWhile(gh, session, async () => {
@@ -1755,29 +1807,30 @@ void test("importViewedStates keeps an acknowledgement committed to disk during 
 
 void test("importViewedStates exits early and touches nothing if remote has no VIEWED files", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "stable.ts", viewerViewedState: "UNVIEWED" },
-                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "stable.ts", viewerViewedState: "UNVIEWED" },
+                { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1789,7 +1842,7 @@ void test("importViewedStates exits early and touches nothing if remote has no V
 
 void test("importViewedStates in hidden mode imports an ordinary file and adds no mark/ack for a whitespace-only file", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   t.after(async () => {
     await setWhitespaceMode("shown");
   });
@@ -1809,28 +1862,29 @@ void test("importViewedStates in hidden mode imports an ordinary file and adds n
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   await setWhitespaceMode("hidden");
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "ws.ts", viewerViewedState: "VIEWED" },
-                  { path: "ord.ts", viewerViewedState: "VIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "ws.ts", viewerViewedState: "VIEWED" },
+                { path: "ord.ts", viewerViewedState: "VIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   await importViewedStates(session);
@@ -1846,9 +1900,12 @@ void test("importViewedStates in hidden mode imports an ordinary file and adds n
 
 void test("importViewedStates does not load hidden scope diff when every VIEWED file is reviewed in shown", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   await applyReviewWrite(session, {
     scope: "head",
@@ -1860,23 +1917,21 @@ void test("importViewedStates does not load hidden scope diff when every VIEWED 
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "stable.ts", viewerViewedState: "VIEWED" },
-                  { path: "churn.ts", viewerViewedState: "UNVIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "stable.ts", viewerViewedState: "VIEWED" },
+                { path: "churn.ts", viewerViewedState: "UNVIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   const revs = { base, head };
@@ -1889,9 +1944,12 @@ void test("importViewedStates does not load hidden scope diff when every VIEWED 
 
 void test("syncViewed pushes local unreviewed state to GitHub even when remote is VIEWED", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base, head } = buildFixture(t);
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   // File is unreviewed locally in session
   assert.equal((await summary(session, "shown")).reviewed, 0);
@@ -1899,20 +1957,18 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
   // GitHub currently has it as VIEWED
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
   gh.respondWhen(
     "unmarkFileAsViewed",
@@ -1922,13 +1978,71 @@ void test("syncViewed pushes local unreviewed state to GitHub even when remote i
   const result = await syncViewed(session);
   assert.equal(result.pushed, 1);
 
-  const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
-  assert.ok(mutationCall, "syncViewed must push unmark to GitHub when local file is unreviewed");
+  const mutationReq = gh.requests().find(
+    (r) =>
+      r.endpoint === "graphql" &&
+      typeof r.body === "object" &&
+      r.body !== null &&
+      "query" in r.body &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
+  );
+  assert.ok(mutationReq, "syncViewed must push unmark to GitHub when local file is unreviewed");
+});
+
+void test("syncViewed: account switch between remote read and writes sends no writes as B", async (t) => {
+  isolateState(t);
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  const { root, base, head } = buildFixture(t);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+
+  const gate = gh.respondWhenGated(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "stable.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "unmarkFileAsViewed",
+    JSON.stringify({ data: { unmarkFileAsViewed: { clientMutationId: null } } }),
+  );
+
+  const p = syncViewed(session);
+  await gate.reached();
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60001);
+  await gh.account.lease();
+  gate.release();
+  await p;
+
+  const mutationReqs = gh.requests().filter(
+    (r) =>
+      r.endpoint === "graphql" &&
+      typeof r.body === "object" &&
+      r.body !== null &&
+      "query" in r.body &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
+  );
+  assert.equal(mutationReqs.length, 0, "must not push Viewed write under account B");
 });
 
 void test("syncViewed in hidden mode ignores nothingToReview files: a whitespace-only file VIEWED on GitHub is left alone", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
 
   const root = tmpDir(t, "purr-review-");
   const commit = (message: string) =>
@@ -1943,25 +2057,26 @@ void test("syncViewed in hidden mode ignores nothingToReview files: a whitespace
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
 
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   await setWhitespaceMode("hidden", join(root, "state"));
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "ws.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "ws.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   gh.respondWhen(
@@ -1973,7 +2088,14 @@ void test("syncViewed in hidden mode ignores nothingToReview files: a whitespace
   assert.equal(result.pushed, 0, "must skip nothingToReview files");
   assert.equal(result.total, 0, "must exclude them from total");
 
-  const unmarkCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
+  const unmarkCall = gh
+    .requests()
+    .find(
+      (r) =>
+        typeof r.body === "object" &&
+        r.body !== null &&
+        JSON.stringify(r.body).includes("unmarkFileAsViewed"),
+    );
   assert.equal(unmarkCall, undefined, "must not push unmark");
 });
 
@@ -2030,6 +2152,7 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
     state: { collapsed: [], notes: [], marks: [], acks: [] },
     ledger: testLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
     dir: root,
+    account: fakeAccount(),
   };
   const span: [string, string] = [c1Oid, headOid];
 
@@ -2054,31 +2177,32 @@ void test("resolveDiffPaths caches a span's lookup per session", async (t) => {
   assert.deepEqual(await resolveDiffPaths(session, [baseOid, c1Oid], "new.ts"), ["new.ts"]);
 });
 
-void test("syncViewed passes -f (never -F) for path @.env", async (t) => {
+void test("syncViewed sends path @.env over GraphQL as a string", async (t) => {
   isolateState(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const { root, base } = buildFixture(t);
   writeFileSync(join(root, "@.env"), "SECRET=true\n");
   shell(root, "git add @.env && git -c user.email=t@t -c user.name=t commit -qm 'add @.env'");
   const head = shell(root, "git rev-parse HEAD").trim();
-  const session = fakeSession(root, base, head);
+  const session = fakeSession(root, base, head, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "@.env", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "@.env", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   gh.respondWhen(
@@ -2089,16 +2213,87 @@ void test("syncViewed passes -f (never -F) for path @.env", async (t) => {
   const result = await syncViewed(session);
   assert.equal(result.pushed, 1);
 
-  const mutationCall = gh.calls().find((c) => c.some((arg) => arg.includes("unmarkFileAsViewed")));
-  if (!mutationCall) {
+  const mutationReq = gh.requests().find(
+    (r) =>
+      r.endpoint === "graphql" &&
+      typeof r.body === "object" &&
+      r.body !== null &&
+      "query" in r.body &&
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (r.body as { query: string }).query.includes("unmarkFileAsViewed"),
+  );
+  if (!mutationReq) {
     assert.fail("syncViewed must push unmark to GitHub for @.env");
   }
 
-  const pathIndex = mutationCall.indexOf("input[path]=@.env");
-  assert.ok(pathIndex > 0, "mutation call argv must contain input[path]=@.env");
-  assert.equal(
-    mutationCall[pathIndex - 1],
-    "-f",
-    "input[path]=@.env must be immediately preceded by -f",
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = mutationReq.body as { variables?: { input?: { path?: unknown } } };
+  assert.equal(body.variables?.input?.path, "@.env");
+  assert.equal(typeof body.variables?.input?.path, "string");
+});
+
+void test("migrateLocalDrafts: account switch during initial pending-review read sends no writes as B and keeps local drafts", async (t) => {
+  isolateState(t);
+  const stateDir = tmpDir(t, "purr-migrate-switch-");
+  const origStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    if (origStateDir === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = origStateDir;
+  });
+
+  writeFileSync(
+    join(stateDir, "octo__widgets__7.json"),
+    JSON.stringify({
+      drafts: [{ id: "d1", path: "a", line: 1, side: "RIGHT", body: "A old private draft" }],
+      reviewBody: "A body",
+    }),
   );
+
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  const state = load("octo/widgets", 7);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const session = {
+    repo: "octo/widgets",
+    pr: { id: "PR", number: 7 },
+    head: "h",
+    base: "b",
+    dir: "/tmp",
+    state,
+    ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
+    account: gh.account,
+    deps: { github: gh.github, connectivity: gh.connectivity },
+  } as unknown as Session;
+
+  const gate = gh.respondWhenGated(
+    "reviews(states:[PENDING]",
+    JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+  );
+  gh.respondWhen(
+    "addPullRequestReview",
+    JSON.stringify({
+      data: { addPullRequestReview: { pullRequestReview: { id: "REVIEW_B", body: "A body" } } },
+    }),
+  );
+
+  const p = migrateLocalDrafts(session);
+  await gate.reached();
+
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60001);
+  await gh.account.lease();
+
+  gate.release();
+  await p;
+
+  const reviewMutations = gh
+    .requests()
+    .filter((x) => JSON.stringify(x.body).includes("addPullRequestReview"));
+  assert.equal(reviewMutations.length, 0, "must not send legacy drafts as B");
+  const remaining = legacyLocalDrafts(state);
+  assert.ok(remaining !== null, "legacy drafts must remain locally");
+  assert.equal(remaining.drafts.length, 1);
+  assert.equal(remaining.drafts[0]?.body, "A old private draft");
+  assert.equal(remaining.reviewBody, "A body");
 });

@@ -5,7 +5,8 @@
 
 import type { Server } from "node:http";
 
-import type { GitHub, GitHubContext } from "./github.ts";
+import type { GitHub } from "./github.ts";
+import type { Account } from "./account/account.ts";
 import type { Connectivity } from "./connectivity.ts";
 import { createDeepener } from "./deepen.ts";
 import { HighlightService } from "./highlightService.ts";
@@ -22,9 +23,9 @@ export interface LaunchWebOptions {
   open: boolean;
   /** Shell kind to stamp onto served HTML; "desktop" stamps data-shell="desktop". */
   shell?: "desktop";
-  github?: GitHub;
-  connectivity?: Connectivity;
-  context?: GitHubContext;
+  github: GitHub;
+  connectivity: Connectivity;
+  account?: Account;
 }
 
 export interface LaunchedWeb {
@@ -55,8 +56,8 @@ export interface LaunchedWeb {
  */
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
   const storage = createStorageJanitor();
-  const github = options.github ?? options.context?.github;
-  const connectivity = options.connectivity ?? options.context?.connectivity;
+  const github = options.github;
+  const connectivity = options.connectivity;
   const deepen = createDeepener({
     github,
     onCloneComplete: (dir) => storage.onCloneComplete(dir),
@@ -84,6 +85,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     highlightService,
     github,
     connectivity,
+    account: options.account,
   });
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();

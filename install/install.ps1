@@ -304,7 +304,7 @@ function Write-Shim([string]$dir) {
   $lines = @(
     '@echo off',
     "rem $Marker; runs the CLI on the app's own Bun.",
-    '"%~dp0..\purr-bun.exe" --no-env-file "--config=%~dp0..\server\bunfig.toml" "%~dp0..\server\cli.mjs" %*'
+    '"%~dp0..\purr-bun.exe" --no-env-file "--config=%~dp0..\server\bunfig.toml" --use-system-ca "%~dp0..\server\cli.mjs" %*'
   )
   # ASCII keeps cmd.exe from choking on a BOM.
   [IO.File]::WriteAllText($shim, (($lines -join "`r`n") + "`r`n"), [Text.Encoding]::ASCII)

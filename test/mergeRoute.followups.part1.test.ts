@@ -3,7 +3,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture installs `fakeGitHub(t, { defaultDeny: true })`, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -18,7 +18,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { reportGhFailure } from "../src/connectivity.ts";
+import { reportGitHubFailure } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { MergeBoxPayload, MergeResultPayload } from "@purr/api-types";
 import { CANCELS, type CancelContext } from "../src/mergeService.ts";
 import { http, httpError } from "./helpers/asyncMergeHttp.ts";
@@ -36,6 +37,7 @@ import {
   fixtureStore,
   MERGE_PUT,
 } from "./helpers/mergeRouteFixture.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 /* --------------------------------------------------- deleteBranch (§1.7) */
 
@@ -53,9 +55,16 @@ void test("deleteBranch: true deletes the head ref, only AFTER the merge succeed
   // The ref id came from purr's OWN box read, never from the client (§3.6).
   assert.equal(mutationInput(gh, "deleteRef")?.refId, "REF_feature");
   // Ordering: the merge is recorded before the deletion, never the other way.
-  const recorded = gh.recorded();
-  const putIndex = recorded.findIndex((c) => c.args.join(" ").includes(MERGE_PUT));
-  const deleteIndex = recorded.findIndex((c) => (c.stdin ?? "").includes("deleteRef"));
+  const requests = gh.requests();
+  const putIndex = requests.findIndex((r) => r.method === "PUT" && r.path.includes("merge-async"));
+  const deleteIndex = requests.findIndex(
+    (r) =>
+      r.endpoint === "graphql" &&
+      typeof r.body === "object" &&
+      r.body !== null &&
+      "query" in r.body &&
+      String((r.body as { query?: unknown }).query).includes("deleteRef"),
+  );
   assert.ok(putIndex >= 0 && deleteIndex > putIndex, "deletion preceded the merge");
 });
 
@@ -149,7 +158,7 @@ void test("POST .../merge/delete-branch 503s offline and 403s with the kill swit
   process.env.PURR_NO_MERGE = "1";
   assert.equal((await postJson(`${pr}/merge/delete-branch`, {})).status, 403);
   delete process.env.PURR_NO_MERGE;
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal((await postJson(`${pr}/merge/delete-branch`, {})).status, 503);
   noSubmission(gh);
 });
@@ -230,7 +239,7 @@ void test("a PUT that gets no answer is an unknown outcome, never re-sent", asyn
   assert.equal(res.status, 200);
   assert.equal((await json<MergeResultPayload>(res)).operation.state, "outcome_unknown");
   const puts = (): number =>
-    gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT)).length;
+    gh.requests().filter((r) => r.method === "PUT" && r.path.includes("merge-async")).length;
   assert.equal(puts(), 1);
   // A second attempt is refused until the unknown outcome is dismissed.
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
@@ -261,7 +270,7 @@ for (const [label, answer] of [
     assert.equal(again.status, 409);
     assert.equal((await json<{ code: string }>(again)).code, "outcome_unknown");
     assert.equal(
-      gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT)).length,
+      gh.requests().filter((r) => r.method === "PUT" && r.path.includes("merge-async")).length,
       1,
       "never re-sent",
     );
@@ -280,7 +289,10 @@ void test("GitHub's answer to the PUT is durable before any follow-up read", asy
   for (let i = 0; i < 3; i++) {
     gh.respondWhen("merge-async/accepted-uuid", http("200 OK", { status: "merged", details: {} }));
   }
-  const refresh = gh.respondWhenGated("pr view 1", mergedStatus(headOid));
+  const refresh = gh.respondWhenGated(
+    "PurrPullRequestStatus",
+    rawPrResponse(mergedStatus(headOid)),
+  );
   const request = postJson(`${pr}/merge`, mergeBody(headOid));
   await refresh.reached();
   const [files] = await fixtureStore().list("octo/smoke#1");
@@ -305,7 +317,10 @@ void test(
     for (let i = 0; i < 3; i++) {
       gh.respondWhen("merge-async/hung-uuid", http("200 OK", { status: "merged", details: {} }));
     }
-    const refresh = gh.respondWhenGated("pr view 1", mergedStatus(headOid));
+    const refresh = gh.respondWhenGated(
+      "PurrPullRequestStatus",
+      rawPrResponse(mergedStatus(headOid)),
+    );
     const res = await postJson(`${pr}/merge`, mergeBody(headOid));
     assert.equal(res.status, 200);
     assert.equal((await json<MergeResultPayload>(res)).operation.state, "merged");

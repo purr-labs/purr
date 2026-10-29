@@ -1519,6 +1519,12 @@ export type TimelineEventPayload =
  * title renames). Mutation routes return this same payload, refetched, so
  * the client cache is always whole-picture consistent.
  */
+export interface HeldOutboxGroup {
+  owner: { login: string } | null;
+  count: number;
+  entryIds: string[];
+}
+
 export interface ReviewPayload {
   pending: PendingReviewPayload | null;
   threads: ReviewThreadPayload[];
@@ -1532,6 +1538,8 @@ export interface ReviewPayload {
   offline?: boolean;
   /** Non-network error encountered while fetching timeline events. */
   timelineError?: string;
+  /** Queued writes held because they belong to another user or predate ownership tracking. */
+  heldOutbox?: HeldOutboxGroup[];
 }
 
 /** The three review verdicts GitHub accepts for a submitted review. */
@@ -1782,7 +1790,7 @@ export interface RemoteSearchState {
   /** How many open PRs the scope holds, when known — for "all N open PRs in …". */
   scopeTotal?: number;
   /**
-   * The shared `GhBudget`'s last-known `remaining` GraphQL points, riding
+   * The shared `GitHubBudget`'s last-known `remaining` GraphQL points, riding
    * along for free (the meter already tracks it from every search's in-band
    * `rateLimit`). Null until the FIRST search of the process reports one —
    * `gh api rate_limit` is never spent just to populate this. The PR
@@ -1791,6 +1799,12 @@ export interface RemoteSearchState {
    * rather than approximating it through `status` alone.
    */
   remaining?: number | null;
+  /** Structured classification code (e.g. sso-required, org-restricted, forbidden). */
+  code?: string;
+  /** Validated SSO authorization URL when status is error and code is sso-required. */
+  url?: string;
+  /** Organization name when status is error and code is org-restricted or sso-required. */
+  org?: string;
 }
 
 /**
@@ -1975,7 +1989,18 @@ export interface BrowsePrRow extends SearchResultPr {
  * unreachable) — resolved once, process-cached, and handed to the client so
  * `courtOf` (the "whose turn" heuristic) never needs its own round trip.
  */
-export interface BootPayload {
+export interface AuthPayload {
+  revision: string;
+  state: "signed-out" | "unverified" | "signed-in";
+  reason: "none" | "user" | "rejected" | null;
+  source: "gh" | "app" | "token" | null;
+  host: string;
+  login: string | null;
+  ghAvailable: boolean;
+  credentialStorage: null;
+}
+
+export interface BootPayload extends Partial<AuthPayload> {
   initialPr: PrRefPayload | null;
   currentRepo: string | null;
   viewer: string | null;
@@ -1986,8 +2011,6 @@ export interface BootPayload {
    * with no background downloads wired in at all.
    */
   historyPolicy: HistoryPolicy;
-  /** Installed GitHub CLI (gh) version string if available. */
-  ghVersion?: string | null;
   /** This server process's id: what a PR's owner file names (review-revision spec §2.5). */
   bootId?: string;
 }
@@ -2535,6 +2558,10 @@ export interface StoragePayload {
   lastRun: StorageLastRun | null;
   /** ISO timestamp of the most recent completed (non-dry-run) sweep attempt, evicted or not — `null` before the first one. */
   lastSweepAt: string | null;
+  /** Whether the unqualified namespace has legacy review data to import. */
+  hasLegacyData?: boolean;
+  /** The current account's GitHub host. */
+  host?: string;
 }
 
 /** One evicted or kept clone in a `purr gc`/`POST /api/storage/gc` result. */
@@ -2992,6 +3019,10 @@ export type MergeErrorCode =
   | "outcome_unknown"
   /** purr's own merge records could not be read; merging fails closed (§3.6). */
   | "merge_records_unreadable"
+  /** The account lease changed before merge submission was dispatched (§4.2). */
+  | "account-changed"
+  | "repository-moved"
+  | "rate-limited"
   | "unknown";
 
 /**

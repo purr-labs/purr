@@ -654,7 +654,7 @@ export interface UiState extends PrSnapshot {
 
 const saved = readGlobal();
 
-const hashLocation = parseHash(location.hash);
+const hashLocation = parseHash(typeof location !== "undefined" ? location.hash : "");
 
 const initialView = (): ViewMode =>
   // A `view=` in the URL is the link's own choice and outranks the saved pref.

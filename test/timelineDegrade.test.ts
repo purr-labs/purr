@@ -10,12 +10,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
-import { resetForTests as resetConnectivity, isOnline } from "../src/connectivity.ts";
+import {
+  defaultConnectivity,
+  resetForTests as resetConnectivity,
+  isOnline,
+} from "../src/connectivity.ts";
 import type { ReviewPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -44,7 +49,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -96,7 +101,7 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   gh.respond(prJson(headOid)); // the session build's `gh pr view`
   // Every GraphQL read of the review payload answers by content, so the four
   // concurrent calls can't be mismatched by scheduling.
@@ -112,73 +117,85 @@ void test("a failed timeline fetch degrades to [] and keeps the rest of /review"
   );
   gh.respondWhen(
     "reviewThreads(",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              reviewThreads: {
-                nodes: [
-                  {
-                    id: "PRRT_1",
-                    isResolved: false,
-                    isOutdated: false,
-                    viewerCanResolve: true,
-                    viewerCanUnresolve: false,
-                    path: "file.txt",
-                    line: 1,
-                    startLine: null,
-                    originalLine: 1,
-                    originalStartLine: null,
-                    diffSide: "RIGHT",
-                    subjectType: "LINE",
-                    comments: {
-                      nodes: [
-                        {
-                          id: "PRRC_1",
-                          databaseId: 1,
-                          author: { login: "reviewer1" },
-                          body: "a real thread that must survive",
-                          createdAt: "2026-09-01T00:00:00Z",
-                          state: "SUBMITTED",
-                          url: "https://github.com/octo/smoke/pull/1#discussion_r1",
-                          viewerCanUpdate: false,
-                          viewerCanDelete: false,
-                          reactionGroups: [],
-                        },
-                      ],
-                      pageInfo: { hasNextPage: false, endCursor: null },
-                    },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              nodes: [
+                {
+                  id: "PRRT_1",
+                  isResolved: false,
+                  isOutdated: false,
+                  viewerCanResolve: true,
+                  viewerCanUnresolve: false,
+                  path: "file.txt",
+                  line: 1,
+                  startLine: null,
+                  originalLine: 1,
+                  originalStartLine: null,
+                  diffSide: "RIGHT",
+                  subjectType: "LINE",
+                  comments: {
+                    nodes: [
+                      {
+                        id: "PRRC_1",
+                        databaseId: 1,
+                        author: { login: "reviewer1" },
+                        body: "a real thread that must survive",
+                        createdAt: "2026-09-01T00:00:00Z",
+                        state: "SUBMITTED",
+                        url: "https://github.com/octo/smoke/pull/1#discussion_r1",
+                        viewerCanUpdate: false,
+                        viewerCanDelete: false,
+                        reactionGroups: [],
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
                   },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+                },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
   gh.respondWhen(
     "comments(first:100,after:$endCursor)",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
-            },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } },
           },
         },
       },
-    ]),
+    }),
   );
   // The timeline query alone fails, with an API-shaped (non-network) error —
   // exactly what a GraphQL validation error or an unknown itemType on an older
   // GHES looks like.
-  gh.respondWhen("timelineItems(", "!error:GraphQL: Field 'nope' doesn't exist on type 'X'");
+  gh.respondWhen("timelineItems(", {
+    status: 200,
+    body: {
+      errors: [
+        {
+          message: "Field 'nope' doesn't exist on type 'X'",
+          type: "GRAPHQL_VALIDATION_ERROR",
+        },
+      ],
+    },
+  });
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

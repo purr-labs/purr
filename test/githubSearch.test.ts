@@ -7,27 +7,39 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  getViewerLogin,
+  type PrSearchRequest,
   prSearchQueryString,
   RateLimitedError,
-  searchPrs,
   withRateLimit,
 } from "../src/github.ts";
-import { ghBudget } from "../src/ghBudget.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { GitHubApiError } from "../src/githubErrors.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The query string of the single captured `gh api graphql --input -` call. */
-const capturedQuery = (stdin: string | undefined): string => {
-  assert.ok(stdin, "the call must send its body on stdin");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what searchPrs wrote
-  const body = JSON.parse(stdin) as { query: string; variables: Record<string, unknown> };
-  assert.ok(body.query.includes("search(query:$q,type:ISSUE"), body.query.slice(0, 80));
+const capturedQuery = (input: unknown): string => {
+  let query = "";
+  let qVar = "";
+  if (isRecord(input)) {
+    const rawBody = "body" in input ? input.body : input;
+    const obj = typeof rawBody === "string" ? JSON.parse(rawBody) : rawBody;
+    if (isRecord(obj)) {
+      query = typeof obj.query === "string" ? obj.query : "";
+      if (isRecord(obj.variables) && typeof obj.variables.q === "string") {
+        qVar = obj.variables.q;
+      }
+    }
+  }
+
+  assert.ok(query, "the call must send its query");
+  assert.ok(query.includes("search(query:$q,type:ISSUE"), query.slice(0, 80));
   assert.ok(
-    !/mutation/.test(body.query),
+    !/mutation/.test(query),
     "the search must never be a write — the fake denies mutations, but assert it here too",
   );
-  // oxlint-disable-next-line no-unsafe-type-assertion -- asserted by the shape searchPrs builds
-  return body.variables.q as string;
+  return qVar;
 };
 
 const searchResponse = (
@@ -180,49 +192,55 @@ void test("a user-typed qualifier is neutralized — the chip is the only thing 
 });
 
 void test("searchPrs sends exactly one graphql call carrying the composed query", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));
 
-  await searchPrs({
+  await gh.github.searchPrs({
     scope: { kind: "repo", owner: "faux-org", repo: "demo" },
     text: "theme",
     first: 50,
   });
 
-  const calls = gh.recorded();
-  assert.equal(calls.length, 1, "ONE call per search — that is the whole budget fix");
-  assert.deepEqual(calls[0]?.args, ["api", "graphql", "--input", "-"]);
+  const reqs = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(reqs.length, 1, "ONE call per search — that is the whole budget fix");
   assert.equal(
-    capturedQuery(calls[0]?.stdin),
+    capturedQuery(reqs[0]?.body),
     "is:pr is:open repo:faux-org/demo sort:updated-desc theme",
   );
   // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded searchPrs's own body
-  const body = JSON.parse(calls[0]?.stdin ?? "{}") as { variables: { first: number } };
+  const body = (typeof reqs[0]?.body === "string" ? JSON.parse(reqs[0].body) : reqs[0]?.body) as {
+    variables: { first: number };
+  };
   assert.equal(body.variables.first, 50);
 });
 
 void test("searchPrs caps `first` at GitHub's 100-per-page search limit", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([]));
-  await searchPrs({ scope: { kind: "global" }, text: "x", first: 500 });
+  await gh.github.searchPrs({ scope: { kind: "global" }, text: "x", first: 500 });
+  const req0 = gh.requests()[0];
   // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded searchPrs's own body
-  const body = JSON.parse(gh.recorded()[0]?.stdin ?? "{}") as { variables: { first: number } };
+  const body = (typeof req0?.body === "string" ? JSON.parse(req0.body) : req0?.body) as {
+    variables: { first: number };
+  };
   assert.equal(body.variables.first, 100);
 });
 
 void test("searchPrs omits `after` until a cursor is passed, then sends it", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([], { endCursor: "CURSOR2" }));
   gh.respondWhen("search(query:$q", searchResponse([]));
 
-  const page = await searchPrs({ scope: { kind: "global" }, text: "x" });
+  const page = await gh.github.searchPrs({ scope: { kind: "global" }, text: "x" });
   assert.equal(page.cursor, "CURSOR2", "a next page is advertised by its endCursor");
-  await searchPrs({ scope: { kind: "global" }, text: "x", after: page.cursor });
+  await gh.github.searchPrs({ scope: { kind: "global" }, text: "x", after: page.cursor });
 
-  const bodies = gh.recorded().map(
-    // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded searchPrs's own body
-    (call) => JSON.parse(call.stdin ?? "{}") as { variables: Record<string, unknown> },
-  );
+  const bodies = gh.requests().map((req) => {
+    const raw = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    const vars =
+      isRecord(raw) && isRecord(raw.variables) ? raw.variables : ({} as Record<string, unknown>);
+    return { variables: vars };
+  });
   assert.equal("after" in bodies[0]!.variables, false, "an absent cursor is not sent as null");
   assert.equal(bodies[1]?.variables.after, "CURSOR2");
 });
@@ -230,10 +248,12 @@ void test("searchPrs omits `after` until a cursor is passed, then sends it", asy
 /* --------------------------------------------------------------- row mapping */
 
 void test("searchPrs maps every field the two surfaces need from one response", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()], { issueCount: 37 }));
 
-  const { rows, total, cursor, rateLimit } = await searchPrs({ scope: { kind: "global" } });
+  const { rows, total, cursor, rateLimit } = await gh.github.searchPrs({
+    scope: { kind: "global" },
+  });
   assert.equal(total, 37, "issueCount is the FULL match count, not rows.length");
   assert.equal(cursor, undefined);
   assert.deepEqual(rateLimit, { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
@@ -275,7 +295,7 @@ void test("searchPrs maps every field the two surfaces need from one response", 
 });
 
 void test("searchPrs drops nodes purr could never open, keeping the rest", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     searchResponse([
@@ -289,7 +309,7 @@ void test("searchPrs drops nodes purr could never open, keeping the rest", async
       prNode({ number: 6, repository: { nameWithOwner: "octo/purr" } }),
     ]),
   );
-  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  const { rows } = await gh.github.searchPrs({ scope: { kind: "global" } });
   assert.deepEqual(
     rows.map((row) => row.number),
     [6],
@@ -297,7 +317,7 @@ void test("searchPrs drops nodes purr could never open, keeping the rest", async
 });
 
 void test("searchPrs tolerates a sparse node — missing nested connections are not errors", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     searchResponse([
@@ -314,7 +334,7 @@ void test("searchPrs tolerates a sparse node — missing nested connections are 
       },
     ]),
   );
-  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
   assert.equal(row?.number, 7);
   assert.equal(row?.author, undefined);
   assert.equal(row?.checks, null);
@@ -325,7 +345,7 @@ void test("searchPrs tolerates a sparse node — missing nested connections are 
 });
 
 void test("searchPrs dedupes CONCURRENT calls with the identical signature to one gh spawn (F9)", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));
 
   // The exact scenario F9 named: the finder's `yours` tier and the
@@ -333,32 +353,35 @@ void test("searchPrs dedupes CONCURRENT calls with the identical signature to on
   // request and fire at once on Landing — two independent callers, same
   // signature, overlapping in flight.
   const request = { scope: { kind: "global" as const }, involvement: "involves" as const };
-  const [a, b] = await Promise.all([searchPrs(request), searchPrs({ ...request })]);
+  const [a, b] = await Promise.all([
+    gh.github.searchPrs(request),
+    gh.github.searchPrs({ ...request }),
+  ]);
 
-  assert.equal(gh.recorded().length, 1, "one spawn serves both concurrent callers");
-  assert.deepEqual(a, b);
+  assert.equal(gh.requests().length, 1, "one spawn serves both concurrent callers");
+  assert.equal(a, b, "the same promise is handed to both");
 });
 
 void test("searchPrs does NOT dedupe a call that starts after the first one settled", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
-  gh.respondWhen("search(query:$q", searchResponse([prNode()]));
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", searchResponse([]));
+  gh.respondWhen("search(query:$q", searchResponse([]));
 
-  const request = { scope: { kind: "global" as const }, involvement: "involves" as const };
-  await searchPrs(request);
-  await searchPrs({ ...request });
+  const request: PrSearchRequest = { scope: { kind: "global" }, text: "x" };
+  await gh.github.searchPrs(request);
+  await gh.github.searchPrs({ ...request });
 
   // The in-flight dedup is not a second result cache — each caller's OWN
   // cache (search.ts's `yoursCache`, browse.ts's own `cache`) still decides
   // staleness; a call that starts once the first has already settled must
   // spawn its own gh call, not silently reuse a stale settled promise.
-  assert.equal(gh.recorded().length, 2);
+  assert.equal(gh.requests().length, 2);
 });
 
 void test("searchPrs maps commentsCount from the comments connection's totalCount", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode({ comments: { totalCount: 4 } })]));
-  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
   // F14: the search query used to select `comments(last:1){totalCount
   // nodes{...}}` for a `lastCommentBy`/`lastCommentAt` pair nothing ever
   // read (dead weight: a nested `nodes` selection isn't free the way a
@@ -367,7 +390,7 @@ void test("searchPrs maps commentsCount from the comments connection's totalCoun
 });
 
 void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     searchResponse([
@@ -379,7 +402,7 @@ void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs
       }),
     ]),
   );
-  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
   assert.equal(row?.state, "MERGED");
   assert.equal(row?.closedAt, "2026-09-01T00:00:00Z");
   assert.equal(row?.mergedAt, "2026-09-01T00:00:00Z");
@@ -387,9 +410,9 @@ void test("searchPrs maps a merged PR's lifecycle — deriveCourt's cheap inputs
 });
 
 void test("searchPrs defaults state to OPEN and omits mergedByLogin when absent", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));
-  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
   assert.equal(row?.state, "OPEN");
   assert.equal(row?.closedAt, null);
   assert.equal(row?.mergedAt, null);
@@ -397,7 +420,7 @@ void test("searchPrs defaults state to OPEN and omits mergedByLogin when absent"
 });
 
 void test("searchPrs rejects an unknown enum value rather than widening the union", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     searchResponse([
@@ -409,7 +432,7 @@ void test("searchPrs rejects an unknown enum value rather than widening the unio
       }),
     ]),
   );
-  const [row] = (await searchPrs({ scope: { kind: "global" } })).rows;
+  const [row] = (await gh.github.searchPrs({ scope: { kind: "global" } })).rows;
   assert.equal(row?.reviewDecision, null);
   assert.equal(row?.checks, null);
   assert.equal(row?.mergeable, "UNKNOWN");
@@ -423,7 +446,7 @@ void test("searchPrs rejects an unknown enum value rather than widening the unio
 /* -------------------------------------------------------- stack membership */
 
 void test("searchPrs carries a stacked row's stack summary — no `entries`", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     searchResponse([
@@ -433,32 +456,34 @@ void test("searchPrs carries a stacked row's stack summary — no `entries`", as
       }),
     ]),
   );
-  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  const { rows } = await gh.github.searchPrs({ scope: { kind: "global" } });
   assert.deepEqual(rows[0]?.stack, { number: 131, size: 5, position: 2, baseRefName: "main" });
 });
 
 void test("searchPrs sends `stackEntry`/`stack` selection with no `entries`", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));
-  await searchPrs({ scope: { kind: "global" } });
-  const call = gh.recorded().at(-1);
+  await gh.github.searchPrs({ scope: { kind: "global" } });
+  const req = gh.requests().at(-1);
   // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded what searchPrs wrote
-  const body = JSON.parse(call?.stdin ?? "{}") as { query: string };
+  const body = (typeof req?.body === "string" ? JSON.parse(req.body) : req?.body) as {
+    query: string;
+  };
   assert.ok(body.query.includes("stackEntry{position} stack{number size baseRefName}"));
   assert.ok(!body.query.includes("entries"), "the search selection must never ask for layers");
 });
 
 void test("searchPrs reports a non-stacked row's stack as null, not undefined", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode({ stackEntry: null, stack: null })]));
-  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  const { rows } = await gh.github.searchPrs({ scope: { kind: "global" } });
   assert.equal(rows[0]?.stack, null);
 });
 
 void test("searchPrs omits `stack` entirely when the fragment never asked for it", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()]));
-  const { rows } = await searchPrs({ scope: { kind: "global" } });
+  const { rows } = await gh.github.searchPrs({ scope: { kind: "global" } });
   assert.equal(
     "stack" in (rows[0] ?? {}),
     false,
@@ -471,21 +496,24 @@ void test("searchPrs omits `stack` entirely when the fragment never asked for it
 const RESET_UNIX = 1_788_348_292;
 
 void test("a 403 rate-limit stderr becomes a typed RateLimitedError carrying resetAt", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // gh prints its HTTPError text to stderr and exits non-zero; the reset time
   // is NOT in that text (gh only shows headers under `gh api --include`), so
   // the budget spends one free `gh api rate_limit` lookup to learn it. That
   // second call is the FIFO payload below — the search itself is rule-matched.
-  gh.respondWhen(
-    "search(query:$q",
-    "!error:HTTP 403: API rate limit exceeded for user ID 1234567. If you reach out to GitHub Support for help, please include the request ID. (https://api.github.com/graphql)",
-  );
+  gh.respondWhen("search(query:$q", {
+    status: 403,
+    body: {
+      message:
+        "API rate limit exceeded for user ID 1234567. If you reach out to GitHub Support for help, please include the request ID.",
+    },
+  });
   gh.respond(
     "(unused: the search is rule-matched)",
     JSON.stringify({ resources: { graphql: { limit: 5000, remaining: 0, reset: RESET_UNIX } } }),
   );
 
-  const error = await searchPrs({ scope: { kind: "global" }, text: "theme" }).then(
+  const error = await gh.github.searchPrs({ scope: { kind: "global" }, text: "theme" }).then(
     () => null,
     (reason: unknown) => reason,
   );
@@ -497,20 +525,23 @@ void test("a 403 rate-limit stderr becomes a typed RateLimitedError carrying res
     new Date(RESET_UNIX * 1000).toISOString(),
     "the caller needs a resetAt to render a countdown and to stop retrying until then",
   );
-  assert.deepEqual(
-    gh.recorded()[1]?.args,
-    ["api", "rate_limit"],
+  assert.equal(
+    gh.requests()[1]?.path,
+    "/rate_limit",
     "the reset lookup uses the unmetered rate_limit endpoint, not another search",
   );
 });
 
 void test("a secondary rate limit is typed as secondary", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respondWhen(
-    "search(query:$q",
-    "!error:HTTP 403: You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
-  );
-  const error = await searchPrs({ scope: { kind: "global" }, text: "x" }).then(
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", {
+    status: 403,
+    body: {
+      message:
+        "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.",
+    },
+  });
+  const error = await gh.github.searchPrs({ scope: { kind: "global" }, text: "x" }).then(
     () => null,
     (reason: unknown) => reason,
   );
@@ -519,7 +550,7 @@ void test("a secondary rate limit is typed as secondary", async (t) => {
 });
 
 void test("a GraphQL RATE_LIMITED body — HTTP 200, no search payload — is still a rate limit", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // GraphQL answers 200 with an errors array; gh exits 0, so only the BODY
   // reveals the limit. A caller that only checked exit codes would retry.
   gh.respondWhen(
@@ -529,7 +560,7 @@ void test("a GraphQL RATE_LIMITED body — HTTP 200, no search payload — is st
       errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded for user ID 1." }],
     }),
   );
-  const error = await searchPrs({ scope: { kind: "global" }, text: "x" }).then(
+  const error = await gh.github.searchPrs({ scope: { kind: "global" }, text: "x" }).then(
     () => null,
     (reason: unknown) => reason,
   );
@@ -540,23 +571,24 @@ void test("a GraphQL RATE_LIMITED body — HTTP 200, no search payload — is st
 });
 
 void test("a non-rate-limit gh failure stays an ordinary error the caller may retry", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respondWhen("search(query:$q", "!error:HTTP 422: Validation Failed");
-  const error = await searchPrs({ scope: { kind: "global" }, text: "x" }).then(
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen("search(query:$q", { status: 422, body: { message: "Validation Failed" } });
+  const error = await gh.github.searchPrs({ scope: { kind: "global" }, text: "x" }).then(
     () => null,
     (reason: unknown) => reason,
   );
-  assert.ok(error instanceof Error);
+  assert.ok(error instanceof GitHubApiError);
+  assert.equal(error.status, 422);
   assert.equal(error instanceof RateLimitedError, false);
 });
 
 void test("a GraphQL validation error surfaces its message, not an empty result", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "search(query:$q",
     JSON.stringify({ errors: [{ message: "Field 'nope' doesn't exist" }] }),
   );
-  await assert.rejects(searchPrs({ scope: { kind: "global" }, text: "x" }), /nope/);
+  await assert.rejects(gh.github.searchPrs({ scope: { kind: "global" }, text: "x" }), /nope/);
 });
 
 /* ------------------------------------ metering EVERY graphql call, not just search */
@@ -595,7 +627,7 @@ void test("a non-search graphql call reports its remaining budget to the meter",
   // The seam this closes: `remaining` used to move only when SEARCH ran, so the
   // reserve gate and the dashboard's "pause below 500" were reading a number
   // that ignored session builds, timelines, threads and every mutation.
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "viewer",
     JSON.stringify({
@@ -605,62 +637,69 @@ void test("a non-search graphql call reports its remaining budget to the meter",
       },
     }),
   );
-  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
 
-  assert.equal(await getViewerLogin(), "octocat");
+  assert.equal(await gh.github.getViewerLogin(), "octocat");
   assert.equal(
-    ghBudget.snapshot("graphql").remaining,
+    gh.github.budget.snapshot("graphql").remaining,
     1234,
     "the viewer lookup's own rateLimit landed in the meter",
   );
 });
 
 void test("a 403 on ANY graphql call closes the bucket for every caller", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // A session-shaped call, not a search, fails with the rate-limit stderr.
-  gh.respondWhen("viewer", "!error:HTTP 403: API rate limit exceeded for user ID 1.");
+  gh.respondWhen("viewer", {
+    status: 403,
+    body: { message: "API rate limit exceeded for user ID 1." },
+  });
   gh.respond("(unused)", JSON.stringify({ resources: { graphql: { reset: 4102444800 } } }));
-  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
 
   // `getViewerLogin` swallows its own errors (null is its "don't know"), but the
   // meter must still have learned.
-  assert.equal(await getViewerLogin(), null);
+  assert.equal(await gh.github.getViewerLogin(), null);
   assert.equal(
-    ghBudget.reserveFor("graphql").ok,
+    gh.github.budget.reserveFor("graphql").ok,
     false,
     "a rate limit hit by a non-search call stops the searcher walking into it too",
   );
-  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
 });
 
 void test("the viewer lookup is gated: an exhausted bucket spends nothing on it", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
-  ghBudget.markExhausted("graphql", "2100-01-01T00:00:00Z");
-  assert.equal(await getViewerLogin(), null, "null is already this function's don't-know answer");
-  assert.equal(gh.recorded().length, 0, "and no call was made to find out");
-  ghBudget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.github.budget.markExhausted("graphql", "2100-01-01T00:00:00Z");
+  assert.equal(
+    await gh.github.getViewerLogin(),
+    null,
+    "null is already this function's don't-know answer",
+  );
+  assert.equal(gh.requests().length, 0, "and no call was made to find out");
+  gh.github.budget.record("graphql", { remaining: 5000, resetAt: "2026-09-02T03:00:00Z" });
 });
 
 /* ------------------------------------------- the fake's own default-deny rule */
 
 void test("the default-deny fake refuses an unmatched call, so a stray gh cannot pass silently", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // No rule, no queued payload: the call must FAIL rather than return `{}`,
   // which is what makes "no accidental writes" a property of the harness and
   // not of the author's attention.
-  await assert.rejects(searchPrs({ scope: { kind: "global" }, text: "x" }));
-  assert.equal(gh.recorded().length, 1);
+  await assert.rejects(gh.github.searchPrs({ scope: { kind: "global" }, text: "x" }));
+  assert.equal(gh.requests().length, 1);
 });
 
 /* ------------------------------------- the budget meter this search feeds */
 
 void test("a successful search teaches the process-wide meter what it spent", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen("search(query:$q", searchResponse([prNode()], { remaining: 4321 }));
-  await searchPrs({ scope: { kind: "global" }, text: "theme" });
+  await gh.github.searchPrs({ scope: { kind: "global" }, text: "theme" });
   // The whole point of selecting `rateLimit` in-band: the gate that runs
   // BEFORE the next search reads a number GitHub gave us for free.
-  assert.deepEqual(ghBudget.snapshot("graphql"), {
+  assert.deepEqual(gh.github.budget.snapshot("graphql"), {
     remaining: 4321,
     resetAt: "2026-09-02T01:00:00Z",
     exhaustedUntil: null,

@@ -11,7 +11,8 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
@@ -27,6 +28,7 @@ import type {
   DiffResponse,
   HistoryPayload,
 } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { Session } from "../src/review.ts";
 import type { SessionEntry } from "../src/sessions.ts";
 import { withLedger } from "./helpers/ledger.ts";
@@ -61,6 +63,7 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
+    account: fakeAccount(),
   };
   assert.equal(await requireKnownRev(session, null), "head-oid");
   assert.equal(await requireKnownRev(session, "head"), "head-oid");
@@ -81,6 +84,7 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
+    account: fakeAccount(),
   };
   assert.equal(await requireKnownRev(session, "commit-oid^"), "commit-oid^");
   await assert.rejects(
@@ -136,6 +140,7 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
     head,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
+    account: fakeAccount(),
   };
   const entry: SessionEntry = {
     session,
@@ -192,7 +197,7 @@ const makeScratchRepos = (
 };
 
 const prJson = (midOid: string, headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_blamesmoke1",
     number: 1,
     title: "Blame smoke PR",
@@ -256,8 +261,14 @@ void test("GET .../blame and GET .../history: success, and validation of path/re
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

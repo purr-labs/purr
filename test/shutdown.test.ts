@@ -22,12 +22,8 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { tmpDir } from "./helpers/tmp.ts";
-import {
-  initShallowClone,
-  makeScratchRemote,
-  prJson,
-  scratchGit,
-} from "./helpers/scratchRemote.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { initShallowClone, makeScratchRemote, scratchGit } from "./helpers/scratchRemote.ts";
 import { fetchPullRequest } from "../src/git.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 
@@ -81,32 +77,19 @@ const descendantsOf = (root: number): number[] => {
 };
 
 /**
- * A `gh` on PATH that answers only `pr view` (from a file) and refuses
- * everything else — the same default-deny stance `installFakeGh` takes, written
- * standalone because this test drives a SEPARATE process and cannot share the
- * in-process helper's queue.
+ * A `gh` on PATH that refuses `auth token` so purr starts signed out without
+ * attempting network authentication.
  */
-const installProcessFakeGh = (root: string, prPayload: string): string => {
+const installProcessFakeGh = (root: string): string => {
   const dir = join(root, "fake-bin");
   mkdirSync(dir, { recursive: true });
-  const payloadPath = join(dir, "pr.json");
-  writeFileSync(payloadPath, prPayload);
   writeFileSync(
     join(dir, "gh"),
-    `#!${process.execPath}
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-if (args[0] === "pr" && args[1] === "view") {
-  process.stdout.write(fs.readFileSync(${JSON.stringify(payloadPath)}, "utf8"));
-  process.exit(0);
-}
-// Everything else — including the compare endpoint and every GraphQL read —
-// is refused, so the session falls back to <firstCommit>^ and the deepen job
-// runs with an indeterminate percentage. Both are fine here; the subject is
-// what SIGTERM leaves behind.
-process.stderr.write("fake gh: refused " + args.join(" "));
-process.exit(1);
+    `#!/bin/sh
+# Refuses gh auth token so purr starts signed out without invoking a real gh
+exit 1
 `,
+    { mode: 0o755 },
   );
   chmodSync(join(dir, "gh"), 0o755);
   return dir;
@@ -153,40 +136,47 @@ const startPurr = async (t: TestContext, label: string): Promise<PurrProcess> =>
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    {
+      dir,
+      managed: true,
+      mergeBase: fixture.mergeBase,
+      account: fakeAccount({ host: "github.com" }),
+    },
   );
 
   // A deliberately SLOW remote for the deepen step, installed only after the
-  // clone is already depth-limited. `ext::` runs a command as the transport, so
-  // the fetch both takes a while and forks a helper — the grandchild that a
-  // SIGTERM to git alone would have left running.
+  // clone is already depth-limited. A custom uploadpack script sleeps before
+  // serving objects, so the fetch both takes a while and forks a helper — the
+  // grandchild that a SIGTERM to git alone would have left running.
   const slow = join(root, "slow-upload-pack.sh");
-  writeFileSync(slow, `#!/bin/sh\nsleep 60\nexec git upload-pack "${fixture.originDir}"\n`, {
+  writeFileSync(slow, `#!/bin/sh\nsleep 60\nexec git-upload-pack "$@"\n`, {
     mode: 0o755,
   });
-  // `ext::` is refused unless the repo opts in — this is fixture configuration,
-  // never something purr sets.
-  scratchGit(dir, "config", "protocol.ext.allow", "always");
-  scratchGit(dir, "config", "remote.origin.url", `ext::${slow}`);
+  scratchGit(dir, "config", "remote.origin.url", fixture.originDir);
+  scratchGit(dir, "config", "remote.origin.uploadpack", slow);
 
-  const fakeBin = installProcessFakeGh(root, prJson(fixture));
+  const fakeBin = installProcessFakeGh(root);
   // No PR argument: the server listens immediately, and the test starts the
   // download itself through the route rather than racing the after-open trigger
   // against a step that finishes in milliseconds on a local remote.
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}`,
+    PURR_STATE_DIR: stateDir,
+    PURR_CACHE_DIR: cacheDir,
+    PURR_HISTORY: "after-open",
+    PURR_GC: "0",
+  };
+  delete childEnv.GH_TOKEN;
+  delete childEnv.GITHUB_TOKEN;
+
   const purr = spawn(process.execPath, [BIN, "--no-open", "--port", "0"], {
     cwd: root,
     // Its own group, so this test can prove the SERVER cleaned up rather than
     // a group kill from here doing it.
     detached: true,
     stdio: ["ignore", "pipe", "pipe"],
-    env: {
-      ...process.env,
-      PATH: `${fakeBin}${delimiter}${process.env.PATH ?? ""}`,
-      PURR_STATE_DIR: stateDir,
-      PURR_CACHE_DIR: cacheDir,
-      PURR_HISTORY: "after-open",
-      PURR_GC: "0",
-    },
+    env: childEnv,
   });
   const pid = purr.pid;
   assert.ok(pid !== undefined);

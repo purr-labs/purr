@@ -16,10 +16,18 @@ import { promisify } from "node:util";
 import { endInput } from "./childInput.ts";
 import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
-import { isNetworkErrorText } from "./connectivity.ts";
 import { ABSENT_BLOB } from "./state.ts";
 import type { DiffFile, DiffHunk, FileStatus, LineMapHunk, LineMapPayload } from "@purr/api-types";
 import { hunkCursor, hunkLine, parseHunkHeader, type HunkCursor } from "@purr/diff";
+import { AccountChangedError, type Account, type Lease } from "./account/account.ts";
+import {
+  gitAuth,
+  purrGitConfig,
+  resolveEffectiveOriginUrl,
+  hasDisallowedLocalConfig,
+  verifyUrlUnchanged,
+  canonicalHttpsUrl,
+} from "./gitAuth.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -325,7 +333,7 @@ export const describeGitFailure = (stderr: string): string => {
     lower.includes("authentication failed") ||
     lower.includes("terminal prompts disabled")
   ) {
-    return "GitHub authentication failed — run `gh auth login`";
+    return "GitHub refused purr's credentials for this repository";
   }
   if (lower.includes("not a git repository")) {
     return "the repository clone is missing or damaged";
@@ -758,12 +766,10 @@ export const githubHost = (): string => process.env.GH_HOST || "github.com";
 const escapeRegExp = (str: string): string => str.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** The `owner/repo` a clone's `origin` points at, or null if unreadable. */
-export const remoteRepoOf = async (dir: string): Promise<string | null> => {
+export const remoteRepoOf = async (dir: string, host = githubHost()): Promise<string | null> => {
   const url = (await gitOrNull(...inDir(dir, ["remote", "get-url", "origin"])))?.trim();
   if (!url) return null;
-  const host = githubHost();
-  const hosts = host === "github.com" ? ["github\\.com"] : ["github\\.com", escapeRegExp(host)];
-  const pattern = new RegExp(`(?:${hosts.join("|")})[/:]([^/]+)\\/([^/]+?)(?:\\.git)?\\/?$`);
+  const pattern = new RegExp(`(?:${escapeRegExp(host)})[/:]([^/]+)\\/([^/]+?)(?:\\.git)?\\/?$`);
   const match = pattern.exec(url);
   return match ? `${match[1]}/${match[2]}` : null;
 };
@@ -954,18 +960,9 @@ export const remoteUrlFor = (repo: string): string => `https://${githubHost()}/$
  * Creates the empty bare clone the shallow fast path fetches into — a few
  * milliseconds, where `gh repo clone --bare` is the whole repository.
  *
- * The resulting `config` is byte-for-byte the shape `gh repo clone --bare`
- * writes (a url and no fetch refspec — verified), which is what keeps both
- * `remoteRepoOf` and the storage design's "branch refs never move" invariant
- * working unchanged. `git remote add` would additionally write
- * `fetch = +refs/heads/*:refs/remotes/origin/*` and is deliberately not used.
- *
- * The two `credential.helper` lines are the local-config equivalent of what
- * gh's own `AuthenticatedCommand` injects per command: the empty value resets
- * any inherited helper list, so no OTHER helper the user configured globally
- * is ever asked for github.com credentials from inside purr's own clone, and
- * `!gh auth git-credential` then gives purr's later fetches gh's token. The
- * user's own clones (cwd, saved paths) are never touched.
+ * Authentication is supplied per command via `gitAuth` (PURR_GIT_TOKEN + inline
+ * credential helper), so cache clones do not store credential helpers in local config.
+ * The user's own clones (cwd, saved paths) are never touched.
  */
 export const initCacheClone = async (
   repo: string,
@@ -974,8 +971,6 @@ export const initCacheClone = async (
 ): Promise<void> => {
   await git("init", "-q", "--bare", dir);
   await git("-C", dir, "config", "remote.origin.url", url);
-  await git("-C", dir, "config", "--add", "credential.helper", "");
-  await git("-C", dir, "config", "--add", "credential.helper", "!gh auth git-credential");
 };
 
 /**
@@ -996,6 +991,75 @@ export const defaultGitRunner: GitRunner = {
   run: (args) => git(...args),
   tryRun: (args) => gitOrNull(...args),
   runWithInput: async (args, input) => (await runGit(args, input)).stdout,
+};
+
+export const createGitRunner = (
+  env: NodeJS.ProcessEnv = gitEnv(),
+  prefixArgs: string[] = [],
+): GitRunner => ({
+  run: async (args) => {
+    const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+    const { status, stdout, stderr } = await runGit(fullArgs, undefined, env);
+    if (status === 0) return stdout.trim();
+    if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+    throw new GitError(fullArgs, status, stderr);
+  },
+  tryRun: async (args) => {
+    const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+    const { status, stdout } = await runGit(fullArgs, undefined, env);
+    return status === 0 ? stdout.trim() : null;
+  },
+  runWithInput: async (args, input) => {
+    const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+    const { stdout } = await runGit(fullArgs, input, env);
+    return stdout;
+  },
+});
+
+export const createAuthGitRunner = (options: {
+  account: Account;
+  lease?: Lease | null;
+  env: NodeJS.ProcessEnv;
+  prefixArgs?: string[];
+  baseRunner?: GitRunner;
+}): GitRunner => {
+  const { account, lease, env, prefixArgs = [], baseRunner } = options;
+  const checkCurrency = () => {
+    if (lease && !account.isCurrent(lease)) {
+      throw new AccountChangedError("account changed before spawn");
+    }
+  };
+  return {
+    run: async (args) => {
+      checkCurrency();
+      const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+      if (baseRunner && baseRunner !== defaultGitRunner) {
+        return baseRunner.run(fullArgs);
+      }
+      const { status, stdout, stderr } = await runGit(fullArgs, undefined, env);
+      if (status === 0) return stdout.trim();
+      if (REPO_MISSING_PATTERN.test(stderr)) throw new RepoMissingError(stderr.trim());
+      throw new GitError(fullArgs, status, stderr);
+    },
+    tryRun: async (args) => {
+      checkCurrency();
+      const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+      if (baseRunner && baseRunner !== defaultGitRunner) {
+        return baseRunner.tryRun(fullArgs);
+      }
+      const { status, stdout } = await runGit(fullArgs, undefined, env);
+      return status === 0 ? stdout.trim() : null;
+    },
+    runWithInput: async (args, input) => {
+      checkCurrency();
+      const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
+      if (baseRunner && baseRunner !== defaultGitRunner) {
+        return baseRunner.runWithInput(fullArgs, input);
+      }
+      const { stdout } = await runGit(fullArgs, input, env);
+      return stdout;
+    },
+  };
 };
 
 /** A full-length oid `cat-file --batch-check` reported as a present commit or tag. */
@@ -1079,13 +1143,14 @@ const fetchPullRequestShallow = async (
   dir: string | undefined,
   runner: GitRunner,
   mergeBase: string | null,
+  fetchTarget = "origin",
 ): Promise<PullRequestRange> => {
   if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const ref = `pull/${number}/head`;
   const depth = commits.length + 1;
-  await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, "origin", ref]));
+  await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
   // Every depth fetch can record a boundary ON a commit whose parents this
   // clone already holds (a stacked PR does exactly that); drop those before
   // anything reads the graph. See `ungraftReachableRoots`.
@@ -1098,7 +1163,7 @@ const fetchPullRequestShallow = async (
   for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
     if ((await unusablePrCommits(oids, runner, dir)).length === 0) break;
     await runner.tryRun(
-      inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, "origin", ref]),
+      inDir(dir, ["fetch", "--quiet", `--deepen=${PRESENCE_ROUND_DEPTH}`, fetchTarget, ref]),
     );
     await ungraftReachableRoots(dir, runner);
   }
@@ -1108,7 +1173,7 @@ const fetchPullRequestShallow = async (
   let base = "";
   if (mergeBase) {
     if (!(await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
-      await runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", "origin", mergeBase]));
+      await runner.tryRun(inDir(dir, ["fetch", "--quiet", "--depth=1", fetchTarget, mergeBase]));
       await ungraftReachableRoots(dir, runner);
     }
     if ((await presentObjects([mergeBase], runner, dir)).has(mergeBase)) {
@@ -1150,10 +1215,11 @@ const fetchPullRequestFull = async (
   pr: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
+  fetchTarget = "origin",
 ): Promise<PullRequestRange> => {
   const { number, baseRefName, commits } = pr;
   if (!number) throw new Error("pull request summary missing number");
-  await runner.run(inDir(dir, ["fetch", "--quiet", "origin", `pull/${number}/head`]));
+  await runner.run(inDir(dir, ["fetch", "--quiet", fetchTarget, `pull/${number}/head`]));
   const head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
@@ -1166,7 +1232,7 @@ const fetchPullRequestFull = async (
       inDir(
         dir,
         gitArgv({
-          options: ["fetch", "--quiet", "origin"],
+          options: ["fetch", "--quiet", fetchTarget],
           revs: [`refs/heads/${baseRefName}`],
         }),
       ),
@@ -1234,6 +1300,9 @@ export interface FetchPullRequestOptions {
    * locally. Only consulted on that path, and validated there before use.
    */
   mergeBase?: string | null;
+  account: Account;
+  lease?: Lease | null;
+  effectiveUrl?: string;
 }
 
 /**
@@ -1266,20 +1335,98 @@ export const fetchPullRequest = async (
     mergeBase = null,
     laneTimeoutMs,
     laneBusyWhen,
-  }: FetchPullRequestOptions = {},
+    account,
+    lease,
+    effectiveUrl,
+  }: FetchPullRequestOptions,
 ): Promise<PullRequestRange> => {
   return queue.runExclusive(
     dir ?? process.cwd(),
-    laneTimeoutMs === undefined
-      ? {}
-      : {
-          timeoutMs: laneTimeoutMs,
-          ...(laneBusyWhen === undefined ? {} : { timeoutWhen: laneBusyWhen }),
-        },
-    async () =>
-      managed && (await depthLimited(dir))
-        ? fetchPullRequestShallow(pr, dir, runner, mergeBase)
-        : fetchPullRequestFull(pr, dir, runner),
+    {
+      ...(laneTimeoutMs === undefined ? {} : { timeoutMs: laneTimeoutMs }),
+      ...(laneBusyWhen === undefined ? {} : { timeoutWhen: laneBusyWhen }),
+      account,
+      lease,
+    },
+    async () => {
+      let activeLease = lease;
+      if (account && activeLease === undefined) {
+        try {
+          activeLease = await account.lease();
+        } catch {
+          activeLease = null;
+        }
+      }
+      const cloneDir = dir ?? process.cwd();
+      let effectiveRunner = runner;
+      let fetchTarget = "origin";
+
+      const rawOrigin = (
+        await runner.tryRun(inDir(cloneDir, ["config", "remote.origin.url"]))
+      )?.trim();
+      const isLocalPathRemote =
+        rawOrigin && (rawOrigin.startsWith("/") || rawOrigin.startsWith("file:"));
+
+      if (managed && !isLocalPathRemote) {
+        const host = account.host().host;
+        const repo =
+          (await remoteRepoOf(cloneDir, host)) ?? (pr as PullRequestRef & { repo?: string }).repo;
+        if (!repo) {
+          throw new Error(`cannot determine repository name for managed clone at ${cloneDir}`);
+        }
+        const canonicalUrl = canonicalHttpsUrl(host, repo);
+        await purrGitConfig({ git: runner });
+        const auth = gitAuth(activeLease ?? null, canonicalUrl);
+        const unchanged = await verifyUrlUnchanged(canonicalUrl, {
+          cwd: cloneDir,
+          env: auth.env,
+          args: auth.args,
+        });
+        const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+        fetchTarget = canonicalUrl;
+        effectiveRunner = createAuthGitRunner({
+          account,
+          lease: unchanged ? activeLease : null,
+          env: finalAuth.env,
+          prefixArgs: finalAuth.args,
+          baseRunner: runner,
+        });
+      } else if (!managed) {
+        const originUrl = effectiveUrl ?? (await resolveEffectiveOriginUrl(cloneDir, runner));
+        if (originUrl) {
+          const host = account.host().host;
+          const repo = await remoteRepoOf(cloneDir, host);
+          const hasDisallowed = await hasDisallowedLocalConfig(cloneDir, runner);
+          const isCanonicalHttps =
+            !hasDisallowed &&
+            repo !== null &&
+            (originUrl === `https://${host}/${repo}.git` ||
+              originUrl === `https://${host}/${repo}`);
+
+          if (isCanonicalHttps) {
+            await purrGitConfig({ git: runner });
+            const auth = gitAuth(activeLease ?? null, originUrl);
+            const unchanged = await verifyUrlUnchanged(originUrl, {
+              cwd: cloneDir,
+              env: auth.env,
+              args: auth.args,
+            });
+            const finalAuth = unchanged ? auth : gitAuth(null, originUrl);
+            fetchTarget = originUrl;
+            effectiveRunner = createAuthGitRunner({
+              account,
+              lease: unchanged ? activeLease : null,
+              env: finalAuth.env,
+              prefixArgs: finalAuth.args,
+              baseRunner: runner,
+            });
+          }
+        }
+      }
+      return managed && (await depthLimited(dir))
+        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget)
+        : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget);
+    },
   );
 };
 
@@ -2167,6 +2314,33 @@ export const diffAttrForcesText = async (path: string, dir?: string): Promise<bo
     ?.trim()
     .endsWith(": diff: set") ?? false;
 
+const NETWORK_ERROR_PATTERNS = [
+  "error connecting to",
+  "check your internet connection",
+  "could not resolve host",
+  "no such host",
+  "connection refused",
+  "connection reset",
+  "connection timed out",
+  "network is unreachable",
+  "proxyconnect",
+  "dial tcp",
+  "tls handshake timeout",
+  "i/o timeout",
+  "context deadline exceeded",
+  "temporary failure in name resolution",
+  "failed to connect to",
+  "couldn't connect to server",
+  "could not resolve proxy",
+  "resolving timed out",
+  "operation timed out",
+];
+
+export const isGitNetworkErrorText = (text: string): boolean => {
+  const lower = text.toLowerCase();
+  return NETWORK_ERROR_PATTERNS.some((pattern) => lower.includes(pattern));
+};
+
 /** What `fetchOidOutcome` got: the commit, no answer from the remote, or an answer without it. */
 export type FetchOidOutcome = "fetched" | "unreachable" | "failed";
 
@@ -2179,22 +2353,92 @@ export type FetchOidOutcome = "fetched" | "unreachable" | "failed";
  * depth-limited clone: a plain fetch there walks to the root commit (see
  * `fetchPullRequestShallow`).
  */
-export const fetchOidOutcome = (oid: string, dir: string): Promise<FetchOidOutcome> =>
-  fetchQueue.runExclusive(dir, {}, async () => {
-    // FETCH_HEAD is how purr's ref-less clones name the PR head (deepen's
-    // commit count reads it), so this side fetch must not overwrite it.
-    // `--no-write-fetch-head` is git 2.29+; an older git fetches without it.
-    const fetch = (extra: string[]) =>
-      runGit(inDir(dir, ["fetch", "--quiet", "--no-tags", ...extra, "origin", oid]));
-    let r = await fetch(["--no-write-fetch-head"]);
-    if (r.status !== 0 && r.stderr.includes("no-write-fetch-head")) r = await fetch([]);
-    if (r.status === 0 && (await hasCommit(oid, dir))) return "fetched";
-    return r.status !== 0 && isNetworkErrorText(r.stderr) ? "unreachable" : "failed";
-  });
+export const fetchOidOutcome = (
+  oid: string,
+  dir: string,
+  options: {
+    account: Account;
+    lease?: Lease | null;
+    effectiveUrl?: string;
+  },
+): Promise<FetchOidOutcome> =>
+  fetchQueue.runExclusive(
+    dir,
+    {
+      account: options.account,
+      lease: options.lease,
+    },
+    async () => {
+      // FETCH_HEAD is how purr's ref-less clones name the PR head (deepen's
+      // commit count reads it), so this side fetch must not overwrite it.
+      // `--no-write-fetch-head` is git 2.29+; an older git fetches without it.
+      let activeLease = options.lease;
+      if (activeLease === undefined) {
+        try {
+          activeLease = await options.account.lease();
+        } catch {
+          activeLease = null;
+        }
+      }
+      let fetchTarget = "origin";
+      let env = gitEnv();
+      let prefixArgs: string[] = [];
+
+      const rawOrigin = (await gitOrNull(...inDir(dir, ["config", "remote.origin.url"])))?.trim();
+      const isLocalPathRemote =
+        rawOrigin && (rawOrigin.startsWith("/") || rawOrigin.startsWith("file:"));
+
+      if (!isLocalPathRemote) {
+        const host = options.account.host().host;
+        const repo = await remoteRepoOf(dir, host);
+        const canonicalUrl = repo ? canonicalHttpsUrl(host, repo) : options.effectiveUrl;
+
+        if (canonicalUrl) {
+          await purrGitConfig({ git: defaultGitRunner });
+          const auth = gitAuth(activeLease ?? null, canonicalUrl);
+          const unchanged = await verifyUrlUnchanged(canonicalUrl, {
+            cwd: dir,
+            env: auth.env,
+            args: auth.args,
+          });
+          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+          fetchTarget = canonicalUrl;
+          env = finalAuth.env;
+          prefixArgs = finalAuth.args;
+        }
+      }
+
+      const checkCurrency = () => {
+        if (activeLease && !options.account.isCurrent(activeLease)) {
+          throw new AccountChangedError("account changed before spawn");
+        }
+      };
+
+      const fetch = (extra: string[]) => {
+        checkCurrency();
+        return runGit(
+          inDir(dir, [...prefixArgs, "fetch", "--quiet", "--no-tags", ...extra, fetchTarget, oid]),
+          undefined,
+          env,
+        );
+      };
+      let r = await fetch(["--no-write-fetch-head"]);
+      if (r.status !== 0 && r.stderr.includes("no-write-fetch-head")) r = await fetch([]);
+      if (r.status === 0 && (await hasCommit(oid, dir))) return "fetched";
+      return r.status !== 0 && isGitNetworkErrorText(r.stderr) ? "unreachable" : "failed";
+    },
+  );
 
 /** Whether `fetchOidOutcome` brought the commit `oid` into the clone. */
-export const fetchOid = async (oid: string, dir: string): Promise<boolean> =>
-  (await fetchOidOutcome(oid, dir)) === "fetched";
+export const fetchOid = async (
+  oid: string,
+  dir: string,
+  options: {
+    account: Account;
+    lease?: Lease | null;
+    effectiveUrl?: string;
+  },
+): Promise<boolean> => (await fetchOidOutcome(oid, dir, options)) === "fetched";
 
 export const fileContentAt = async (rev: string, path: string, dir?: string): Promise<string> =>
   (await gitOrNull(...inDir(dir, ["show", `${rev}:${path}`]))) ?? "";

@@ -37,8 +37,9 @@ import type {
 
 import { cacheDir, protectedCacheDirs, isPurrBareClone, isEmptyDir } from "./sessions.ts";
 import type { SessionManager } from "./sessions.ts";
-import { stateDir, listSessions } from "./state.ts";
+import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
+import { hasLegacyData } from "./hostStorage.ts";
 
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
@@ -229,6 +230,7 @@ export const saveLastSweepAt = (lastSweepAt: string): void => {
 export interface RepoEntry {
   owner: string;
   repo: string;
+  host?: string;
   dir: string;
   bytes: number;
   /**
@@ -309,7 +311,7 @@ export const sizeOfDir = (dir: string): number => {
 
 export const defaultScanDeps: ScanDeps = {
   cacheDir,
-  listSessions,
+  listSessions: listAllSessions,
   readdir: readdirSafe,
   statMtimeMs: statMtimeMsSafe,
   sizeOfDir,
@@ -336,29 +338,59 @@ const lastInteractionByDir = (sessions: SessionSummary[]): Map<string, number> =
  * up with it, it's still real disk usage, and silently excluding it would
  * under-report the cache's actual size to the user.
  */
+export const isHostDir = (name: string): boolean => name.includes(".") || name.includes(":");
+
 export const scanCache = (deps: ScanDeps = defaultScanDeps): Inventory => {
   const root = join(deps.cacheDir(), "repos");
   const interactions = lastInteractionByDir(deps.listSessions());
   const repos: RepoEntry[] = [];
   let totalBytes = 0;
-  for (const ownerEntry of deps.readdir(root)) {
-    if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) continue;
-    const ownerDir = join(root, ownerEntry.name);
-    for (const repoEntry of deps.readdir(ownerDir)) {
-      if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
-      if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
-        totalBytes += deps.sizeOfDir(join(ownerDir, repoEntry.name));
-        continue;
+
+  const processRepoSlot = (dir: string, owner: string, repo: string, host?: string): void => {
+    const bytes = deps.sizeOfDir(dir);
+    const fetchHeadAt = deps.statMtimeMs(join(dir, "FETCH_HEAD"));
+    const interactionAt = interactions.get(dir) ?? null;
+    const signals = [fetchHeadAt, interactionAt].filter((v): v is number => v !== null);
+    const lastUsedAt =
+      signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now());
+    repos.push({
+      owner,
+      repo,
+      ...(host ? { host } : {}),
+      dir,
+      bytes,
+      lastUsedAt,
+    });
+    totalBytes += bytes;
+  };
+
+  for (const entry1 of deps.readdir(root)) {
+    if (!entry1.isDirectory() || entry1.isSymbolicLink()) continue;
+    const dir1 = join(root, entry1.name);
+    if (isHostDir(entry1.name)) {
+      for (const ownerEntry of deps.readdir(dir1)) {
+        if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) continue;
+        const ownerDir = join(dir1, ownerEntry.name);
+        for (const repoEntry of deps.readdir(ownerDir)) {
+          if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
+          if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
+            totalBytes += deps.sizeOfDir(join(ownerDir, repoEntry.name));
+            continue;
+          }
+          const dir = join(ownerDir, repoEntry.name);
+          processRepoSlot(dir, ownerEntry.name, repoEntry.name, entry1.name);
+        }
       }
-      const dir = join(ownerDir, repoEntry.name);
-      const bytes = deps.sizeOfDir(dir);
-      const fetchHeadAt = deps.statMtimeMs(join(dir, "FETCH_HEAD"));
-      const interactionAt = interactions.get(dir) ?? null;
-      const signals = [fetchHeadAt, interactionAt].filter((v): v is number => v !== null);
-      const lastUsedAt =
-        signals.length > 0 ? Math.max(...signals) : (deps.statMtimeMs(dir) ?? Date.now());
-      repos.push({ owner: ownerEntry.name, repo: repoEntry.name, dir, bytes, lastUsedAt });
-      totalBytes += bytes;
+    } else {
+      for (const repoEntry of deps.readdir(dir1)) {
+        if (!repoEntry.isDirectory() || repoEntry.isSymbolicLink()) continue;
+        if (EVICTING_LEFTOVER_PATTERN.test(repoEntry.name)) {
+          totalBytes += deps.sizeOfDir(join(dir1, repoEntry.name));
+          continue;
+        }
+        const dir = join(dir1, repoEntry.name);
+        processRepoSlot(dir, entry1.name, repoEntry.name);
+      }
     }
   }
   return { repos, totalBytes };
@@ -407,7 +439,8 @@ export interface Plan {
   keep: KeepItem[];
 }
 
-const repoNameOf = (entry: RepoEntry): string => `${entry.owner}/${entry.repo}`;
+const repoNameOf = (entry: RepoEntry): string =>
+  entry.host ? `${entry.host}/${entry.owner}/${entry.repo}` : `${entry.owner}/${entry.repo}`;
 
 /**
  * Applies grace floor → idle TTL → size cap, in that order (§2.2). A
@@ -629,11 +662,13 @@ export const assertEvictable = (
   }
   const rel = relative(root, real);
   const parts = rel.split(sep);
+  const firstPart = parts[0];
   const isDirectGrandchild =
+    firstPart !== undefined &&
     rel !== "" &&
     !rel.startsWith("..") &&
-    parts.length === 2 &&
-    parts.every((part) => part !== "" && part !== ".");
+    parts.every((part) => part !== "" && part !== ".") &&
+    ((parts.length === 2 && !isHostDir(firstPart)) || (parts.length === 3 && isHostDir(firstPart)));
   if (!isDirectGrandchild) {
     throw new NotEvictableError(
       `not evictable — not a direct grandchild of the clone cache root: ${path}`,
@@ -791,25 +826,42 @@ const defaultReapDeps: ReapDeps = {
 export const reapEvicting = (deps: ReapDeps = defaultReapDeps): GcFailure[] => {
   const failed: GcFailure[] = [];
   const root = join(deps.cacheDir(), "repos");
-  for (const ownerEntry of deps.readdir(root)) {
-    if (!ownerEntry.isDirectory() || ownerEntry.isSymbolicLink()) continue;
-    const ownerDir = join(root, ownerEntry.name);
-    for (const entry of deps.readdir(ownerDir)) {
-      if (
-        !entry.isDirectory() ||
-        entry.isSymbolicLink() ||
-        !EVICTING_LEFTOVER_PATTERN.test(entry.name)
-      )
+  for (const entry1 of deps.readdir(root)) {
+    if (!entry1.isDirectory() || entry1.isSymbolicLink()) continue;
+    const dir1 = join(root, entry1.name);
+    for (const entry2 of deps.readdir(dir1)) {
+      if (!entry2.isDirectory() || entry2.isSymbolicLink()) continue;
+      if (EVICTING_LEFTOVER_PATTERN.test(entry2.name)) {
+        const targetDir = join(dir1, entry2.name);
+        try {
+          deps.rm(targetDir);
+        } catch (error) {
+          failed.push({
+            repo: `${entry1.name}/${entry2.name}`,
+            error: errorMessage(error),
+            reason: "reap",
+          });
+        }
         continue;
-      const targetDir = join(ownerDir, entry.name);
-      try {
-        deps.rm(targetDir);
-      } catch (error) {
-        failed.push({
-          repo: `${ownerEntry.name}/${entry.name}`,
-          error: errorMessage(error),
-          reason: "reap",
-        });
+      }
+      const dir2 = join(dir1, entry2.name);
+      for (const entry3 of deps.readdir(dir2)) {
+        if (
+          !entry3.isDirectory() ||
+          entry3.isSymbolicLink() ||
+          !EVICTING_LEFTOVER_PATTERN.test(entry3.name)
+        )
+          continue;
+        const targetDir = join(dir2, entry3.name);
+        try {
+          deps.rm(targetDir);
+        } catch (error) {
+          failed.push({
+            repo: `${entry1.name}/${entry2.name}/${entry3.name}`,
+            error: errorMessage(error),
+            reason: "reap",
+          });
+        }
       }
     }
   }
@@ -974,7 +1026,7 @@ const restrictToConfirmed = (plan: Plan, repos: string[] | undefined): Plan => {
  */
 export interface StorageJanitor {
   /** Called once by `startServer`, right after it builds its own `SessionManager`. */
-  attachSessions: (sessions: SessionManager) => void;
+  attachSessions: (sessions: SessionManager, host?: string | (() => string)) => void;
   /**
    * Called once by whoever owns both this janitor and the `Deepener` — a
    * getter, not the set, so it is read at plan AND apply time like the
@@ -1023,11 +1075,26 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   const ttlMs = options.payloadTtlMs ?? 60_000;
   let cached: { at: number; promise: Promise<CachedPayload> } | null = null;
   let sessions: SessionManager | null = null;
+  let sessionsHost: string | (() => string) | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
   let cloneState: ((dir: string, repo: string) => Promise<ClonePayload>) | null = null;
 
-  const getProtectedDirs = (): ReadonlySet<string> =>
-    sessions ? protectedCacheDirs(sessions, activeDeepenDirs?.() ?? new Set()) : new Set();
+  const getProtectedDirs = (): ReadonlySet<string> => {
+    const protectedDirs = new Set<string>(activeDeepenDirs?.() ?? new Set());
+    if (sessions) {
+      if (sessions.openDirs) {
+        for (const dir of sessions.openDirs()) {
+          protectedDirs.add(dir);
+        }
+      }
+      const host =
+        typeof sessionsHost === "function" ? sessionsHost() : (sessionsHost ?? "github.com");
+      for (const dir of protectedCacheDirs(sessions, undefined, host)) {
+        protectedDirs.add(dir);
+      }
+    }
+    return protectedDirs;
+  };
 
   const buildPayload = (): CachedPayload => {
     const inventory = scanCache();
@@ -1039,7 +1106,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
     const rows: CachedPayload["rows"] = inventory.repos.map((entry) => ({
       dir: entry.dir,
       row: {
-        repo: `${entry.owner}/${entry.repo}`,
+        repo: repoNameOf(entry),
         bytes: entry.bytes,
         lastUsedAt: new Date(entry.lastUsedAt).toISOString(),
         protected: keepReason.get(entry.dir) === "protected",
@@ -1061,6 +1128,7 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
         policy,
         lastRun: loadLastRun(),
         lastSweepAt: loadLastSweepAt(),
+        hasLegacyData: hasLegacyData(),
       },
       rows,
     };
@@ -1164,8 +1232,9 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   };
 
   return {
-    attachSessions: (manager) => {
+    attachSessions: (manager, host) => {
       sessions = manager;
+      if (host !== undefined) sessionsHost = host;
     },
     attachDeepen: (activeDirs) => {
       activeDeepenDirs = activeDirs;

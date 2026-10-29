@@ -69,7 +69,7 @@ const defaultDeps = (): SettleDeps => ({
     } else if (op.state === "enqueued") {
       toast(mergeQueueNotice(op.target));
     } else if (op.state === "failed") {
-      toast(mergeFailed(op.result?.message ?? "GitHub did not say why"));
+      toast(mergeFailed(op.result?.message ?? "GitHub did not say why", op.result?.code));
     }
   },
   ack: acknowledgeMergeOperation,

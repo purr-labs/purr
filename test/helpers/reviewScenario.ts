@@ -18,7 +18,7 @@ import type {
 import type { CarryOverLogEntry } from "../../src/state.ts";
 import { resetForTests as resetUndo } from "../../src/reviewUndo.ts";
 import { initRepo, startPrServer } from "./prServer.ts";
-import type { FakeGh } from "./fakeGh.ts";
+import type { FakeGh } from "./fakeGitHubEngine.ts";
 
 export type FileWrite = string | null | { chmod: "+x" | "-x" };
 export type Commit = Record<string, FileWrite>;

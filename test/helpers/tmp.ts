@@ -4,8 +4,7 @@
 // passing assertion, which a failure would skip. Before this helper existed,
 // nothing removed these directories at all: `os.tmpdir()` accumulated
 // hundreds of thousands of `purr-*` directories (tens of GB) across repeated
-// test runs, with `purr-fake-gh-*` (one per `installFakeGh` call) the worst
-// offender.
+// test runs.
 import type { TestContext } from "node:test";
 import { chmodSync, lstatSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";

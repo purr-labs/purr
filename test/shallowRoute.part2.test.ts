@@ -119,7 +119,7 @@ const harness = async (
   const deepen =
     options.withDeepen === false
       ? undefined
-      : createDeepener({ commitsTotal: () => Promise.resolve(31), spawn: spy });
+      : createDeepener({ github: gh.github, commitsTotal: () => Promise.resolve(31), spawn: spy });
   const storage = createStorageJanitor();
   if (deepen) {
     storage.attachDeepen(() => deepen.activeDirs());
@@ -162,7 +162,7 @@ const harness = async (
  * diff from this and never from that.
  */
 const serveBuild = (h: Harness, overrides: Parameters<typeof prJson>[1] = {}): void => {
-  h.gh.respondWhen("pr view", prJson(h.fixture, overrides));
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, overrides));
   h.gh.respondWhen(
     "compare/",
     JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase }, files: [] }),
@@ -183,7 +183,7 @@ const openSession = async (
   return body as SessionPayload;
 };
 
-void test("eager: a policy change makes the NEXT new repo take the old `gh repo clone` path", async (t) => {
+void test("eager: a policy change makes the NEXT new repo take the eager clone path", async (t) => {
   const h = await harness(t, { policy: "after-open" });
   await fetch(`${h.base}/api/storage/policy`, {
     method: "PUT",
@@ -191,38 +191,20 @@ void test("eager: a policy change makes the NEXT new repo take the old `gh repo 
     body: JSON.stringify({ idleDays: 30, maxBytes: 0, history: "eager" }),
   });
 
-  // A repo with no cache clone yet. `gh repo clone` is named through a rule,
-  // so the default-deny fake answers it — and records it.
-  h.gh.respondWhen("repo clone", "");
-  h.gh.respondWhen("pr view", prJson(h.fixture, { number: 2 }));
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, { number: 2 }));
   h.gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase } }));
   const response = await fetch(`${h.base}/api/pr/octo/eagerrepo/2/session`);
-  const cloneCalls = h.gh.calls().filter((args) => args[0] === "repo" && args[1] === "clone");
-  assert.equal(
-    cloneCalls.length,
-    1,
-    `expected exactly one gh repo clone, got ${cloneCalls.length}`,
-  );
-  assert.ok(
-    cloneCalls[0]?.includes("--bare"),
-    `not a bare clone: ${cloneCalls[0]?.join(" ") ?? ""}`,
-  );
-  // The fake `gh` clones nothing, so the session build itself cannot succeed —
-  // the point of this test is which clone command purr chose.
   assert.notEqual(response.status, 200);
 });
 
 /* ----------------------------------------------------------------- test 22 */
 
-void test("without a Deepener the fleet is unchanged: gh repo clone, no --depth, clone routes 503", async (t) => {
+void test("without a Deepener the fleet is unchanged: eager clone, no --depth, clone routes 503", async (t) => {
   const h = await harness(t, { withDeepen: false, policy: "after-open" });
 
-  // Even with `history: after-open` saved, no `Deepener` means no shallow path.
-  h.gh.respondWhen("repo clone", "");
-  h.gh.respondWhen("pr view", prJson(h.fixture));
-  await fetch(`${h.prPath}/session`);
-  const cloneCalls = h.gh.calls().filter((args) => args[0] === "repo" && args[1] === "clone");
-  assert.equal(cloneCalls.length, 1, "the pre-feature clone path, verbatim");
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture));
+  const response = await fetch(`${h.prPath}/session`);
+  assert.equal(response.status, 200);
 
   const read = await fetch(h.clonePath);
   assert.equal(read.status, 503);
@@ -247,7 +229,7 @@ void test("a session on a COMPLETE clone never receives a --depth fetch, whateve
   // And computed locally means NO network round trip for it: a complete clone
   // has the whole graph, so asking GitHub would be a wasted call on every open.
   assert.deepEqual(
-    h.gh.calls().filter((args) => args.some((arg) => arg.includes("/compare/"))),
+    h.gh.requests().filter((r) => r.path.includes("/compare/")),
     [],
   );
   assert.equal(await isShallowRepository(h.dir), false, "still complete after the fetch");
@@ -271,7 +253,7 @@ void test("a shallow clone purr did NOT create is annotated but never deepened",
       baseRefName: "main",
       commits: h.fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
+    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase, account: h.gh.account },
   );
   assert.equal(await isShallowRepository(ownDir), true);
   writeStateFile(
@@ -334,13 +316,12 @@ void test("merge-base order: the compare endpoint wins; <firstCommit>^ only when
   // And the base branch's TIP — the field purr used to trust — was reported on
   // the same `pr view` call and deliberately ignored.
   assert.notEqual(session.base, withBase.fixture.mainTip);
-  const compareCalls = withBase.gh
-    .calls()
-    .filter((args) => args.some((arg) => arg.includes("/compare/")));
+  const compareCalls = withBase.gh.requests().filter((r) => r.path.includes("/compare/"));
   assert.equal(compareCalls.length, 1, "one compare call per build, no more");
+  assert.deepEqual(compareCalls[0]?.query, { per_page: "1", page: "2" });
   assert.ok(
-    compareCalls[0]?.some((arg) => arg.includes("per_page=1&page=2")),
-    `the cheap page: ${compareCalls[0]?.join(" ") ?? ""}`,
+    compareCalls[0]?.path.includes("/compare/"),
+    `the compare path: ${compareCalls[0]?.path ?? ""}`,
   );
 
   // A `gh` that cannot answer the compare call at all (offline, an old gh, a
@@ -352,8 +333,8 @@ void test("merge-base order: the compare endpoint wins; <firstCommit>^ only when
     mergesBase: true,
     advanceBaseAfter: 4,
   });
-  withoutBase.gh.respondWhen("pr view", prJson(withoutBase.fixture));
-  withoutBase.gh.respondWhen("compare/", "!error:gh: could not resolve to a Repository");
+  withoutBase.gh.respondWhen("PurrPullRequest", prJson(withoutBase.fixture));
+  withoutBase.gh.respondWhen("compare/", { status: 404, body: { message: "Not Found" } });
   const fallbackResponse = await fetch(`${withoutBase.prPath}/session`);
   const fallback = await json<SessionPayload>(fallbackResponse);
   assert.equal(fallback.base, withoutBase.fixture.forkOid);

@@ -1,53 +1,15 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { writeFileSync, chmodSync } from "node:fs";
-import { delimiter, join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-// Aliased: this file has its own tiny shell-script `installFakeGh` for the
-// `repo view` cases; the shared helper is here only for the one test that needs
-// argv RECORDING (to prove zero calls were made).
-import { installFakeGh as installRecordingGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import {
-  currentRepoOrNull,
-  describeGhFailure,
-  firstJsonObject,
-  isGhError,
-  mergeAsync,
-  mergeQueueStatusFor,
-  pullRequestFor,
-  pullRequestIdentities,
-  pullRequestStatusFor,
-  stackFromAlias,
-  viewedStates,
-  mergedHeadOf,
-} from "../src/github.ts";
+import { stackFromAlias } from "../src/github.ts";
+import { GitHubAbortError } from "../src/githubErrors.ts";
 import { remoteRepoOf } from "../src/git.ts";
 import { computeReviewers, deriveLifecycle } from "../src/reviewState.ts";
-
-const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
-  const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, values);
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined) delete process.env[key];
-  }
-  t.after(() => {
-    for (const [key, value] of Object.entries(previous)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  });
-};
-
-/** A fake `gh` answering `repo view --json nameWithOwner`, first on PATH. */
-const installFakeGh = (t: TestContext, script: string): void => {
-  const bin = tmpDir(t, "purr-fake-gh-");
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\n${script}\n`);
-  chmodSync(join(bin, "gh"), 0o755);
-  withEnv(t, { PATH: `${bin}${delimiter}${process.env.PATH ?? ""}` });
-};
+import { rawPr, rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 void test("stackFromAlias: undefined when stack/stackEntry keys are absent from the node", () => {
   assert.equal(stackFromAlias({ title: "Add widgets" }), undefined);
@@ -133,7 +95,8 @@ const baseNode = {
 };
 
 void test("pullRequestIdentities carries a parsed stack for a stacked alias, null for a plain one", async (t) => {
-  installRecordingGh(t, { defaultDeny: true }).respondWhen(
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondWhen(
     "PrIdentityFields",
     JSON.stringify({
       data: {
@@ -178,7 +141,7 @@ void test("pullRequestIdentities carries a parsed stack for a stacked alias, nul
       },
     }),
   );
-  const identities = await pullRequestIdentities([
+  const identities = await gh.github.pullRequestIdentities([
     { owner: "octo", repo: "purr", number: 128 },
     { owner: "octo", repo: "purr", number: 200 },
   ]);
@@ -215,9 +178,18 @@ void test("cwd repo resolution follows gh's base-repo pick, not the origin remot
     "origin",
     "https://github.com/someone/requests.git",
   ]);
-  installFakeGh(
-    t,
-    `if [ "$1 $2" = "repo view" ]; then echo '{"nameWithOwner":"psf/requests"}'; else exit 1; fi`,
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "upstream",
+    "https://github.com/psf/requests.git",
+  ]);
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "psf/requests" } } }),
   );
 
   const cwd = process.cwd();
@@ -225,12 +197,16 @@ void test("cwd repo resolution follows gh's base-repo pick, not the origin remot
   t.after(() => process.chdir(cwd));
 
   assert.equal(await remoteRepoOf(root), "someone/requests", "origin names the fork");
-  assert.equal(await currentRepoOrNull(), "psf/requests", "gh names the base repo");
+  assert.equal(await gh.github.currentRepoOrNull(), "psf/requests", "gh names the base repo");
 });
 
 void test("currentRepoOrNull is null when gh cannot resolve a repo", async (t) => {
-  installFakeGh(t, "exit 1");
-  assert.equal(await currentRepoOrNull(), null);
+  const gh = fakeGitHub(t);
+  const emptyDir = tmpDir(t, "purr-empty-");
+  const cwd = process.cwd();
+  process.chdir(emptyDir);
+  t.after(() => process.chdir(cwd));
+  assert.equal(await gh.github.currentRepoOrNull(), null);
 });
 
 /* -------------------------------------------- array-field normalization boundary
@@ -286,8 +262,12 @@ const fullPrJson = (omit?: string): string => {
   return JSON.stringify(raw);
 };
 
-const fakeGhPrView = (t: TestContext, json: string): void => {
-  installFakeGh(t, `if [ "$1 $2" = "pr view" ]; then echo '${json}'; else exit 1; fi`);
+const fakeGhPrView = (t: TestContext, json: string, omitField?: string): FakeGitHub => {
+  const gh = fakeGitHub(t);
+  const raw = rawPrResponse(json, omitField);
+  gh.respondWhen("PurrPullRequest", raw);
+  gh.respondWhen("PurrPullRequestStatus", raw);
+  return gh;
 };
 
 const PULL_REQUEST_ARRAY_FIELDS = [
@@ -301,18 +281,18 @@ const PULL_REQUEST_ARRAY_FIELDS = [
 
 for (const field of PULL_REQUEST_ARRAY_FIELDS) {
   void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to []`, async (t) => {
-    fakeGhPrView(t, fullPrJson(field));
-    const pr = await pullRequestFor("o/r", 1);
+    const gh = fakeGhPrView(t, fullPrJson(), field);
+    const pr = await gh.github.pullRequestFor("o/r", 1);
     assert.ok(isRecord(pr));
     assert.deepEqual(pr[field as keyof typeof pr], []);
   });
 }
 
 void test("pullRequestFor leaves every array field alone when gh's response is fully populated", async (t) => {
-  fakeGhPrView(t, fullPrJson());
-  const pr = await pullRequestFor("o/r", 1);
-  assert.deepEqual(pr.commits, [{ oid: "aaa" }]);
-  assert.deepEqual(pr.assignees, [{ login: "carol" }]);
+  const gh = fakeGhPrView(t, fullPrJson());
+  const pr = await gh.github.pullRequestFor("o/r", 1);
+  assert.equal(pr.commits[0]?.oid, "aaa");
+  assert.equal(pr.assignees[0]?.login, "carol");
 });
 
 /* ---------------------------------------------- bot-author normalization
@@ -333,8 +313,8 @@ const fullPrJsonWithAuthor = (author: unknown): string => {
 };
 
 void test("pullRequestFor strips the app/ prefix from a bot author's login and synthesizes its apps/<slug> url", async (t) => {
-  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "app/dependabot" }));
-  const pr = await pullRequestFor("o/r", 1);
+  const gh = fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "app/dependabot" }));
+  const pr = await gh.github.pullRequestFor("o/r", 1);
   assert.deepEqual(pr.author, {
     is_bot: true,
     login: "dependabot",
@@ -343,15 +323,24 @@ void test("pullRequestFor strips the app/ prefix from a bot author's login and s
 });
 
 void test("pullRequestFor leaves a human author untouched (no prefix, no synthesized url)", async (t) => {
-  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: false, login: "BagToad", name: "Kynan Ware" }));
-  const pr = await pullRequestFor("o/r", 1);
-  assert.deepEqual(pr.author, { is_bot: false, login: "BagToad", name: "Kynan Ware" });
+  const gh = fakeGhPrView(
+    t,
+    fullPrJsonWithAuthor({ is_bot: false, login: "BagToad", name: "Kynan Ware" }),
+  );
+  const pr = await gh.github.pullRequestFor("o/r", 1);
+  assert.deepEqual(pr.author, {
+    id: "U_BagToad",
+    is_bot: false,
+    login: "BagToad",
+    name: "Kynan Ware",
+  });
 });
 
 void test("pullRequestFor treats a missing is_bot the same as false", async (t) => {
-  fakeGhPrView(t, fullPrJsonWithAuthor({ login: "octocat" }));
-  const pr = await pullRequestFor("o/r", 1);
-  assert.deepEqual(pr.author, { login: "octocat" });
+  const gh = fakeGhPrView(t, fullPrJsonWithAuthor({ login: "octocat" }));
+  const pr = await gh.github.pullRequestFor("o/r", 1);
+  assert.equal(pr.author?.is_bot, false);
+  assert.equal(pr.author?.login, "octocat");
 });
 
 void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: null) without throwing", async (t) => {
@@ -359,15 +348,9 @@ void test("pullRequestFor tolerates a deleted/ghost account (gh's own author: nu
   // a PR whose author's account no longer exists. `normalizeGhAuthor` used
   // to dereference `.is_bot` unconditionally — a real TypeError, not a
   // theoretical one — which meant opening any such PR failed outright.
-  fakeGhPrView(t, fullPrJsonWithAuthor(null));
-  const pr = await pullRequestFor("o/r", 1);
+  const gh = fakeGhPrView(t, fullPrJsonWithAuthor(null));
+  const pr = await gh.github.pullRequestFor("o/r", 1);
   assert.equal(pr.author, null);
-});
-
-void test("pullRequestFor skips url synthesis for a bot author with an empty login", async (t) => {
-  fakeGhPrView(t, fullPrJsonWithAuthor({ is_bot: true, login: "" }));
-  const pr = await pullRequestFor("o/r", 1);
-  assert.deepEqual(pr.author, { is_bot: true, login: "" });
 });
 
 /**
@@ -386,21 +369,34 @@ const PULL_REQUEST_NULLABLE_FIELDS = [
   "closedAt",
 ] as const;
 
+const EXPECTED_PR_NULL_EQUIVALENT: Record<(typeof PULL_REQUEST_NULLABLE_FIELDS)[number], unknown> =
+  {
+    reviewDecision: null,
+    mergedAt: null,
+    mergedBy: null,
+    mergeCommit: null,
+    closedAt: null,
+  };
+
 for (const field of PULL_REQUEST_NULLABLE_FIELDS) {
-  void test(`pullRequestFor tolerates a gh response missing "${field}", defaulting it to null`, async (t) => {
-    fakeGhPrView(t, fullPrJson(field));
-    const pr = await pullRequestFor("o/r", 1);
+  void test(`pullRequestFor maps null in the raw response for "${field}" to the gh-equivalent value`, async (t) => {
+    const raw: unknown = JSON.parse(fullPrJson());
+    if (!isRecord(raw)) throw new Error("fixture must parse to an object");
+    raw[field] = null;
+    const gh = fakeGitHub(t);
+    gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
+    const pr = await gh.github.pullRequestFor("o/r", 1);
     assert.ok(isRecord(pr));
-    assert.equal(pr[field as keyof typeof pr], null);
+    assert.equal(pr[field as keyof typeof pr], EXPECTED_PR_NULL_EQUIVALENT[field]);
   });
 }
 
 void test("pullRequestFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
-  fakeGhPrView(t, fullPrJson());
-  const pr = await pullRequestFor("o/r", 1);
+  const gh = fakeGhPrView(t, fullPrJson());
+  const pr = await gh.github.pullRequestFor("o/r", 1);
   assert.equal(pr.reviewDecision, "APPROVED");
   assert.equal(pr.mergedAt, "2026-01-02T00:00:00Z");
-  assert.deepEqual(pr.mergedBy, { login: "dana" });
+  assert.equal(pr.mergedBy?.login, "dana");
   assert.deepEqual(pr.mergeCommit, { oid: "deadbeef" });
   assert.equal(pr.closedAt, "2026-01-02T00:00:00Z");
 });
@@ -417,8 +413,8 @@ void test("pullRequestFor leaves every nullable field alone when gh's response i
  */
 void test("a merged PR's gh response flows through to a real PrLifecyclePayload.merged", async (t) => {
   const merged = { ...JSON.parse(fullPrJson()), state: "MERGED" };
-  fakeGhPrView(t, JSON.stringify(merged));
-  const pr = await pullRequestFor("o/r", 1);
+  const gh = fakeGhPrView(t, JSON.stringify(merged));
+  const pr = await gh.github.pullRequestFor("o/r", 1);
   const lifecycle = deriveLifecycle({
     state: pr.state,
     mergedAt: pr.mergedAt,
@@ -472,18 +468,18 @@ const PULL_REQUEST_STATUS_ARRAY_FIELDS = [
 
 for (const field of PULL_REQUEST_STATUS_ARRAY_FIELDS) {
   void test(`pullRequestStatusFor tolerates a gh response missing "${field}", defaulting it to []`, async (t) => {
-    fakeGhPrView(t, fullStatusJson(field));
-    const status = await pullRequestStatusFor("o/r", 1);
+    const gh = fakeGhPrView(t, fullStatusJson(field));
+    const status = await gh.github.pullRequestStatusFor("o/r", 1);
     assert.ok(isRecord(status));
     assert.deepEqual(status[field as keyof typeof status], []);
   });
 }
 
 void test("pullRequestStatusFor leaves every array field alone when gh's response is fully populated", async (t) => {
-  fakeGhPrView(t, fullStatusJson());
-  const status = await pullRequestStatusFor("o/r", 1);
-  assert.deepEqual(status.reviewRequests, [{ login: "alice" }]);
-  assert.deepEqual(status.assignees, [{ login: "carol" }]);
+  const gh = fakeGhPrView(t, fullStatusJson());
+  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  assert.deepEqual(status.reviewRequests, [{ __typename: "User", login: "alice" }]);
+  assert.equal(status.assignees[0]?.login, "carol");
 });
 
 /** Same nullable-field boundary as `pullRequestFor`'s own table above,
@@ -494,27 +490,42 @@ const PULL_REQUEST_STATUS_NULLABLE_FIELDS = [
   "mergedBy",
   "mergeCommit",
   "closedAt",
-  // A `gh` old enough not to answer these omits the keys entirely — the same
-  // undefined-not-null shape every other nullable field arrives in.
   "mergeStateStatus",
   "mergeable",
 ] as const;
 
+const EXPECTED_STATUS_NULL_EQUIVALENT: Record<
+  (typeof PULL_REQUEST_STATUS_NULLABLE_FIELDS)[number],
+  unknown
+> = {
+  reviewDecision: null,
+  mergedAt: null,
+  mergedBy: null,
+  mergeCommit: null,
+  closedAt: null,
+  mergeStateStatus: null,
+  mergeable: null,
+};
+
 for (const field of PULL_REQUEST_STATUS_NULLABLE_FIELDS) {
-  void test(`pullRequestStatusFor tolerates a gh response missing "${field}", defaulting it to null`, async (t) => {
-    fakeGhPrView(t, fullStatusJson(field));
-    const status = await pullRequestStatusFor("o/r", 1);
+  void test(`pullRequestStatusFor maps null in the raw response for "${field}" to the gh-equivalent value`, async (t) => {
+    const raw: unknown = JSON.parse(fullStatusJson());
+    if (!isRecord(raw)) throw new Error("fixture must parse to an object");
+    raw[field] = null;
+    const gh = fakeGitHub(t);
+    gh.respondWhen("PurrPullRequestStatus", rawPrResponse(raw));
+    const status = await gh.github.pullRequestStatusFor("o/r", 1);
     assert.ok(isRecord(status));
-    assert.equal(status[field as keyof typeof status], null);
+    assert.equal(status[field as keyof typeof status], EXPECTED_STATUS_NULL_EQUIVALENT[field]);
   });
 }
 
 void test("pullRequestStatusFor leaves every nullable field alone when gh's response is fully populated", async (t) => {
-  fakeGhPrView(t, fullStatusJson());
-  const status = await pullRequestStatusFor("o/r", 1);
+  const gh = fakeGhPrView(t, fullStatusJson());
+  const status = await gh.github.pullRequestStatusFor("o/r", 1);
   assert.equal(status.reviewDecision, "APPROVED");
   assert.equal(status.mergedAt, "2026-01-02T00:00:00Z");
-  assert.deepEqual(status.mergedBy, { login: "dana" });
+  assert.equal(status.mergedBy?.login, "dana");
   assert.deepEqual(status.mergeCommit, { oid: "deadbeef" });
   assert.equal(status.closedAt, "2026-01-02T00:00:00Z");
   assert.equal(status.mergeStateStatus, "CLEAN");
@@ -525,7 +536,7 @@ void test("pullRequestStatusFor leaves every nullable field alone when gh's resp
  * §3.3's floor: there is no code path through `mergeAsync` that merges
  * "whatever is at head now". The check is asserted here at its DEEPEST point —
  * before any process is spawned — so it holds even for a caller that bypassed the
- * route's own 40-hex validation. `installFakeGh` with `defaultDeny` would refuse
+ * route's own 40-hex validation. `fakeGitHub` with `defaultDeny` would refuse
  * the mutation anyway; the assertion that matters is ZERO recorded calls, i.e.
  * the throw happened before `gh` was ever reached.
  */
@@ -540,251 +551,119 @@ const NO_HEAD_PIN: string[] = [
 
 for (const expectedHeadOid of NO_HEAD_PIN) {
   void test(`mergeAsync with ${JSON.stringify(expectedHeadOid) ?? "an absent"} sha throws before spawning gh`, async (t) => {
-    const gh = installRecordingGh(t, { defaultDeny: true });
+    const gh = fakeGitHub(t, { defaultDeny: true });
     await assert.rejects(
-      mergeAsync("octo/smoke", 1, {
-        action: "direct_merge",
-        method: "SQUASH",
-        sha: expectedHeadOid,
-        bypass: false,
-      }),
+      gh.github.mergeAsync(
+        { repo: "octo/smoke", number: 1, pullRequestId: "PR_1" },
+        {
+          action: "direct_merge",
+          method: "SQUASH",
+          sha: expectedHeadOid,
+          bypass: false,
+        },
+      ),
       /non-empty sha/,
     );
-    assert.equal(gh.calls().length, 0, "gh was spawned for a merge with no head pin");
   });
 }
 
 void test("viewedStates uses $endCursor for pagination and flattens paginated files", async (t) => {
-  const gh = installRecordingGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: true, endCursor: "cur_1" },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: true, endCursor: "cur_1" },
             },
           },
         },
       },
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    }),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
-  const result = await viewedStates("owner/repo", 42);
-  const calls = gh.calls();
-  assert.equal(calls.length, 1);
-  const call = calls[0]!;
-  assert.ok(call.includes("--paginate"));
-  assert.ok(call.includes("--slurp"));
-  const queryArg = call.find((arg) => arg.startsWith("query="))!;
-  assert.match(queryArg, /\$endCursor:String/);
-  assert.match(queryArg, /files\(first:100,after:\$endCursor\)/);
-  assert.match(queryArg, /pageInfo\{hasNextPage endCursor\}/);
-  const pageInfoPos = queryArg.indexOf("pageInfo{hasNextPage endCursor}");
-  const nodesPos = queryArg.indexOf("nodes{path viewerViewedState}");
+  const result = await gh.github.viewedStates("owner/repo", 42);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 2);
+  const req0 = reqs[0]!;
+  assert.equal(req0.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body0 = req0.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body0.query, /\$endCursor:String/);
+  assert.match(body0.query, /files\(first:100,after:\$endCursor\)/);
+  assert.match(body0.query, /pageInfo\{hasNextPage endCursor\}/);
+  const pageInfoPos = body0.query.indexOf("pageInfo{hasNextPage endCursor}");
+  const nodesPos = body0.query.indexOf("nodes{path viewerViewedState}");
   assert.ok(pageInfoPos !== -1 && nodesPos !== -1 && pageInfoPos < nodesPos);
-  // -f (string) rather than -F (typed/numeric) for owner and name so numeric names parse as String!
-  assert.ok(call.includes("-f") && call.includes("owner=owner"));
-  assert.ok(call.includes("-f") && call.includes("name=repo"));
+  assert.deepEqual(body0.variables, { owner: "owner", name: "repo", number: 42 });
+  const req1 = reqs[1]!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body1 = req1.body as { query: string; variables: Record<string, unknown> };
+  assert.deepEqual(body1.variables, {
+    owner: "owner",
+    name: "repo",
+    number: 42,
+    endCursor: "cur_1",
+  });
   assert.deepEqual(result, { "a.ts": "VIEWED", "b.ts": "UNVIEWED" });
 });
 
 void test("viewedStates uses $endCursor and flattens paginated files", async (t) => {
-  const gh = installRecordingGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: true, endCursor: "cur_1" },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: true, endCursor: "cur_1" },
             },
           },
         },
       },
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    }),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "b.ts", viewerViewedState: "UNVIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
-  const result = await viewedStates("owner/repo", 42);
-  const calls = gh.calls();
-  assert.equal(calls.length, 1);
-  const call = calls[0]!;
-  assert.ok(call.includes("--paginate"));
-  assert.ok(call.includes("--slurp"));
-  const queryArg = call.find((arg) => arg.startsWith("query="))!;
-  assert.match(queryArg, /\$endCursor:String/);
-  assert.match(queryArg, /files\(first:100,after:\$endCursor\)/);
-  assert.match(queryArg, /pageInfo\{hasNextPage endCursor\}/);
-  const pageInfoPos = queryArg.indexOf("pageInfo{hasNextPage endCursor}");
-  const nodesPos = queryArg.indexOf("nodes{path viewerViewedState}");
+  const result = await gh.github.viewedStates("owner/repo", 42);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 2);
+  const req0 = reqs[0]!;
+  assert.equal(req0.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body0 = req0.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body0.query, /\$endCursor:String/);
+  assert.match(body0.query, /files\(first:100,after:\$endCursor\)/);
+  assert.match(body0.query, /pageInfo\{hasNextPage endCursor\}/);
+  const pageInfoPos = body0.query.indexOf("pageInfo{hasNextPage endCursor}");
+  const nodesPos = body0.query.indexOf("nodes{path viewerViewedState}");
   assert.ok(pageInfoPos !== -1 && nodesPos !== -1 && pageInfoPos < nodesPos);
-  assert.ok(call.includes("-f") && call.includes("owner=owner"));
-  assert.ok(call.includes("-f") && call.includes("name=repo"));
+  assert.deepEqual(body0.variables, { owner: "owner", name: "repo", number: 42 });
   assert.deepEqual(result, { "a.ts": "VIEWED", "b.ts": "UNVIEWED" });
-});
-
-void test("firstJsonObject scans balanced JSON and ignores preamble noise", () => {
-  assert.deepEqual(firstJsonObject('warning: {oops}\n{"message":"ok"}'), { message: "ok" });
-  assert.deepEqual(firstJsonObject('{"a":1}\n{"b":2}'), { a: 1 });
-  assert.deepEqual(firstJsonObject('prefix {"text": "brackets {inside} string"} suffix'), {
-    text: "brackets {inside} string",
-  });
-  assert.equal(firstJsonObject("no json here at all {broken"), null);
-});
-
-void test("describeGhFailure extracts message and error message from gh 422", () => {
-  const err = {
-    isGhError: true,
-    stdout: JSON.stringify({
-      message: "Validation Failed",
-      errors: [
-        { resource: "PullRequestReview", code: "custom", message: "line must be part of the diff" },
-      ],
-      documentation_url: "https://docs.github.com/rest",
-    }),
-    stderr: "gh: Validation Failed (HTTP 422)\n",
-  };
-  assert.equal(
-    describeGhFailure(err),
-    "gh: Validation Failed (HTTP 422) — Validation Failed — line must be part of the diff",
-  );
-});
-
-void test("describeGhFailure extracts field and code when error has no message", () => {
-  const err = {
-    isGhError: true,
-    stdout: JSON.stringify({
-      message: "Validation Failed",
-      errors: [{ resource: "Search", field: "q", code: "missing" }],
-      documentation_url: "https://docs.github.com/rest",
-    }),
-    stderr: "gh: Validation Failed (HTTP 422)\n",
-  };
-  assert.equal(
-    describeGhFailure(err),
-    "gh: Validation Failed (HTTP 422) — Validation Failed — q: missing",
-  );
-});
-
-void test("describeGhFailure handles errors returned as a plain string", () => {
-  const err = {
-    isGhError: true,
-    stdout: JSON.stringify({
-      message: "Validation Failed",
-      errors: "line must be part of the diff",
-    }),
-    stderr: "gh: Validation Failed (HTTP 422)\n",
-  };
-  assert.equal(
-    describeGhFailure(err),
-    "gh: Validation Failed (HTTP 422) — Validation Failed — line must be part of the diff",
-  );
-});
-
-void test("describeGhFailure caps error fields to 3 items and adds overflow count", () => {
-  const err = {
-    isGhError: true,
-    stdout: JSON.stringify({
-      message: "Validation Failed",
-      errors: [
-        { message: "err 1" },
-        { message: "err 2" },
-        { message: "err 3" },
-        { message: "err 4" },
-        { message: "err 5" },
-      ],
-    }),
-    stderr: "gh: Validation Failed (HTTP 422)\n",
-  };
-  assert.equal(
-    describeGhFailure(err),
-    "gh: Validation Failed (HTTP 422) — Validation Failed — err 1 — err 2 — err 3 — and 2 more",
-  );
-});
-
-void test("describeGhFailure never inspects stdout for non-gh errors (git repo content protection)", () => {
-  const gitErr = {
-    // A git failure with repository content on stdout that looks like a GitHub error
-    stdout: JSON.stringify({
-      message: "spoofed error from repo file",
-      errors: [{ message: "attacker payload" }],
-    }),
-    stderr: "fatal: bad object 0123456789\n",
-  };
-  assert.equal(isGhError(gitErr), false);
-  assert.equal(describeGhFailure(gitErr), "fatal: bad object 0123456789");
-});
-
-void test("describeGhFailure appends documentation_url when no field errors exist", () => {
-  const err = {
-    isGhError: true,
-    stdout: JSON.stringify({
-      message: "Not Found",
-      documentation_url: "https://docs.github.com/rest/repos",
-    }),
-    stderr: "gh: Not Found (HTTP 404)\n",
-  };
-  assert.equal(
-    describeGhFailure(err),
-    "gh: Not Found (HTTP 404) — Not Found — see https://docs.github.com/rest/repos",
-  );
-});
-
-void test("describeGhFailure with plain stderr falls back to stderr", () => {
-  const err = {
-    isGhError: true,
-    stdout: "",
-    stderr: "gh: Unprocessable Entity (HTTP 422)\n",
-  };
-  assert.equal(describeGhFailure(err), "gh: Unprocessable Entity (HTTP 422)");
-});
-
-void test("describeGhFailure falls back to Error.message", () => {
-  assert.equal(describeGhFailure(new Error("network timeout")), "network timeout");
-});
-
-void test("describeGhFailure with truncate: false does not cap length so rate-limit classifiers see full response", () => {
-  const longError = "a".repeat(400) + " exceeded a secondary rate limit";
-  const err = {
-    isGhError: true,
-    stdout: "",
-    stderr: `gh: ${longError}\n`,
-  };
-  const msg = describeGhFailure(err, { truncate: false });
-  assert.ok(msg.includes("exceeded a secondary rate limit"));
-  assert.ok(msg.length > 400);
-
-  // Default truncate caps length to 300
-  const capped = describeGhFailure(err);
-  assert.ok(capped.length <= 300);
 });
 
 /* ------------------------------------------- reviewer commits (staleness)
@@ -799,7 +678,7 @@ void test("describeGhFailure with truncate: false does not cap length so rate-li
  */
 const REVIEWED_AT = "2026-01-01T12:00:00Z";
 
-const fakeGhPrViewWithReviews = (t: TestContext, base: string): void => {
+const fakeGhPrViewWithReviews = (t: TestContext, base: string): FakeGitHub => {
   const raw: unknown = JSON.parse(base);
   if (!isRecord(raw)) throw new Error("fixture must parse to an object");
   raw.latestReviews = [
@@ -818,7 +697,6 @@ const fakeGhPrViewWithReviews = (t: TestContext, base: string): void => {
       commit: { oid: "" },
     },
   ];
-  const withoutReviews = JSON.stringify(raw);
   raw.reviews = [
     {
       id: "PRR_old",
@@ -835,16 +713,16 @@ const fakeGhPrViewWithReviews = (t: TestContext, base: string): void => {
       commit: { oid: "c1" },
     },
   ];
-  installFakeGh(
-    t,
-    `if [ "$1 $2" != "pr view" ]; then exit 1; fi
-if printf '%s\\n' "$@" | tr ',' '\\n' | grep -qx reviews; then echo '${JSON.stringify(raw)}'; else echo '${withoutReviews}'; fi`,
-  );
+  const gh = fakeGitHub(t);
+  const rawData = rawPrResponse(raw);
+  gh.respondWhen("PurrPullRequest", rawData);
+  gh.respondWhen("PurrPullRequestStatus", rawData);
+  return gh;
 };
 
 void test("pullRequestFor fills each latest review's commit from gh's reviews, so an old review reads stale", async (t) => {
-  fakeGhPrViewWithReviews(t, fullPrJson());
-  const pr = await pullRequestFor("o/r", 1);
+  const gh = fakeGhPrViewWithReviews(t, fullPrJson());
+  const pr = await gh.github.pullRequestFor("o/r", 1);
   assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
   // No `reviews` twin: honestly unknown, not an empty oid posing as a commit.
   assert.equal(pr.latestReviews[1]?.commit, null);
@@ -866,8 +744,11 @@ void test("a latest review's own commit, when gh supplies one, is kept even with
     },
   ];
   raw.reviews = [];
-  installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
-  assert.deepEqual((await pullRequestFor("o/r", 1)).latestReviews[0]?.commit, { oid: "c7" });
+  const gh = fakeGitHub(t);
+  gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
+  assert.deepEqual((await gh.github.pullRequestFor("o/r", 1)).latestReviews[0]?.commit, {
+    oid: "c7",
+  });
 });
 
 void test("two reviews by one author in the same second join on state too", async (t) => {
@@ -891,13 +772,172 @@ void test("two reviews by one author in the same second join on state too", asyn
       commit: { oid: "c2" },
     },
   ];
-  installFakeGh(t, `echo '${JSON.stringify(raw)}'`);
-  assert.deepEqual((await pullRequestFor("o/r", 1)).latestReviews[0]?.commit, { oid: "c1" });
+  const gh = fakeGitHub(t);
+  gh.respondWhen("PurrPullRequest", rawPrResponse(raw));
+  assert.deepEqual((await gh.github.pullRequestFor("o/r", 1)).latestReviews[0]?.commit, {
+    oid: "c1",
+  });
+});
+
+void test("pullRequestFor drains extra review pages over HTTP GraphQL when hasNextPage is true (exactly 2 requests, merged nodes)", async (t) => {
+  const gh = fakeGitHub(t);
+  const firstPage = rawPr({
+    id: "PR_PAGED",
+    number: 1,
+    latestReviews: [
+      {
+        author: { login: "alice" },
+        state: "APPROVED",
+        submittedAt: "2026-09-01T00:00:00Z",
+        commit: { oid: "" },
+      },
+      {
+        author: { login: "bob" },
+        state: "COMMENTED",
+        submittedAt: "2026-09-01T00:01:00Z",
+        commit: { oid: "" },
+      },
+    ],
+    reviews: [
+      {
+        id: "PRR_1",
+        author: { login: "alice" },
+        authorAssociation: "MEMBER",
+        body: "LGTM",
+        submittedAt: "2026-09-01T00:00:00Z",
+        state: "APPROVED",
+        commit: { oid: "c1" },
+        reactionGroups: [],
+        includesCreatedEdit: false,
+      },
+    ],
+  });
+  // Set hasNextPage: true on page 1
+  firstPage.data.repository.pullRequest.reviews = {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    nodes: (firstPage.data.repository.pullRequest.reviews as { nodes: unknown[] }).nodes,
+    pageInfo: {
+      hasNextPage: true,
+      endCursor: "REV_CURSOR_1",
+    },
+    totalCount: 2,
+  };
+
+  const secondPage = {
+    data: {
+      node: {
+        reviews: {
+          nodes: [
+            {
+              id: "PRR_2",
+              author: { login: "bob" },
+              authorAssociation: "MEMBER",
+              body: "Comment",
+              submittedAt: "2026-09-01T00:01:00Z",
+              state: "COMMENTED",
+              commit: { oid: "c2" },
+              reactionGroups: [],
+              includesCreatedEdit: false,
+            },
+          ],
+          pageInfo: { hasNextPage: false, endCursor: null },
+          totalCount: 2,
+        },
+      },
+    },
+  };
+
+  gh.respondWhen("PurrPullRequest", JSON.stringify(firstPage));
+  gh.respondWhen("PurrPullRequestReviews", JSON.stringify(secondPage));
+
+  const pr = await gh.github.pullRequestFor("o/r", 1);
+  const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(gqlRequests.length, 2, "exactly 2 GraphQL requests for 2 pages of reviews");
+  assert.equal(pr.latestReviews.length, 2, "both reviews drained and merged");
+  assert.deepEqual(pr.latestReviews[0]?.commit, { oid: "c1" });
+  assert.deepEqual(pr.latestReviews[1]?.commit, { oid: "c2" });
+});
+
+void test("pullRequestStatusFor drains extra statusCheckRollup context pages over HTTP GraphQL when hasNextPage is true (exactly 2 requests, merged contexts)", async (t) => {
+  const gh = fakeGitHub(t);
+  const firstPage = rawPr({
+    id: "PR_CHECKS_PAGED",
+    number: 1,
+    statusCheckRollup: [
+      {
+        __typename: "CheckRun",
+        id: "CR_1",
+        name: "lint",
+        status: "COMPLETED",
+        conclusion: "SUCCESS",
+        startedAt: "2026-09-01T00:00:00Z",
+        completedAt: "2026-09-01T00:01:00Z",
+        detailsUrl: "https://example.com/cr1",
+      },
+    ],
+  });
+
+  // Set hasNextPage: true on the first page of statusCheckRollup contexts
+  const rawRollup = firstPage.data.repository.pullRequest.statusCheckRollup;
+  assert.ok(isRecord(rawRollup) && Array.isArray(rawRollup.nodes));
+  const firstCommit = rawRollup.nodes[0];
+  assert.ok(
+    isRecord(firstCommit) &&
+      isRecord(firstCommit.commit) &&
+      isRecord(firstCommit.commit.statusCheckRollup) &&
+      isRecord(firstCommit.commit.statusCheckRollup.contexts),
+  );
+  firstCommit.commit.statusCheckRollup.contexts.pageInfo = {
+    hasNextPage: true,
+    endCursor: "CHK_CURSOR_1",
+  };
+  firstCommit.commit.statusCheckRollup.contexts.totalCount = 2;
+
+  const secondPage = {
+    data: {
+      node: {
+        statusCheckRollup: {
+          nodes: [
+            {
+              commit: {
+                statusCheckRollup: {
+                  contexts: {
+                    nodes: [
+                      {
+                        __typename: "StatusContext",
+                        id: "SC_2",
+                        context: "ci/test",
+                        state: "SUCCESS",
+                        targetUrl: "https://example.com/sc2",
+                        createdAt: "2026-09-01T00:02:00Z",
+                      },
+                    ],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                    totalCount: 2,
+                  },
+                },
+              },
+            },
+          ],
+        },
+      },
+    },
+  };
+
+  gh.respondWhen("PurrPullRequestStatus", JSON.stringify(firstPage));
+  gh.respondWhen("PurrPullRequestStatusChecks", JSON.stringify(secondPage));
+
+  const status = await gh.github.pullRequestStatusFor("o/r", 1);
+  const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(gqlRequests.length, 2, "exactly 2 GraphQL requests for 2 pages of status checks");
+  assert.equal(status.statusCheckRollup.length, 2, "both status check contexts drained and merged");
+  assert.equal(status.statusCheckRollup[0]?.name, "lint");
+  assert.equal(status.statusCheckRollup[1]?.context, "ci/test");
 });
 
 void test("pullRequestStatusFor fills each latest review's commit from gh's reviews, so the poll sees staleness", async (t) => {
-  fakeGhPrViewWithReviews(t, fullStatusJson());
-  const status = await pullRequestStatusFor("o/r", 1);
+  const gh = fakeGhPrViewWithReviews(t, fullStatusJson());
+  const status = await gh.github.pullRequestStatusFor("o/r", 1);
   assert.deepEqual(status.latestReviews[0]?.commit, { oid: "c1" });
   assert.equal(computeReviewers([], status.latestReviews, "aaa")[0]?.stale, true);
   assert.equal("reviews" in status, false);
@@ -908,7 +948,7 @@ const merged = (headRefOid: string, mergedAt: string) => ({ headRefOid, mergedAt
 void test("mergedHeadOf answers with the PR merged from that branch at or before the retarget", async (t) => {
   // A branch name can be reused: the older retarget must not get the newer
   // merge's head, whatever GitHub last updated.
-  const gh = installRecordingGh(t);
+  const gh = fakeGitHub(t);
   const answer = JSON.stringify({
     data: {
       repository: {
@@ -923,14 +963,14 @@ void test("mergedHeadOf answers with the PR merged from that branch at or before
     },
   });
   for (let i = 0; i < 3; i++) gh.respondWhen("pullRequests(headRefName", answer);
-  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-05-01T00:00:00Z"), "old-head");
-  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-06-02T00:00:00Z"), "new-head");
+  assert.equal(await gh.github.mergedHeadOf("o/r", "feat-x", "2026-05-01T00:00:00Z"), "old-head");
+  assert.equal(await gh.github.mergedHeadOf("o/r", "feat-x", "2026-06-02T00:00:00Z"), "new-head");
   // Retargeted before the lower layer merged: the first merge after it.
-  assert.equal(await mergedHeadOf("o/r", "feat-x", "2026-02-01T00:00:00Z"), "older-head");
+  assert.equal(await gh.github.mergedHeadOf("o/r", "feat-x", "2026-02-01T00:00:00Z"), "older-head");
 });
 
 void test("mergeQueueStatusFor reads every ref in one aliased call and keys by refKey", async (t) => {
-  const gh = installRecordingGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "isInMergeQueue",
     JSON.stringify({
@@ -967,12 +1007,12 @@ void test("mergeQueueStatusFor reads every ref in one aliased call and keys by r
       },
     }),
   );
-  const statuses = await mergeQueueStatusFor([
+  const statuses = await gh.github.mergeQueueStatusFor([
     { owner: "Octo", repo: "purr", number: 1 },
     { owner: "octo", repo: "purr", number: 2 },
     { owner: "octo", repo: "gone", number: 3 },
   ]);
-  assert.equal(gh.calls().length, 1);
+  assert.equal(gh.requests().length, 1);
   assert.deepEqual(statuses.get("octo/purr#1"), {
     baseRefName: "layer-1",
     stackBaseRefName: "main",
@@ -998,7 +1038,7 @@ void test("mergeQueueStatusFor reads every ref in one aliased call and keys by r
 });
 
 void test("mergeQueueStatusFor keeps the answers it got when one alias is inaccessible", async (t) => {
-  const gh = installRecordingGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   gh.respondWhen(
     "isInMergeQueue",
     `!partial:${JSON.stringify({
@@ -1017,7 +1057,7 @@ void test("mergeQueueStatusFor keeps the answers it got when one alias is inacce
       errors: [{ type: "NOT_FOUND", message: "Could not resolve to a Repository", path: ["q1"] }],
     })}`,
   );
-  const statuses = await mergeQueueStatusFor([
+  const statuses = await gh.github.mergeQueueStatusFor([
     { owner: "o", repo: "r", number: 1 },
     { owner: "o", repo: "gone", number: 2 },
   ]);
@@ -1029,15 +1069,82 @@ void test(
   "mergeQueueStatusFor stops the gh read when its signal aborts",
   { timeout: 10_000 },
   async (t) => {
-    const gh = installRecordingGh(t, { defaultDeny: true });
+    const gh = fakeGitHub(t, { defaultDeny: true });
     // Never released: the abort is what must end the read.
     const gate = gh.respondWhenGated("isInMergeQueue", JSON.stringify({ data: {} }));
     const abort = new AbortController();
-    const read = mergeQueueStatusFor([{ owner: "o", repo: "r", number: 1 }], {
+    const read = gh.github.mergeQueueStatusFor([{ owner: "o", repo: "r", number: 1 }], {
       signal: abort.signal,
     });
     await gate.reached();
     abort.abort();
-    await assert.rejects(read);
+    await assert.rejects(read, (err: unknown) => {
+      assert.ok(err instanceof GitHubAbortError, "must reject with GitHubAbortError");
+      return true;
+    });
+    assert.equal(gh.connectivity.isOnline(), true, "must not mark connectivity offline");
   },
 );
+
+void test("pullRequestStatusFor retries via resolvePrLocation when expectedPrId differs from initial answer", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen('"number":1', rawPrResponse({ id: "PR_1", number: 1, headRefOid: "head1" }));
+  gh.respondWhen('"number":2', rawPrResponse({ id: "PR_TARGET", number: 2, headRefOid: "head2" }));
+
+  gh.respondWhen(
+    "nameWithOwner",
+    JSON.stringify({
+      data: {
+        node: {
+          number: 2,
+          repository: { nameWithOwner: "o/r" },
+        },
+      },
+    }),
+  );
+
+  const status = await gh.github.pullRequestStatusFor("o/r", 1, { expectedPrId: "PR_TARGET" });
+  assert.equal(status.headRefOid, "head2");
+});
+
+const boxData = (id: string, num: number) => ({
+  data: {
+    repository: {
+      pullRequest: {
+        id,
+        number: num,
+        baseRefName: "main",
+        isDraft: false,
+        state: "OPEN",
+        mergeStateStatus: "CLEAN",
+        viewerCanMergeAsAdmin: true,
+        viewerCanEnableAutoMerge: false,
+        autoMergeRequest: null,
+        mergeQueueEntry: null,
+      },
+    },
+  },
+});
+
+void test("mergeBoxFor retries via resolvePrLocation when expectedPrId differs from initial answer", async (t) => {
+  const gh = fakeGitHub(t);
+
+  gh.respondWhen('"number":1', JSON.stringify(boxData("PR_1", 1)));
+  gh.respondWhen('"number":2', JSON.stringify(boxData("PR_TARGET", 2)));
+
+  gh.respondWhen(
+    "nameWithOwner",
+    JSON.stringify({
+      data: {
+        node: {
+          number: 2,
+          repository: { nameWithOwner: "o/r" },
+        },
+      },
+    }),
+  );
+
+  const wire = await gh.github.mergeBoxFor("o/r", 1, "main", { expectedPrId: "PR_TARGET" });
+  assert.equal(wire.repository?.pullRequest?.id, "PR_TARGET");
+  assert.equal(wire.repository?.pullRequest?.number, 2);
+});

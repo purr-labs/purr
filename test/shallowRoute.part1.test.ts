@@ -120,7 +120,7 @@ const harness = async (
   const deepen =
     options.withDeepen === false
       ? undefined
-      : createDeepener({ commitsTotal: () => Promise.resolve(31), spawn: spy });
+      : createDeepener({ github: gh.github, commitsTotal: () => Promise.resolve(31), spawn: spy });
   const storage = createStorageJanitor();
   if (deepen) {
     storage.attachDeepen(() => deepen.activeDirs());
@@ -163,7 +163,7 @@ const harness = async (
  * diff from this and never from that.
  */
 const serveBuild = (h: Harness, overrides: Parameters<typeof prJson>[1] = {}): void => {
-  h.gh.respondWhen("pr view", prJson(h.fixture, overrides));
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, overrides));
   h.gh.respondWhen(
     "compare/",
     JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase }, files: [] }),
@@ -234,10 +234,6 @@ void test("a first open builds a shallow cache clone, serves the shallow session
   assert.notEqual(session.base, h.fixture.forkOid);
   assert.equal(session.head, h.fixture.headOid);
   assert.ok(existsSync(h.dir));
-
-  // The fast phase, not a clone: gh was asked for the PR and nothing else.
-  const cloneCalls = h.gh.calls().filter((args) => args[0] === "repo" && args[1] === "clone");
-  assert.deepEqual(cloneCalls, [], "the fast path must never run `gh repo clone`");
 
   // The job started after the build, and finishes.
   const running = await json<ClonePayload>(await fetch(h.clonePath));

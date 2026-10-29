@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createFetchQueue, LaneBusyError } from "../src/fetchQueue.ts";
 import { defaultGitRunner, fetchPullRequest, type GitRunner } from "../src/git.ts";
 import { initShallowClone, makeScratchRemote, scratchGitResult } from "./helpers/scratchRemote.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 /**
@@ -254,7 +255,12 @@ void test("git's own shallow.lock makes a concurrent fetch FAIL, and the queue s
     baseRefName: "main",
     commits: fixture.prCommits.map((oid) => ({ oid })),
   };
-  const options = { dir, managed: true, mergeBase: fixture.mergeBase };
+  const options = {
+    dir,
+    managed: true,
+    mergeBase: fixture.mergeBase,
+    account: fakeAccount({ host: "github.com" }),
+  };
   await fetchPullRequest(pr, options);
 
   // Hold git's own lock and watch a deepen step lose.

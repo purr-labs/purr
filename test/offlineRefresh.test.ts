@@ -13,16 +13,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
-import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { setGitLauncherForTests, GitError } from "../src/git.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import type { ConnectivityPayload, ReviewPayload, SessionPayload } from "@purr/api-types";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -59,7 +63,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 
 /** The `gh pr view --json <PR_FIELDS>` answer for the scratch PR. */
 const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -115,7 +119,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   // process's own cwd is purr's repo, which is not octo/smoke).
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   // The fake answers its FIFO queue by GLOBAL call index, and every session
   // build now also asks GraphQL for the viewer's last review (two calls: the
   // viewer's login, then the review) — answered with `{}`, which the
@@ -123,11 +127,17 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   // must be queued at the index the NEXT call will actually claim.
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -160,7 +170,7 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   // 5. Comments still reach the outbox (this returned 503 pre-fix).
   const comment = await fetch(`${pr}/review/comments`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ path: "file.txt", line: 1, side: "RIGHT", body: "queued offline" }),
   });
   assert.equal(comment.status, 200);
@@ -191,4 +201,95 @@ void test("refresh during undetected connectivity loss keeps the session; commen
   assert.equal(refreshedAgain.status, 200);
   const refreshedBody = await json<SessionPayload>(refreshedAgain);
   assert.equal(refreshedBody.pr.title, "Smoke PR");
+});
+
+void test("POST refresh failing on git fetch network error flips connectivity offline", async (t) => {
+  const root = tmpDir(t, "purr-offline-refresh-git-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  resetConnectivity();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    resetConnectivity();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
+
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  let queued = 0;
+  const queueNext = (payload: string): void => {
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
+    gh.respond(...padding, payload);
+    queued += padding.length + 1;
+  };
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  // 1. Open the session while online.
+  queueNext(prJson(headOid));
+  const opened = await fetch(`${pr}/session`);
+  assert.equal(opened.status, 200);
+  assert.equal(defaultConnectivity.isOnline(), true);
+
+  // 2. Intercept git fetch to simulate a DNS failure during refresh rebuild
+  t.after(
+    setGitLauncherForTests((baseLauncher) => ({
+      ...baseLauncher,
+      spawn: (args, options) => {
+        if (args.includes("fetch")) {
+          const child = Object.assign(new EventEmitter(), {
+            stdin: new PassThrough(),
+            stdout: new PassThrough(),
+            stderr: new PassThrough(),
+            kill: () => true,
+          });
+          setImmediate(() => {
+            child.stderr.write(
+              "fatal: unable to access 'https://github.com/': Could not resolve host: github.com\n",
+            );
+            child.emit("close", 128, null);
+          });
+          // oxlint-disable-next-line no-unsafe-type-assertion
+          return child as unknown as ChildProcess;
+        }
+        return baseLauncher.spawn(args, options);
+      },
+      execFile: async (args, options) => {
+        if (args.includes("fetch")) {
+          throw new GitError(
+            args,
+            128,
+            "fatal: unable to access 'https://github.com/': Could not resolve host: github.com\n",
+          );
+        }
+        return baseLauncher.execFile(args, options);
+      },
+    })),
+  );
+
+  // 3. POST refresh: GitHub metadata succeeds, but git fetch fails with "Could not resolve host"
+  queueNext(prJson(headOid));
+  const refresh = await fetch(`${pr}/refresh`, { method: "POST", body: "{}" });
+  assert.equal(refresh.status, 503);
+  const refreshBody = await json<{ offline?: boolean }>(refresh);
+  assert.equal(refreshBody.offline, true);
+
+  // 4. Assert isOnline() is false and indicator endpoint reports offline
+  assert.equal(defaultConnectivity.isOnline(), false);
+  const conn = await json<ConnectivityPayload>(await fetch(`${base}/api/connectivity`));
+  assert.equal(conn.online, false);
 });

@@ -11,6 +11,7 @@
 
 import type {
   MergeBlockedReason,
+  MergeErrorCode,
   MergeGate,
   MergeMethod,
   MergeStackBlocker,
@@ -434,7 +435,15 @@ export const DISMISS = "Dismiss";
 export const MERGING_IN_BACKGROUND = "Merging in the background…";
 
 /** A merge GitHub refused after accepting it (async-merge spec §4.4). */
-export const mergeFailed = (message: string): string => `Merge failed: ${message}`;
+export const mergeFailed = (message: string, code?: MergeErrorCode): string => {
+  if (code === "repository-moved") {
+    return "This repository has moved — reopen the pull request";
+  }
+  if (code === "rate-limited") {
+    return "GitHub rate limit reached — try again later";
+  }
+  return `Merge failed: ${message}`;
+};
 
 /** §1.3: auto-merge notice line. */
 export const autoMergeNotice = (login: string | null, method: MergeMethod | null): string =>

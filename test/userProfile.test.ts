@@ -6,15 +6,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import * as github from "../src/github.ts";
 import { createUserProfileProvider, isValidLogin } from "../src/userProfile.ts";
-import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
-
-const onlyCall = (gh: FakeGh): string[] => {
-  const calls = gh.calls();
-  assert.equal(calls.length, 1, "expected exactly one gh call");
-  return calls[0]!;
-};
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 /* --------------------------------------------------------------- isValidLogin */
 
@@ -149,7 +142,7 @@ void test("createUserProfileProvider shares one in-flight fetch for concurrent i
 /* --------------------------------------------------------- github.getUserProfile */
 
 void test("getUserProfile queries user(login:) and maps hovercard-shaped fields", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -164,7 +157,7 @@ void test("getUserProfile queries user(login:) and maps hovercard-shaped fields"
       },
     }),
   );
-  const profile = await github.getUserProfile("octocat");
+  const profile = await gh.github.getUserProfile("octocat");
   assert.deepEqual(profile, {
     login: "octocat",
     name: "Mona Octocat",
@@ -173,14 +166,17 @@ void test("getUserProfile queries user(login:) and maps hovercard-shaped fields"
     location: "San Francisco",
     avatarUrl: "https://x/o.png",
   });
-  const call = onlyCall(gh);
-  assert.deepEqual(call.slice(0, 3), ["api", "graphql", "-f"]);
-  assert.match(call[3]!, /user\(login:\$login\)\{\s*login name bio company location avatarUrl/);
-  assert.deepEqual(call.slice(4), ["-f", "login=octocat"]);
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 1);
+  assert.equal(reqs[0]?.endpoint, "graphql");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = reqs[0]?.body as { query: string; variables: Record<string, unknown> };
+  assert.match(body.query, /user\(login:\$login\)\{\s*login name bio company location avatarUrl/);
+  assert.deepEqual(body.variables, { login: "octocat" });
 });
 
 void test("getUserProfile maps unset optional fields to undefined, not null", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({
       data: {
@@ -195,7 +191,7 @@ void test("getUserProfile maps unset optional fields to undefined, not null", as
       },
     }),
   );
-  const profile = await github.getUserProfile("octocat");
+  const profile = await gh.github.getUserProfile("octocat");
   assert.deepEqual(profile, {
     login: "octocat",
     name: undefined,
@@ -207,7 +203,7 @@ void test("getUserProfile maps unset optional fields to undefined, not null", as
 });
 
 void test("getUserProfile returns null for a login GitHub has no user for", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ data: { user: null } }));
-  assert.equal(await github.getUserProfile("no-such-user"), null);
+  assert.equal(await gh.github.getUserProfile("no-such-user"), null);
 });

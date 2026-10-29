@@ -10,6 +10,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import * as git from "../src/git.ts";
 import * as marks from "../src/marks.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -227,18 +228,26 @@ void test("fetchOid fetches a commit no ref names, and says why it could not", a
   execFileSync("git", ["clone", "-q", "--no-local", origin, clone], { stdio: "ignore" });
 
   // purr's clones name the PR head by FETCH_HEAD: a side fetch must leave it.
+  const account = fakeAccount({ host: "github.com" });
   run(clone, "fetch", "-q", "origin", "main");
   const fetchHead = readFileSync(join(clone, ".git", "FETCH_HEAD"), "utf8");
   assert.equal(await git.hasCommit(old, clone), false);
-  assert.equal(await git.fetchOidOutcome(old, clone), "fetched");
+  assert.equal(await git.fetchOidOutcome(old, clone, { account }), "fetched");
   assert.equal(await git.hasCommit(old, clone), true);
   assert.equal(readFileSync(join(clone, ".git", "FETCH_HEAD"), "utf8"), fetchHead);
   // The remote answers, without the commit.
-  assert.equal(await git.fetchOidOutcome("f".repeat(40), clone), "failed");
-  assert.equal(await git.fetchOid("f".repeat(40), clone), false);
+  assert.equal(await git.fetchOidOutcome("f".repeat(40), clone, { account }), "failed");
+  assert.equal(await git.fetchOid("f".repeat(40), clone, { account }), false);
   // Nothing listens on port 9: git cannot reach the remote at all.
   run(clone, "remote", "set-url", "origin", "https://127.0.0.1:9/x.git");
-  assert.equal(await git.fetchOidOutcome("f".repeat(40), clone), "unreachable");
+  const prevProto = process.env.GIT_ALLOW_PROTOCOL;
+  process.env.GIT_ALLOW_PROTOCOL = "file:https";
+  try {
+    assert.equal(await git.fetchOidOutcome("f".repeat(40), clone, { account }), "unreachable");
+  } finally {
+    if (prevProto === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+    else process.env.GIT_ALLOW_PROTOCOL = prevProto;
+  }
 });
 
 void test("isShallowRepository and mergeBaseOf", async (t) => {

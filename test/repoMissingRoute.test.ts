@@ -15,12 +15,13 @@ import { mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { SessionPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -50,7 +51,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -114,15 +115,21 @@ void test("a clone evicted out from under a live session never serves a silent 2
   const { cloneDir, headOid } = makeScratchRepos(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -146,7 +153,7 @@ void test("a clone evicted out from under a live session never serves a silent 2
   // 3. The diff route must NEVER answer 200 with an empty diff now that the
   //    repo directory is gone — that is silently indistinguishable from "no
   //    changes here", which is a lie.
-  const callsBeforeDiff = gh.calls().length;
+  const callsBeforeDiff = gh.requests().length;
   const diff = await fetch(`${pr}/diff?path=file.txt`);
   assert.notEqual(
     diff.status,
@@ -158,7 +165,7 @@ void test("a clone evicted out from under a live session never serves a silent 2
   assert.equal(diffBody.code, "repo_missing");
   assert.match(diffBody.error, /clone is gone/);
   assert.equal(
-    gh.calls().length,
+    gh.requests().length,
     callsBeforeDiff,
     "the repo-missing path is fs-only — it never calls gh",
   );

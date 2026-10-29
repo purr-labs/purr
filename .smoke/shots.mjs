@@ -1014,13 +1014,20 @@ async function runAb(options) {
 
   // Copy updated harness files so base uses the same test harness
   fs.copyFileSync(
-    path.join(ROOT_DIR, ".smoke", "fake-gh.cjs"),
-    path.join(tmpWorktree, ".smoke", "fake-gh.cjs"),
+    path.join(ROOT_DIR, ".smoke", "fakeGitHubFetch.ts"),
+    path.join(tmpWorktree, ".smoke", "fakeGitHubFetch.ts"),
   );
   fs.copyFileSync(
     path.join(ROOT_DIR, ".smoke", "run.sh"),
     path.join(tmpWorktree, ".smoke", "run.sh"),
   );
+  if (fs.existsSync(path.join(ROOT_DIR, "perf", "serve.ts"))) {
+    fs.mkdirSync(path.join(tmpWorktree, "perf"), { recursive: true });
+    fs.copyFileSync(
+      path.join(ROOT_DIR, "perf", "serve.ts"),
+      path.join(tmpWorktree, "perf", "serve.ts"),
+    );
+  }
 
   const outBase = options.out ?? ".smoke-shots";
   const beforeDir = path.resolve(process.cwd(), outBase, "before");

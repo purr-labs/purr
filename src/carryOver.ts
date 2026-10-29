@@ -276,7 +276,9 @@ export const planCarryOver = async (
   let unreachable = false;
   if (absent.size > 0 && env.online && !env.shallow) {
     for (const oid of absent) {
-      const outcome = await git.fetchOidOutcome(oid, dir);
+      const outcome = await git.fetchOidOutcome(oid, dir, {
+        account: session.account,
+      });
       if (outcome === "fetched") absent.delete(oid);
       if (outcome === "unreachable") {
         unreachable = true;

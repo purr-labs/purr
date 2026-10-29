@@ -23,6 +23,7 @@ import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity, defaultConnectivity } from "../src/connectivity.ts";
 import { checkKeyOf } from "../src/checks.ts";
 import type { PrChecksPayload, PrStatusPayload, SessionPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -53,7 +54,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 
 /** `gh pr view --json <PR_FIELDS>` for the scratch PR — one failing check, one
  * stale approval (submitted at a commit that is no longer head). */
-const prJson = (headOid: string): string =>
+const flatPrJson = (headOid: string): string =>
   JSON.stringify({
     id: "PR_smoke1",
     number: 1,
@@ -121,6 +122,8 @@ const prJson = (headOid: string): string =>
     closedAt: null,
   });
 
+const prJson = (headOid: string): string => rawPrResponse(flatPrJson(headOid));
+
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
@@ -152,7 +155,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   // (same convention as offlineRefresh.test.ts).
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
@@ -172,6 +175,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   // 1. Open the session: one gh call (pr view) seeds checks/review/lifecycle,
   //    plus the best-effort last-review lookup's two calls. The poller's
   //    first-seen status check finds the PR unchanged.
+  gh.respondWhen("PurrPullRequestStatus", prJson(headOid));
   gh.respondWhen(`--json ${PR_STATUS_FIELDS}`, prJson(headOid));
   queueNext(prJson(headOid));
   const session = await fetch(`${pr}/session`);
@@ -182,8 +186,8 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
     checks: [
       {
         name: "lint",
-        checkKey: checkKeyOf(null, "lint"),
-        workflowName: null,
+        checkKey: checkKeyOf("", "lint"),
+        workflowName: "",
         status: "COMPLETED",
         conclusion: "FAILURE",
         url: "https://github.com/octo/smoke/actions/runs/1",
@@ -229,7 +233,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   queueNext(JSON.stringify({ data: { user: { id: "U_reviewer1" } } }));
   queueNext(JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }));
   queueNext(
-    JSON.stringify({
+    rawPrResponse({
       headRefOid: headOid,
       updatedAt: "2026-09-01T00:05:00Z",
       statusCheckRollup: [],
@@ -248,7 +252,7 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   );
   const requested = await fetch(`${pr}/review/reviewers/request`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ login: "reviewer1" }),
   });
   assert.equal(requested.status, 200);
@@ -324,21 +328,22 @@ void test("POST review/reviewers/request 503s offline, without calling requestRe
   // two calls) all answer generically — none of them matter to this test.
   gh.respond(prJson(headOid), "{}", "{}");
   assert.equal((await fetch(`${pr}/session`)).status, 200);
-  const callsAfterOpen = gh.calls().length;
+  const callsAfterOpen = gh.requests().length;
 
-  // A prior, unrelated gh failure has already flipped connectivity offline
+  // A prior, unrelated failure has already flipped connectivity offline
   // (mirrors offlineRefresh.test.ts's mechanism, minus the refresh step).
-  const { reportGhFailure } = await import("../src/connectivity.ts");
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  const { reportGitHubFailure } = await import("../src/connectivity.ts");
+  const { GitHubNetworkError } = await import("../src/githubErrors.ts");
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
 
   const requested = await fetch(`${pr}/review/reviewers/request`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ login: "reviewer1" }),
   });
   assert.equal(requested.status, 503);
   // No NEW gh call happened — requestReview never ran.
-  assert.equal(gh.calls().length, callsAfterOpen);
+  assert.equal(gh.requests().length, callsAfterOpen);
 });
 
 /**
@@ -366,12 +371,13 @@ void test("GET status after an open answers from the poller's first check, not t
   });
   const gh = fakeGitHub(t);
   // GitHub has moved on since the session's view of the PR.
-  const moved = JSON.stringify({
-    ...JSON.parse(prJson(headOid)),
+  const moved = rawPrResponse({
+    ...JSON.parse(flatPrJson(headOid)),
     headRefOid: "f".repeat(40),
     updatedAt: "2026-09-02T00:00:00Z",
   });
-  const firstCheck = gh.respondWhenGated(`--json ${PR_STATUS_FIELDS}`, moved);
+  const firstCheck = gh.respondWhenGated("PurrPullRequestStatus", moved);
+  gh.respondWhenGated(`--json ${PR_STATUS_FIELDS}`, moved);
   gh.respond(prJson(headOid), "{}", "{}");
   const server: Server = await startServer({
     initial: null,

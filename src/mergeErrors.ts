@@ -14,18 +14,28 @@ import type { MergeErrorCode } from "@purr/api-types";
 
 import type { AsyncMergeResponse } from "./github.ts";
 
-import { classifyGhError } from "./connectivity.ts";
-import { cleanGhMessage, describeGhFailure } from "./github.ts";
-import { responseErrorText } from "./responseErrors.ts";
+import { classifyGitHubError } from "./connectivity.ts";
+import { RateLimitedError, RepositoryMovedError } from "./github.ts";
+import { GitHubApiError } from "./githubErrors.ts";
+import { responseErrorText, stringifyStderr } from "./responseErrors.ts";
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const errorTextOf = (error: unknown): string => {
+  if (isRecord(error) && "stderr" in error) {
+    const s = stringifyStderr(error.stderr);
+    if (s) return s.trim();
+  }
+  return (error instanceof Error ? error.message : String(error)).trim();
+};
 
 /**
  * GitHub's message substrings, in match order, mapped to purr's codes. Order
  * matters where messages overlap: the two head/base-moved messages are checked
  * before the generic mergeability ones,.
  *
- * Matched case-insensitively on the failure's whole text (message + stderr):
- * `gh` surfaces a GraphQL error as exit 1 with the message on stderr, and
- * `gh api graphql` additionally puts `errors[].message` on stdout.
+ * Matched case-insensitively on the failure's whole text (message + stderr).
  */
 const MESSAGE_CODES: readonly [pattern: string, code: MergeErrorCode][] = [
   ["head branch was modified", "head_moved"],
@@ -64,23 +74,53 @@ const codeFor = (text: string): MergeErrorCode | undefined => {
 
 /**
  * Classifies a merge/deleteRef failure. A network-shaped failure is `offline`
- * first, whatever else its text says: `connectivity.classifyGhError` is the ONE
+ * first, whatever else its text says: `connectivity.classifyGitHubError` is the ONE
  * place purr decides what "offline" means, and a merge that never reached GitHub
  * must not be reported as a mergeability verdict about the PR.
  *
  * User-facing error text from child failures follows src/responseErrors.ts.
  */
 export const classifyMergeError = (error: unknown): ClassifiedMergeError => {
-  if (classifyGhError(error) === "network") {
+  if (error instanceof RepositoryMovedError) {
     return {
-      code: "offline",
-      message: cleanGhMessage(responseErrorText(error), "the merge failed"),
+      code: "repository-moved",
+      message: error.message,
     };
   }
-  const text = describeGhFailure(error, { truncate: false });
+  if (error instanceof RateLimitedError) {
+    return {
+      code: "rate-limited",
+      message: error.message,
+    };
+  }
+  if (classifyGitHubError(error) === "network") {
+    return {
+      code: "offline",
+      message: responseErrorText(error) || "the merge failed",
+    };
+  }
+  if (error instanceof GitHubApiError) {
+    for (const entry of error.errors) {
+      if (typeof entry.message === "string") {
+        const code = codeFor(entry.message);
+        if (code !== undefined) {
+          return { code, message: entry.message || "the merge failed" };
+        }
+      }
+    }
+    const code = codeFor(error.message);
+    if (code !== undefined) {
+      return { code, message: error.message || "the merge failed" };
+    }
+    return {
+      code: "unknown",
+      message: responseErrorText(error) || "the merge failed",
+    };
+  }
+  const text = errorTextOf(error);
   return {
     code: codeFor(text) ?? "unknown",
-    message: cleanGhMessage(responseErrorText(error), "the merge failed"),
+    message: responseErrorText(error) || "the merge failed",
   };
 };
 
@@ -117,39 +157,30 @@ const GRAPHQL_TYPE_CODES: Readonly<Record<string, MergeErrorCode>> = { FORBIDDEN
 
 /**
  * Classifies a failed GraphQL merge mutation (auto-merge, delete-branch)
- * by GitHub's `errors[].type` first, with message text from describeGhFailure,
- * then delegates to classifyMergeError.
+ * by GitHub's `errors[].type` first, then delegates to classifyMergeError.
  */
 export const classifyGraphqlMergeError = (error: unknown): NormalisedMergeError => {
-  if (classifyGhError(error) === "network") {
+  if (classifyGitHubError(error) === "network") {
     return { code: "offline", message: responseErrorText(error) };
   }
-  const stdout =
-    typeof error === "object" &&
-    error !== null &&
-    "stdout" in error &&
-    typeof error.stdout === "string"
-      ? error.stdout
-      : "";
-  try {
-    const parsed: unknown = JSON.parse(stdout);
-    if (
-      typeof parsed === "object" &&
-      parsed !== null &&
-      "errors" in parsed &&
-      Array.isArray(parsed.errors)
-    ) {
-      for (const entry of parsed.errors) {
-        const byType = typeof entry.type === "string" ? GRAPHQL_TYPE_CODES[entry.type] : undefined;
-        if (byType !== undefined) {
-          const rawMessage =
-            typeof entry.message === "string" ? entry.message : describeGhFailure(error);
-          return { code: byType, message: cleanGhMessage(rawMessage, "the merge failed") };
+  if (error instanceof GitHubApiError) {
+    for (const entry of error.errors) {
+      const byType = typeof entry.type === "string" ? GRAPHQL_TYPE_CODES[entry.type] : undefined;
+      if (byType !== undefined) {
+        const rawMessage = typeof entry.message === "string" ? entry.message : error.message;
+        return { code: byType, message: rawMessage || "the merge failed" };
+      }
+      if (typeof entry.message === "string") {
+        const code = codeFor(entry.message);
+        if (code !== undefined) {
+          return { code, message: entry.message || "the merge failed" };
         }
       }
     }
-  } catch {
-    // ignore
+    const code = codeFor(error.message);
+    if (code !== undefined) {
+      return { code, message: error.message || "the merge failed" };
+    }
   }
   return classifyMergeError(error);
 };

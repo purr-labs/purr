@@ -22,6 +22,7 @@ import {
 } from "../src/git.ts";
 import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import type { CommitView } from "@purr/api-types";
 import { withLedger } from "./helpers/ledger.ts";
 
@@ -352,6 +353,7 @@ const fakeSession = (dir: string, base: string, head: string): Session => ({
   base,
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
   dir,
+  account: fakeAccount(),
 });
 
 void test("review.blameFor caches by (path, rev, range): a second call is memoized", async (t) => {

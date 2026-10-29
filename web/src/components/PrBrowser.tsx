@@ -61,7 +61,7 @@ import type {
 } from "@purr/api-types";
 
 import { openPr, openPrBackground } from "../actions.ts";
-import { api } from "../api.ts";
+import { api, ApiError } from "../api.ts";
 import { SyncIcon } from "./icons.tsx";
 import { OfflineIndicator } from "./OfflineIndicator.tsx";
 import { ScopeMenu } from "./ScopeMenu.tsx";
@@ -186,6 +186,16 @@ const DegradedBanner = ({ remote }: { remote: RemoteSearchState }): ReactNode =>
     return (
       <p className="pr-browser-banner pr-browser-banner-warn" role="status">
         Offline — showing what purr already has.
+      </p>
+    );
+  }
+  if (remote.code === "sso-required" && remote.url) {
+    return (
+      <p className="pr-browser-banner pr-browser-banner-error" role="alert">
+        <a href={remote.url} target="_blank" rel="noreferrer">
+          {remote.message ?? "Search failed"}
+        </a>
+        {" — showing what purr already has."}
       </p>
     );
   }
@@ -1804,7 +1814,23 @@ export const PrBrowser = (): ReactNode => {
         </label>
       </div>
 
-      {browse.data && degraded && <DegradedBanner remote={browse.data.remote} />}
+      {browse.data && degraded ? (
+        <DegradedBanner remote={browse.data.remote} />
+      ) : browse.error ? (
+        <DegradedBanner
+          remote={{
+            status: "error",
+            message: browse.error instanceof Error ? browse.error.message : String(browse.error),
+            code: browse.error instanceof ApiError ? browse.error.code : undefined,
+            url:
+              browse.error instanceof ApiError &&
+              browse.error.code === "sso-required" &&
+              typeof browse.error.payload.url === "string"
+                ? browse.error.payload.url
+                : undefined,
+          }}
+        />
+      ) : null}
 
       {browse.isPending ? (
         <div className="pr-browser-loading">

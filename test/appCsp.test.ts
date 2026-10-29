@@ -6,12 +6,21 @@ import { createHash } from "node:crypto";
 import { JSDOM } from "jsdom";
 
 import { inlineScriptHashes, startServer, type StartServerOptions } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const startTestServer = async (
   t: TestContext,
-  options: StartServerOptions = {},
+  options: Partial<StartServerOptions> = {},
 ): Promise<string> => {
-  const server = await startServer({ initial: null, port: 0, open: false, ...options });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    ...options,
+  });
   t.after(() => void server.close());
   const address = server.address();
   if (address === null || typeof address === "string") {

@@ -43,6 +43,7 @@ import {
   useTabIdentities,
 } from "./queries.ts";
 import type { SearchParams } from "./queries.ts";
+import { markdown } from "./markdown.ts";
 import { openTab, prTabKey, useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
 
@@ -633,9 +634,16 @@ describe("diffQueryOptions", () => {
   });
 });
 
+const queryClientWrapper = ({ children }: { children: ReactNode }) =>
+  createElement(QueryClientProvider, { client: queryClient }, children);
+
 describe("useImageUrlResolver", () => {
+  beforeEach(() => {
+    queryClient.clear();
+  });
+
   it("routes GitHub attachment and user-content hosts to proxy, but rejects subdomains of github.com", () => {
-    const { result } = renderHook(() => useImageUrlResolver());
+    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper });
     const resolve = result.current;
 
     expect(resolve("https://sub.github.com/user-attachments/assets/x")).toBe(
@@ -647,6 +655,48 @@ describe("useImageUrlResolver", () => {
     expect(resolve("https://private-user-images.githubusercontent.com/x")).toBe(
       "/api/asset-proxy?url=https%3A%2F%2Fprivate-user-images.githubusercontent.com%2Fx",
     );
+  });
+
+  it("resolves a tenant attachment image to the proxy URL when the account host is that tenant", () => {
+    queryClient.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: null,
+      viewer: "octocat",
+      historyPolicy: "eager",
+      host: "acme.ghe.com",
+    });
+    const { result } = renderHook(() => useImageUrlResolver(), { wrapper: queryClientWrapper });
+    const resolve = result.current;
+
+    // Tenant attachment on the account's tenant is routed to asset proxy
+    expect(resolve("https://acme.ghe.com/user-attachments/assets/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fx",
+    );
+    // Attachment on another tenant is not proxied
+    expect(resolve("https://other.ghe.com/user-attachments/assets/x")).toBe(
+      "https://other.ghe.com/user-attachments/assets/x",
+    );
+    // github.com attachment is still proxied (anonymously)
+    expect(resolve("https://github.com/user-attachments/assets/x")).toBe(
+      "/api/asset-proxy?url=https%3A%2F%2Fgithub.com%2Fuser-attachments%2Fassets%2Fx",
+    );
+
+    // Rendered markdown <img> tag uses the proxied URL for the matching tenant
+    const html = markdown(
+      "![tenant shot](https://acme.ghe.com/user-attachments/assets/uuid)",
+      undefined,
+      resolve,
+    );
+    expect(html).toContain(
+      'src="/api/asset-proxy?url=https%3A%2F%2Facme.ghe.com%2Fuser-attachments%2Fassets%2Fuuid"',
+    );
+
+    const otherHtml = markdown(
+      "![other shot](https://other.ghe.com/user-attachments/assets/uuid)",
+      undefined,
+      resolve,
+    );
+    expect(otherHtml).toContain('src="https://other.ghe.com/user-attachments/assets/uuid"');
   });
 });
 

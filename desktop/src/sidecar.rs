@@ -291,6 +291,7 @@ fn server_command(runtime: &Path, server_dir: &Path) -> Command {
         .current_dir(server_dir)
         .arg("--no-env-file")
         .arg(config)
+        .arg("--use-system-ca")
         .arg(server_dir.join("desktopMain.mjs"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -754,9 +755,25 @@ mod tests {
             [
                 "--no-env-file",
                 "--config=/app/server/bunfig.toml",
+                "--use-system-ca",
                 "/app/server/desktopMain.mjs"
             ]
         );
         assert_eq!(command.get_current_dir(), Some(Path::new("/app/server")));
+    }
+
+    #[test]
+    fn the_server_command_includes_use_system_ca_before_script() {
+        let command = server_command(Path::new("/app/purr-bun"), Path::new("/app/server"));
+        let args: Vec<_> = command.get_args().map(|a| a.to_str().unwrap()).collect();
+        let ca_pos = args.iter().position(|&a| a == "--use-system-ca");
+        let script_pos = args.iter().position(|&a| a == "/app/server/desktopMain.mjs");
+        assert!(ca_pos.is_some(), "--use-system-ca must be in argv");
+        assert!(script_pos.is_some(), "desktopMain.mjs must be in argv");
+        assert_eq!(
+            ca_pos.unwrap() + 1,
+            script_pos.unwrap(),
+            "--use-system-ca must be immediately before desktopMain.mjs"
+        );
     }
 }

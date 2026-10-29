@@ -1,0 +1,889 @@
+import fs from "node:fs";
+import path from "node:path";
+
+const MERGE_OID = "1234567890abcdef1234567890abcdef12345678";
+
+const FIXED_MENTIONABLE_USERS = [
+  {
+    login: "mona",
+    name: "Mona Lisa",
+    avatarUrl: "https://avatars.githubusercontent.com/u/1?v=4",
+  },
+  {
+    login: "hubot",
+    name: "Hubot",
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  },
+  {
+    login: "octocat",
+    name: "The Octocat",
+    avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4",
+  },
+  {
+    login: "heidi",
+    name: "Heidi",
+    avatarUrl: "https://avatars.githubusercontent.com/u/4?v=4",
+  },
+];
+
+const PROFILES: Record<
+  string,
+  { login: string; name: string; bio: string; company: string; location: string; avatarUrl: string }
+> = {
+  octocat: {
+    login: "octocat",
+    name: "The Octocat",
+    bio: "Mona's loyal companion",
+    company: "@github",
+    location: "San Francisco, CA",
+    avatarUrl: "https://avatars.githubusercontent.com/u/583231?v=4",
+  },
+  reviewer1: {
+    login: "reviewer1",
+    name: "Reviewer One",
+    bio: "Code reviewer extraordinaire",
+    company: "@purr",
+    location: "Internet",
+    avatarUrl: "https://avatars.githubusercontent.com/u/10001?v=4",
+  },
+  mona: {
+    login: "mona",
+    name: "Mona Lisa",
+    bio: "GitHub mascot",
+    company: "@github",
+    location: "San Francisco, CA",
+    avatarUrl: "https://avatars.githubusercontent.com/u/1?v=4",
+  },
+  hubot: {
+    login: "hubot",
+    name: "Hubot",
+    bio: "A robot that does things",
+    company: "@github",
+    location: "Everywhere",
+    avatarUrl: "https://avatars.githubusercontent.com/u/2?v=4",
+  },
+  heidi: {
+    login: "heidi",
+    name: "Heidi",
+    bio: "Security & automation",
+    company: "@github",
+    location: "Zurich",
+    avatarUrl: "https://avatars.githubusercontent.com/u/4?v=4",
+  },
+};
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const jsonResponse = (data: unknown, status = 200): Response =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+
+function buildRawPr(
+  st: Record<string, any>,
+  isStatusOnly = false,
+): { data: { repository: { pullRequest: Record<string, any> } } } {
+  const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
+  const merged = Boolean(st.merged);
+  const title = st.title ?? "Teach the widget to purr";
+  const assignees = (st.assignees ?? []).map((a: any) => ({
+    id: a.id ?? `U_${a.login ?? "assignee"}`,
+    login: a.login ?? "",
+    name: a.name ?? "",
+  }));
+  const reviewRequests = (st.reviewRequests ?? []).map((r: any) => ({
+    requestedReviewer: r.slug
+      ? {
+          __typename: "Team",
+          name: r.name ?? r.slug,
+          slug: r.slug,
+          organization: { login: "octo" },
+        }
+      : {
+          __typename: "User",
+          login: r.login ?? "",
+          name: r.name ?? "",
+        },
+  }));
+  const latestReviews = [
+    {
+      id: "PRR_approved",
+      author: { login: "reviewer1" },
+      authorAssociation: "COLLABORATOR",
+      submittedAt: "2026-09-01T10:00:00Z",
+      body: "Looks good",
+      state: "APPROVED",
+      commit: { oid: HEAD },
+    },
+  ];
+  const lifecycle = merged
+    ? {
+        state: "MERGED",
+        mergedAt: "2026-09-02T12:00:00Z",
+        mergedBy: { login: "octocat", id: "U_octocat", name: "octocat" },
+        mergeCommit: { oid: MERGE_OID },
+        closedAt: "2026-09-02T12:00:00Z",
+      }
+    : { state: "OPEN", mergedAt: null, mergedBy: null, mergeCommit: null, closedAt: null };
+
+  const rollupNodes = (
+    st.rollup ?? [
+      { __typename: "CheckRun", name: "build", status: "COMPLETED", conclusion: "SUCCESS" },
+      { __typename: "CheckRun", name: "lint", status: "COMPLETED", conclusion: "SUCCESS" },
+    ]
+  ).map((ctx: any) => {
+    // oxlint-disable-next-line no-underscore-dangle -- GraphQL union discriminator
+    if (ctx.__typename === "StatusContext" || ctx.context !== undefined) {
+      return {
+        __typename: "StatusContext",
+        context: ctx.context ?? "",
+        state: ctx.state ?? "SUCCESS",
+        targetUrl: ctx.targetUrl ?? "",
+        createdAt: ctx.startedAt ?? "2026-09-01T00:00:00Z",
+        description: ctx.description ?? "",
+      };
+    }
+    return {
+      __typename: "CheckRun",
+      name: ctx.name ?? "",
+      checkSuite: { workflowRun: { workflow: { name: ctx.workflowName ?? "" } } },
+      status: ctx.status ?? "COMPLETED",
+      conclusion: ctx.conclusion ?? "SUCCESS",
+      startedAt: ctx.startedAt ?? "2026-09-01T00:00:00Z",
+      completedAt: ctx.completedAt ?? "2026-09-01T00:00:30Z",
+      detailsUrl: ctx.detailsUrl ?? "",
+    };
+  });
+
+  const statusCheckRollup = {
+    nodes: [
+      {
+        commit: {
+          statusCheckRollup: {
+            contexts: {
+              nodes: rollupNodes,
+              pageInfo: { hasNextPage: false, endCursor: null },
+            },
+          },
+        },
+      },
+    ],
+  };
+
+  const basePr: Record<string, any> = {
+    id: "PR_smoke",
+    number: 42,
+    headRefOid: HEAD,
+    updatedAt: st.updatedAt ?? (merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z"),
+    statusCheckRollup,
+    reviewRequests: { nodes: reviewRequests },
+    latestReviews: { nodes: latestReviews },
+    reviews: {
+      nodes: latestReviews,
+      pageInfo: { hasNextPage: false, endCursor: null },
+      totalCount: latestReviews.length,
+    },
+    state: lifecycle.state,
+    isDraft: st.isDraft ?? false,
+    assignees: { nodes: assignees, totalCount: assignees.length },
+    reviewDecision: st.reviewDecision ?? "APPROVED",
+    baseRefName: "main",
+    mergedAt: lifecycle.mergedAt,
+    mergedBy: lifecycle.mergedBy,
+    mergeCommit: lifecycle.mergeCommit,
+    closedAt: lifecycle.closedAt,
+    mergeStateStatus: st.mergeStateStatus ?? "CLEAN",
+    mergeable: st.mergeable ?? "MERGEABLE",
+  };
+
+  if (isStatusOnly) {
+    return { data: { repository: { pullRequest: basePr } } };
+  }
+
+  const rawCommits = st.commits
+    ? JSON.parse(
+        JSON.stringify(st.commits)
+          .replaceAll('"HEAD"', `"${HEAD}"`)
+          .replaceAll('"C1"', `"${st.c1Oid ?? ""}"`),
+      )
+    : st.c1Oid
+      ? [
+          {
+            oid: st.c1Oid,
+            messageHeadline: "Teach the widget to purr",
+            messageBody: "",
+            authoredDate: "2026-09-01T00:00:00Z",
+            committedDate: "2026-09-01T00:00:00Z",
+            authors: [{ login: "octocat" }],
+          },
+          {
+            oid: HEAD,
+            messageHeadline: title,
+            messageBody: "",
+            authoredDate: "2026-09-01T01:00:00Z",
+            committedDate: "2026-09-01T01:00:00Z",
+            authors: [{ login: "octocat" }],
+          },
+        ]
+      : [
+          {
+            oid: HEAD,
+            messageHeadline: title,
+            messageBody: "",
+            authoredDate: "2026-09-01T00:00:00Z",
+            committedDate: "2026-09-01T00:00:00Z",
+            authors: [{ login: "octocat" }],
+          },
+        ];
+
+  const commitsNodes = rawCommits.map((c: any) => ({
+    commit: {
+      oid: c.oid,
+      messageHeadline: c.messageHeadline ?? "",
+      messageBody: c.messageBody ?? "",
+      authoredDate: c.authoredDate ?? "2026-09-01T00:00:00Z",
+      committedDate: c.committedDate ?? "2026-09-01T00:00:00Z",
+      authors: {
+        nodes: (c.authors ?? [{ login: "octocat" }]).map((a: any) => ({
+          name: a.name ?? (a.login || ""),
+          email: a.email ?? "octocat@github.com",
+          user: a.login ? { id: a.id ?? `U_${a.login}`, login: a.login } : null,
+        })),
+      },
+    },
+  }));
+
+  const rawFiles = st.files ?? [{ path: "widget.txt", additions: 12, deletions: 2 }];
+  const filesNodes = rawFiles.map((f: any) => ({
+    path: f.path,
+    additions: f.additions ?? 0,
+    deletions: f.deletions ?? 0,
+    changeType: f.changeType ?? "MODIFIED",
+  }));
+
+  const fullPr = {
+    ...basePr,
+    title,
+    body: "Adds a **purring** mode to the widget, plus a regression test.",
+    url: "https://github.com/octo/smoke/pull/42",
+    author: { login: "octocat", id: "U_octocat", name: "The Octocat" },
+    headRefName: "widget-purr",
+    additions: st.additions ?? 12,
+    deletions: st.deletions ?? 2,
+    changedFiles: st.changedFiles ?? rawFiles.length,
+    commits: { nodes: commitsNodes },
+    files: { nodes: filesNodes },
+  };
+
+  return { data: { repository: { pullRequest: fullPr } } };
+}
+
+function buildMergeBox(st: Record<string, any>): { data: { repository: Record<string, any> } } {
+  const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
+  return {
+    data: {
+      repository: {
+        id: "R_smoke",
+        viewerPermission: "ADMIN",
+        mergeCommitAllowed: true,
+        squashMergeAllowed: true,
+        rebaseMergeAllowed: true,
+        viewerDefaultMergeMethod: "SQUASH",
+        deleteBranchOnMerge: false,
+        autoMergeAllowed: true,
+        defaultBranchRef: { name: "main" },
+        mergeQueue: null,
+        pullRequest: {
+          id: "PR_smoke",
+          number: 42,
+          state: st.merged ? "MERGED" : "OPEN",
+          isDraft: st.isDraft ?? false,
+          headRefOid: HEAD,
+          baseRefName: "main",
+          mergeStateStatus: st.mergeStateStatus ?? "CLEAN",
+          mergeable: st.mergeable ?? "MERGEABLE",
+          headRef: st.headRefDeleted ? null : { id: "REF_widget", name: "widget-purr" },
+          headRepository: { id: "R_smoke" },
+          baseRepository: { id: "R_smoke" },
+          autoMergeRequest: st.autoMergeRequest ?? null,
+          mergeQueueEntry: null,
+          viewerCanUpdateBranch: false,
+          viewerCanMergeAsAdmin: true,
+          reviewDecision: st.reviewDecision ?? "APPROVED",
+          baseRef: {
+            branchProtectionRule: {
+              requiredApprovingReviewCount: 2,
+              requiresStatusChecks: true,
+            },
+          },
+          mergeHeadline: "Merge pull request #42 from octo/widget-purr",
+          mergeBody: "Adds a **purring** mode to the widget, plus a regression test.",
+          squashHeadline: "Teach the widget to purr (#42)",
+          squashBody: "Co-authored-by: reviewer1 <reviewer1@example.com>",
+          stackEntry: null,
+          stack: null,
+        },
+      },
+    },
+  };
+}
+
+export const createFakeFetch = (dir: string): typeof fetch => {
+  const statePath = path.join(dir, "state.json");
+  const logPath = path.join(dir, "gh.log");
+  const mergesPath = path.join(dir, "merges.jsonl");
+
+  const readState = (): Record<string, any> => {
+    if (!fs.existsSync(statePath)) return {};
+    try {
+      return JSON.parse(fs.readFileSync(statePath, "utf8"));
+    } catch {
+      return {};
+    }
+  };
+
+  const writeState = (next: Record<string, any>): void => {
+    try {
+      fs.writeFileSync(statePath, JSON.stringify(next));
+    } catch {}
+  };
+
+  return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    const url = new URL(rawUrl);
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+
+    let auth: string | null = null;
+    if (init?.headers) {
+      auth = new Headers(init.headers).get("authorization");
+    } else if (input instanceof Request) {
+      auth = input.headers.get("authorization");
+    }
+
+    let body = "";
+    if (typeof init?.body === "string") {
+      body = init.body;
+    } else if (input instanceof Request) {
+      try {
+        body = await input.clone().text();
+      } catch {}
+    }
+
+    try {
+      fs.appendFileSync(
+        logPath,
+        `[${new Date().toISOString()}] ${method} ${url.pathname}${url.search} BODY: ${body.slice(0, 300)}\n`,
+      );
+    } catch {}
+
+    // Assert destination and token
+    if (url.origin !== "https://api.github.com" && url.origin !== "https://uploads.github.com") {
+      return new Response(`unauthorized origin: ${url.origin}`, { status: 599 });
+    }
+    if (auth !== "Bearer smoke_token_octocat") {
+      return new Response(`unauthorized token: ${auth ?? ""}`, { status: 599 });
+    }
+
+    const st = readState();
+    const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
+
+    // --- GraphQL Router ---
+    if (url.pathname === "/graphql") {
+      let query = "";
+      let variables: Record<string, any> = {};
+      try {
+        const parsed = JSON.parse(body);
+        query = parsed.query ?? "";
+        variables = parsed.variables ?? {};
+      } catch {}
+
+      // 1. Viewer
+      if (
+        query.includes("viewer { id login }") ||
+        query.includes("query Viewer") ||
+        query.includes("viewer{id login")
+      ) {
+        return jsonResponse({ data: { viewer: { id: "U_octocat", login: "octocat" } } });
+      }
+      if (query.includes("viewer{login") || query.includes("viewer { login }")) {
+        const pendingReview = st.pendingReview;
+        const nodes = pendingReview ? [pendingReview] : [];
+        return jsonResponse({
+          data: {
+            viewer: { id: "U_octocat", login: "octocat" },
+            repository: {
+              pullRequest: {
+                reviews: { nodes },
+              },
+            },
+          },
+        });
+      }
+
+      // 2. Mutations
+      if (query.includes("updatePullRequestReview(")) {
+        return jsonResponse({
+          data: {
+            updatePullRequestReview: {
+              pullRequestReview: { id: "PRR_pending" },
+            },
+          },
+        });
+      }
+
+      if (query.includes("submitPullRequestReview")) {
+        const delay = st.submitReviewDelayMs ?? 0;
+        if (delay > 0) await sleep(delay);
+        return jsonResponse({
+          data: {
+            submitPullRequestReview: {
+              pullRequestReview: {
+                state: "COMMENTED",
+                url: "https://github.com/octo/smoke/pull/42#pullrequestreview-42",
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("deletePullRequestReview")) {
+        return jsonResponse({
+          data: {
+            deletePullRequestReview: {
+              pullRequestReview: { id: "PRR_pending" },
+            },
+          },
+        });
+      }
+
+      if (query.includes("mergePullRequest")) {
+        try {
+          fs.appendFileSync(mergesPath, `${body}\n`);
+        } catch {}
+        st.merged = true;
+        writeState(st);
+        return jsonResponse({
+          data: {
+            mergePullRequest: {
+              pullRequest: {
+                id: "PR_smoke",
+                state: "MERGED",
+                mergedAt: "2026-09-02T12:00:00Z",
+                mergeCommit: { oid: MERGE_OID },
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("deleteRef")) {
+        try {
+          fs.appendFileSync(mergesPath, `${body}\n`);
+        } catch {}
+        st.headRefDeleted = true;
+        writeState(st);
+        return jsonResponse({ data: { deleteRef: { clientMutationId: null } } });
+      }
+
+      if (
+        query.includes("addPullRequestReview(") ||
+        query.includes("addPullRequestReviewThread(") ||
+        query.includes("addPullRequestReviewComment(") ||
+        query.includes("addComment(")
+      ) {
+        if (st.commentPostDelayMs) await sleep(st.commentPostDelayMs);
+        if (st.failCommentPost) {
+          return jsonResponse({ errors: [{ message: "Simulated comment post failure" }] }, 500);
+        }
+        if (query.includes("addPullRequestReviewThread(")) {
+          return jsonResponse({
+            data: {
+              addPullRequestReviewThread: {
+                thread: { id: "PRRT_smoke" },
+              },
+            },
+          });
+        }
+        if (query.includes("addComment(")) {
+          return jsonResponse({
+            data: {
+              addComment: {
+                commentEdge: { node: { id: "C_smoke" } },
+              },
+            },
+          });
+        }
+        return jsonResponse({
+          data: {
+            addPullRequestReview: {
+              pullRequestReview: { id: "PRR_smoke", body: "" },
+            },
+          },
+        });
+      }
+
+      if (query.includes("enablePullRequestAutoMerge")) {
+        st.autoMergeRequest = {
+          enabledAt: "2026-09-01T12:00:00Z",
+          enabledBy: { login: "octocat" },
+          mergeMethod: "SQUASH",
+        };
+        writeState(st);
+        return jsonResponse({
+          data: {
+            enablePullRequestAutoMerge: {
+              pullRequest: { autoMergeRequest: st.autoMergeRequest },
+            },
+          },
+        });
+      }
+
+      if (query.includes("disablePullRequestAutoMerge")) {
+        delete st.autoMergeRequest;
+        writeState(st);
+        return jsonResponse({
+          data: {
+            disablePullRequestAutoMerge: {
+              pullRequest: { autoMergeRequest: null },
+            },
+          },
+        });
+      }
+
+      // 3. Merge Box
+      if (query.includes("viewerMergeHeadlineText") || query.includes("query MergeBox(")) {
+        return jsonResponse(buildMergeBox(st));
+      }
+      if (query.includes("MergeBoxStackPage")) {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                stack: { pageInfo: { hasNextPage: false }, entries: [] },
+              },
+            },
+          },
+        });
+      }
+      if (query.includes("MergeBoxQueue")) {
+        return jsonResponse({
+          data: {
+            repository: {
+              defaultBranchRef: { name: "main" },
+              mergeQueue: null,
+            },
+          },
+        });
+      }
+
+      // 4. Repo / Branch
+      if (
+        query.includes("PurrCanonicalRepository") ||
+        query.includes("query PurrCanonicalRepository")
+      ) {
+        return jsonResponse({ data: { repository: { nameWithOwner: "octo/smoke" } } });
+      }
+      if (query.includes("PullRequestForBranch")) {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequests: { nodes: [{ number: 42, headRefOid: HEAD }] },
+            },
+          },
+        });
+      }
+
+      // 5. PR queries
+      if (query.includes("PurrPullRequestReviews")) {
+        return jsonResponse({
+          data: {
+            node: {
+              reviews: {
+                nodes: [],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        });
+      }
+      if (query.includes("PurrPullRequestStatusChecks")) {
+        return jsonResponse({
+          data: {
+            node: {
+              commit: {
+                statusCheckRollup: {
+                  contexts: {
+                    nodes: [],
+                    pageInfo: { hasNextPage: false, endCursor: null },
+                  },
+                },
+              },
+            },
+          },
+        });
+      }
+      if (query.includes("PurrPullRequestList")) {
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequests: {
+                nodes: [
+                  {
+                    number: 42,
+                    title: st.title ?? "Teach the widget to purr",
+                    headRefName: "widget-purr",
+                    baseRefName: "main",
+                    isDraft: st.isDraft ?? false,
+                    state: st.merged ? "MERGED" : "OPEN",
+                    updatedAt: "2026-09-01T00:00:00Z",
+                  },
+                ],
+                pageInfo: { hasNextPage: false, endCursor: null },
+              },
+            },
+          },
+        });
+      }
+      if (query.includes("PurrPullRequestStatus")) {
+        return jsonResponse(buildRawPr(st, true));
+      }
+      if (query.includes("PurrPullRequest")) {
+        return jsonResponse(buildRawPr(st, false));
+      }
+
+      // 6. Subqueries & fields
+      if (query.includes("HeadRefOid") || query.includes("target { oid }")) {
+        return jsonResponse({ data: { node: { target: { oid: HEAD } } } });
+      }
+      if (query.includes("MergeLayers")) {
+        return jsonResponse({
+          data: {
+            nodes: [{ number: 42, state: st.merged ? "MERGED" : "OPEN" }],
+          },
+        });
+      }
+      if (query.includes("node(id:") || query.includes("... on PullRequest")) {
+        return jsonResponse({
+          data: {
+            node: {
+              id: variables.id ?? "PR_smoke",
+              number: 42,
+              state: st.merged ? "MERGED" : "OPEN",
+              repository: { nameWithOwner: "octo/smoke" },
+            },
+          },
+        });
+      }
+
+      if (query.includes("reviewThreads")) {
+        const rawNodes = st.reviewThreads ?? [];
+        const nodes = JSON.parse(
+          JSON.stringify(rawNodes)
+            .replaceAll('"HEAD"', `"${HEAD}"`)
+            .replaceAll('"C1"', `"${st.c1Oid ?? ""}"`),
+        ).map((node: any) => ({
+          startLine: null,
+          originalLine: node.line ?? null,
+          originalStartLine: null,
+          ...node,
+        }));
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                reviewThreads: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("timelineItems")) {
+        const nodes: any[] = [
+          {
+            __typename: "PullRequestReview",
+            id: "PRR_1",
+            state: "APPROVED",
+            body: "Looks good — the purr is convincing.",
+            url: "https://github.com/octo/smoke/pull/42#pullrequestreview-1",
+            submittedAt: "2026-09-01T10:00:00Z",
+            author: { login: "reviewer1" },
+            comments: { totalCount: 0 },
+          },
+        ];
+        if (st.merged) {
+          nodes.push({
+            __typename: "MergedEvent",
+            id: "ME_1",
+            createdAt: "2026-09-02T12:00:00Z",
+            actor: { login: "octocat" },
+            mergeRefName: "main",
+            commit: { oid: MERGE_OID, abbreviatedOid: MERGE_OID.slice(0, 7) },
+          });
+        }
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                timelineItems: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("issueComments") || query.includes("comments(first:")) {
+        const nodes = st.conversationComments ?? [];
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                comments: {
+                  pageInfo: { hasNextPage: false, endCursor: null },
+                  nodes,
+                },
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("reviews(states:[PENDING])") || query.includes("states:[PENDING]")) {
+        const pendingReview = st.pendingReview;
+        const nodes = pendingReview ? [pendingReview] : [];
+        return jsonResponse({
+          data: {
+            repository: {
+              pullRequest: {
+                reviews: { nodes },
+              },
+            },
+          },
+        });
+      }
+
+      if (query.includes("mentionableUsers")) {
+        return jsonResponse({
+          data: {
+            repository: {
+              mentionableUsers: {
+                nodes: FIXED_MENTIONABLE_USERS,
+              },
+            },
+          },
+        });
+      }
+
+      if (
+        query.includes("user(login:") ||
+        query.includes("user(login =") ||
+        query.includes("user(login:$login)")
+      ) {
+        let targetLogin = variables.login ?? "";
+        if (!targetLogin) {
+          const m = query.match(/user\s*\(\s*login\s*:\s*["']?([a-zA-Z0-9_-]+)["']?\s*\)/);
+          if (m && m[1] && m[1] !== "$login") {
+            targetLogin = m[1];
+          }
+        }
+        const user = targetLogin ? (PROFILES[targetLogin.toLowerCase()] ?? null) : null;
+        return jsonResponse({ data: { user } });
+      }
+
+      // Default GraphQL response
+      if (query.trim().startsWith("mutation")) {
+        return new Response(
+          `fake github: refusing unmodelled GraphQL mutation: ${query.slice(0, 200)}`,
+          {
+            status: 599,
+          },
+        );
+      }
+      return jsonResponse({ data: {} });
+    }
+
+    // --- REST Router ---
+    const pathname = url.pathname;
+
+    if (pathname.endsWith("/rate_limit")) {
+      return jsonResponse({
+        resources: {
+          core: { reset: Math.floor(Date.now() / 1000) + 3600 },
+          search: { reset: Math.floor(Date.now() / 1000) + 60 },
+        },
+      });
+    }
+
+    if (pathname.includes("/compare/")) {
+      return jsonResponse({ merge_base_commit: { sha: HEAD } });
+    }
+
+    if (pathname.includes("/merge-async")) {
+      if (method === "PUT") {
+        try {
+          fs.appendFileSync(mergesPath, `${body}\n`);
+        } catch {}
+        st.merged = true;
+        writeState(st);
+        return jsonResponse({ status: "merged", details: { sha: MERGE_OID } });
+      }
+      return jsonResponse({ status: "merged", details: { sha: MERGE_OID } });
+    }
+
+    if (pathname.endsWith("/annotations")) {
+      return jsonResponse([]);
+    }
+
+    if (pathname.endsWith("/check-runs")) {
+      return jsonResponse({ total_count: 0, check_runs: [] });
+    }
+
+    if (pathname.includes("/comments") || pathname.includes("/reviews")) {
+      if (method === "POST") {
+        if (st.commentPostDelayMs) await sleep(st.commentPostDelayMs);
+        if (st.failCommentPost) {
+          return jsonResponse({ message: "Simulated comment post failure" }, 500);
+        }
+        return jsonResponse({ id: 12345, node_id: "PRR_12345", body: "" }, 201);
+      }
+    }
+
+    if (pathname.includes("/requested_reviewers") || pathname.includes("/assignees")) {
+      if (method === "POST" || method === "DELETE") {
+        return jsonResponse({ id: 12345 });
+      }
+    }
+
+    if (pathname === "/repos/octo/smoke" || pathname === "/repos/octo/smoke/") {
+      return jsonResponse({
+        id: 12345,
+        name: "smoke",
+        full_name: "octo/smoke",
+        owner: { login: "octo" },
+        default_branch: "main",
+      });
+    }
+
+    if (pathname === "/user") {
+      return jsonResponse({ id: 583231, login: "octocat", name: "The Octocat" });
+    }
+
+    if (method !== "GET" && method !== "HEAD") {
+      return new Response(`fake github: refusing unmodelled REST write: ${method} ${pathname}`, {
+        status: 599,
+      });
+    }
+
+    return jsonResponse({});
+  };
+};

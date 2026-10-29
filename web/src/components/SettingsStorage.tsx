@@ -231,12 +231,29 @@ export const SettingsStorage = (): ReactNode => {
         : false,
   });
   const [cleaning, setCleaning] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState<{ copied: string[]; kept: string[] } | null>(
+    null,
+  );
 
   const refetch = (): Promise<unknown> => client.invalidateQueries({ queryKey: storageKey });
 
   const setPolicy = async (policy: StoragePolicy): Promise<void> => {
     await send<StoragePolicy>("PUT", "/api/storage/policy", policy);
     await refetch();
+  };
+
+  const runImport = async (): Promise<void> => {
+    setImporting(true);
+    try {
+      const res = await post<{ copied: string[]; kept: string[] }>("/api/storage/import");
+      setImportResult(res);
+      await refetch();
+    } catch (error) {
+      failureToast("Import failed", error);
+    } finally {
+      setImporting(false);
+    }
   };
 
   const cleanUpNow = async (): Promise<void> => {
@@ -406,6 +423,55 @@ export const SettingsStorage = (): ReactNode => {
           and is not removed during cleanup.
         </p>
       </div>
+
+      {/* 6. Legacy review data import */}
+      {data.host && data.host !== "github.com" && data.hasLegacyData && (
+        <div className="settings-storage-block settings-storage-legacy-import">
+          <h4>Pre-update review data</h4>
+          <p className="settings-hint">
+            Review data from before purr supported multiple GitHub hosts is saved in the default
+            namespace.
+          </p>
+          <button
+            type="button"
+            className="btn settings-storage-clean-btn"
+            disabled={importing}
+            onClick={() => void runImport()}
+          >
+            {importing
+              ? "Importing…"
+              : `Import review data from before the update into ${data.host}`}
+          </button>
+          {importResult && (
+            <div className="settings-storage-block">
+              {importResult.copied.length > 0 && (
+                <div className="settings-storage-block">
+                  <p className="settings-hint">Copied ({importResult.copied.length})</p>
+                  <ul className="settings-storage-repos">
+                    {importResult.copied.map((item) => (
+                      <li key={item} className="settings-storage-path">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+              {importResult.kept.length > 0 && (
+                <div className="settings-storage-block">
+                  <p className="settings-hint">Kept ({importResult.kept.length})</p>
+                  <ul className="settings-storage-repos">
+                    {importResult.kept.map((item) => (
+                      <li key={item} className="settings-storage-path">
+                        {item}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      )}
     </section>
   );
 };

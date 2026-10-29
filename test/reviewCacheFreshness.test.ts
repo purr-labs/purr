@@ -5,20 +5,22 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { pollerOf, sessionsOf, startServer, type StartServerOptions } from "../src/server.ts";
-import { PR_STATUS_FIELDS } from "../src/github.ts";
 import {
-  reportGhFailure,
-  reportGhSuccess,
+  defaultConnectivity,
+  reportGitHubFailure,
+  reportGitHubSuccess,
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import * as outbox from "../src/outbox.ts";
 import type { ReviewPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -88,31 +90,52 @@ const prJson = (headOid: string, title = "Smoke PR", updatedAt = "2026-09-01T00:
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
+const emptyCommentsResponse = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        comments: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+      },
+    },
+  },
+});
+const emptyTimelineResponse = JSON.stringify({
+  data: {
+    repository: {
+      pullRequest: {
+        timelineItems: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [] },
+      },
+    },
+  },
+});
+const threadsResponse = (nodes: unknown[]) =>
+  JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          reviewThreads: {
+            pageInfo: { hasNextPage: false, endCursor: null },
+            nodes,
+          },
+        },
+      },
+    },
+  });
+
 const mockGhReviewResponses = (
-  fakeGh: FakeGh,
+  fakeGh: FakeGitHub,
   headOid: string,
   threads: unknown[] = [],
   title = "Smoke PR",
 ): void => {
-  fakeGh.respondWhen("pr view", prJson(headOid, title));
+  fakeGh.respondWhen("PurrPullRequest", rawPrResponse(prJson(headOid, title)));
   fakeGh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
   );
-  fakeGh.respondWhen(
-    "reviewThreads(first:50",
-    JSON.stringify([
-      { data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } },
-    ]),
-  );
-  fakeGh.respondWhen(
-    "comments(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-  );
-  fakeGh.respondWhen(
-    "timelineItems(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-  );
+  fakeGh.respondWhen("reviewThreads(first:50", threadsResponse(threads));
+  fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+  fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
   fakeGh.respondAlways(
     "query ViewerLastReview",
     JSON.stringify({
@@ -126,18 +149,22 @@ const mockGhReviewResponses = (
     "statusCheckRollup",
     JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }),
   );
-  fakeGh.respondAlways(PR_STATUS_FIELDS, prJson(headOid, title));
+  fakeGh.respondAlways("PurrPullRequestStatus", rawPrResponse(prJson(headOid, title)));
 };
 
 const startTestServer = async (
-  options: StartServerOptions = {},
+  fakeGh: FakeGitHub,
+  options: Partial<StartServerOptions> = {},
 ): Promise<{ server: Server; url: string }> => {
+  const { github: optGithub, connectivity: optConn, ...rest } = options;
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
     sessionCache: true,
-    ...options,
+    github: optGithub ?? fakeGh.github,
+    connectivity: optConn ?? fakeGh.connectivity,
+    ...rest,
   });
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -196,7 +223,7 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -210,7 +237,7 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -229,7 +256,10 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
 
     // The poller polls with a newer updatedAt
     const nextUpdatedAt = "2026-09-01T02:00:00Z";
-    fakeGh.respondWhen(PR_STATUS_FIELDS, prJson(headOid, "Smoke PR", nextUpdatedAt));
+    fakeGh.respondWhen(
+      "PurrPullRequestStatus",
+      rawPrResponse(prJson(headOid, "Smoke PR", nextUpdatedAt)),
+    );
 
     // Drive the poll tick deterministically
     const poller = pollerOf(run.server);
@@ -250,20 +280,9 @@ void test("a GET after the poller observed a new updatedAt serves cached payload
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([
-        { data: { repository: { pullRequest: { reviewThreads: { nodes: [newThread] } } } } },
-      ]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([newThread]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     // Stale GET review: returns cached payload immediately (0 threads)
     const staleGetRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
@@ -304,7 +323,7 @@ void test("a payload restored from disk is served instantly and refreshed in the
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -319,7 +338,7 @@ void test("a payload restored from disk is served instantly and refreshed in the
   mockGhReviewResponses(fakeGh, headOid, []);
 
   // Run 1: initial open to persist to disk cache
-  const run1 = await startTestServer();
+  const run1 = await startTestServer(fakeGh);
   try {
     await fetch(`${run1.url}/api/pr/octo/freshness/1/session`);
     const r1 = await fetch(`${run1.url}/api/pr/octo/freshness/1/review`);
@@ -331,29 +350,16 @@ void test("a payload restored from disk is served instantly and refreshed in the
   resetViewedSync();
 
   // Run 2: server restart. Prepare responses for background refresh with a new comment
-  fakeGh.respondWhen(PR_STATUS_FIELDS, prJson(headOid));
-
   const newThread = makeThreadNode("thread_reopen_1", "Comment from other user");
   fakeGh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
   );
-  fakeGh.respondWhen(
-    "reviewThreads(first:50",
-    JSON.stringify([
-      { data: { repository: { pullRequest: { reviewThreads: { nodes: [newThread] } } } } },
-    ]),
-  );
-  fakeGh.respondWhen(
-    "comments(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-  );
-  fakeGh.respondWhen(
-    "timelineItems(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-  );
+  fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([newThread]));
+  fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+  fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
-  const run2 = await startTestServer();
+  const run2 = await startTestServer(fakeGh);
   const sse = await openEvents(run2.url);
 
   try {
@@ -406,7 +412,7 @@ void test("review-changed is broadcast after the refresh", async (t) => {
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -420,7 +426,7 @@ void test("review-changed is broadcast after the refresh", async (t) => {
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -438,18 +444,9 @@ void test("review-changed is broadcast after the refresh", async (t) => {
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const res = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(res.status, 200);
@@ -479,7 +476,7 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -493,7 +490,7 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -505,24 +502,15 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
     assert.ok(entry);
     entry.reviewPayloadStale = true;
 
-    const callsBeforeConcurrent = fakeGh.calls().length;
+    const reqsBeforeConcurrent = fakeGh.requests().length;
 
     fakeGh.respondWhen(
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const results = await Promise.all([
       fetch(`${run.url}/api/pr/octo/freshness/1/review`),
@@ -538,10 +526,9 @@ void test("concurrent stale GETs start only one refresh", async (t) => {
     await waitForEvent(sse.events, "review-changed");
     assert.equal(entry.reviewPayloadStale, false);
 
-    const callsMade = fakeGh.calls().slice(callsBeforeConcurrent);
-    const pendingCalls = callsMade.filter((c) =>
-      c.some((arg) => arg.includes("reviews(states:[PENDING]")),
-    );
+    const reqsMade = fakeGh.requests().slice(reqsBeforeConcurrent);
+    const allMade = reqsMade.map((r) => JSON.stringify(r.body ?? ""));
+    const pendingCalls = allMade.filter((s) => s.includes("reviews(states:[PENDING]"));
     assert.equal(
       pendingCalls.length,
       1,
@@ -572,7 +559,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -586,7 +573,7 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -601,24 +588,13 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     entry.reviewStaleGen = 1;
 
     const thread1 = makeThreadNode("t1", "first refresh thread");
-    const gate = fakeGh.respondWhenGated(
-      "reviewThreads(first:50",
-      JSON.stringify([
-        { data: { repository: { pullRequest: { reviewThreads: { nodes: [thread1] } } } } },
-      ]),
-    );
+    const gate = fakeGh.respondWhenGated("reviewThreads(first:50", threadsResponse([thread1]));
     fakeGh.respondWhen(
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(r1.status, 200);
@@ -626,7 +602,10 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
     await gate.reached();
 
     const newerUpdatedAt = "2026-09-01T04:00:00Z";
-    fakeGh.respondWhen(PR_STATUS_FIELDS, prJson(headOid, "Smoke PR", newerUpdatedAt));
+    fakeGh.respondWhen(
+      "PurrPullRequestStatus",
+      rawPrResponse(prJson(headOid, "Smoke PR", newerUpdatedAt)),
+    );
 
     const poller = pollerOf(run.server);
     assert.ok(poller);
@@ -659,20 +638,9 @@ void test("stale-flag race: marking stale during an in-flight refresh keeps the 
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([
-        { data: { repository: { pullRequest: { reviewThreads: { nodes: [thread1, thread2] } } } } },
-      ]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([thread1, thread2]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const r2 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(r2.status, 200);
@@ -712,7 +680,7 @@ void test("own write not reverted by older background refresh: latest-started re
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -727,7 +695,7 @@ void test("own write not reverted by older background refresh: latest-started re
   const originalThread = makeThreadNode("t1", "original comment text");
   mockGhReviewResponses(fakeGh, headOid, [originalThread]);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -745,22 +713,14 @@ void test("own write not reverted by older background refresh: latest-started re
     // Background refresh starts (readSeq 1), gated on reviewThreads
     const gate = fakeGh.respondWhenGated(
       "reviewThreads(first:50",
-      JSON.stringify([
-        { data: { repository: { pullRequest: { reviewThreads: { nodes: [originalThread] } } } } },
-      ]),
+      threadsResponse([originalThread]),
     );
     fakeGh.respondWhen(
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     // Start background refresh
     const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
@@ -779,29 +739,18 @@ void test("own write not reverted by older background refresh: latest-started re
         },
       }),
     );
-    fakeGh.respondWhen(PR_STATUS_FIELDS, prJson(headOid));
+    fakeGh.respondWhen("PurrPullRequestStatus", rawPrResponse(prJson(headOid)));
     fakeGh.respondWhen(
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([
-        { data: { repository: { pullRequest: { reviewThreads: { nodes: [editedThread] } } } } },
-      ]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([editedThread]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/comments`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
       body: JSON.stringify({ id: "c_t1", body: "edited comment text" }),
     });
     if (patchRes.status !== 200) {
@@ -864,7 +813,7 @@ void test("checks-only poller tick does not mark review payload stale or broadca
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -879,7 +828,7 @@ void test("checks-only poller tick does not mark review payload stale or broadca
   const initialUpdatedAt = "2026-09-01T00:00:00Z";
   mockGhReviewResponses(fakeGh, headOid, [], "Smoke PR");
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
   const sse = await openEvents(run.url);
 
   try {
@@ -903,7 +852,7 @@ void test("checks-only poller tick does not mark review payload stale or broadca
         workflowName: "CI",
       },
     ];
-    fakeGh.respondWhen(PR_STATUS_FIELDS, JSON.stringify(checksPayload));
+    fakeGh.respondWhen("PurrPullRequestStatus", rawPrResponse(checksPayload));
 
     // Drive the poll tick deterministically
     const poller = pollerOf(run.server);
@@ -950,7 +899,7 @@ void test("offline: background refresh does not run offline, and refresh after r
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -964,7 +913,7 @@ void test("offline: background refresh does not run offline, and refresh after r
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
 
   try {
     await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
@@ -976,9 +925,9 @@ void test("offline: background refresh does not run offline, and refresh after r
 
     entry.reviewPayloadStale = true;
 
-    reportGhFailure(new Error("check your internet connection"));
+    reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
 
-    const callsBeforeOfflineGet = fakeGh.calls().length;
+    const reqsBeforeOfflineGet = fakeGh.requests().length;
 
     const offlineGet = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(offlineGet.status, 200);
@@ -988,34 +937,21 @@ void test("offline: background refresh does not run offline, and refresh after r
     await new Promise((resolve) => setTimeout(resolve, 60));
     assert.equal(entry.reviewPayloadStale, true, "stale flag must remain true while offline");
     assert.equal(
-      fakeGh.calls().length,
-      callsBeforeOfflineGet,
+      fakeGh.requests().length,
+      reqsBeforeOfflineGet,
       "no background refresh gh calls spawned while offline",
     );
 
-    reportGhSuccess();
+    reportGitHubSuccess();
 
     const reconnectedThread = makeThreadNode("t_reconnected", "after reconnect comment");
     fakeGh.respondWhen(
       "reviews(states:[PENDING]",
       JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
     );
-    fakeGh.respondWhen(
-      "reviewThreads(first:50",
-      JSON.stringify([
-        {
-          data: { repository: { pullRequest: { reviewThreads: { nodes: [reconnectedThread] } } } },
-        },
-      ]),
-    );
-    fakeGh.respondWhen(
-      "comments(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-    );
-    fakeGh.respondWhen(
-      "timelineItems(first:100",
-      JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
-    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([reconnectedThread]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
 
     const getAfterReconnect = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(getAfterReconnect.status, 200);
@@ -1060,7 +996,7 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -1074,7 +1010,7 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
 
   try {
     await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
@@ -1085,7 +1021,7 @@ void test("offline: updateReviewPayload does not clear stale flag when payload i
     assert.ok(entry);
     entry.reviewPayloadStale = true;
 
-    reportGhFailure(new Error("check your internet connection"));
+    reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
 
     const forcedGet = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
     assert.equal(forcedGet.status, 200);
@@ -1119,7 +1055,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -1133,7 +1069,7 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
 
   mockGhReviewResponses(fakeGh, headOid, []);
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
 
   try {
     await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
@@ -1145,17 +1081,26 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     assert.ok(entry.reviewPayload);
     assert.equal(entry.reviewPayload.offline, undefined);
 
-    const localEntry = outbox.addEntry("octo/freshness", 1, "PR_smoke1", {
-      kind: "conversation",
-      body: "initial local body",
-    });
+    const acctState = fakeGh.account.state();
+    const localEntryOwner = acctState.kind === "signed-in" ? acctState.principal : undefined;
+    const localEntry = outbox.addEntry(
+      "octo/freshness",
+      1,
+      "PR_smoke1",
+      {
+        kind: "conversation",
+        body: "initial local body",
+      },
+      localEntryOwner,
+      stateDir,
+    );
     const localId = outbox.toLocalId(localEntry.id);
 
-    reportGhFailure(new Error("check your internet connection"));
+    reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
 
     const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
       body: JSON.stringify({ id: localId, body: "edited local body" }),
     });
     assert.equal(patchRes.status, 200);
@@ -1172,7 +1117,9 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     assert.ok(diskCached);
     assert.equal(diskCached.offline, undefined, "disk cache must not have offline: true baked in");
 
-    reportGhSuccess();
+    // Holds the reconnect replay in flight so GET /review races the pending mutation.
+    const gate = fakeGh.respondWhenGated("addComment", "{}");
+    reportGitHubSuccess();
 
     const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(getRes.status, 200);
@@ -1180,6 +1127,8 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     assert.equal(getPayload.offline, undefined, "GET review after reconnect is not offline");
     const edited = getPayload.conversation.find((c) => c.id === localId);
     assert.equal(edited?.body, "edited local body");
+    gate.release();
+    await fakeGh.idle();
   } finally {
     await closeServer(run.server);
   }
@@ -1202,7 +1151,7 @@ void test("a timeline failure yields timelineError with clean message and keeps 
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   const store = await import("../src/state.ts");
   store.save("octo/freshness", 1, {
@@ -1216,26 +1165,24 @@ void test("a timeline failure yields timelineError with clean message and keeps 
 
   const existingThread = makeThreadNode("thread_1", "an existing thread");
 
-  fakeGh.respondWhen("pr view", prJson(headOid));
+  fakeGh.respondWhen("PurrPullRequest", rawPrResponse(prJson(headOid)));
   fakeGh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
   );
-  fakeGh.respondWhen(
-    "reviewThreads(first:50",
-    JSON.stringify([
-      { data: { repository: { pullRequest: { reviewThreads: { nodes: [existingThread] } } } } },
-    ]),
-  );
-  fakeGh.respondWhen(
-    "comments(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
-  );
-  // Realistic multiline GraphQL failure shape with Command failed and GraphQL error line
-  fakeGh.respondWhen(
-    "timelineItems(first:100",
-    "!error:Command failed: gh api graphql --paginate --slurp -f query=query($owner:String!,$name:String!,$number:Int!,$endCursor:String){\n  repository(owner:$owner,name:$name){\n    pullRequest(number:$number){\n      timelineItems(first:100,after:$endCursor){\n        pageInfo{hasNextPage endCursor}\n      }\n    }\n  }\n}\nGraphQL error: Field 'timelineItems' doesn't exist on type 'PullRequest'",
-  );
+  fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([existingThread]));
+  fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+  // Realistic GraphQL failure response
+  fakeGh.respondWhen("timelineItems(first:100", {
+    status: 200,
+    body: {
+      errors: [
+        {
+          message: "Field 'timelineItems' doesn't exist on type 'PullRequest'",
+        },
+      ],
+    },
+  });
   fakeGh.respondWhen(
     "query ViewerLastReview",
     JSON.stringify({
@@ -1250,7 +1197,7 @@ void test("a timeline failure yields timelineError with clean message and keeps 
     JSON.stringify({ data: { repository: { commits: { nodes: [] } } } }),
   );
 
-  const run = await startTestServer();
+  const run = await startTestServer(fakeGh);
 
   try {
     await fetch(`${run.url}/api/pr/octo/freshness/1/session`);

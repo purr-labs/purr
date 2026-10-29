@@ -7,9 +7,8 @@
 // and NOTHING about this route can open a session (which is what would spend
 // three gh calls and, cold, a bare clone per tab).
 //
-// The process-wide `ghBudget` singleton persists across the tests IN THIS FILE
-// (node:test runs one file per process), so every test that needs a healthy
-// budget restores it in `t.after` and order never matters.
+// The fake GitHub client injected into startServer provides its own budget
+// to the route's `prIdentities`.
 
 import { test } from "node:test";
 import type { TestContext } from "node:test";
@@ -19,10 +18,10 @@ import { mkdirSync } from "node:fs";
 import type { PrIdentitiesPayload } from "@purr/api-types";
 
 import * as connectivity from "../src/connectivity.ts";
-import { ghBudget } from "../src/ghBudget.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
-import type { RecordedCall } from "./helpers/fakeGhEngine.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
@@ -31,15 +30,10 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 
 const HEALTHY = { remaining: 4998, resetAt: "2026-09-03T01:00:00Z" };
 
-/** Keeps the singleton budget healthy for the DURATION of one test, whatever
+/** Keeps the budget healthy for the DURATION of one test, whatever
  * that test does to it. */
-const withHealthyBudget = (t: TestContext, gh?: FakeGitHub): void => {
-  ghBudget.record("graphql", HEALTHY);
-  if (gh) gh.client.budget.record("graphql", HEALTHY);
-  t.after(() => {
-    ghBudget.record("graphql", HEALTHY);
-    if (gh) gh.client.budget.record("graphql", HEALTHY);
-  });
+const withHealthyBudget = (_t: TestContext, gh: FakeGitHub): void => {
+  gh.github.budget.record("graphql", HEALTHY);
 };
 
 /** A throwaway state dir, so a `savedIdentity` fixture never touches the real
@@ -61,12 +55,13 @@ const writeSavedState = (dir: string, repo: string, number: number, title: strin
   writeStateFile(dir, repo, number, { collapsed: [], notes: [], title });
 };
 
-const startTestServer = async (t: TestContext, fake?: FakeGitHub): Promise<string> => {
+const startTestServer = async (t: TestContext, fake: FakeGitHub): Promise<string> => {
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
-    ...(fake ? { github: fake.github, connectivity: fake.connectivity } : {}),
+    github: fake.github,
+    connectivity: fake.connectivity,
   });
   t.after(() => server.close());
   const address = server.address();
@@ -102,13 +97,24 @@ const identityResponse = (aliases: Record<string, unknown>, { remaining = 4996 }
 
 /** Only the identity call — nothing else in this file's server sends a GraphQL
  * body naming `PrIdentityFields`. */
-const identityCalls = (calls: RecordedCall[]): RecordedCall[] =>
-  calls.filter((call) => (call.stdin ?? "").includes("PrIdentityFields"));
+const identityRequests = (gh: FakeGitHub): FakeRecordedRequest[] =>
+  gh.requests().filter((r) => {
+    const q = typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? {});
+    return r.endpoint === "graphql" && q.includes("PrIdentityFields");
+  });
 
-const bodyOf = (call: RecordedCall | undefined): string => {
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded the server's own body
-  const parsed = JSON.parse(call?.stdin ?? "{}") as { query?: string };
-  return parsed.query ?? "";
+const queryOf = (req: FakeRecordedRequest | undefined): string => {
+  if (!req?.body) return "";
+  if (typeof req.body === "string") {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- parsed graphql query
+    const parsed = JSON.parse(req.body) as { query?: string };
+    return parsed.query ?? "";
+  }
+  if (typeof req.body === "object" && "query" in req.body) {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- parsed graphql query
+    return (req.body as { query?: string }).query ?? "";
+  }
+  return "";
 };
 
 const url = (base: string, keys: string[]): string =>
@@ -144,10 +150,10 @@ void test("one gh call answers two refs, with the exact aliased document", async
   const payload = await json<PrIdentitiesPayload>(response);
   const after = Date.now();
 
-  const calls = identityCalls(gh.recorded());
-  assert.equal(calls.length, 1, "N refs must cost exactly ONE gh invocation");
-  assert.deepEqual(calls[0]?.args, ["api", "graphql", "--input", "-"]);
-  const query = bodyOf(calls[0]);
+  const reqs = identityRequests(gh);
+  assert.equal(reqs.length, 1, "N refs must cost exactly ONE GraphQL call");
+  assert.equal(reqs[0]?.endpoint, "graphql");
+  const query = queryOf(reqs[0]);
   assert.ok(
     query.includes(`p0: repository(owner:"octo",name:"purr"){ pullRequest(number:7)`),
     `alias p0 missing from: ${query}`,
@@ -193,12 +199,7 @@ void test("the call reserves ONE point whatever N is, and a second identical req
   // ONE reservation and not enough for one per ref. Reserving per ref (or per
   // alias) would be refused here, which is what makes the `ok` below a real
   // pin on "one reservation whatever N is" rather than a restatement of it.
-  gh.client.budget.record("graphql", { remaining: 201, resetAt: "2026-09-03T01:00:00Z" });
-  ghBudget.record("graphql", { remaining: 201, resetAt: "2026-09-03T01:00:00Z" });
-  t.after(() => {
-    gh.client.budget.record("graphql", HEALTHY);
-    ghBudget.record("graphql", HEALTHY);
-  });
+  gh.github.budget.record("graphql", { remaining: 201, resetAt: "2026-09-03T01:00:00Z" });
   gh.respondWhen(
     "PrIdentityFields",
     identityResponse(
@@ -215,7 +216,7 @@ void test("the call reserves ONE point whatever N is, and a second identical req
   assert.equal(first.remote.status, "ok");
   assert.equal(Object.keys(first.identities).length, 3);
   assert.equal(
-    gh.client.budget.snapshot("graphql").remaining,
+    gh.github.budget.snapshot("graphql").remaining,
     208,
     "the in-band rateLimit of the ONE call is what the meter records — not 3 reservations",
   );
@@ -224,7 +225,7 @@ void test("the call reserves ONE point whatever N is, and a second identical req
   // cache, so no second spend for a StrictMode double mount or a reload.
   const second = await json<PrIdentitiesPayload>(await fetch(url(base, keys)));
   assert.deepEqual(second.identities, first.identities);
-  assert.equal(identityCalls(gh.recorded()).length, 1, "the repeat must not spawn another gh");
+  assert.equal(identityRequests(gh).length, 1, "the repeat must not spawn another call");
 });
 
 void test("a refused reservation answers 'budget', spawns nothing, and still serves saved titles", async (t) => {
@@ -235,12 +236,7 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
     connectivity: connectivity.defaultConnectivity,
   });
   // 200 remaining against a 200-point reserve floor: the gate must refuse.
-  gh.client.budget.record("graphql", { remaining: 200, resetAt: "2026-09-03T01:00:00.000Z" });
-  ghBudget.record("graphql", { remaining: 200, resetAt: "2026-09-03T01:00:00.000Z" });
-  t.after(() => {
-    gh.client.budget.record("graphql", HEALTHY);
-    ghBudget.record("graphql", HEALTHY);
-  });
+  gh.github.budget.record("graphql", { remaining: 200, resetAt: "2026-09-03T01:00:00.000Z" });
   // No canned response at all: a spawn here is a bug, not an unlucky race.
 
   const base = await startTestServer(t, gh);
@@ -252,7 +248,7 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
     resetAt: "2026-09-03T01:00:00.000Z",
     remaining: 200,
   });
-  assert.equal(identityCalls(gh.recorded()).length, 0, "the gate must refuse BEFORE any gh call");
+  assert.equal(identityRequests(gh).length, 0, "the gate must refuse BEFORE any gh call");
   assert.deepEqual(Object.keys(payload.identities), ["octo/purr#7"]);
   assert.deepEqual(payload.identities["octo/purr#7"]?.title, "A title from the last session build");
 });
@@ -306,7 +302,7 @@ void test("offline answers 'offline' with the saved titles of every previously-o
     connectivity: connectivity.defaultConnectivity,
   });
   withHealthyBudget(t, gh);
-  gh.respondWhen("PrIdentityFields", "!error:dial tcp: lookup api.github.com: no such host");
+  gh.respondWhen("PrIdentityFields", { reject: "network" });
 
   const base = await startTestServer(t, gh);
   const payload = await json<PrIdentitiesPayload>(
@@ -336,19 +332,22 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
     defaultDeny: true,
     connectivity: connectivity.defaultConnectivity,
   });
-  gh.client.budget.record("graphql", HEALTHY);
-  ghBudget.record("graphql", HEALTHY);
-  t.after(() => {
-    gh.client.budget.record("graphql", HEALTHY);
-    ghBudget.record("graphql", HEALTHY);
+  gh.github.budget.record("graphql", HEALTHY);
+  const resetUnix = Math.floor(Date.now() / 1000) + 3600;
+  gh.respondWhen("PrIdentityFields", {
+    status: 403,
+    headers: {
+      "x-ratelimit-remaining": "0",
+      "x-ratelimit-reset": String(resetUnix),
+    },
+    body: { message: "API rate limit exceeded for user ID 1" },
   });
-  gh.respondWhen("PrIdentityFields", "!error:gh: API rate limit exceeded for user ID 1");
 
   const base = await startTestServer(t, gh);
   const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
   assert.equal(payload.remote.status, "rate-limited");
   assert.notEqual(
-    gh.client.budget.snapshot("graphql").exhaustedUntil,
+    gh.github.budget.snapshot("graphql").exhaustedUntil,
     null,
     "a 403 must close the bucket for every OTHER surface too, not just this cache entry",
   );
@@ -358,7 +357,7 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
   const after = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/widgets#3"])));
   assert.equal(after.remote.status, "rate-limited");
   assert.equal(
-    identityCalls(gh.recorded()).length,
+    identityRequests(gh).length,
     1,
     "the second request must be refused by the gate, not by GitHub again",
   );
@@ -372,12 +371,7 @@ void test("a RATE_LIMITED body that still carries `data` is a failure, not a par
     defaultDeny: true,
     connectivity: connectivity.defaultConnectivity,
   });
-  gh.client.budget.record("graphql", HEALTHY);
-  ghBudget.record("graphql", HEALTHY);
-  t.after(() => {
-    gh.client.budget.record("graphql", HEALTHY);
-    ghBudget.record("graphql", HEALTHY);
-  });
+  gh.github.budget.record("graphql", HEALTHY);
   // GitHub can terminate a query PARTWAY through the limit: HTTP 200, one alias
   // resolved, an `errors[]` entry of type RATE_LIMITED, and `rateLimit` in
   // `data`. Read as "partial data" (some aliases resolved, so surely an
@@ -408,7 +402,7 @@ void test("a RATE_LIMITED body that still carries `data` is a failure, not a par
   );
   assert.equal(payload.remote.status, "rate-limited");
   assert.deepEqual(payload.identities, {});
-  const snapshot = gh.client.budget.snapshot("graphql");
+  const snapshot = gh.github.budget.snapshot("graphql");
   assert.notEqual(snapshot.exhaustedUntil, null, "the bucket must close for every other surface");
   assert.equal(
     snapshot.resetAt,
@@ -449,10 +443,8 @@ void test("a body whose every alias failed is a failure, even with no RATE_LIMIT
 void test("recovering a partial body reports GitHub as REACHABLE again", async (t) => {
   useTempStateDir(t);
   // Start from a genuinely offline verdict, the way a failed call leaves it…
-  connectivity.reportGhFailure(
-    Object.assign(new Error("dial tcp: lookup api.github.com: no such host"), {
-      stderr: "dial tcp: lookup api.github.com: no such host",
-    }),
+  connectivity.reportGitHubFailure(
+    new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"),
   );
   assert.equal(connectivity.isOnline(), false, "precondition: purr believes it is offline");
   const gh = fakeGitHub(t, {
@@ -511,7 +503,7 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
   const base = await startTestServer(t, gh);
   const keys = Array.from({ length: 70 }, (_, i) => `octo/purr#${i + 1}`);
   assert.equal((await fetch(url(base, keys))).status, 200);
-  const capped = bodyOf(identityCalls(gh.recorded())[0]);
+  const capped = queryOf(identityRequests(gh)[0]);
   const aliasCount = capped.match(/\bp\d+: repository\(/g)?.length ?? 0;
   assert.equal(aliasCount, 64, "70 requested keys, capped to MAX_PR_KEYS aliases");
   assert.ok(capped.includes("pullRequest(number:64)"), "the 64th key is the last one sent");
@@ -519,7 +511,7 @@ void test("70 keys are capped at 64 aliases, and duplicates collapse", async (t)
 
   const repeated = Array.from({ length: 5 }, () => "octo/gadgets#9");
   assert.equal((await fetch(url(base, repeated))).status, 200);
-  const deduped = bodyOf(identityCalls(gh.recorded())[1]);
+  const deduped = queryOf(identityRequests(gh)[1]);
   assert.equal(
     deduped.match(/\bp\d+: repository\(/g)?.length ?? 0,
     1,
@@ -555,7 +547,7 @@ void test("no prs param answers an empty payload without spawning anything", asy
   const payload = await json<PrIdentitiesPayload>(await fetch(`${base}/api/prs/identity`));
   assert.deepEqual(payload.identities, {});
   assert.equal(payload.remote.status, "ok");
-  assert.equal(gh.recorded().length, 0);
+  assert.equal(gh.requests().length, 0);
 });
 
 /* ------------------------------------------------------------- 28: stack */
@@ -606,7 +598,7 @@ void test("stack round-trips through the identity route; the offline floor never
   // FRESH server (its own 30s identity cache, `src/prIdentity.ts`) so this
   // second call actually reaches `gh` instead of replaying the cached "ok"
   // above for the same key.
-  gh.respondWhen("PrIdentityFields", "!error:dial tcp: lookup api.github.com: no such host");
+  gh.respondWhen("PrIdentityFields", { reject: "network" });
   const offlineBase = await startTestServer(t, gh);
   const offline = await json<PrIdentitiesPayload>(await fetch(url(offlineBase, ["octo/purr#7"])));
   assert.equal(offline.remote.status, "offline");

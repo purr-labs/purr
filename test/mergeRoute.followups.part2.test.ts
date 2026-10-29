@@ -3,7 +3,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture configures defaultDeny: true, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -51,6 +51,7 @@ import {
   pinFor,
   lastBox,
 } from "./helpers/mergeRouteFixture.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 /* ----------------------------- finding 3: the kill switch's value parsing */
 
@@ -184,7 +185,7 @@ void test("a second concurrent merge of one PR is refused with in_flight", async
   assert.equal(body.code, "in_flight");
   put.release();
   assert.equal((await first).status, 200);
-  const puts = gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT));
+  const puts = gh.requests().filter((r) => r.method === "PUT" && r.path.includes("merge-async"));
   assert.equal(puts.length, 1, "exactly one PUT reached gh — second was refused before network");
 });
 
@@ -465,7 +466,7 @@ void test("a 409 adopts GitHub's running merge: its options, no branch deletion"
   assert.equal(body.operation.adopted?.method, "MERGE");
   assert.equal(body.branchDeleted, false);
   assert.equal(mutationInput(gh, "deleteRef"), null);
-  const puts = gh.recorded().filter((call) => call.args.join(" ").includes(MERGE_PUT));
+  const puts = gh.requests().filter((r) => r.method === "PUT" && r.path.includes("merge-async"));
   assert.equal(puts.length, 1, "exactly one PUT; no second PUT");
 });
 
@@ -715,8 +716,8 @@ void test("GET merge/operations returns persisted operations with zero GitHub ca
     [opId],
   );
   noSubmission(gh);
-  const calls = gh.recorded();
-  assert.equal(calls.length, 0, "operations-only route makes zero gh calls");
+  const requests = gh.requests();
+  assert.equal(requests.length, 0, "operations-only route makes zero gh calls");
 });
 
 void test("bounded ack that loses the race is discarded and does not rewind poller or duplicate activity", async (t) => {
@@ -735,7 +736,7 @@ void test("bounded ack that loses the race is discarded and does not rewind poll
 
   // The status refetch after merge is gated:
   const oldMergedStatus = mergedStatus(headOid);
-  const gate = gh.respondWhenGated("pr view 1", oldMergedStatus);
+  const gate = gh.respondWhenGated("PurrPullRequestStatus", rawPrResponse(oldMergedStatus));
 
   // Submit merge. The bounded ack will time out after 50ms and the request will complete with 200.
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
@@ -756,7 +757,7 @@ void test("bounded ack that loses the race is discarded and does not rewind poll
       },
     ],
   });
-  gh.respondWhen("pr view 1", newerMergedStatus);
+  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(newerMergedStatus));
   await poller.pollNow(ref);
 
   const beforeRelease = poller.checks(ref);
@@ -949,11 +950,7 @@ void test("enqueue submits merge_queue with the sha and no text, and never delet
   for (const key of ["merge_method", "commit_title", "commit_message"]) {
     assert.equal(key in (submit ?? {}), false, `${key} must not be sent to the queue`);
   }
-  assert.equal(
-    gh.recorded().some((call) => (call.stdin ?? "").includes("deleteRef")),
-    false,
-    "an enqueue never deletes the head branch",
-  );
+  assert.equal(mutationInput(gh, "deleteRef"), null, "an enqueue never deletes the head branch");
 });
 
 void test("merge when ready enables auto-merge with no method and no text", async (t) => {
@@ -1005,7 +1002,16 @@ void test("dequeue removes a queued PR; an absent entry is already success", asy
   const absent = await postJson(`${pr}/merge/dequeue`, {});
   assert.equal(absent.status, 200);
   assert.equal(
-    gh.recorded().filter((call) => (call.stdin ?? "").includes("dequeuePullRequest")).length,
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" &&
+          typeof r.body === "object" &&
+          r.body !== null &&
+          "query" in r.body &&
+          String((r.body as { query?: unknown }).query).includes("dequeuePullRequest"),
+      ).length,
     1,
     "nothing to dequeue: no second mutation",
   );
@@ -1057,7 +1063,7 @@ void test("dequeue succeeds while a merge request is still in flight; read-only 
 void test("POST .../merge/dequeue refusal shows GitHub's own sentence", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid, { ...QUEUED_REPO, pr: QUEUE_ENTRY }));
-  gh.respondWhen("dequeuePullRequest", "!error:gh: GraphQL: Pull Request is not mergeable");
+  gh.respondWhen("dequeuePullRequest", "!error:Pull Request is not mergeable");
   const res = await postJson(`${pr}/merge/dequeue`, {});
   assert.equal(res.status, 409);
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test response

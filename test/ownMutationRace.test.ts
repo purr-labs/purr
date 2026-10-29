@@ -21,9 +21,191 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import type { Server } from "node:http";
 
 import { startServer } from "../src/server.ts";
+import { createGitHubContext } from "../src/github.ts";
+import { fingerprint } from "../src/account/fingerprints.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import type { Principal } from "../src/account/account.ts";
 import { createMergeOpStore } from "../src/mergeOps.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { MergeReadPayload, PrActivityPayload } from "@purr/api-types";
+
+const createTestGitHubContext = (opts: {
+  markerPath: string;
+  headOid: string;
+  mutationMs?: number;
+  getMs?: number;
+  markOnPut?: boolean;
+}) => {
+  const token = "token_race";
+  const store = new Map<string, Principal>([
+    [fingerprint(token), { host: "github.com", userId: "U_octocat", login: "octocat" }],
+  ]);
+  const fingerprints = {
+    get: (fp: string) => store.get(fp) ?? null,
+    set: (fp: string, p: Principal) => {
+      store.set(fp, p);
+    },
+  };
+
+  const openPr = prJson(opts.headOid, []);
+  const reviewerChangedPr = prJson(opts.headOid, [{ __typename: "User", login: "alice" }]);
+  const mergedPr = rawPrResponse({
+    ...JSON.parse(flatPrJson(opts.headOid, [])),
+    state: "MERGED",
+    mergedAt: "2026-09-02T12:00:00Z",
+    mergedBy: { login: "smoke" },
+    mergeCommit: { oid: "f".repeat(40) },
+    closedAt: "2026-09-02T12:00:00Z",
+    updatedAt: "2026-09-02T12:00:00Z",
+  });
+  const box = JSON.stringify({
+    data: {
+      repository: {
+        id: "R_1",
+        viewerPermission: "WRITE",
+        mergeCommitAllowed: true,
+        squashMergeAllowed: true,
+        rebaseMergeAllowed: true,
+        viewerDefaultMergeMethod: "SQUASH",
+        deleteBranchOnMerge: false,
+        autoMergeAllowed: true,
+        defaultBranchRef: { name: "main" },
+        mergeQueue: null,
+        pullRequest: {
+          id: "PR_1",
+          number: 1,
+          state: "OPEN",
+          isDraft: false,
+          headRefOid: opts.headOid,
+          baseRefName: "main",
+          mergeStateStatus: "CLEAN",
+          mergeable: "MERGEABLE",
+          headRef: { id: "REF_feature", name: "feature" },
+          headRepository: { id: "R_1" },
+          baseRepository: { id: "R_1" },
+          autoMergeRequest: null,
+          mergeQueueEntry: null,
+          viewerCanUpdateBranch: false,
+          viewerCanMergeAsAdmin: false,
+          reviewDecision: null,
+          baseRef: null,
+          mergeHeadline: "Merge pull request #1 from octo/feature",
+          mergeBody: "",
+          squashHeadline: "pr change (#1)",
+          squashBody: "",
+          stackEntry: null,
+          stack: null,
+        },
+      },
+    },
+  });
+
+  const inProcessFetch: typeof fetch = async (url, init) => {
+    const target = typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url;
+    const method = (init?.method ?? "GET").toUpperCase();
+    const body = typeof init?.body === "string" ? init.body : "";
+
+    if (method === "PUT" && target.includes("merge-async")) {
+      if (opts.markOnPut) {
+        writeFileSync(opts.markerPath, "");
+      }
+      if (opts.mutationMs) {
+        await new Promise((resolve) => setTimeout(resolve, opts.mutationMs));
+      }
+      return new Response(JSON.stringify({ status: "pending", details: { uuid: "u-race" } }), {
+        status: 202,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    if (
+      method === "GET" &&
+      (target.includes("merge-async/u-race") || target.includes("merge-async/u-other"))
+    ) {
+      if (opts.getMs) {
+        await new Promise((resolve) => setTimeout(resolve, opts.getMs));
+      }
+      return new Response(JSON.stringify({ status: "merged", details: { sha: "f".repeat(40) } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    if (target.endsWith("/graphql")) {
+      if (body.includes("viewerMergeHeadlineText")) {
+        return new Response(box, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (body.includes("... on PullRequest") || body.includes("node(id:")) {
+        return new Response(
+          JSON.stringify({
+            data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (body.includes("user(login:")) {
+        return new Response(JSON.stringify({ data: { user: { id: "U_alice" } } }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (body.includes("requestReviews")) {
+        writeFileSync(opts.markerPath, "");
+        if (opts.mutationMs) {
+          await new Promise((resolve) => setTimeout(resolve, opts.mutationMs));
+        }
+        return new Response(
+          JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_1" } } } }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (body.includes("mergePullRequest")) {
+        writeFileSync(opts.markerPath, "");
+        if (opts.mutationMs) {
+          await new Promise((resolve) => setTimeout(resolve, opts.mutationMs));
+        }
+        return new Response(
+          JSON.stringify({
+            data: {
+              mergePullRequest: {
+                pullRequest: {
+                  id: "PR_1",
+                  state: "MERGED",
+                  mergedAt: "2026-09-02T12:00:00Z",
+                  mergeCommit: { oid: "f".repeat(40) },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (body.includes("PurrPullRequest") || body.includes("PurrPullRequestStatus")) {
+        const applied = existsSync(opts.markerPath);
+        const changed = opts.markOnPut !== undefined ? mergedPr : reviewerChangedPr;
+        return new Response(applied ? changed : openPr, {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response("{}", {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+
+    return new Response("{}", { status: 200, headers: { "content-type": "application/json" } });
+  };
+
+  return createGitHubContext({
+    readGhToken: async () => token,
+    fingerprints,
+    fetch: inProcessFetch,
+  });
+};
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -51,7 +233,7 @@ const makeScratchRepo = (root: string): { cloneDir: string; headOid: string } =>
   return { cloneDir, headOid };
 };
 
-const prJson = (headOid: string, reviewRequests: unknown[]): string =>
+const flatPrJson = (headOid: string, reviewRequests: unknown[]): string =>
   JSON.stringify({
     id: "PR_1",
     number: 1,
@@ -85,77 +267,8 @@ const prJson = (headOid: string, reviewRequests: unknown[]): string =>
     updatedAt: "2026-09-01T00:00:00Z",
   });
 
-/**
- * A fake `gh` giving full control over timing: `pr view` answers instantly,
- * always reflecting whichever `reviewRequests` the test currently wants
- * (flipped via a marker file, simulating "GitHub already applied the
- * mutation" — no counter needed, since every `pr view` call after the
- * marker exists should see the SAME already-applied state, exactly like a
- * real concurrent tick would). The reviewer-request MUTATION itself
- * (`requestReviews`, sent over `--input -` stdin) sleeps for `mutationMs`
- * before answering, so a fast poll interval reliably lands at least one
- * real tick inside that window. `resolveUserId`'s lookup (a `-f query=`
- * flag call, no stdin) answers instantly.
- */
-const installSlowFakeGh = (
-  binDir: string,
-  markerPath: string,
-  headOid: string,
-  mutationMs: number,
-): void => {
-  const script = `#!${process.execPath}
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-
-const baseline = ${JSON.stringify(prJson(headOid, []))};
-const changed = ${JSON.stringify(prJson(headOid, [{ __typename: "User", login: "alice" }]))};
-const marker = ${JSON.stringify(markerPath)};
-
-if (args[0] === "pr" && args[1] === "view") {
-  const applied = fs.existsSync(marker);
-  process.stdout.write(applied ? changed : baseline);
-  process.exit(0);
-}
-
-if (args[0] === "api" && args[1] === "graphql") {
-  const inputIdx = args.indexOf("--input");
-  if (inputIdx >= 0 && args[inputIdx + 1] === "-") {
-    let stdin = "";
-    try {
-      stdin = fs.readFileSync(0, "utf8");
-    } catch {
-      stdin = "";
-    }
-    let query = "";
-    try {
-      query = JSON.parse(stdin).query || "";
-    } catch {
-      query = "";
-    }
-    if (query.includes("requestReviews")) {
-      fs.writeFileSync(marker, "");
-      setTimeout(() => {
-        process.stdout.write(JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_1" } } } }));
-        process.exit(0);
-      }, ${mutationMs});
-      return; // keep the event loop alive for the timeout above
-    }
-    process.stdout.write("{}");
-    process.exit(0);
-  }
-  const queryArg = args.find((a) => typeof a === "string" && a.startsWith("query="));
-  if (queryArg && queryArg.includes("user(login:")) {
-    process.stdout.write(JSON.stringify({ data: { user: { id: "U_alice" } } }));
-    process.exit(0);
-  }
-  process.stdout.write("{}");
-  process.exit(0);
-}
-process.stdout.write("{}");
-`;
-  writeFileSync(join(binDir, "gh"), script);
-  execFileSync("chmod", ["+x", join(binDir, "gh")]);
-};
+const prJson = (headOid: string, reviewRequests: unknown[]): string =>
+  rawPrResponse(flatPrJson(headOid, reviewRequests));
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -163,32 +276,33 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 void test("a poll tick firing WHILE the mutation's own gh call is still in flight never logs a spurious event", async (t) => {
   const root = tmpDir(t, "purr-own-mutation-race-");
   const stateDir = join(root, "state");
-  const binDir = join(root, "bin");
   mkdirSync(stateDir);
-  mkdirSync(binDir);
   const markerPath = join(root, "applied");
 
   const previousStateDir = process.env.PURR_STATE_DIR;
   const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
-  const previousPath = process.env.PATH;
   process.env.PURR_STATE_DIR = stateDir;
   // Fast enough that several ticks fire during the mutation's ~200ms sleep.
   process.env.PURR_POLL_INTERVAL_MS = "30";
-  process.env.PATH = `${binDir}${process.env.PATH ? `:${process.env.PATH}` : ""}`;
   resetConnectivity();
   t.after(() => {
     process.env.PURR_STATE_DIR = previousStateDir;
     process.env.PURR_POLL_INTERVAL_MS = previousInterval;
-    process.env.PATH = previousPath;
     resetConnectivity();
   });
 
   const { cloneDir, headOid } = makeScratchRepo(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
   const MUTATION_MS = 250;
-  installSlowFakeGh(binDir, markerPath, headOid, MUTATION_MS);
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const ghCtx = createTestGitHubContext({ markerPath, headOid, mutationMs: MUTATION_MS });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: ghCtx.github,
+    connectivity: ghCtx.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -206,7 +320,7 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   const mutationStart = Date.now();
   const requested = await fetch(`${pr}/review/reviewers`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": ghCtx.account.revision() },
     body: JSON.stringify({ login: "alice" }),
   });
   const mutationElapsed = Date.now() - mutationStart;
@@ -237,174 +351,28 @@ void test("a poll tick firing WHILE the mutation's own gh call is still in fligh
   );
 });
 
-/**
- * The merge variant of `installSlowFakeGh`. Same shape, one difference that is the
- * whole point: the slow call is the merge-async PUT, and once the marker exists
- * every `pr view` reports the PR as `MERGED` — simulating GitHub having applied the
- * merge before purr's own `gh` process has answered. The PUT then answers 202 and
- * the uuid GET answers `merged`.
- *
- * ABSORBED, like every other fake in this repo: the merge is answered here, never
- * forwarded, and the PATH this test installs puts this script first.
- */
-const installSlowMergeGh = (
-  binDir: string,
-  markerPath: string,
-  headOid: string,
-  mutationMs: number,
-  /** How long the uuid GET takes, and whether the PUT flips `pr view` to MERGED. */
-  { getMs = 0, markOnPut = true }: { getMs?: number; markOnPut?: boolean } = {},
-): void => {
-  const openPr = prJson(headOid, []);
-  const mergedPr = JSON.stringify({
-    ...JSON.parse(prJson(headOid, [])),
-    state: "MERGED",
-    mergedAt: "2026-09-02T12:00:00Z",
-    mergedBy: { login: "smoke" },
-    mergeCommit: { oid: "f".repeat(40) },
-    closedAt: "2026-09-02T12:00:00Z",
-    updatedAt: "2026-09-02T12:00:00Z",
-  });
-  const box = JSON.stringify({
-    data: {
-      repository: {
-        id: "R_1",
-        viewerPermission: "WRITE",
-        mergeCommitAllowed: true,
-        squashMergeAllowed: true,
-        rebaseMergeAllowed: true,
-        viewerDefaultMergeMethod: "SQUASH",
-        deleteBranchOnMerge: false,
-        autoMergeAllowed: true,
-        defaultBranchRef: { name: "main" },
-        mergeQueue: null,
-        pullRequest: {
-          id: "PR_1",
-          number: 1,
-          state: "OPEN",
-          isDraft: false,
-          headRefOid: headOid,
-          baseRefName: "main",
-          mergeStateStatus: "CLEAN",
-          mergeable: "MERGEABLE",
-          headRef: { id: "REF_feature", name: "feature" },
-          headRepository: { id: "R_1" },
-          baseRepository: { id: "R_1" },
-          autoMergeRequest: null,
-          mergeQueueEntry: null,
-          viewerCanUpdateBranch: false,
-          viewerCanMergeAsAdmin: false,
-          reviewDecision: null,
-          baseRef: null,
-          mergeHeadline: "Merge pull request #1 from octo/feature",
-          mergeBody: "",
-          squashHeadline: "pr change (#1)",
-          squashBody: "",
-        },
-      },
-    },
-  });
-  const script = `#!${process.execPath}
-const fs = require("node:fs");
-const args = process.argv.slice(2);
-const marker = ${JSON.stringify(markerPath)};
-
-if (args[0] === "pr" && args[1] === "view") {
-  process.stdout.write(fs.existsSync(marker) ? ${JSON.stringify(mergedPr)} : ${JSON.stringify(openPr)});
-  process.exit(0);
-}
-
-if (args[0] === "api" && args.includes("--include")) {
-  const joined = args.join(" ");
-  const http = (status, body) => "HTTP/2.0 " + status + "\\r\\nContent-Type: application/json\\r\\n\\r\\n" + JSON.stringify(body);
-  if (joined.includes("PUT") && joined.includes("merge-async")) {
-    try { fs.readFileSync(0, "utf8"); } catch {}
-    // GitHub has applied it NOW — every \`pr view\` from this instant reports MERGED,
-    // while purr's own gh process (this one) still has ${mutationMs}ms to go. That is
-    // exactly the window \`withOwnMutation\` exists to cover.
-    if (${JSON.stringify(markOnPut)}) fs.writeFileSync(marker, "");
-    setTimeout(() => {
-      process.stdout.write(http("202 Accepted", { status: "pending", details: { uuid: "u-race" } }));
-      process.exit(0);
-    }, ${mutationMs});
-    return;
-  }
-  if (joined.includes("merge-async/u-race") || joined.includes("merge-async/u-other")) {
-    setTimeout(() => {
-      process.stdout.write(http("200 OK", { status: "merged", details: { sha: "${"f".repeat(40)}" } }));
-      process.exit(0);
-    }, ${getMs});
-    return;
-  }
-}
-
-if (args[0] === "api" && args[1] === "graphql") {
-  const inputIdx = args.indexOf("--input");
-  let stdin = "";
-  if (inputIdx >= 0 && args[inputIdx + 1] === "-") {
-    try { stdin = fs.readFileSync(0, "utf8"); } catch { stdin = ""; }
-  }
-  let query = "";
-  try { query = JSON.parse(stdin).query || ""; } catch { query = ""; }
-  const queryArg = args.find((a) => typeof a === "string" && a.startsWith("query="));
-  const flagQuery = queryArg ? queryArg.slice("query=".length) : "";
-
-  if (query.includes("mergePullRequest")) {
-    // GitHub has applied it NOW — every \`pr view\` from this instant reports MERGED,
-    // while purr's own gh process (this one) still has ${mutationMs}ms to go. That is
-    // exactly the window \`withOwnMutation\` exists to cover.
-    fs.writeFileSync(marker, "");
-    setTimeout(() => {
-      process.stdout.write(JSON.stringify({
-        data: { mergePullRequest: { pullRequest: {
-          id: "PR_1", state: "MERGED", mergedAt: "2026-09-02T12:00:00Z",
-          mergeCommit: { oid: "${"f".repeat(40)}" },
-        } } },
-      }));
-      process.exit(0);
-    }, ${mutationMs});
-    return; // keep the event loop alive for the timeout above
-  }
-  if (flagQuery.includes("viewerMergeHeadlineText")) {
-    process.stdout.write(${JSON.stringify(box)});
-    process.exit(0);
-  }
-  process.stdout.write("{}");
-  process.exit(0);
-}
-process.stdout.write("{}");
-`;
-  writeFileSync(join(binDir, "gh"), script);
-  execFileSync("chmod", ["+x", join(binDir, "gh")]);
-};
-
 void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state event", async (t) => {
   // Finding 5: `withOwnMutation` around the merge route was untested. Removing the
   // wrapper leaves the poller's own ticks — which see GitHub's already-applied
-  // MERGED state while purr's `gh` process is still sleeping — diffing it as
+  // MERGED state while purr's own mutation is still sleeping — diffing it as
   // upstream drift, which toasts and tab-dots the user for their own merge. Same
-  // real-timers, slow-gh, fast-poll construction as the reviewer-request case above,
+  // real-timers, fast-poll construction as the reviewer-request case above,
   // because fake timers plus a live HTTP server proved unreliable here.
   const root = tmpDir(t, "purr-merge-race-");
   const stateDir = join(root, "state");
-  const binDir = join(root, "bin");
   mkdirSync(stateDir);
-  mkdirSync(binDir);
   const markerPath = join(root, "merged");
 
   const previousStateDir = process.env.PURR_STATE_DIR;
   const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
-  const previousPath = process.env.PATH;
   const previousNoMerge = process.env.PURR_NO_MERGE;
   process.env.PURR_STATE_DIR = stateDir;
   process.env.PURR_POLL_INTERVAL_MS = "30";
-  process.env.PATH = `${binDir}${process.env.PATH ? `:${process.env.PATH}` : ""}`;
   delete process.env.PURR_NO_MERGE;
   resetConnectivity();
   t.after(() => {
     process.env.PURR_STATE_DIR = previousStateDir;
     process.env.PURR_POLL_INTERVAL_MS = previousInterval;
-    process.env.PATH = previousPath;
     if (previousNoMerge === undefined) delete process.env.PURR_NO_MERGE;
     else process.env.PURR_NO_MERGE = previousNoMerge;
     resetConnectivity();
@@ -413,9 +381,20 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   const { cloneDir, headOid } = makeScratchRepo(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
   const MUTATION_MS = 250;
-  installSlowMergeGh(binDir, markerPath, headOid, MUTATION_MS);
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const ghCtx = createTestGitHubContext({
+    markerPath,
+    headOid,
+    mutationMs: MUTATION_MS,
+    markOnPut: true,
+  });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: ghCtx.github,
+    connectivity: ghCtx.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -439,7 +418,7 @@ void test("a poll tick during a MERGE never logs a spurious OPEN→MERGED state 
   const started = Date.now();
   const merged = await fetch(`${pr}/merge`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": ghCtx.account.revision() },
     body: JSON.stringify({
       action: "merge",
       pin,
@@ -477,25 +456,20 @@ const mergeRaceFixture = async (
 ) => {
   const root = tmpDir(t, "purr-merge-race-");
   const stateDir = join(root, "state");
-  const binDir = join(root, "bin");
   mkdirSync(stateDir);
-  mkdirSync(binDir);
   const markerPath = join(root, "merged");
   const previous = {
     state: process.env.PURR_STATE_DIR,
     interval: process.env.PURR_POLL_INTERVAL_MS,
-    path: process.env.PATH,
     noMerge: process.env.PURR_NO_MERGE,
   };
   process.env.PURR_STATE_DIR = stateDir;
   process.env.PURR_POLL_INTERVAL_MS = "30";
-  process.env.PATH = `${binDir}${process.env.PATH ? `:${process.env.PATH}` : ""}`;
   delete process.env.PURR_NO_MERGE;
   resetConnectivity();
   t.after(() => {
     process.env.PURR_STATE_DIR = previous.state;
     process.env.PURR_POLL_INTERVAL_MS = previous.interval;
-    process.env.PATH = previous.path;
     if (previous.noMerge === undefined) delete process.env.PURR_NO_MERGE;
     else process.env.PURR_NO_MERGE = previous.noMerge;
     resetConnectivity();
@@ -505,8 +479,20 @@ const mergeRaceFixture = async (
     join(stateDir, "octo__smoke__1.json"),
     JSON.stringify({ collapsed: [], notes: [], repoPath: cloneDir }),
   );
-  installSlowMergeGh(binDir, markerPath, headOid, options.mutationMs, options);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const ghCtx = createTestGitHubContext({
+    markerPath,
+    headOid,
+    mutationMs: options.mutationMs,
+    getMs: options.getMs,
+    markOnPut: options.markOnPut,
+  });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: ghCtx.github,
+    connectivity: ghCtx.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -526,7 +512,7 @@ const mergeRaceFixture = async (
     const pin = read.box?.startActions.find((offer) => offer.action === "merge")?.pin;
     return fetch(`${pr}/merge`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "x-purr-account": ghCtx.account.revision() },
       body: JSON.stringify({
         action: "merge",
         pin,

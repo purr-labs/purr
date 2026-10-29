@@ -2,9 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { startServer } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 void test("Sec-Fetch-Site rejects cross-site API fetches and allows same-origin and direct navigation", async (t) => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -48,7 +56,14 @@ void test("Sec-Fetch-Site rejects cross-site API fetches and allows same-origin 
 });
 
 void test("malformed request line returns 400 bad request url and keeps server alive", async (t) => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

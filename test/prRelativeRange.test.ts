@@ -16,6 +16,7 @@ import { requireKnownRev } from "../src/server.ts";
 
 import * as git from "../src/git.ts";
 import * as marks from "../src/marks.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 void test("prRelative range", async (t) => {
   const root = tmpDir(t, "purr-range-");
@@ -197,7 +198,7 @@ void test("prRelative range", async (t) => {
   });
 });
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { startServer } from "../src/server.ts";
 import { Server } from "node:http";
@@ -245,8 +246,14 @@ void test("HTTP route for replayed range", async (t) => {
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -254,7 +261,7 @@ void test("HTTP route for replayed range", async (t) => {
   const pr = `${baseUrl}/api/pr/octo/prrel/1`;
 
   gh.respond(
-    JSON.stringify({
+    rawPrResponse({
       id: "PR_prrel1",
       number: 1,
       title: "PR Relative Smoke",

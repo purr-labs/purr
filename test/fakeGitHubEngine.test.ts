@@ -1,0 +1,705 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { TestContext } from "node:test";
+import {
+  createFakeGitHubEngine,
+  fakeAccount,
+  type FakeGhOptions,
+  type FakeGitHubEngine,
+} from "./helpers/fakeGitHubEngine.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import {
+  fetchGitHubTransport,
+  AccountNotWritableError,
+  type GitHubRequest,
+} from "../src/githubTransport.ts";
+import {
+  AccountChangedError,
+  type Account,
+  type Lease,
+  type Viewer,
+} from "../src/account/account.ts";
+import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
+
+interface RunResult {
+  ok: boolean;
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+interface Harness {
+  name: "http";
+  setup: (
+    t: TestContext,
+    options?: FakeGhOptions,
+  ) => {
+    engine: FakeGitHubEngine;
+    account: Account & {
+      switchTo(token: string, viewer: Viewer): void;
+      advance(ms: number): void;
+    };
+    run: (call: {
+      endpoint?: "rest" | "graphql";
+      method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+      path?: string;
+      body?: string | object;
+      write?: boolean;
+      query?: Record<string, string>;
+      args?: string[];
+      stdin?: string;
+      lease?: Lease;
+    }) => {
+      done: Promise<RunResult>;
+    };
+  };
+}
+
+const HARNESSES: readonly Harness[] = [
+  {
+    name: "http",
+    setup: (t, options) => {
+      const engine = createFakeGitHubEngine(options);
+      const account = fakeAccount();
+      const transport = engine.httpTransport({ account });
+      t.after(() => engine.dispose());
+
+      const run = (call: {
+        endpoint?: "rest" | "graphql";
+        method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+        path?: string;
+        body?: string | object;
+        write?: boolean;
+        query?: Record<string, string>;
+        args?: string[];
+        stdin?: string;
+        lease?: Lease;
+      }): { done: Promise<RunResult> } => {
+        const done = (async (): Promise<RunResult> => {
+          const lease = call.lease ?? (await account.lease());
+
+          let endpoint: "rest" | "graphql" = call.endpoint ?? "rest";
+          let method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE" = call.method ?? "GET";
+          let path = call.path ?? "";
+          let bodyStr: string | undefined;
+
+          if (typeof call.body === "object" && call.body !== null) {
+            bodyStr = JSON.stringify(call.body);
+          } else if (typeof call.body === "string") {
+            bodyStr = call.body;
+          }
+
+          if (call.args && !call.path && !call.endpoint) {
+            if (call.args.includes("graphql")) {
+              endpoint = "graphql";
+              method = "POST";
+              path = "";
+              const qArg = call.args.find((a) => a.startsWith("query="));
+              if (qArg) {
+                bodyStr = JSON.stringify({ query: qArg.slice("query=".length) });
+              } else if (call.stdin) {
+                bodyStr = call.stdin;
+              }
+            } else {
+              endpoint = "rest";
+              const methodIdx = call.args.findIndex((a) => a === "--method" || a === "-X");
+              if (methodIdx >= 0 && call.args[methodIdx + 1]) {
+                const parsed = call.args[methodIdx + 1]?.toUpperCase();
+                if (
+                  parsed === "GET" ||
+                  parsed === "POST" ||
+                  parsed === "PUT" ||
+                  parsed === "PATCH" ||
+                  parsed === "DELETE"
+                ) {
+                  method = parsed;
+                }
+              }
+              const p = call.args.find(
+                (a, i) =>
+                  a !== "api" &&
+                  a !== "--method" &&
+                  a !== "-X" &&
+                  (methodIdx < 0 || i !== methodIdx + 1) &&
+                  !a.startsWith("-"),
+              );
+              path = p ?? "";
+            }
+          }
+
+          const isWrite =
+            call.write ??
+            (endpoint === "graphql"
+              ? Boolean(bodyStr && /mutation/.test(bodyStr))
+              : method !== "GET");
+
+          const req: GitHubRequest = {
+            method,
+            endpoint,
+            path,
+            write: isWrite,
+            query: call.query,
+            body: bodyStr,
+          };
+
+          try {
+            const res = await transport(lease, req);
+            if (res.status >= 200 && res.status < 300) {
+              return {
+                ok: true,
+                code: 0,
+                stdout: res.body,
+                stderr: "",
+              };
+            }
+            return {
+              ok: false,
+              code: res.status,
+              stdout: res.body,
+              stderr: res.body,
+            };
+          } catch (err: unknown) {
+            return {
+              ok: false,
+              code: 1,
+              stdout: "",
+              stderr: err instanceof Error ? err.message : String(err),
+            };
+          }
+        })();
+
+        return { done };
+      };
+
+      return { engine, account, run };
+    },
+  },
+];
+
+for (const { name, setup } of HARNESSES) {
+  void test(`rules: one-shot rules match oldest-first and are claimed once (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    engine.respondWhen("shared-target", "oldest-rule");
+    engine.respondWhen("shared-target", "newer-rule");
+
+    const first = await run({ path: "shared-target", args: ["api", "shared-target", "1"] }).done;
+    assert.equal(first.ok, true);
+    assert.equal(first.stdout, "oldest-rule");
+
+    const second = await run({ path: "shared-target", args: ["api", "shared-target", "2"] }).done;
+    assert.equal(second.ok, true);
+    assert.equal(second.stdout, "newer-rule");
+  });
+
+  void test(`rules: one-shot beats repeat rule regardless of registration order (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    engine.respondAlways("target-a", "repeat-payload-a");
+    engine.respondWhen("target-a", "oneshot-payload-a");
+
+    const firstA = await run({ path: "target-a", args: ["api", "target-a", "1"] }).done;
+    assert.equal(firstA.ok, true);
+    assert.equal(firstA.stdout, "oneshot-payload-a");
+
+    const secondA = await run({ path: "target-a", args: ["api", "target-a", "2"] }).done;
+    assert.equal(secondA.ok, true);
+    assert.equal(secondA.stdout, "repeat-payload-a");
+
+    engine.respondWhen("target-b", "oneshot-payload-b");
+    engine.respondAlways("target-b", "repeat-payload-b");
+
+    const firstB = await run({ path: "target-b", args: ["api", "target-b", "1"] }).done;
+    assert.equal(firstB.ok, true);
+    assert.equal(firstB.stdout, "oneshot-payload-b");
+
+    const secondB = await run({ path: "target-b", args: ["api", "target-b", "2"] }).done;
+    assert.equal(secondB.ok, true);
+    assert.equal(secondB.stdout, "repeat-payload-b");
+  });
+
+  void test(`rules: repeat rules match newest-first and repeat indefinitely (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    engine.respondAlways("repeat-target", "older-repeat");
+    engine.respondAlways("repeat-target", "newer-repeat");
+
+    for (let i = 0; i < 3; i++) {
+      const res = await run({ path: "repeat-target", args: ["api", "repeat-target", String(i)] })
+        .done;
+      assert.equal(res.ok, true);
+      assert.equal(res.stdout, "newer-repeat");
+    }
+  });
+
+  void test(`rules: GraphQL matches on query text, non-GraphQL matches on method and path (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    engine.respondWhen("viewerLogin", "graphql-by-query-arg");
+    engine.respondWhen("mutationDelete", "graphql-by-stdin");
+    engine.respondWhen("repos/purr/pulls", "rest-by-argv");
+
+    const res1 = await run({
+      endpoint: "graphql",
+      body: { query: "{ viewerLogin }" },
+      args: ["api", "graphql", "-f", "query={ viewerLogin }"],
+    }).done;
+    assert.equal(res1.ok, true);
+    assert.equal(res1.stdout, "graphql-by-query-arg");
+
+    const res2 = await run({
+      endpoint: "graphql",
+      body: { query: "mutation mutationDelete { deleteItem }" },
+      args: ["api", "graphql", "--input", "-"],
+      stdin: JSON.stringify({ query: "mutation mutationDelete { deleteItem }" }),
+    }).done;
+    assert.equal(res2.ok, true);
+    assert.equal(res2.stdout, "graphql-by-stdin");
+
+    const res3 = await run({
+      endpoint: "rest",
+      path: "repos/purr/pulls",
+      args: ["api", "repos/purr/pulls", "--limit", "10"],
+    }).done;
+    assert.equal(res3.ok, true);
+    assert.equal(res3.stdout, "rest-by-argv");
+  });
+
+  void test(`indexing: an unmatched call answers queue[index] with rule-answered calls counted (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    engine.respond("zero", "one", "two");
+    engine.respondWhen("rule-call", "rule-answered");
+
+    const res0 = await run({ path: "rule-call", args: ["rule-call"] }).done;
+    assert.equal(res0.ok, true);
+    assert.equal(res0.stdout, "rule-answered");
+
+    const res1 = await run({ path: "unmatched-call-1", args: ["unmatched-call-1"] }).done;
+    assert.equal(res1.ok, true);
+    assert.equal(res1.stdout, "one");
+
+    const res2 = await run({ path: "unmatched-call-2", args: ["unmatched-call-2"] }).done;
+    assert.equal(res2.ok, true);
+    assert.equal(res2.stdout, "two");
+  });
+
+  void test(`gates: claimed once; subsequent matching calls fall through (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    const gate = engine.respondWhenGated("gated-target", "gated-payload");
+    engine.respondWhen("gated-target", "second-rule-payload");
+
+    const call1 = run({ path: "gated-target", args: ["gated-target", "first"] });
+    await gate.reached();
+
+    const call2 = run({ path: "gated-target", args: ["gated-target", "second"] });
+    const res2 = await call2.done;
+    assert.equal(res2.ok, true);
+    assert.equal(res2.stdout, "second-rule-payload");
+
+    gate.release();
+    const res1 = await call1.done;
+    assert.equal(res1.ok, true);
+    assert.equal(res1.stdout, "gated-payload");
+  });
+
+  void test(`gates: reached() resolves after arrival and release unblocks the call (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    const gate = engine.respondWhenGated("hold-me", "released-payload");
+
+    let reached = false;
+    const call = run({ path: "hold-me", args: ["api", "hold-me"] });
+    await gate.reached();
+    reached = true;
+
+    let resolvedEarly = false;
+    let released = false;
+    void call.done.then(() => {
+      resolvedEarly = !released;
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(resolvedEarly, false);
+    assert.equal(reached, true);
+
+    released = true;
+    gate.release();
+
+    const res = await call.done;
+    assert.equal(res.ok, true);
+    assert.equal(res.stdout, "released-payload");
+  });
+
+  void test(`gates: release before arrival works immediately (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    const gate = engine.respondWhenGated("pre-release", "pre-released-payload");
+    gate.release();
+
+    const res = await run({ path: "pre-release", args: ["api", "pre-release"] }).done;
+    assert.equal(res.ok, true);
+    assert.equal(res.stdout, "pre-released-payload");
+  });
+
+  void test(`gates: teardown releases held call with its payload (${name})`, async (t) => {
+    let donePromise: Promise<RunResult> | undefined;
+
+    await t.test("nested context", async (subT) => {
+      const { engine, run } = setup(subT);
+      const gate = engine.respondWhenGated("teardown-target", "teardown-payload");
+      const { done } = run({ path: "teardown-target", args: ["api", "teardown-target"] });
+      donePromise = done;
+      await gate.reached();
+    });
+
+    const res = await donePromise!;
+    assert.equal(res.ok, true);
+    assert.equal(res.stdout, "teardown-payload");
+  });
+
+  void test(`deny: unmatched mutation bodies fail even with queued payloads (${name})`, async (t) => {
+    const { engine, run } = setup(t, { defaultDeny: true });
+    engine.respond("{}", "{}", "{}");
+
+    const res = await run({
+      endpoint: "graphql",
+      body: { query: "mutation { mergePullRequest(input: $input) { clientMutationId } }" },
+      args: [
+        "api",
+        "graphql",
+        "-f",
+        "query=mutation { mergePullRequest(input: $input) { clientMutationId } }",
+      ],
+    }).done;
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 599);
+    assert.match(res.stdout, /fake: denied/);
+  });
+
+  void test(`deny: explicit and implicit REST writes fail even with queued payloads (${name})`, async (t) => {
+    const { engine, run } = setup(t, { defaultDeny: true });
+    engine.respond("{}", "{}", "{}", "{}");
+
+    for (const method of ["POST", "PATCH", "PUT", "DELETE"] as const) {
+      const res = await run({
+        endpoint: "rest",
+        method,
+        path: "repos/o/r/labels",
+        args: ["api", "--method", method, "repos/o/r/labels"],
+      }).done;
+      assert.equal(res.ok, false);
+      assert.equal(res.code, 599);
+      assert.match(res.stdout, /fake: denied/);
+    }
+  });
+
+  void test(`deny: unanswered calls fail under defaultDeny (${name})`, async (t) => {
+    const { run } = setup(t, { defaultDeny: true });
+    const res = await run({
+      endpoint: "rest",
+      path: "repos/o/r/pulls",
+      args: ["api", "repos/o/r/pulls"],
+    }).done;
+    assert.equal(res.ok, false);
+    assert.equal(res.code, 599);
+    assert.match(res.stdout, /fake: denied/);
+  });
+
+  void test(`deny: plain REST reads succeed from queue under defaultDeny (${name})`, async (t) => {
+    const { engine, run } = setup(t, { defaultDeny: true });
+    engine.respond(JSON.stringify({ nameWithOwner: "o/r" }));
+
+    const res = await run({
+      endpoint: "rest",
+      method: "GET",
+      path: "repos/o/r",
+      args: ["api", "repos/o/r"],
+    }).done;
+    assert.equal(res.ok, true);
+    assert.match(res.stdout, /nameWithOwner/);
+  });
+
+  void test(`deny: REST write with matching rule succeeds (${name})`, async (t) => {
+    const { engine, run } = setup(t, { defaultDeny: true });
+    engine.respondWhen("requested_reviewers", "{}");
+
+    const res = await run({
+      endpoint: "rest",
+      method: "DELETE",
+      path: "repos/o/r/pulls/1/requested_reviewers",
+      args: [
+        "api",
+        "--method",
+        "DELETE",
+        "repos/o/r/pulls/1/requested_reviewers",
+        "-f",
+        "reviewers[]=alice",
+      ],
+    }).done;
+    assert.equal(res.ok, true);
+    assert.equal(res.stdout, "{}");
+  });
+
+  void test(`idle: waits for unfinished calls and times out as today (${name})`, async (t) => {
+    const { engine, run } = setup(t);
+    const gate = engine.respondWhenGated("idle-gate", "done");
+
+    const call = run({ path: "idle-gate", args: ["api", "idle-gate"] });
+    await gate.reached();
+
+    await assert.rejects(
+      async () => {
+        await engine.idle(50);
+      },
+      { message: "Timed out waiting for fake gh to be idle" },
+    );
+
+    gate.release();
+    await call.done;
+    await engine.idle();
+  });
+
+  void test(`deny: idle() reports default-deny (${name})`, async (t) => {
+    const { engine, run } = setup(t, { defaultDeny: true });
+    await run({
+      endpoint: "rest",
+      method: "POST",
+      path: "unregistered/write",
+      args: ["api", "--method", "POST", "unregistered/write"],
+    }).done;
+
+    await assert.rejects(async () => {
+      await engine.idle();
+    }, /fake gh \(default-deny\): refused an unregistered REST write/);
+  });
+}
+
+// HTTP-specific transport capabilities
+
+void test("HTTP transport: { reject: 'network' | 'abort' | 'timeout' } throws typed error", async (t) => {
+  const engine = createFakeGitHubEngine();
+  const account = fakeAccount();
+  const transport = engine.httpTransport({ account });
+  const lease = await account.lease();
+  t.after(() => engine.dispose());
+
+  engine.respond({ reject: "network" });
+  await assert.rejects(
+    async () => {
+      await transport(lease, { method: "GET", endpoint: "rest", path: "r1", write: false });
+    },
+    (err: unknown) => err instanceof GitHubNetworkError,
+  );
+
+  engine.respond({ reject: "abort" });
+  await assert.rejects(
+    async () => {
+      await transport(lease, { method: "GET", endpoint: "rest", path: "r2", write: false });
+    },
+    (err: unknown) => err instanceof GitHubAbortError,
+  );
+
+  engine.respond({ reject: "timeout" });
+  await assert.rejects(
+    async () => {
+      await transport(lease, { method: "GET", endpoint: "rest", path: "r3", write: false });
+    },
+    (err: unknown) => err instanceof GitHubTimeoutError,
+  );
+});
+
+void test("HTTP transport: structured answers with status, headers, and object body", async (t) => {
+  const engine = createFakeGitHubEngine();
+  const account = fakeAccount();
+  const transport = engine.httpTransport({ account });
+  const lease = await account.lease();
+  t.after(() => engine.dispose());
+
+  engine.respond({
+    status: 404,
+    headers: { "x-custom": "hello" },
+    body: { message: "Not found" },
+  });
+
+  const res = await transport(lease, {
+    method: "GET",
+    endpoint: "rest",
+    path: "missing",
+    write: false,
+  });
+
+  assert.equal(res.status, 404);
+  assert.equal(res.headers.get("x-custom"), "hello");
+  assert.equal(res.body, JSON.stringify({ message: "Not found" }));
+});
+
+void test("HTTP transport: requests() records incoming HTTP requests with generation", async (t) => {
+  const engine = createFakeGitHubEngine();
+  const account = fakeAccount();
+  const transport = engine.httpTransport({ account });
+  const lease = await account.lease();
+  t.after(() => engine.dispose());
+
+  engine.respond("ok1", "ok2");
+
+  await transport(lease, {
+    method: "GET",
+    endpoint: "rest",
+    path: "repos/o/r/pulls",
+    query: { state: "open" },
+    write: false,
+  });
+
+  await transport(lease, {
+    method: "POST",
+    endpoint: "graphql",
+    path: "",
+    body: JSON.stringify({ query: "{ viewer { login } }" }),
+    write: false,
+  });
+
+  const reqs = engine.requests();
+  assert.equal(reqs.length, 2);
+
+  assert.deepEqual(reqs[0], {
+    method: "GET",
+    endpoint: "rest",
+    path: "repos/o/r/pulls",
+    query: { state: "open" },
+    generation: lease.generation,
+  });
+
+  assert.deepEqual(reqs[1], {
+    method: "POST",
+    endpoint: "graphql",
+    path: "",
+    body: { query: "{ viewer { login } }" },
+    generation: lease.generation,
+  });
+});
+
+void test("fakeAccount: starts signed-in synchronously after ready without calling viewer", async () => {
+  const account = fakeAccount({
+    login: "alice",
+    userId: "U_alice",
+    host: "github.enterprise.local",
+  });
+  await account.ready;
+
+  assert.equal(account.canWrite(), true);
+  const state = account.state();
+  assert.equal(state.kind, "signed-in");
+  if (state.kind === "signed-in") {
+    assert.equal(state.principal.login, "alice");
+    assert.equal(state.principal.userId, "U_alice");
+    assert.equal(state.principal.host, "github.enterprise.local");
+  }
+
+  const lease = await account.lease();
+  assert.equal(lease.writable, true);
+  assert.equal(lease.kind, "current");
+});
+
+void test("fakeAccount: switchTo updates token and viewer on TTL re-read via advance", async () => {
+  const account = fakeAccount();
+  await account.ready;
+
+  const initialLease = await account.lease();
+  assert.equal(account.isCurrent(initialLease), true);
+
+  const initialGen = account.generation();
+
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  // Before advancing, TTL check doesn't run
+  const leaseSame = await account.lease();
+  assert.equal(leaseSame.generation, initialGen);
+
+  // Advance by 60s
+  account.advance(60_000);
+  const newLease = await account.lease();
+  assert.ok(newLease.generation > initialGen);
+  assert.equal(account.isCurrent(initialLease), false);
+  assert.equal(account.isCurrent(newLease), true);
+
+  const state = account.state();
+  assert.equal(state.kind, "signed-in");
+  if (state.kind === "signed-in") {
+    assert.equal(state.principal.login, "bob");
+    assert.equal(state.principal.userId, "U_bob");
+  }
+});
+
+void test("dispatch validation: fake httpTransport and fetchGitHubTransport agree on rejection rules", async (t) => {
+  const engine = createFakeGitHubEngine();
+  const account = fakeAccount();
+  const httpFake = engine.httpTransport({ account });
+  const realTransport = fetchGitHubTransport({
+    isCurrent: (l) => account.isCurrent(l),
+    fetch: async () => new Response("ok", { status: 200 }),
+    version: "0.2.0",
+  });
+  t.after(() => engine.dispose());
+
+  const currentLease = await account.lease();
+
+  // 1. Non-writable lease cannot send writes
+  const nonWritableLease: Lease = {
+    ...currentLease,
+    writable: false,
+  };
+  const writeReq: GitHubRequest = {
+    method: "POST",
+    endpoint: "rest",
+    path: "repos/o/r/issues",
+    write: true,
+  };
+
+  await assert.rejects(async () => httpFake(nonWritableLease, writeReq), AccountNotWritableError);
+  await assert.rejects(
+    async () => realTransport(nonWritableLease, writeReq),
+    AccountNotWritableError,
+  );
+
+  // 2. Candidate lease cannot send non-viewerOnly requests
+  const candidateLease: Lease = {
+    ...currentLease,
+    kind: "candidate",
+  };
+  const regularReq: GitHubRequest = {
+    method: "GET",
+    endpoint: "rest",
+    path: "repos/o/r",
+    write: false,
+    viewerOnly: false,
+  };
+
+  await assert.rejects(
+    async () => httpFake(candidateLease, regularReq),
+    /Candidate lease may only send viewerOnly requests/,
+  );
+  await assert.rejects(
+    async () => realTransport(candidateLease, regularReq),
+    /Candidate lease may only send viewerOnly requests/,
+  );
+
+  // 3. Stale lease throws AccountChangedError
+  const staleLease: Lease = {
+    ...currentLease,
+    generation: currentLease.generation + 999,
+  };
+
+  await assert.rejects(async () => httpFake(staleLease, regularReq), AccountChangedError);
+  await assert.rejects(async () => realTransport(staleLease, regularReq), AccountChangedError);
+});
+
+void test("fakeGitHub: returns http transport wired to engine and account", async (t) => {
+  const fake = fakeGitHub(t);
+  assert.ok(fake.github);
+  assert.ok(fake.engine);
+  assert.ok(fake.account);
+  assert.ok(fake.http);
+
+  fake.respond("http-response");
+  const lease = await fake.account.lease();
+  const httpRes = await fake.http(lease, {
+    method: "GET",
+    endpoint: "rest",
+    path: "test-call-http",
+    write: false,
+  });
+  assert.equal(httpRes.body, "http-response");
+  assert.equal(fake.requests().length, 1);
+});

@@ -28,6 +28,7 @@ import {
 import type { Deepener, DeepenerOptions, DeepenSpawn, StepHandle } from "../src/deepen.ts";
 import { createFetchQueue } from "../src/fetchQueue.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 import {
   initShallowClone,
@@ -238,10 +239,11 @@ void test("the whole-job percent is a clamped estimate that never reads 100", ()
  * exactly when it bites.
  */
 let liveDeepeners: Deepener[] = [];
+const defaultGh = fakeGitHub();
 
 /** `createDeepener`, tracked for the hook above. */
-const newDeepener = (options: DeepenerOptions = {}): Deepener => {
-  const deepener = createDeepener(options);
+const newDeepener = (options: Partial<DeepenerOptions> = {}): Deepener => {
+  const deepener = createDeepener({ github: defaultGh.github, ...options });
   liveDeepeners.push(deepener);
   return deepener;
 };
@@ -266,7 +268,7 @@ const shallowFixture = (
       baseRefName: "main",
       commits: fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir, managed: true, mergeBase: fixture.mergeBase },
+    { dir, managed: true, mergeBase: fixture.mergeBase, account: defaultGh.account },
   ).then(async () => {
     assert.equal(await isShallowRepository(dir), true, "the fixture clone must start shallow");
     return { fixture, dir, repo };

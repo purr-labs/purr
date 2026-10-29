@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { scenario } from "./helpers/reviewScenario.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { installGitBarrier } from "./helpers/gitBarrier.ts";
 import { connectSse } from "./helpers/sse.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
@@ -107,11 +108,10 @@ void test("4. a mode toggle while a carry-over is being planned: the carry-over 
 
   // Drain initial Viewed call
   for (let i = 0; i < 200; i++) {
-    const calls = s.gh
-      .calls()
-      .filter((c) =>
-        c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-      );
+    const calls = s.gh.requests().filter((r: FakeRecordedRequest) => {
+      const str = JSON.stringify(r.body ?? "");
+      return str.includes("markFileAsViewed") || str.includes("unmarkFileAsViewed");
+    });
     if (calls.length > 0) {
       await new Promise((r) => setTimeout(r, 50));
       break;
@@ -167,11 +167,10 @@ void test("4. a mode toggle while a carry-over is being planned: the carry-over 
   await events.waitFor((chunks) => chunks.some((c) => c.includes("review-records-updated")));
   await new Promise((r) => setTimeout(r, 100));
 
-  const viewedCalls = s.gh
-    .calls()
-    .filter((c) =>
-      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-    );
+  const viewedCalls = s.gh.requests().filter((r: FakeRecordedRequest) => {
+    const str = JSON.stringify(r.body ?? "");
+    return str.includes("markFileAsViewed") || str.includes("unmarkFileAsViewed");
+  });
   assert.equal(viewedCalls.length, 0);
 });
 

@@ -23,6 +23,7 @@ import * as sessionCache from "../src/sessionCache.ts";
 import type { SessionCacheDeps } from "../src/sessionCache.ts";
 import type { PrRef } from "../src/sessions.ts";
 import * as store from "../src/state.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import type { ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { withLedger } from "./helpers/ledger.ts";
@@ -88,6 +89,8 @@ const fakeLastReview: LastReviewPayload = {
   baseChanged: false,
 };
 
+const defaultAccount = fakeAccount();
+
 const makeFakeSession = (
   repo: string,
   number: number,
@@ -103,6 +106,7 @@ const makeFakeSession = (
   clone: { managed: true, history: "full" },
   viewerLogin: "viewer",
   lastReview: fakeLastReview,
+  account: defaultAccount,
   ...extra,
 });
 
@@ -201,9 +205,14 @@ void test("saveSession and loadSession round-trip session data and review payloa
     hasCommit: () => true,
   };
 
-  sessionCache.saveSession(ref, session, fakeReview, deps);
+  sessionCache.saveSession(ref, session, fakeReview, "github.com", deps);
 
-  const restored = await sessionCache.loadSession(ref, testLedger(savedState), deps);
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(savedState),
+    session.account,
+    deps,
+  );
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.session.head, session.head);
@@ -236,10 +245,10 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
   };
 
   const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
-  sessionCache.saveSession(ref, session, undefined, deps);
+  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
   assert.equal(
-    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps))?.session
-      .reviewCommitsBefore,
+    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps))
+      ?.session.reviewCommitsBefore,
     null,
   );
 
@@ -250,8 +259,8 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
   delete raw.reviewCommitsBefore;
   writeFileSync(file, JSON.stringify(raw));
   assert.equal(
-    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps))?.session
-      .reviewCommitsBefore,
+    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps))
+      ?.session.reviewCommitsBefore,
     undefined,
   );
 });
@@ -273,8 +282,13 @@ void test("loadSession returns null when clone directory does not exist", async 
     hasCommit: () => true,
   };
 
-  sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
+  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
   assert.equal(restored, null);
 });
 
@@ -297,8 +311,13 @@ void test("loadSession returns null when local git repository is missing head or
     hasCommit: (oid) => oid !== session.head,
   };
 
-  sessionCache.saveSession(ref, session, undefined, deps);
-  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
+  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
   assert.equal(restored, null);
 });
 
@@ -320,21 +339,33 @@ void test("loadSession returns null for corrupt JSON or mismatched version", asy
   const file = sessionCache.sessionCacheFile(ref, deps);
 
   // 1. Missing file returns null
-  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
+    null,
+  );
 
   // 2. Corrupt JSON returns null
   mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
   writeFileSync(file, "{ bad json");
-  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
+    null,
+  );
 
   // 3. Version mismatch returns null
   writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
-  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
+    null,
+  );
 
   // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
   assert.equal(sessionCache.CACHE_VERSION, 2);
   writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
-  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
+    null,
+  );
 });
 
 void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", async (t) => {
@@ -356,7 +387,7 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   };
 
   // Initially save session with no review payload
-  sessionCache.saveSession(ref, session, undefined, deps);
+  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Save review payload
@@ -374,14 +405,22 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Session itself still loads
-  const restored = await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps);
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    defaultAccount,
+    deps,
+  );
   assert.ok(restored);
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.reviewPayload, undefined);
 
   // Delete session removes file completely
   sessionCache.deleteSession(ref, deps);
-  assert.equal(await sessionCache.loadSession(ref, testLedger(emptyReviewState()), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
+    null,
+  );
 });
 
 void test("loadSession restores review state saved before or after disk cache creation", async (t) => {
@@ -415,15 +454,23 @@ void test("loadSession restores review state saved before or after disk cache cr
   };
 
   // Case A: No cache file exists yet (PR opened for the first time in new version)
-  assert.equal(await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), deps), null);
+  assert.equal(
+    await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), defaultAccount, deps),
+    null,
+  );
   // store.load directly loads the pre-existing state
   assert.deepEqual(store.load(ref, 7), preDiskCacheState);
 
   // Case B: Session was cached by a build after disk caching landed
   const session = makeFakeSession("octo/widget", 7, cloneDir);
-  sessionCache.saveSession(ref, session, undefined, deps);
+  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
 
-  const restored = await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), deps);
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(store.load(ref, 7)),
+    session.account,
+    deps,
+  );
   assert.ok(restored);
   assert.deepEqual(restored.session.state, preDiskCacheState);
   assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);

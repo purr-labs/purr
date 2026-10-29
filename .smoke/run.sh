@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Boots purr for the merge box's browser pass, against the PATH-shimmed fake `gh`
-# in this directory. NO real `gh` is on the PATH the server sees, so a browser
-# click cannot reach GitHub even in principle — see fake-gh.cjs's own note.
+# Boots purr for the merge box's browser pass, against the in-process fake GitHub
+# fetch (.smoke/fakeGitHubFetch.ts). Nothing here can reach GitHub.
 #
 # usage: .smoke/run.sh <port> [state-overrides-json]
 set -euo pipefail
@@ -16,7 +15,7 @@ if [ -d "$SMOKE/chrome" ]; then
 else
   rm -rf "$SMOKE"
 fi
-mkdir -p "$SMOKE/bin" "$SMOKE/state" "$SMOKE/cache"
+mkdir -p "$SMOKE/state" "$SMOKE/cache"
 
 # A scratch origin + clone, so the diff and the commit rail are real git.
 ORIGIN="$SMOKE/github.com/octo/smoke.git"
@@ -66,25 +65,6 @@ const base = {
 fs.writeFileSync(process.argv[3], JSON.stringify({ ...base, ...JSON.parse(process.argv[4]) }));
 " "$HEAD_OID" "$C1_OID" "$SMOKE/state.json" "$OVERRIDES"
 
-# The shim, plus symlinks to exactly the tools purr needs. The server's PATH is
-# then ONLY this directory — so `gh` resolves to the fake and the real `gh` is not
-# on it at all, rather than merely shadowed by it.
-BUN_BIN="$(command -v bun)"
-GIT_BIN="$(command -v git)"
-ln -s "$BUN_BIN" "$SMOKE/bin/bun"
-ln -s "$GIT_BIN" "$SMOKE/bin/git"
-# An absolute-path shebang (`/bin/sh`, not `#!/usr/bin/env bash`): the server's
-# PATH holds only this directory, so `env` would have no shell to find.
-cat > "$SMOKE/bin/gh" <<SHIM
-#!/bin/sh
-exec "$BUN_BIN" "$ROOT/.smoke/fake-gh.cjs" "\$@"
-SHIM
-chmod +x "$SMOKE/bin/gh"
-if PATH="$SMOKE/bin" command -v gh | grep -qv "$SMOKE/bin/gh"; then
-  echo "refusing to run: a gh other than the shim is reachable" >&2
-  exit 1
-fi
-
 # The session's own state file, pointing purr at the scratch clone.
 bun -e '
 const fs = require("node:fs");
@@ -99,11 +79,20 @@ const session = {
 fs.writeFileSync(process.argv[3], JSON.stringify(session));
 ' "$CLONE" "$OVERRIDES" "$SMOKE/state/octo__smoke__42.json"
 
+bun -e '
+const fs = require("node:fs");
+const crypto = require("node:crypto");
+const token = "smoke_token_octocat";
+const fp = crypto.createHash("sha256").update(token).digest("hex");
+fs.writeFileSync(process.argv[1], JSON.stringify({
+  [fp]: { host: "github.com", userId: "U_octocat", login: "octocat" },
+}, null, 2) + "\n");
+' "$SMOKE/state/fingerprints.json"
+
 echo "smoke dir: $SMOKE"
 echo "head oid:  $HEAD_OID"
 cd "$CLONE"
-PATH="$SMOKE/bin" \
 PURR_STATE_DIR="$SMOKE/state" \
 PURR_CACHE_DIR="$SMOKE/cache" \
-PURR_SMOKE_DIR="$SMOKE" \
-  exec bun "$ROOT/bin/purr.ts" 42 --port "$PORT" --no-open
+GH_REPO="octo/smoke" \
+  exec bun --use-system-ca "$ROOT/perf/serve.ts" --dir "$SMOKE" --port "$PORT"

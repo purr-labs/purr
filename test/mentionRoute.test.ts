@@ -10,13 +10,14 @@ import assert from "node:assert/strict";
 
 import { mentionParticipants } from "../src/server.ts";
 import type { Session } from "../src/review.ts";
-import { installFakeGh, type FakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const noReactions = { reactionGroups: [] };
 
 /** A session double carrying only the fields `mentionParticipants` and the review-payload calls read. */
 /** `author` overridable per test — e.g. a bot-authored PR (`is_bot`/`url`, see `github.ts#normalizeGhAuthor`). */
 const fakeSession = (
+  gh: FakeGitHub,
   author: { login: string; is_bot?: boolean; url?: string } | null = { login: "pr-author" },
 ): Session =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, only repo/pr.number/pr.author are read
@@ -27,6 +28,7 @@ const fakeSession = (
     base: "base",
     state: { collapsed: [], notes: [] },
     dir: "/tmp/does-not-matter",
+    deps: { github: gh.github, connectivity: gh.connectivity },
   }) as unknown as Session;
 
 /**
@@ -47,7 +49,7 @@ const wireAuthor = (login: string, botLogins: ReadonlySet<string>): Record<strin
  * scheduling order.
  */
 const respondReviewPayload = (
-  gh: FakeGh,
+  gh: FakeGitHub,
   {
     threadAuthors = [] as string[],
     conversationAuthors = [] as string[],
@@ -69,118 +71,115 @@ const respondReviewPayload = (
   );
   gh.respondWhen(
     "reviewThreads(first:50,after:$endCursor)",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              reviewThreads: {
-                nodes: threadAuthors.map((login, i) => ({
-                  id: `T${i}`,
-                  isResolved: false,
-                  isOutdated: false,
-                  path: "a.ts",
-                  line: 1,
-                  startLine: null,
-                  originalLine: 1,
-                  diffSide: "RIGHT",
-                  startDiffSide: null,
-                  viewerCanResolve: true,
-                  viewerCanUnresolve: false,
-                  comments: {
-                    nodes: [
-                      {
-                        id: `C${i}`,
-                        databaseId: i,
-                        body: "hi",
-                        createdAt: "2026-01-01T00:00:00Z",
-                        url: null,
-                        state: "COMMENTED",
-                        viewerCanUpdate: false,
-                        viewerCanDelete: false,
-                        author: wireAuthor(login, botLogins),
-                        ...noReactions,
-                      },
-                    ],
-                  },
-                })),
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: threadAuthors.map((login, i) => ({
+                id: `T${i}`,
+                isResolved: false,
+                isOutdated: false,
+                path: "a.ts",
+                line: 1,
+                startLine: null,
+                originalLine: 1,
+                diffSide: "RIGHT",
+                startDiffSide: null,
+                viewerCanResolve: true,
+                viewerCanUnresolve: false,
+                comments: {
+                  nodes: [
+                    {
+                      id: `C${i}`,
+                      databaseId: i,
+                      body: "hi",
+                      createdAt: "2026-01-01T00:00:00Z",
+                      url: null,
+                      state: "COMMENTED",
+                      viewerCanUpdate: false,
+                      viewerCanDelete: false,
+                      author: wireAuthor(login, botLogins),
+                      ...noReactions,
+                    },
+                  ],
+                },
+              })),
             },
           },
         },
       },
-    ]),
+    }),
   );
   gh.respondWhen(
     "timelineItems(first:100,after:$endCursor",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              timelineItems: {
-                nodes: reviewAuthors.map((login, i) => ({
-                  __typename: "PullRequestReview",
-                  id: `PRR${i}`,
-                  state: "COMMENTED",
-                  body: "looks good",
-                  url: null,
-                  submittedAt: "2026-01-01T00:00:00Z",
-                  author: wireAuthor(login, botLogins),
-                  comments: { totalCount: 0 },
-                })),
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            timelineItems: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: reviewAuthors.map((login, i) => ({
+                __typename: "PullRequestReview",
+                id: `PRR${i}`,
+                state: "COMMENTED",
+                body: "looks good",
+                url: null,
+                submittedAt: "2026-01-01T00:00:00Z",
+                author: wireAuthor(login, botLogins),
+                comments: { totalCount: 0 },
+              })),
             },
           },
         },
       },
-    ]),
+    }),
   );
   gh.respondWhen(
     "comments(first:100,after:$endCursor)",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              comments: {
-                nodes: conversationAuthors.map((login, i) => ({
-                  id: `IC${i}`,
-                  databaseId: i,
-                  body: "hey",
-                  createdAt: "2026-01-01T00:00:00Z",
-                  viewerCanUpdate: false,
-                  viewerCanDelete: false,
-                  author: wireAuthor(login, botLogins),
-                  ...noReactions,
-                })),
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: conversationAuthors.map((login, i) => ({
+                id: `IC${i}`,
+                databaseId: i,
+                body: "hey",
+                createdAt: "2026-01-01T00:00:00Z",
+                viewerCanUpdate: false,
+                viewerCanDelete: false,
+                author: wireAuthor(login, botLogins),
+                ...noReactions,
+              })),
             },
           },
         },
       },
-    ]),
+    }),
   );
 };
 
 void test("mentionParticipants returns just the author when there is no other activity", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh);
-  assert.deepEqual(await mentionParticipants(fakeSession()), [{ login: "pr-author" }]);
+  assert.deepEqual(await mentionParticipants(fakeSession(gh)), [{ login: "pr-author" }]);
 });
 
 void test("mentionParticipants adds thread and conversation commenters, deduped and author-excluded", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh, {
     threadAuthors: ["alice", "bob", "alice"],
     conversationAuthors: ["bob", "pr-author"],
   });
-  const users = await mentionParticipants(fakeSession());
+  const users = await mentionParticipants(fakeSession(gh));
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }]);
 });
 
 void test("mentionParticipants adds a timeline review's author even with no inline comments, tagged kind/url from its real __typename", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // Copilot's PR-review bot commonly submits a summary-only review with zero
   // inline comments — it would never appear in `threadAuthors`, so without
   // scanning the timeline it wouldn't be offered as a mention candidate at
@@ -191,7 +190,7 @@ void test("mentionParticipants adds a timeline review's author even with no inli
     reviewAuthors: ["copilot-pull-request-reviewer"],
     botLogins: new Set(["copilot-pull-request-reviewer"]),
   });
-  const users = await mentionParticipants(fakeSession());
+  const users = await mentionParticipants(fakeSession(gh));
   assert.deepEqual(users, [
     { login: "pr-author" },
     {
@@ -203,30 +202,30 @@ void test("mentionParticipants adds a timeline review's author even with no inli
 });
 
 void test("mentionParticipants dedupes a reviewer who ALSO left inline comments — one row, not two", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh, {
     threadAuthors: ["alice"],
     reviewAuthors: ["alice"],
   });
-  const users = await mentionParticipants(fakeSession());
+  const users = await mentionParticipants(fakeSession(gh));
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }]);
 });
 
 void test("mentionParticipants leaves a REAL User un-badged even when her login collides with a well-known bot's", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // `claude` is a real, distinct human account today (verified live) IN
   // ADDITION to being a well-known bot login. GraphQL's own `__typename` on
   // her comment says `User` — `mentionParticipants` must take that at face
   // value and never infer "bot" from the login string alone.
   respondReviewPayload(gh, { conversationAuthors: ["claude"] });
-  const users = await mentionParticipants(fakeSession());
+  const users = await mentionParticipants(fakeSession(gh));
   assert.deepEqual(users, [{ login: "pr-author" }, { login: "claude" }]);
 });
 
 void test("mentionParticipants badges/links a bot-authored PR's own author (e.g. Dependabot-opened)", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh);
-  const session = fakeSession({
+  const session = fakeSession(gh, {
     login: "dependabot",
     is_bot: true,
     url: "https://github.com/apps/dependabot",
@@ -238,9 +237,9 @@ void test("mentionParticipants badges/links a bot-authored PR's own author (e.g.
 });
 
 void test("mentionParticipants leaves a human PR author exactly as before (no kind/url)", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh);
-  const session = fakeSession({ login: "pr-author", is_bot: false });
+  const session = fakeSession(gh, { login: "pr-author", is_bot: false });
   const users = await mentionParticipants(session);
   assert.deepEqual(users, [{ login: "pr-author" }]);
 });
@@ -250,17 +249,21 @@ void test("mentionParticipants returns no author candidate for a deleted/ghost a
   // a PR whose author's account no longer exists — `normalizeGhAuthor`
   // (github.ts) used to dereference `.is_bot` unconditionally in this exact
   // path, a real TypeError that failed opening the PR outright.
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   respondReviewPayload(gh, { conversationAuthors: ["alice"] });
-  const users = await mentionParticipants(fakeSession(null));
+  const users = await mentionParticipants(fakeSession(gh, null));
   assert.deepEqual(users, [{ login: "alice" }]);
 });
 
 void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // All three of `reviewPayload`'s concurrent calls fail — whichever one gets
   // scheduled first, the outcome (degrade to author-only) must be the same.
-  gh.respond("!error", "!error", "!error");
-  const users = await mentionParticipants(fakeSession());
+  gh.respond(
+    { status: 500, body: { message: "API error" } },
+    { status: 500, body: { message: "API error" } },
+    { status: 500, body: { message: "API error" } },
+  );
+  const users = await mentionParticipants(fakeSession(gh));
   assert.deepEqual(users, [{ login: "pr-author" }]);
 });

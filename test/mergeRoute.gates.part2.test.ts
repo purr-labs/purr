@@ -3,7 +3,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture configures defaultDeny: true, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -18,7 +18,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { reportGhFailure } from "../src/connectivity.ts";
+import { reportGitHubFailure } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { MergeReadPayload } from "@purr/api-types";
 import { httpError } from "./helpers/asyncMergeHttp.ts";
 import {
@@ -60,12 +61,12 @@ const MALFORMED: [label: string, over: Record<string, unknown>, expected: RegExp
 for (const [label, over, expected] of MALFORMED) {
   void test(`POST .../merge 400s ${label} BEFORE checking connectivity`, async (t) => {
     const { pr, headOid, gh } = await openFixture(t);
-    reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
-    const before = gh.calls().length;
+    reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
+    const before = gh.requests().length;
     const res = await postJson(`${pr}/merge`, mergeBody(headOid, over));
     assert.equal(res.status, 400);
     assert.match((await json<{ error: string }>(res)).error, expected);
-    assert.equal(gh.calls().length, before, "no gh call happened");
+    assert.equal(gh.requests().length, before, "no gh call happened");
     noSubmission(gh);
   });
 }
@@ -84,25 +85,25 @@ void test("POST .../merge 403s with PURR_NO_MERGE=1, before connectivity, withou
   // machine that doesn't merge doesn't merge.
   const { pr, headOid, gh } = await openFixture(t);
   process.env.PURR_NO_MERGE = "1";
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
-  const before = gh.calls().length;
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
+  const before = gh.requests().length;
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 403);
   const body = await json<{ error: string; code: string }>(res);
   assert.equal(body.code, "merge_disabled");
   assert.match(body.error, /disabled on this machine/);
-  assert.equal(gh.calls().length, before, "no gh call happened");
+  assert.equal(gh.requests().length, before, "no gh call happened");
   noSubmission(gh);
 });
 
 void test("POST .../merge 503s offline for a well-formed body, without gh", async (t) => {
   const { pr, headOid, gh } = await openFixture(t);
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
-  const before = gh.calls().length;
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
+  const before = gh.requests().length;
   const res = await postJson(`${pr}/merge`, mergeBody(headOid));
   assert.equal(res.status, 503);
   assert.equal((await json<{ offline: boolean }>(res)).offline, true);
-  assert.equal(gh.calls().length, before, "no gh call happened");
+  assert.equal(gh.requests().length, before, "no gh call happened");
   noSubmission(gh);
 });
 
@@ -111,7 +112,7 @@ void test("a merge is never outboxed while offline", async (t) => {
   // at reconnect — against a head the user has not seen since — is exactly what
   // §1.6 rejected auto-merge for. The 503 must be terminal.
   const { pr, headOid } = await openFixture(t);
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal((await postJson(`${pr}/merge`, mergeBody(headOid))).status, 503);
   const outbox = await json<{ outboxCount: number }>(
     await fetch(`${pr.slice(0, pr.indexOf("/api/"))}/api/connectivity`),

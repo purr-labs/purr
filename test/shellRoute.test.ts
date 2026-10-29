@@ -3,12 +3,21 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 
 import { startServer, type StartServerOptions } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 
 const startTestServer = async (
   t: TestContext,
-  options: StartServerOptions = {},
+  options: Partial<StartServerOptions> = {},
 ): Promise<string> => {
-  const server = await startServer({ initial: null, port: 0, open: false, ...options });
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    ...options,
+  });
   t.after(() => server.close());
   const address = server.address();
   if (address === null || typeof address === "string") {

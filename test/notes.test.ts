@@ -16,6 +16,7 @@ import { asNoteCreateBody, asNotePatchBody } from "../src/server.ts";
 import { commitViews, resolveNotes } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import { testLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 /* --------------------------------------------------------------- state CRUD */
 
@@ -228,6 +229,7 @@ const fakeSession = (
   state,
   ledger: testLedger(state, { repo: "o/r", number: 1 }),
   dir: root,
+  account: fakeAccount(),
 });
 
 const blobAt = (root: string, rev: string, path: string): string =>

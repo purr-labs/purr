@@ -5,11 +5,11 @@ import test, { type TestContext } from "node:test";
 
 import {
   baseChangedSince,
-  defaultBaseChangeDeps,
   replaySound,
   resetBaseChangeCacheForTests,
   type BaseChangeDeps,
 } from "../src/baseChange.ts";
+import * as git from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { execFileSync } from "node:child_process";
 
@@ -70,7 +70,12 @@ const buildStack = (t: TestContext) => {
   return { root, m0, m1, l1, r1, forward, squash, rewrite, unrelated };
 };
 
-const offlineFetch: BaseChangeDeps = { ...defaultBaseChangeDeps, fetchOid: async () => false };
+const offlineFetch: BaseChangeDeps = {
+  mergedHeadOf: async () => null,
+  mergeTree: git.mergeTreeWriteTree,
+  fetchOid: async () => false,
+  isOnline: () => true,
+};
 
 void test("a base force-pushed forward keeps the replay sound", async (t) => {
   const s = buildStack(t);

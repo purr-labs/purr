@@ -6,7 +6,20 @@
 import { basename } from "node:path";
 
 import { describeGitFailure, GitError, RepoMissingError } from "./git.ts";
-import { describeGhFailure, isGhError } from "./github.ts";
+import { AccountChangedError, SignedOutError } from "./account/account.ts";
+import { AccountNotWritableError } from "./githubTransport.ts";
+import {
+  describeGitHubFailure,
+  GitHubAbortError,
+  GitHubApiError,
+  GitHubNetworkError,
+  GitHubTimeoutError,
+  isNotFoundOrInaccessible,
+  orgRestriction,
+  RepositoryMovedError,
+  ssoUrl,
+  SubjectNotFoundError,
+} from "./githubErrors.ts";
 import { terminalSafeLines } from "./terminalText.ts";
 
 export const commandNameOf = (err: Record<string, unknown>): string | undefined => {
@@ -64,16 +77,52 @@ export const stringifyStderr = (value: unknown): string | undefined => {
   return undefined;
 };
 
-export interface ResponseError {
-  message: string;
-  detail?: string;
+export interface ResponseErrorOptions {
+  accountHost?: string;
+  login?: string;
+  isPr?: boolean;
 }
 
-export const responseError = (error: unknown): ResponseError => {
+export interface ResponseError {
+  error?: string;
+  message: string;
+  detail?: string;
+  code?: string;
+  status?: number;
+  login?: string;
+  url?: string;
+  org?: string;
+}
+
+export const bodyOf = (resp: ResponseError): Record<string, unknown> => {
+  return {
+    error: resp.error ?? resp.message,
+    message: resp.message,
+    ...(resp.code !== undefined && { code: resp.code }),
+    ...(resp.detail !== undefined && { detail: resp.detail }),
+    ...(resp.url !== undefined && { url: resp.url }),
+    ...(resp.org !== undefined && { org: resp.org }),
+    ...(resp.login !== undefined && { login: resp.login }),
+  };
+};
+
+export const responseError = (error: unknown, options?: ResponseErrorOptions): ResponseError => {
+  if (error instanceof SignedOutError) {
+    return { message: "signed out", code: "signed-out", status: 401 };
+  }
+  if (error instanceof AccountChangedError) {
+    return { message: "account changed", code: "account-changed", status: 409 };
+  }
+  if (error instanceof AccountNotWritableError) {
+    return { message: "account is unverified", code: "account-unverified", status: 409 };
+  }
+  if (error instanceof RepositoryMovedError) {
+    return { message: "repository moved", code: "repository-moved", status: 409 };
+  }
   if (error instanceof RepoMissingError) {
     const raw = error.message;
     if (raw) console.error("purr: command failed:", terminalSafeLines(raw));
-    return { message: REPO_MISSING_MESSAGE };
+    return { message: REPO_MISSING_MESSAGE, status: 503 };
   }
   if (error instanceof GitError) {
     const message =
@@ -83,12 +132,111 @@ export const responseError = (error: unknown): ResponseError => {
     const raw = stringifyStderr(error.stderr);
     if (raw) console.error("purr: command failed:", terminalSafeLines(raw));
     const detail = describeGitFailure(error.stderr);
-    return { message, detail };
+    return { message, detail, status: 500 };
   }
-  if (isGhError(error)) {
-    const message = isRecord(error) ? commandExitMessage("gh", error) : "command failed";
-    const detail = describeGhFailure(error);
-    return { message, detail };
+  if (error instanceof GitHubApiError) {
+    const accountHost = options?.accountHost ?? "github.com";
+    const sso = ssoUrl(error, accountHost);
+    if (sso) {
+      let org: string | undefined;
+      try {
+        const parsed = new URL(sso);
+        const orgMatch = /\/orgs\/([^/?#]+)/i.exec(parsed.pathname);
+        if (orgMatch?.[1]) org = orgMatch[1];
+      } catch {
+        // ignore
+      }
+      const message = org
+        ? `Authorize purr for ${org}'s single sign-on.`
+        : "Authorize purr for single sign-on.";
+      return {
+        status: 403,
+        code: "sso-required",
+        url: sso,
+        ...(org ? { org } : {}),
+        message,
+      };
+    }
+
+    const orgRestr = orgRestriction(error);
+    if (orgRestr) {
+      const org = orgRestr.org;
+      const message = `${org} only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.`;
+      return {
+        status: 403,
+        code: "org-restricted",
+        org,
+        message,
+      };
+    }
+
+    if (isNotFoundOrInaccessible(error)) {
+      if (options?.isPr) {
+        const login = options?.login?.trim();
+        const cleanLogin = login ? (login.startsWith("@") ? login.slice(1) : login) : "";
+        const message = cleanLogin
+          ? `doesn't exist, or @${cleanLogin} can't see it`
+          : "doesn't exist, or you can't see it";
+        return {
+          status: 404,
+          code: "not-found-or-inaccessible",
+          ...(cleanLogin ? { login: cleanLogin } : {}),
+          message,
+        };
+      }
+      return {
+        status: 404,
+        message: describeGitHubFailure(error),
+      };
+    }
+
+    if (error.status === 403) {
+      const detail = describeGitHubFailure(error);
+      return {
+        status: 403,
+        code: "forbidden",
+        message: "GitHub refused this request",
+        ...(detail ? { detail } : {}),
+      };
+    }
+
+    if (error.status === 422) {
+      return {
+        status: 422,
+        message: describeGitHubFailure(error),
+      };
+    }
+
+    if (error.status >= 500 && error.status < 600) {
+      return {
+        status: error.status,
+        message: "GitHub is having trouble — try again",
+      };
+    }
+
+    // Only the statuses classified above pass through; any other GitHub
+    // status (a 401 before the account flips to signed out, a 409, a 410)
+    // stays a retryable 500 so the web client keeps the tab.
+    return {
+      status: 500,
+      message: describeGitHubFailure(error),
+    };
+  }
+
+  if (error instanceof SubjectNotFoundError) {
+    return {
+      status: 404,
+      message: error.message || "subject not found",
+    };
+  }
+  if (error instanceof GitHubNetworkError) {
+    return { status: 503, message: error.message || "GitHub network error" };
+  }
+  if (error instanceof GitHubTimeoutError) {
+    return { status: 504, message: error.message || "GitHub request timed out" };
+  }
+  if (error instanceof GitHubAbortError) {
+    return { status: 500, message: error.message || "GitHub request aborted" };
   }
   if (isRecord(error) && "stderr" in error) {
     const cmdName = commandNameOf(error);
@@ -98,14 +246,14 @@ export const responseError = (error: unknown): ResponseError => {
       (error instanceof Error ? error.message : typeof error === "string" ? error : "");
     if (raw) console.error("purr: command failed:", terminalSafeLines(raw));
     const detail = describeGitFailure(stringifyStderr(error.stderr) ?? "");
-    return { message, detail };
+    return { status: 500, message, detail };
   }
   if (isRecord(error) && typeof error.syscall === "string" && error.syscall.startsWith("spawn ")) {
     const name =
       commandNameOf(error) ??
       (typeof error.path === "string" ? basename(error.path) : undefined) ??
       error.syscall.slice(6).trim();
-    return { message: commandExitMessage(name, error) };
+    return { status: 500, message: commandExitMessage(name, error) };
   }
   if (isSystemError(error)) {
     const raw =
@@ -115,9 +263,10 @@ export const responseError = (error: unknown): ResponseError => {
           ? error.message
           : "";
     if (raw) console.error("purr: internal error:", terminalSafeLines(raw));
-    return { message: "internal error" };
+    return { status: 500, message: "internal error" };
   }
   return {
+    status: 500,
     message:
       error instanceof Error ? error.message : typeof error === "string" ? error : "internal error",
   };

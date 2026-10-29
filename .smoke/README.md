@@ -4,7 +4,7 @@ Zero-dependency visual regression and behavior driver for purr.
 
 ## Files
 
-- `fake-gh.cjs`: PATH-shimmed fake `gh` CLI answering GraphQL and REST calls for testing without external network access.
+- `fakeGitHubFetch.ts`: In-process fake GitHub fetch answering GraphQL and REST calls for testing without external network access.
 - `run.sh`: Boots the purr server with a throwaway git repository and isolated state directory.
 - `shots.mjs`: Driver for headless Chrome over raw Chrome DevTools Protocol (CDP), capturing PNG screenshots, behavior logs, and running ImageMagick `compare`.
 - `scenarios.mjs`: Declarative scenarios specifying steps (nav, key, type, click, hover, park, tabTo, focus, wait, settle, shot, assertOpen, assertClosed, assertActive).

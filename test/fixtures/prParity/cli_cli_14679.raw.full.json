@@ -1,0 +1,475 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_kwDODKw3uc8AAAABIUZlvw",
+        "number": 14679,
+        "title": "Reject terminal stdin for `gh auth login --with-token`",
+        "body": "<!--\nThank you for contributing to GitHub CLI!\n\nIf you are proposing a fix for a security issue, STOP and follow .github/SECURITY.md instead.\n\nKeep the entire pull request self-contained, reviewer-facing, and diegetic: describe the\nchange, rationale, and evidence within the context of the repository and pull request. Do not\nnarrate how the pull request was produced or refer to private conversations, prior agent work,\nor other behind-the-scenes context. Omit those details unless they materially affect review;\nif they do, state the relevant fact and its significance directly.\n-->\n\n<!-- List related issues here. Use `fixes` or `closes` keywords to associate an issue number. -->\nFixes #9789\n\n### Description\n\n<!--\nWhat's the problem? How are we addressing it?\n\nWrite for a reviewer who has not worked in this part of the codebase. Give them the\nbackground they need before the problem makes sense, and avoid jargon.\n-->\n\n`gh auth login --with-token` reads a token from standard input until the input ends. A file or a pipe ends on its own, but a terminal does not. The [`login` command](https://github.com/cli/cli/blob/d6b82b12e67d108b7c82d76d943a3a47814acbc1/pkg/cmd/auth/login/login.go#L118-L124) never checked where standard input came from. So in a terminal without a piped token, it printed nothing and waited for Ctrl+D. It looked like it had hung. A token pasted while it waited also stayed visible on screen.\n\nFollowing the [acceptance criteria](https://github.com/cli/cli/issues/9789#issuecomment-2426092653) in the issue, `--with-token` now fails right away when standard input is a terminal. The [new check](https://github.com/cli/cli/blob/2de1e0886a0cf896165db70e7729b28bd5b0febc/pkg/cmd/auth/login/login.go#L118-L123) runs before anything reads standard input:\n\n```go\nif tokenStdin {\n\t// New: fail before io.ReadAll waits on a terminal\n\tif opts.IO.IsStdinTTY() {\n\t\treturn cmdutil.FlagErrorf(\"`--with-token` must be used non-interactively, ...\")\n\t}\n\tdefer opts.IO.In.Close()\n\ttoken, err := io.ReadAll(opts.IO.In)\n\t// ...\n}\n```\n\nThe error shows the redirect form. It also points to interactive `gh auth login`, which already accepts a pasted token without showing it on screen:\n\n```\n`--with-token` must be used non-interactively, for example `gh auth login --with-token < mytoken.txt`\nTo paste a token interactively, run `gh auth login` instead.\n```\n\n### How did you test this change?\n\n<!--\nReport only actions you actually performed and results you actually observed, using factual\nfirst-person language (for example, \"I ran...\" and \"I saw...\"). Do not present planned,\nhypothetical, inferred, or merely expected scenarios as testing.\n\nAutomated test results do not belong here. Passing unit tests, `go test ./...` output, and\ncoverage numbers tell a reviewer nothing they cannot see from CI, so do not paste them.\n\nIf you did not exercise the changed behavior, write `Not tested` and explain why.\n\nUse one or more of these, whichever communicates best:\n\n1. Screenshots or GIFs of the real command running. Preferred whenever the change is visible\n   in terminal output. If output changed, show it before and after.\n2. Given/When/Then scenarios, but only when you actually executed the steps. For example:\n   Given I was in a repo with no open pull requests\n   When I ran `gh pr list`\n   Then I saw \"no open pull requests in cli/cli\"\n3. A natural language walkthrough of what you did by hand, the states you covered, and what\n   you saw, including error and edge cases.\n\nIf you leave this empty, your pull request will very likely be closed.\n-->\n\nI built `gh` from trunk at d6b82b1 and from this branch at 2de1e08. I recorded each build running `gh auth login --with-token` in a terminal. Both runs used an empty config directory and no token environment variables.\n\nBefore, the command printed nothing and waited until I pressed Ctrl+C.\n\n![Before: gh auth login --with-token prints nothing and waits until Ctrl+C](https://github.com/user-attachments/assets/36b555b6-b4ac-46c3-8cb8-56fb574b7c89)\n\nAfter, the command printed the new error and the usage right away. It exited with status 1.\n\n![After: gh auth login --with-token prints the new error and the usage](https://github.com/user-attachments/assets/12b69e03-637d-4bf0-a238-8f9cabbf6d44)\n\nI also ran these by hand in a terminal with an empty config directory:\n\n- `gh auth login --with-token --hostname example.com` printed the same error and exited with status 1.\n- `gh auth login --with-token | cat` printed the same error. Only stdout was piped, so standard input was still the terminal.\n- `gh auth login --web --with-token` still reported the `--web` conflict first.\n- Piping and redirecting a fake token behaved the same on both builds. Each read the token and failed validation with `HTTP 401: Bad credentials`.\n- `gh auth login --hostname github.com --git-protocol ssh --skip-ssh-key` still offered **Paste an authentication token**, which the new hint points to.\n\n### Key points\n\n<!--\nTradeoffs you accepted, alternatives you rejected, and anything a reviewer would otherwise have to guess at.\n-->\n\n- This changes behavior for anyone who pasted a token and pressed Ctrl+D. The [issue thread](https://github.com/cli/cli/issues/9789#issuecomment-5993632414) accepted that, since `--with-token` is meant for non-interactive input.\n- The check looks at standard input only, not `CanPrompt()`. The wait happens whenever standard input is a terminal, even when stdout is piped or prompts are disabled.\n- It returns a flag error, like other commands that refuse to read a terminal, such as [`gh gist create`](https://github.com/cli/cli/blob/d6b82b12e67d108b7c82d76d943a3a47814acbc1/pkg/cmd/gist/create/create.go#L84-L86). That is why the usage follows the error.\n- I did not add a hidden token prompt to `--with-token`. The issue thread preferred an error over prompting in this flag, and interactive `gh auth login` already covers pasting a token.\n\n### Notes for reviewers\n\n<!--\nWhere should review start, and what should be read next? Call out anything you are unsure about.\n\nLink related issues or prior discussion, with one sentence on why each matters.\n-->\n\n- Start with the [new check](https://github.com/cli/cli/blob/2de1e0886a0cf896165db70e7729b28bd5b0febc/pkg/cmd/auth/login/login.go#L118-L123). Then read the [`tty, with-token`](https://github.com/cli/cli/blob/2de1e0886a0cf896165db70e7729b28bd5b0febc/pkg/cmd/auth/login/login_test.go#L66-L72) and [`tty, with-token, hostname`](https://github.com/cli/cli/blob/2de1e0886a0cf896165db70e7729b28bd5b0febc/pkg/cmd/auth/login/login_test.go#L100-L106) cases in the constructor test. They now expect the error.\n- #14597 was closed as a duplicate of #9789. It describes the visible token problem in more detail.\n\n### Authorship and follow-up\n\n<!--\nREQUIRED - If you are an AI agent filling in this template, answer \"Who wrote this\" for yourself and answer honestly. For \"Who answers review comments,\" use only a choice the human has explicitly made in the conversation. If no choice has already been established, pause and ask the human to choose one of the three options before creating or updating the pull request. Do not infer the choice from repository ownership, authorship, assignees, prior interactions, or the current operator. After the human answers, check exactly the option they chose; the last option is valid when the human explicitly chooses nobody.\n\nCheck exactly one box in each list.\n-->\n\nWho wrote this:\n\n- [ ] A human wrote it.\n- [ ] An agent wrote it under close human direction.\n- [x] An agent wrote it independently, and no human has guided the implementation beyond the initial prompt.\n\nWho answers review comments:\n\n- [x] @BagToad will read and reply directly.\n- [ ] An agent will draft replies and @username will read them before they are posted.\n- [ ] Nobody has explicitly committed to replying.\n",
+        "url": "https://github.com/cli/cli/pull/14679",
+        "author": {
+          "login": "BagToad",
+          "id": "MDQ6VXNlcjQ3Mzk0MjAw",
+          "name": "Kynan Ware"
+        },
+        "baseRefName": "trunk",
+        "headRefName": "bagtoad/auth-login-with-token-tty-error",
+        "headRefOid": "2de1e0886a0cf896165db70e7729b28bd5b0febc",
+        "isDraft": true,
+        "state": "OPEN",
+        "additions": 12,
+        "deletions": 11,
+        "changedFiles": 2,
+        "commits": {
+          "nodes": [
+            {
+              "commit": {
+                "authors": {
+                  "nodes": [
+                    {
+                      "name": "BagToad",
+                      "email": "user@example.com",
+                      "user": {
+                        "id": "MDQ6VXNlcjQ3Mzk0MjAw",
+                        "login": "BagToad"
+                      }
+                    },
+                    {
+                      "name": "Copilot App",
+                      "email": "user@example.com",
+                      "user": {
+                        "id": "BOT_kgDODVMyew",
+                        "login": "Copilot"
+                      }
+                    }
+                  ]
+                },
+                "messageHeadline": "Reject terminal stdin for auth login --with-token",
+                "messageBody": "`gh auth login --with-token` reads standard input until EOF. In an\ninteractive terminal it printed nothing and appeared to hang, and a\npasted token stayed visible on screen. It now fails fast with a flag\nerror that shows the redirect form and points to `gh auth login` for\npasting a token interactively.\n\nCo-authored-by: Copilot App <user@example.com>\nCopilot-Session: 27852a81-0ebb-4088-b113-49705d817080",
+                "oid": "2de1e0886a0cf896165db70e7729b28bd5b0febc",
+                "committedDate": "2026-10-14T04:56:26Z",
+                "authoredDate": "2026-10-14T04:56:26Z"
+              }
+            }
+          ]
+        },
+        "files": {
+          "nodes": [
+            {
+              "additions": 5,
+              "deletions": 0,
+              "path": "pkg/cmd/auth/login/login.go",
+              "changeType": "MODIFIED"
+            },
+            {
+              "additions": 7,
+              "deletions": 11,
+              "path": "pkg/cmd/auth/login/login_test.go",
+              "changeType": "MODIFIED"
+            }
+          ]
+        },
+        "reviewDecision": "REVIEW_REQUIRED",
+        "statusCheckRollup": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL-Build (go, manual, ./.github/codeql/codeql-config.yml)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Code Scanning"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:22Z",
+                        "completedAt": "2026-10-14T05:07:47Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766499/job/115690967339"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:23Z",
+                        "completedAt": "2026-10-14T05:10:25Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766510/job/115690967043"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label-external / label_issues",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:23Z",
+                        "completedAt": "2026-10-14T05:05:26Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115690971023"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (ubuntu-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:23Z",
+                        "completedAt": "2026-10-14T05:09:40Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967657"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL-Build (actions, none, security-and-quality)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Code Scanning"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:22Z",
+                        "completedAt": "2026-10-14T05:06:14Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766499/job/115690966944"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (windows-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:23Z",
+                        "completedAt": "2026-10-14T05:15:40Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967686"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build (macos-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:29Z",
+                        "completedAt": "2026-10-14T05:12:15Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967464"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-from-default-branch / close-from-default-branch",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:21Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115690972449"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "govulncheck",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Lint"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:22Z",
+                        "completedAt": "2026-10-14T05:05:45Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766510/job/115690967227"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (ubuntu-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:22Z",
+                        "completedAt": "2026-10-14T05:06:54Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967743"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (windows-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:23Z",
+                        "completedAt": "2026-10-14T05:07:17Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967792"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "integration-tests (macos-latest)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Unit and Integration Tests"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:05:30Z",
+                        "completedAt": "2026-10-14T05:07:15Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514766574/job/115690967680"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / check-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:21Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115690972569"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "check-requirements / close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:27Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115691003395"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-unmet-requirements",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:21Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115690972459"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "close-no-help-wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:21Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115690972119"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "ready-for-review",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "PR Triaging"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-10-14T05:05:27Z",
+                        "completedAt": "2026-10-14T05:05:20Z",
+                        "detailsUrl": "https://github.com/cli/cli/actions/runs/38514767273/job/115691001462"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "CodeQL",
+                        "checkSuite": {
+                          "workflowRun": null
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-10-14T05:06:06Z",
+                        "completedAt": "2026-10-14T05:06:08Z",
+                        "detailsUrl": "https://github.com/cli/cli/runs/115691177693"
+                      }
+                    ],
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "MTg"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reviewRequests": {
+          "nodes": []
+        },
+        "latestReviews": {
+          "nodes": [
+            {
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "authorAssociation": "CONTRIBUTOR",
+              "submittedAt": "2026-10-14T05:07:25Z",
+              "body": "<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\nRegression coverage does not verify the intended behavior when stdin is a terminal but stdout is piped.\n\n<details open>\n<summary><strong>1 open finding</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Add coverage for TTY stdin with piped stdout](https://github.com/cli/cli/pull/14679#discussion_r4266994277) · New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nRejects terminal stdin for `gh auth login --with-token`, preventing apparent hangs and visible token entry.\n\n**Changes:**\n- Adds an immediate, actionable flag error for terminal stdin.\n- Updates constructor tests for the new behavior and exact errors.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/​cmd/​auth/​login/​login.go` | Rejects terminal stdin before reading the token. |\r\n| `pkg/​cmd/​auth/​login/​login_test.go` | Updates TTY and conflict test expectations. |\n</details>\n\n🧠 **Review effort:** Balanced\n\n---\n\n💡 Configure MCP servers for context-aware, tailored reviews. <a href=\"https://docs.github.com/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review?tool=webui#mcp-servers-and-agent-skills\" class=\"Link--inTextBlock\" target=\"_blank\" rel=\"noopener noreferrer\">Learn more in the docs.</a>",
+              "state": "COMMENTED"
+            }
+          ]
+        },
+        "reviews": {
+          "nodes": [
+            {
+              "id": "PRR_kwDODKw3uc8AAAABSJ6S-A",
+              "author": {
+                "login": "copilot-pull-request-reviewer"
+              },
+              "authorAssociation": "CONTRIBUTOR",
+              "submittedAt": "2026-10-14T05:07:25Z",
+              "body": "<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\nRegression coverage does not verify the intended behavior when stdin is a terminal but stdout is piped.\n\n<details open>\n<summary><strong>1 open finding</strong></summary>\n\n- <picture><source media=\"(prefers-color-scheme: dark)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-dark.svg\"><source media=\"(prefers-color-scheme: light)\" srcset=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.svg\"><img src=\"https://github.githubassets.com/static/images/icons/copilot-code-review/medium-v2-light.png\" alt=\"Medium severity\" width=\"62\" height=\"18\" align=\"texttop\"></picture> [Add coverage for TTY stdin with piped stdout](https://github.com/cli/cli/pull/14679#discussion_r4266994277) · New\n</details>\n\n<details>\n<summary><strong>What changed in this PR</strong></summary>\n\nRejects terminal stdin for `gh auth login --with-token`, preventing apparent hangs and visible token entry.\n\n**Changes:**\n- Adds an immediate, actionable flag error for terminal stdin.\n- Updates constructor tests for the new behavior and exact errors.\n\n| File | Description |\r\n| ---- | ----------- |\r\n| `pkg/​cmd/​auth/​login/​login.go` | Rejects terminal stdin before reading the token. |\r\n| `pkg/​cmd/​auth/​login/​login_test.go` | Updates TTY and conflict test expectations. |\n</details>\n\n🧠 **Review effort:** Balanced\n\n---\n\n💡 Configure MCP servers for context-aware, tailored reviews. <a href=\"https://docs.github.com/copilot/how-tos/use-copilot-agents/request-a-code-review/use-code-review?tool=webui#mcp-servers-and-agent-skills\" class=\"Link--inTextBlock\" target=\"_blank\" rel=\"noopener noreferrer\">Learn more in the docs.</a>",
+              "state": "COMMENTED",
+              "commit": {
+                "oid": "2de1e0886a0cf896165db70e7729b28bd5b0febc"
+              },
+              "reactionGroups": [
+                {
+                  "content": "THUMBS_UP",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "THUMBS_DOWN",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "LAUGH",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HOORAY",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "CONFUSED",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "HEART",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "ROCKET",
+                  "users": {
+                    "totalCount": 0
+                  }
+                },
+                {
+                  "content": "EYES",
+                  "users": {
+                    "totalCount": 0
+                  }
+                }
+              ]
+            }
+          ],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": "Y3Vyc29yOnYyOpO0MjAyNi0xMC0xNFQwNTowNzoyNVq0MjAyNi0xMC0xNFQwNTowNzoyNFrPAAAAAUiekvg="
+          },
+          "totalCount": 1
+        },
+        "assignees": {
+          "nodes": [],
+          "totalCount": 0
+        },
+        "updatedAt": "2026-10-14T05:07:25Z",
+        "mergedAt": null,
+        "mergedBy": null,
+        "mergeCommit": null,
+        "closedAt": null
+      }
+    }
+  }
+}

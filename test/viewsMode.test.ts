@@ -11,7 +11,7 @@ import {
   loadWhitespaceMode,
   setWhitespaceMode,
 } from "../src/whitespaceMode.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { installGitCallSpy } from "./helpers/gitSpy.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import type { RangeViewPayload } from "@purr/api-types";
@@ -185,26 +185,24 @@ void test("after a hidden-mode write's prefetch (prefetchWriteDiffs), the hidden
 });
 
 void test("status and sync paths compute in hidden mode when state file is hidden", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [
-                  { path: "real.txt", viewerViewedState: "UNVIEWED" },
-                  { path: "ws.txt", viewerViewedState: "UNVIEWED" },
-                ],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [
+                { path: "real.txt", viewerViewedState: "UNVIEWED" },
+                { path: "ws.txt", viewerViewedState: "UNVIEWED" },
+              ],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
 
   const root = initRepo(t, "purr-cli-ws-");
@@ -224,6 +222,7 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   await setWhitespaceMode("hidden", stateDir);
 
   const session = sessionFor(root, [base, head], { marks: [], acks: [], collapsed: [], notes: [] });
+  session.deps = { github: gh.github, connectivity: gh.connectivity };
 
   // 1. Status path: loadWhitespaceMode loads hidden; summary excludes ws.txt
   loadWhitespaceMode(stateDir);
@@ -239,7 +238,10 @@ void test("status and sync paths compute in hidden mode when state file is hidde
   assert.equal(wsFile?.nothingToReview, true);
 
   // 2. Sync path: syncViewed computes in the already-loaded mode
-  const syncResult = await syncViewed(session);
+  const syncResult = await syncViewed(session, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   assert.equal(syncResult.total, 1); // whitespace-only file is excluded as it has nothing to review in hidden mode
   assert.equal(currentWhitespaceMode(), "hidden");
 });

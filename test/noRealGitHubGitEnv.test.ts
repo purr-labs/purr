@@ -1,8 +1,8 @@
-// The test bootstrap (test/helpers/noRealGh.ts) keeps test git away from the
-// environment a git hook exports. The pre-push hook runs test:perf; before
-// this, GIT_DIR pointed a fixture's `git -C <scratch> commit` at the
-// repository being pushed (it committed, reset and rebased there), and
-// config variables could run the caller's hooks inside fixtures.
+// The test bootstrap (test/helpers/noRealGitHub.ts) keeps test git away
+// from the environment a git hook exports. The pre-push hook runs test:perf; before this, GIT_DIR
+// pointed a fixture's `git -C <scratch> commit` at the repository being
+// pushed (it committed, reset and rebased there), and config variables could
+// run the caller's hooks inside fixtures.
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -24,7 +24,7 @@ const runFixture = (scratch: string, env: NodeJS.ProcessEnv): void => {
   `;
   execFileSync(
     process.execPath,
-    ["--import", "./test/helpers/noRealGh.ts", "--input-type=module", "-e", fixture],
+    ["--import", "./test/helpers/noRealGitHub.ts", "--input-type=module", "-e", fixture],
     { env: { ...process.env, ...env }, stdio: "pipe" },
   );
 };

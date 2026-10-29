@@ -8,7 +8,7 @@
 
 import type { MergeLayerOutcome, MergeOperationView } from "@purr/api-types";
 
-import type { AsyncMergeResponse } from "./github.ts";
+import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import {
   deriveMergeOp,
@@ -25,12 +25,7 @@ export interface MergeOpReconcilerDeps {
   store: MergeOpStore;
   /** The PRs this process currently shows (the poller's watched set). */
   watched: () => { owner: string; repo: string; number: number }[];
-  getResult: (
-    repo: string,
-    number: number,
-    uuid: string,
-    timeoutMs: number,
-  ) => Promise<AsyncMergeResponse>;
+  getResult: (target: PrTarget, uuid: string, timeoutMs: number) => Promise<AsyncMergeResponse>;
   refreshLayers: (nodeIds: string[], timeoutMs: number) => Promise<MergeLayerOutcome[]>;
   publish: (view: MergeOperationView) => void;
   now?: () => number;
@@ -104,8 +99,23 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     const { owner, repo, number } = refOfPrKey(prKey);
     const observedAt = new Date(now()).toISOString();
     let candidate: MergeOpObservation;
+    const entry = files.claim.mergeSet.find((m) => m.number === number);
+    if (!entry) {
+      candidate = { kind: "error", error: "transport", observedAt };
+      lastPolledAt.set(opId, now());
+      const latest = files.observations.toSorted(byObservedAt).at(-1);
+      if (!sameObservation(latest, candidate)) {
+        await deps.store.writeObservation(prKey, opId, candidate);
+      }
+      return;
+    }
+    const target: PrTarget = {
+      repo: `${owner}/${repo}`,
+      number,
+      pullRequestId: entry.nodeId,
+    };
     try {
-      const response = await deps.getResult(`${owner}/${repo}`, number, uuid, timeoutMs);
+      const response = await deps.getResult(target, uuid, timeoutMs);
       if (response.httpStatus === 404) {
         candidate = { kind: "error", error: "not_found", observedAt };
       } else if (response.status === null) {
@@ -122,9 +132,13 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
           observedAt,
         };
       }
-    } catch {
-      // A timeout or a network failure: observation is unavailable, never a failure.
-      candidate = { kind: "error", error: "transport", observedAt };
+    } catch (err) {
+      if (err instanceof RepositoryMovedError) {
+        candidate = { kind: "error", error: "not_found", observedAt };
+      } else {
+        // A timeout or a network failure: observation is unavailable, never a failure.
+        candidate = { kind: "error", error: "transport", observedAt };
+      }
     }
     lastPolledAt.set(opId, now());
     // Compared with the latest observation of ANY kind, so a pending answer after

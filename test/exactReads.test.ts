@@ -12,6 +12,7 @@ import { flakyGit } from "./helpers/flakyGit.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 void test("GET session answers stamp equal to ledger epoch and revision, head identity, and undoTop", async (t) => {
@@ -24,7 +25,13 @@ void test("GET session answers stamp equal to ledger epoch and revision, head id
   assert.equal(
     sess.identities.head,
     resolutionOf(
-      resolvedHeadScope({ base: sess.base, head: sess.head, pr: { commits: [] }, dir: "" }),
+      resolvedHeadScope({
+        base: sess.base,
+        head: sess.head,
+        pr: { commits: [] },
+        dir: "",
+        account: fakeAccount(),
+      }),
     ),
   );
   assert.equal(sess.undoTop, null);

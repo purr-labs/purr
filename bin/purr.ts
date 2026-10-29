@@ -1,9 +1,19 @@
-#!/usr/bin/env bun
+#!/usr/bin/env -S bun --use-system-ca
+// PURR_PRINT_EXEC_ARGV=1 probe: prints process.execArgv and exits immediately.
+// Note: ES module static imports evaluate before top-level code in this file,
+// which is safe because none of the CLI's imported modules performs side effects on load.
+if (process.env.PURR_PRINT_EXEC_ARGV === "1") {
+  console.log(JSON.stringify(process.execArgv));
+  process.exit(0);
+}
+
 import { parseArgs } from "node:util";
 
 import * as review from "../src/review.ts";
 import { createGitHubContext, type GitHubContext } from "../src/github.ts";
-import { insideRepo } from "../src/git.ts";
+import { selectHost } from "../src/account/hostSelection.ts";
+import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
+import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
 import { cacheDir, parsePrRef, type PrRef } from "../src/sessions.ts";
 import { createShutdown, launchWeb } from "../src/launch.ts";
 import type { Server } from "node:http";
@@ -106,8 +116,8 @@ const command = isCommand ? first : "web";
 const target = isCommand ? second : first;
 
 /** Runs a CLI command on its own owner registry, released (owner files removed) when it ends. */
-const withOwners = async <T>(run: (owners: PrOwners) => Promise<T>): Promise<T> => {
-  const owners = createPrOwners();
+const withOwners = async <T>(host: string, run: (owners: PrOwners) => Promise<T>): Promise<T> => {
+  const owners = createPrOwners({ host });
   try {
     return await run(owners);
   } finally {
@@ -129,7 +139,7 @@ const printStatus = async (session: Session): Promise<void> => {
 const refInCwdRepo = async (number: number, context: GitHubContext): Promise<PrRef> => {
   const repo = await context.github.currentRepo();
   const [owner, name] = repo.split("/");
-  if (!owner || !name) throw new Error(`unexpected repo name from gh: ${repo}`);
+  if (!owner || !name) throw new Error(`unexpected repo name: ${repo}`);
   // Canonical lowercase, like every parsed ref — this feeds /api/boot and the URL hash.
   return { owner: owner.toLowerCase(), repo: name.toLowerCase(), number };
 };
@@ -137,8 +147,7 @@ const refInCwdRepo = async (number: number, context: GitHubContext): Promise<PrR
 /**
  * An explicit `purr <pr>` argument: number, URL, owner/repo#N, or branch.
  * URLs and owner/repo#N resolve anywhere. Everything else — bare numbers and
- * branch names — goes through gh exactly as it always did, so a fork clone
- * resolves against the upstream/base repo, not `origin`.
+ * branch names — resolves against the upstream/base repo, not `origin`.
  */
 const resolveTargetRef = async (spec: string, context: GitHubContext): Promise<PrRef> => {
   const parsed = parsePrRef(spec);
@@ -162,19 +171,55 @@ const inferRef = async (context: GitHubContext): Promise<PrRef | null> => {
 };
 
 const main = async () => {
-  const context = createGitHubContext();
+  const hostSelection = selectHost({
+    env: process.env,
+    prUrl:
+      target && (target.startsWith("http://") || target.startsWith("https://"))
+        ? target
+        : undefined,
+  });
+  if ("error" in hostSelection) {
+    console.error(`purr: ${terminalSafe(hostSelection.error)}`);
+    process.exit(1);
+  }
+
+  if (options.help) return console.log(USAGE);
+
+  const needsBaseRepo =
+    command === "web" || command === "tui" || command === "status" || command === "sync";
+  if (needsBaseRepo && target === undefined && (await insideRepo())) {
+    const foreignHosts: string[] = [];
+    await resolveBaseRepo(
+      {
+        git: defaultGitRunner,
+        env: process.env,
+        host: hostSelection.host,
+        sshHostOf: defaultSshHostOf,
+        onForeignHost: (h) => {
+          foreignHosts.push(h);
+        },
+      },
+      process.cwd(),
+    );
+    const foreignHost = foreignHosts[0];
+    if (foreignHost) {
+      console.error("purr: Set GH_HOST=" + foreignHost + " to use purr with GitHub Enterprise");
+      process.exit(1);
+    }
+  }
+
+  const context = createGitHubContext({ host: hostSelection.host });
+  await context.account.ready;
 
   if (command === "status" || command === "sync") {
     loadWhitespaceMode();
   }
 
-  if (options.help) return console.log(USAGE);
-
   if (command === "list") {
     for (const pr of await context.github.listPullRequests()) {
       console.log(formatListLine(pr));
     }
-    const sessions = listSessions();
+    const sessions = listSessions(context.account.host().host);
     console.log(`\nsaved sessions (${stateDir()}):`);
     for (const entry of sessions) console.log(`  ${terminalSafe(entry.repo)}#${entry.pr}`);
     if (sessions.length === 0) console.log("  none yet");
@@ -218,9 +263,11 @@ const main = async () => {
     case "tui":
       return runTui({ target, viewer: options.viewer, context });
     case "status":
-      return withOwners((owners) => review.openSession(target, owners, context).then(printStatus));
+      return withOwners(context.account.host().host, (owners) =>
+        review.openSession(target, owners, context).then(printStatus),
+      );
     case "sync": {
-      const result = await withOwners(async (owners) =>
+      const result = await withOwners(context.account.host().host, async (owners) =>
         review.syncViewed(await review.openSession(target, owners, context), context),
       );
       return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
@@ -249,9 +296,9 @@ const main = async () => {
           target !== undefined ? await resolveTargetRef(target, context) : await inferRef(context),
         port: options.port ? Number(options.port) : 0,
         open: !options["no-open"],
-        context,
         github: context.github,
         connectivity: context.connectivity,
+        account: context.account,
       });
       installShutdownHandlers(server, stopBackground);
       return server;
@@ -276,11 +323,22 @@ const stringifyStderr = (value: unknown): string | undefined => {
 try {
   await main();
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(`purr: ${terminalSafe(message)}`);
-  if (typeof error === "object" && error !== null && "stderr" in error) {
-    const stderr = stringifyStderr(error.stderr);
-    if (stderr) console.error(terminalSafe(stderr));
+  if (error instanceof GitError) {
+    const detail = describeGitFailure(error.stderr);
+    const message =
+      detail !== "command failed"
+        ? detail
+        : error.status !== null
+          ? `git exited ${error.status}`
+          : "command failed";
+    console.error(`purr: ${terminalSafe(message)}`);
+  } else {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(`purr: ${terminalSafe(message)}`);
+    if (typeof error === "object" && error !== null && "stderr" in error) {
+      const stderr = stringifyStderr(error.stderr);
+      if (stderr) console.error(terminalSafe(stderr));
+    }
   }
   process.exit(1);
 }

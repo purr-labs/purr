@@ -29,7 +29,9 @@ import { fetchQueue } from "./fetchQueue.ts";
 import type { FetchQueue } from "./fetchQueue.ts";
 import * as git from "./git.ts";
 import { gitEnv, spawnGit } from "./git.ts";
-import * as github from "./github.ts";
+import type { GitHub } from "./github.ts";
+import { AccountChangedError, type Lease } from "./account/account.ts";
+import { gitAuth, purrGitConfig, verifyUrlUnchanged, canonicalHttpsUrl } from "./gitAuth.ts";
 import { sizeOfDir } from "./storage.ts";
 import type {
   ClonePayload,
@@ -191,7 +193,7 @@ export const failureMessage = (failure: DeepenFailure, stderr: string): string =
     case "disk":
       return "Not enough disk space to download the full history. Free some space or lower the cache cap in Settings → Storage, then Retry.";
     case "auth":
-      return "GitHub refused the download — check `gh auth status`, then Retry.";
+      return "GitHub refused purr's credentials for this repository";
     case "network":
       return "Couldn't download the full history — you may be offline. Retry when connected.";
     case "gone":
@@ -210,19 +212,24 @@ export interface StepHandle {
 }
 
 /** How a step is started — injectable, so the loop can be driven without git. */
-export type DeepenSpawn = (args: string[], onStderr: (chunk: string) => void) => StepHandle;
+export type DeepenSpawn = (
+  args: string[],
+  onStderr: (chunk: string) => void,
+  options?: { env?: NodeJS.ProcessEnv },
+) => StepHandle;
 
 /**
  * The real thing: `git <args>` with stderr piped and parsed for progress.
  * Exported so a test can wrap it (to shrink the step, to fail the first two
  * attempts, to kill the third child) while still driving real git.
  */
-export const spawnDeepenStep: DeepenSpawn = (args, onStderr) => {
+export const spawnDeepenStep: DeepenSpawn = (args, onStderr, options) => {
   const child = spawnGit(args, {
     stdio: ["ignore", "ignore", "pipe"],
     // Never let a step block on a credential prompt: it would hold this
     // clone's fetch-queue lane forever. See `git.gitEnv`.
     env: gitEnv(),
+    ...options,
     // Its own process GROUP, so `stopAll` can signal the whole tree. `git
     // fetch` over https does the transfer in a `git-remote-https` child which
     // in turn runs `curl`; SIGTERM to git alone leaves those running, still
@@ -392,7 +399,7 @@ export const jobPercent = (commitsLocal: number, commitsTotal: number | null): n
     : null;
 
 export interface DeepenerOptions {
-  github?: github.GitHub;
+  github: GitHub;
   queue?: FetchQueue;
   now?: () => number;
   spawn?: DeepenSpawn;
@@ -557,12 +564,14 @@ interface Job {
 /** A job's state read fresh, where control flow would narrow it across an await. */
 const currentState = (job: Job): CloneHistoryState => job.state;
 
-export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
+export const createDeepener = (options: DeepenerOptions): Deepener => {
   const queue = options.queue ?? fetchQueue;
   const now = options.now ?? Date.now;
   const spawnStep = options.spawn ?? spawnDeepenStep;
-  const scaleOf =
-    options.scale ?? (options.github ? options.github.repositoryScale : github.repositoryScale);
+  const scaleOf = options.scale ?? options.github.repositoryScale;
+  if (!scaleOf) {
+    throw new Error("createDeepener requires scale option or github.repositoryScale");
+  }
   const commitsTotalOf =
     options.commitsTotal ?? (async (repo: string) => (await scaleOf(repo)).commits);
   const autoMaxBytes = options.autoMaxBytes ?? historyAutoMaxBytes;
@@ -677,9 +686,41 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
     token: object,
   ): Promise<StepOutcome> => {
     const startedAt = now();
+    const rawOrigin = (await git.gitOrNull("-C", dir, "config", "remote.origin.url"))?.trim();
+    const isLocalPathRemote = Boolean(
+      rawOrigin && (rawOrigin.startsWith("/") || rawOrigin.startsWith("file:")),
+    );
+
+    if (!isLocalPathRemote) {
+      while (!options.github.account.canWrite() && !job.stopped && job.owner === token) {
+        try {
+          await options.github.account.whenWritable();
+        } catch {
+          if (options.github.account.canWrite()) break;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+      }
+      if (job.owner !== token || job.stopped) {
+        return { status: null, signal: "SIGTERM", stderr: "", after: null, ms: 0 };
+      }
+    }
+
+    let lease: Lease | null = null;
+    if (!isLocalPathRemote) {
+      try {
+        lease = await options.github.account.lease();
+      } catch {
+        return { status: null, signal: "SIGTERM", stderr: "", after: null, ms: 0 };
+      }
+    }
+
     const result = await queue.runExclusive(
       dir,
-      { background: true },
+      {
+        background: true,
+        account: options.github.account,
+        lease,
+      },
       async (): Promise<Omit<StepOutcome, "ms">> => {
         if (job.owner !== token || job.stopped) {
           return { status: null, signal: "SIGTERM", stderr: "", after: null };
@@ -694,14 +735,41 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
         // `Receiving objects`' byte figure is cumulative WITHIN a step, so the
         // job's own total advances by the delta rather than by the reading.
         let lastBytes = 0;
+
+        let fetchTarget = "origin";
+        let authEnv: NodeJS.ProcessEnv | undefined = undefined;
+        let authArgs: string[] = [];
+
+        if (!isLocalPathRemote) {
+          const host = options.github.account.host().host;
+          const repo = (await git.remoteRepoOf(dir, host)) ?? job.repo;
+          const canonicalUrl = canonicalHttpsUrl(host, repo);
+          await purrGitConfig({ git: git.defaultGitRunner });
+          const auth = gitAuth(lease, canonicalUrl);
+          const unchanged = await verifyUrlUnchanged(canonicalUrl, {
+            cwd: dir,
+            env: auth.env,
+            args: auth.args,
+          });
+          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+          fetchTarget = canonicalUrl;
+          authEnv = finalAuth.env;
+          authArgs = finalAuth.args;
+        }
+
+        if (lease && !options.github.account.isCurrent(lease)) {
+          throw new AccountChangedError("account changed before deepen step");
+        }
+
         const handle = spawnStep(
           [
             "-C",
             dir,
+            ...authArgs,
             "fetch",
             "--progress",
             depth,
-            "origin",
+            fetchTarget,
             // Parity with `gh repo clone --bare`, which populates every branch —
             // and necessary: a shallow root is only unshallowed by deepening a
             // ref it is reachable from.
@@ -723,6 +791,7 @@ export const createDeepener = (options: DeepenerOptions = {}): Deepener => {
               }
             }
           },
+          authEnv ? { env: authEnv } : undefined,
         );
         job.child = handle;
         const done = await handle.done;

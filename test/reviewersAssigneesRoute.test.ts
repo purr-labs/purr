@@ -19,10 +19,12 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import {
   resetForTests as resetConnectivity,
-  reportGhFailure,
+  reportGitHubFailure,
   defaultConnectivity,
 } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { PrChecksPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" }).trim();
@@ -51,7 +53,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 const prJson = (headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -88,6 +90,8 @@ const prJson = (headOid: string): string =>
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
 interface Fixture {
   pr: string;
   server: Server;
@@ -111,6 +115,10 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
   const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  lastGh = gh;
+  t.after(() => {
+    lastGh = null;
+  });
   const server = await startServer({
     initial: null,
     port: 0,
@@ -124,11 +132,18 @@ const openFixture = async (t: import("node:test").TestContext): Promise<Fixture>
   const base = `http://127.0.0.1:${address.port}`;
   const pr = `${base}/api/pr/octo/smoke/1`;
 
-  gh.respond(prJson(headOid), "{}", "{}");
+  gh.respondWhen("PurrPullRequest", prJson(headOid));
   assert.equal((await fetch(`${pr}/session`)).status, 200);
   gh.reset();
+
+  gh.respondAlways(
+    "node(id:",
+    JSON.stringify({ data: { node: { number: 1, repository: { nameWithOwner: "octo/smoke" } } } }),
+  );
   return { pr, server, gh };
 };
+
+let lastGh: FakeGitHub | null = null;
 
 const postJson = (
   url: string,
@@ -137,7 +152,10 @@ const postJson = (
 ): Promise<Response> =>
   fetch(url, {
     method,
-    headers: { "content-type": "application/json" },
+    headers: {
+      "content-type": "application/json",
+      ...(lastGh ? { "x-purr-account": lastGh.account.revision() } : {}),
+    },
     body: JSON.stringify(body),
   });
 
@@ -158,7 +176,7 @@ for (const [method, path] of [
     // Connectivity is offline, so a 503 would ALSO be a valid-looking
     // response for this route — proving the 400 fires means validation ran
     // first, not that offline-guarding is broken.
-    reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+    reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
     const res = await postJson(`${pr}/${path}`, { login: "not a login!" }, method);
     assert.equal(res.status, 400);
     const body = await json<{ error: string }>(res);
@@ -167,11 +185,11 @@ for (const [method, path] of [
 
   void test(`${method} .../${path} 503s offline for a validly-formed login, without mutating`, async (t) => {
     const { pr, gh } = await openFixture(t);
-    const callsBefore = gh.calls().length;
-    reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+    const callsBefore = gh.requests().length;
+    reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
     const res = await postJson(`${pr}/${path}`, { login: "alice" }, method);
     assert.equal(res.status, 503);
-    assert.equal(gh.calls().length, callsBefore, "no gh call happened — the mutation never ran");
+    assert.equal(gh.requests().length, callsBefore, "no gh call happened — the mutation never ran");
   });
 }
 
@@ -180,7 +198,7 @@ void test("POST .../review/reviewers adds via requestReviews(union:true) and ref
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_alice" } } }),
     JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }),
-    JSON.stringify({
+    rawPrResponse({
       headRefOid: "deadbeef",
       updatedAt: "2026-09-01T00:05:00Z",
       statusCheckRollup: [],
@@ -203,9 +221,21 @@ void test("POST .../review/reviewers adds via requestReviews(union:true) and ref
       submittedAt: null,
     },
   ]);
-  const [, mutate] = gh.recorded();
-  assert.match(mutate!.stdin!, /requestReviews\(input:\$input\)/);
-  assert.deepEqual(JSON.parse(mutate!.stdin!).variables.input, {
+  const mutate = gh
+    .requests()
+    .find(
+      (r) =>
+        r.endpoint === "graphql" &&
+        isRecord(r.body) &&
+        typeof r.body.query === "string" &&
+        r.body.query.includes("requestReviews"),
+    )!;
+  assert.ok(mutate);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const mutateBody = mutate.body as {
+    variables: { input: { pullRequestId: string; userIds: string[]; union: boolean } };
+  };
+  assert.deepEqual(mutateBody.variables.input, {
     pullRequestId: "PR_smoke1",
     userIds: ["U_alice"],
     union: true,
@@ -231,15 +261,12 @@ void test("DELETE .../review/reviewers removes via REST, never requestReviews(un
   assert.equal(res.status, 200);
   const body = await json<PrChecksPayload>(res);
   assert.deepEqual(body.review.reviewers, []);
-  const [remove] = gh.recorded();
-  assert.deepEqual(remove!.args, [
-    "api",
-    "--method",
-    "DELETE",
-    "repos/octo/smoke/pulls/1/requested_reviewers",
-    "-f",
-    "reviewers[]=alice",
-  ]);
+  assert.equal(gh.requests().length, 3);
+  const remove = gh.requests().find((r) => r.endpoint === "rest")!;
+  assert.ok(remove);
+  assert.equal(remove.method, "DELETE");
+  assert.equal(remove.path, "/repos/octo/smoke/pulls/1/requested_reviewers");
+  assert.deepEqual(remove.body, { reviewers: ["alice"] });
 });
 
 void test("POST .../review/assignees assigns via GraphQL and refreshes the assignees pill", async (t) => {
@@ -247,7 +274,7 @@ void test("POST .../review/assignees assigns via GraphQL and refreshes the assig
   gh.respond(
     JSON.stringify({ data: { user: { id: "U_bob" } } }),
     JSON.stringify({ data: { addAssigneesToAssignable: { clientMutationId: null } } }),
-    JSON.stringify({
+    rawPrResponse({
       headRefOid: "deadbeef",
       updatedAt: "2026-09-01T00:05:00Z",
       statusCheckRollup: [],
@@ -262,8 +289,16 @@ void test("POST .../review/assignees assigns via GraphQL and refreshes the assig
   assert.equal(res.status, 200);
   const body = await json<PrChecksPayload>(res);
   assert.deepEqual(body.assignees, [{ login: "bob" }]);
-  const [, mutate] = gh.recorded();
-  assert.match(mutate!.stdin!, /addAssigneesToAssignable\(input:\$input\)/);
+  const mutate = gh
+    .requests()
+    .find(
+      (r) =>
+        r.endpoint === "graphql" &&
+        isRecord(r.body) &&
+        typeof r.body.query === "string" &&
+        r.body.query.includes("addAssigneesToAssignable"),
+    )!;
+  assert.ok(mutate);
 });
 
 void test("DELETE .../review/assignees unassigns via GraphQL and refreshes the assignees pill", async (t) => {
@@ -286,6 +321,14 @@ void test("DELETE .../review/assignees unassigns via GraphQL and refreshes the a
   assert.equal(res.status, 200);
   const body = await json<PrChecksPayload>(res);
   assert.deepEqual(body.assignees, []);
-  const [, mutate] = gh.recorded();
-  assert.match(mutate!.stdin!, /removeAssigneesFromAssignable\(input:\$input\)/);
+  const mutate = gh
+    .requests()
+    .find(
+      (r) =>
+        r.endpoint === "graphql" &&
+        isRecord(r.body) &&
+        typeof r.body.query === "string" &&
+        r.body.query.includes("removeAssigneesFromAssignable"),
+    )!;
+  assert.ok(mutate);
 });

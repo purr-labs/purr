@@ -14,7 +14,6 @@ import {
   statSync,
 } from "node:fs";
 import { randomUUID } from "node:crypto";
-import { homedir } from "node:os";
 import { join } from "node:path";
 import type {
   CarryOverEntry,
@@ -25,6 +24,8 @@ import type {
   PrIdentity,
   Side,
 } from "@purr/api-types";
+import { storageRoot, stateDir } from "./hostStorage.ts";
+export { stateDir } from "./hostStorage.ts";
 export type { FileAck, Mark, NameObservation } from "@purr/api-types";
 
 export const ABSENT_BLOB = "absent";
@@ -132,12 +133,6 @@ export interface SessionSummary {
  * that is where `gh`, which purr shells out to, keeps its own state.
  * Resolved per call so the environment can change it (tests, `PURR_STATE_DIR`).
  */
-export const stateDir = (): string => {
-  const dir = process.env.PURR_STATE_DIR;
-  if (dir && dir !== "undefined") return dir;
-  return join(process.env.XDG_STATE_HOME || join(homedir(), ".local", "state"), "purr");
-};
-
 /** A repository reference: either an `{ owner, repo }` object or a full `"owner/repo"` string. */
 export interface RepoIdentity {
   owner: string;
@@ -160,17 +155,22 @@ export const normalizeRepo = (target: RepoTarget): string => {
 
 // GitHub repo names are case-insensitive, so the filename is lowercased —
 // otherwise case-variant refs would split one PR's history across two files.
-const baseFor = (repo: RepoTarget, pr: number): string =>
-  join(stateDir(), `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}`);
+const baseFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+  join(
+    storageRoot("state", host),
+    `${normalizeRepo(repo).toLowerCase().replace("/", "__")}__${pr}`,
+  );
 
-const fileFor = (repo: RepoTarget, pr: number): string => `${baseFor(repo, pr)}.json`;
+export const fileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+  `${baseFor(repo, pr, host)}.json`;
 
 /** The PR's ownership lock (`prLock.ts`), next to its state file. */
-export const lockFileFor = (repo: RepoTarget, pr: number): string => `${baseFor(repo, pr)}.lock`;
+export const lockFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+  `${baseFor(repo, pr, host)}.lock`;
 
 /** Who owns the PR now (`prOwners.ts`): read by a process the lock refused. */
-export const ownerFileFor = (repo: RepoTarget, pr: number): string =>
-  `${baseFor(repo, pr)}.owner.json`;
+export const ownerFileFor = (repo: RepoTarget, pr: number, host = "github.com"): string =>
+  `${baseFor(repo, pr, host)}.owner.json`;
 
 const EMPTY: ReviewState = { collapsed: [], notes: [], marks: [], acks: [], names: [] };
 
@@ -293,16 +293,20 @@ const legacyLabels = (parsed: unknown): Note[] | undefined => {
  * its title drifted upstream — or now, for a brand-new session with no prior
  * position to preserve.
  */
-export const currentInteractionStamp = (repo: RepoTarget, pr: number): string => {
+export const currentInteractionStamp = (
+  repo: RepoTarget,
+  pr: number,
+  host = "github.com",
+): string => {
   try {
-    return new Date(statSync(fileFor(repo, pr)).mtimeMs).toISOString();
+    return new Date(statSync(fileFor(repo, pr, host)).mtimeMs).toISOString();
   } catch {
     return new Date().toISOString();
   }
 };
 
-export const load = (repo: RepoTarget, pr: number): ReviewState => {
-  const path = fileFor(repo, pr);
+export const load = (repo: RepoTarget, pr: number, host = "github.com"): ReviewState => {
+  const path = fileFor(repo, pr, host);
   if (!existsSync(path))
     return { ...EMPTY, collapsed: [], notes: [], marks: [], acks: [], names: [] };
   // Unknown keys (e.g. a pre-native-reviews `drafts` array) ride along in the
@@ -361,13 +365,19 @@ export const load = (repo: RepoTarget, pr: number): ReviewState => {
  * failure (an unserializable state, a full disk) leaves the previous file as
  * it was. The rename is the commit point.
  */
-export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => {
+export const save = (
+  repo: RepoTarget,
+  pr: number,
+  state: ReviewState,
+  host = "github.com",
+): void => {
   const repoSlug = normalizeRepo(repo);
   state.repo = repoSlug;
   state.pr = pr;
   const text = JSON.stringify(state, null, 2);
-  mkdirSync(stateDir(), { recursive: true });
-  const file = fileFor(repo, pr);
+  const dir = storageRoot("state", host);
+  mkdirSync(dir, { recursive: true });
+  const file = fileFor(repo, pr, host);
   const temp = `${file}.${randomUUID()}.tmp`;
   try {
     writeFileSync(temp, text);
@@ -389,7 +399,7 @@ export const save = (repo: RepoTarget, pr: number, state: ReviewState): void => 
  * reverse-parsed from the filename (which is ambiguous when repo names contain "__");
  * it is read directly from the file contents.
  */
-const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
+export const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
 
 /**
  * Saved sessions, most recently used first. Recency is each file's explicit
@@ -402,19 +412,32 @@ const SESSION_FILE = /^[\w.-]+__[\w.-]+__\d+\.json$/;
  * only a real review interaction may. The PR selector's recents tier leans
  * on this order.
  */
-export const listSessions = (): SessionSummary[] => {
-  if (!existsSync(stateDir())) return [];
-  return readdirSync(stateDir())
-    .filter((name) => SESSION_FILE.test(name))
-    .flatMap((name) => {
-      const path = join(stateDir(), name);
-      // readdir→stat is a TOCTOU window: a state file deleted in between
-      // must drop out of the list, not 500 the recents endpoint.
+const scanSessionDir = (
+  dir: string,
+): Array<{
+  repo: string;
+  pr: number;
+  sortKey: number;
+  repoPath?: string;
+  title?: string;
+}> => {
+  if (!existsSync(dir)) return [];
+  try {
+    const names = readdirSync(dir).filter((name) => SESSION_FILE.test(name));
+    const entries: Array<{
+      repo: string;
+      pr: number;
+      sortKey: number;
+      repoPath?: string;
+      title?: string;
+    }> = [];
+    for (const name of names) {
+      const path = join(dir, name);
       let mtimeMs: number;
       try {
         mtimeMs = statSync(path).mtimeMs;
       } catch {
-        return [];
+        continue;
       }
       let repoPath: string | undefined;
       let title: string | undefined;
@@ -446,11 +469,25 @@ export const listSessions = (): SessionSummary[] => {
       } catch {
         // An unreadable state file cannot provide identity; drop it.
       }
-      // If old or foreign files lack identity fields, skip them (never guess or reverse-parse).
-      if (!repo || pr === undefined) return [];
+      if (!repo || pr === undefined) continue;
+      entries.push({ repo, pr, sortKey, repoPath, title });
+    }
+    return entries;
+  } catch {
+    return [];
+  }
+};
 
-      return [{ repo, pr, sortKey, repoPath, title }];
-    })
+const toSummaries = (
+  entries: Array<{
+    repo: string;
+    pr: number;
+    sortKey: number;
+    repoPath?: string;
+    title?: string;
+  }>,
+): SessionSummary[] =>
+  entries
     .toSorted((a, b) => b.sortKey - a.sortKey)
     .map(({ repo, pr, repoPath, title, sortKey }) => {
       const summary: SessionSummary = {
@@ -458,10 +495,44 @@ export const listSessions = (): SessionSummary[] => {
         pr,
         lastInteractionAt: new Date(sortKey).toISOString(),
       };
-      if (repoPath !== undefined) summary.repoPath = repoPath;
-      if (title !== undefined) summary.title = title;
+      if (repoPath) summary.repoPath = repoPath;
+      if (title) summary.title = title;
       return summary;
     });
+
+/**
+ * Saved sessions for `host`, most recently used first.
+ */
+export const listSessions = (host: string = "github.com"): SessionSummary[] => {
+  const root = storageRoot("state", host);
+  return toSummaries(scanSessionDir(root));
+};
+
+/**
+ * Saved sessions across all hosts (unqualified and qualified), most recently used first.
+ */
+export const listAllSessions = (): SessionSummary[] => {
+  const base = stateDir();
+  const dirs: string[] = [];
+  if (existsSync(base)) {
+    dirs.push(base);
+    try {
+      for (const entry of readdirSync(base, { withFileTypes: true })) {
+        if (
+          entry.isDirectory() &&
+          !entry.isSymbolicLink() &&
+          entry.name !== "merge-ops" &&
+          !entry.name.startsWith(".")
+        ) {
+          dirs.push(join(base, entry.name));
+        }
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const allEntries = dirs.flatMap(scanSessionDir);
+  return toSummaries(allEntries);
 };
 
 /**

@@ -23,8 +23,9 @@ import {
 import { checkKeyOf } from "../src/checks.ts";
 import type { CheckSuiteWire } from "../src/github.ts";
 import { startServer } from "../src/server.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 
@@ -225,7 +226,7 @@ const prJsonWithCheckRuns = (
   headOid: string,
   checkRuns: { name: string; status: string; completedAt: string | null }[],
 ): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -898,15 +899,21 @@ void test("Route GET annotations: end-to-end with fake gh harness", async (t) =>
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -990,12 +997,12 @@ void test("Route GET annotations: end-to-end with fake gh harness", async (t) =>
   assert.equal(annBody.items[0]!.provenance, null);
 
   // 3. Repeated GET /annotations serves from cache without any gh call
-  const callsBefore = gh.calls().length;
+  const callsBefore = gh.requests().length;
   const annRes2 = await fetch(`${pr}/annotations`);
   assert.equal(annRes2.status, 200);
   const annBody2 = await json<CheckAnnotationsPayload>(annRes2);
   assert.deepEqual(annBody2, annBody);
-  assert.equal(gh.calls().length, callsBefore);
+  assert.equal(gh.requests().length, callsBefore);
 });
 
 void test("Route GET annotations: returns empty without calling gh when no completed checks", async (t) => {
@@ -1018,15 +1025,21 @@ void test("Route GET annotations: returns empty without calling gh when no compl
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -1041,7 +1054,7 @@ void test("Route GET annotations: returns empty without calling gh when no compl
   assert.equal(sessionRes.status, 200);
 
   // 2. GET annotations should answer immediately with 0 annotations and make NO checkSuites gh calls
-  const callsBefore = gh.calls().length;
+  const callsBefore = gh.requests().length;
   const annRes = await fetch(`${pr}/annotations`);
   assert.equal(annRes.status, 200);
   const annBody = await json<CheckAnnotationsPayload>(annRes);
@@ -1054,7 +1067,7 @@ void test("Route GET annotations: returns empty without calling gh when no compl
     truncated: [],
   });
   // Ensure no new gh calls were made
-  assert.equal(gh.calls().length, callsBefore);
+  assert.equal(gh.requests().length, callsBefore);
 });
 
 void test("mapCheckSuites: selects latest attempt from real PR #200 multi-attempt fixture (annot-all-runs.json)", () => {
@@ -1277,15 +1290,21 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -1328,7 +1347,7 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
   gh.respondWhen("commits(first:100)", commitChecksPayload);
 
   // Open session with 2 commits and 1 completed check run on head
-  const prPayload = JSON.stringify({
+  const prPayload = rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -1515,9 +1534,11 @@ void test("Route GET annotations: ?commit= parameter (PR commit, unknown oid, he
   assert.equal(commit1Body.items[0]!.provenance, "commit");
 
   // Verify that gh was actually invoked with the commit1 oid
-  const lastCall = gh.calls().at(-1);
-  assert.ok(lastCall);
-  assert.ok(lastCall.includes(`commit=${commit1Oid}`));
+  const lastReq = gh.requests().at(-1);
+  assert.ok(lastReq);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const lastReqBody = lastReq.body as { variables?: Record<string, unknown> };
+  assert.equal(lastReqBody.variables?.commit, commit1Oid);
 
   // 4. Explicit ?scope=head -> head
   const headExplicitRes = await fetch(`${pr}/annotations?scope=head`);

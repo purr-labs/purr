@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { whitespaceSignificant } from "../src/whitespace.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { scenario } from "./helpers/reviewScenario.ts";
 import type { DiffFile } from "@purr/api-types";
 
@@ -55,6 +56,7 @@ const sessionFor = async (root: string, base: string, head: string) => {
       { repo: "o/r", number: 1 },
     ),
     dir: root,
+    account: fakeAccount(),
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   } as import("../src/review.ts").Session;
   const { resolvedScope } = await import("../src/scopeResolver.ts");

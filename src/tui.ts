@@ -193,7 +193,10 @@ export const writeThroughOwner = async (
     reviewed,
     commit ?? session.head,
   );
-  Object.assign(session.state, store.load(session.repo, session.pr.number));
+  Object.assign(
+    session.state,
+    store.load(session.repo, session.pr.number, session.account?.host().host),
+  );
   return answer;
 };
 
@@ -259,9 +262,12 @@ export const runTui = async ({
   // This process's own owner registry: released on quit, so the owner file
   // goes with it (spec §2.5).
   const owners = createPrOwners();
+  const github = explicitGithub ?? context?.github;
+  const connectivity = explicitConnectivity ?? context?.connectivity;
+  if (!github || !connectivity) throw new Error("runTui requires github and connectivity");
   const reviewDeps: review.ReviewDeps = {
-    github: explicitGithub ?? context?.github,
-    connectivity: explicitConnectivity ?? context?.connectivity,
+    github,
+    connectivity,
   };
   const session = await review.openSession(target, owners, reviewDeps);
   const [owner = "", repo = ""] = session.repo.toLowerCase().split("/");

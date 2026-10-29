@@ -17,13 +17,21 @@
 // newer one) and keeps a stale failure from resurrecting an already-
 // superseded intent.
 
-import * as github from "./github.ts";
+import type { GitHub } from "./github.ts";
 import type { SyncStatusPayload } from "@purr/api-types";
+import {
+  AccountChangedError,
+  isSamePrincipal,
+  type Account,
+  type Principal,
+} from "./account/account.ts";
+import { withWriteLease } from "./writeLease.ts";
 
 /** One file's desired Viewed state, pushed because its head-status flipped. */
 export interface ViewedChange {
   path: string;
   reviewed: boolean;
+  principal?: Principal | null;
 }
 
 /** Injectable so tests can record calls and simulate `gh` failures. */
@@ -39,6 +47,8 @@ interface PathState {
   settled: Promise<void>;
   /** The latest state successfully pushed to GitHub, recorded only when the push lands and its generation is still current. */
   confirmed?: boolean;
+  /** Principal known when this intent was queued (null if unverified/no identity known). */
+  principal: Principal | null;
 }
 
 interface PrSyncState {
@@ -48,8 +58,8 @@ interface PrSyncState {
   pending: Set<string>;
   /** path -> desired reviewed state, for paths whose last (non-superseded) push attempt failed. */
   failed: Map<string, boolean>;
-  /** path -> desired reviewed state, debounce-buffered but not yet dispatched (still "pending"). */
-  buffered: Map<string, boolean>;
+  /** path -> desired reviewed state and intent owner, debounce-buffered but not yet dispatched (still "pending"). */
+  buffered: Map<string, { reviewed: boolean; principal: Principal | null }>;
   /**
    * The options the CURRENT buffer's intents were queued under. A batch
    * never mixes session heads: a queue call arriving with a different
@@ -61,7 +71,13 @@ interface PrSyncState {
   /** The trailing debounce timer for the buffered batch, when one is armed. */
   batchTimer: ReturnType<typeof setTimeout> | null;
   /** Resolves once the currently-buffered batch has been dispatched (or stale-dropped). */
-  batchDone: { promise: Promise<void>; resolve: () => void } | null;
+  batchDone: { promise: Promise<void>; resolve: () => void; reject: (err: Error) => void } | null;
+  /** In-flight batchDone currently being dispatched. */
+  inFlightDone: {
+    promise: Promise<void>;
+    resolve: () => void;
+    reject: (err: Error) => void;
+  } | null;
   /**
    * Serializes batch dispatch (head verification + enqueue) per PR: batch
    * N+1's verification awaits batch N's ENQUEUE — not its pushes — so two
@@ -114,13 +130,22 @@ export interface QueueViewedOptions {
 }
 
 export interface ViewedSyncOptions {
-  github?: github.GitHub;
+  github?: GitHub;
+  account?: Account;
 }
 
 const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
 
 export const createViewedSync = (options: ViewedSyncOptions = {}) => {
+  const account = options.account ?? options.github?.account;
   const statesByKey = new Map<string, PrSyncState>();
+
+  const currentOrLastKnownPrincipal = (): Principal | null => {
+    if (!account) return null;
+    const st = account.state();
+    if (st.kind === "signed-in") return st.principal;
+    return account.lastKnownPrincipal() ?? null;
+  };
 
   const stateFor = (key: string): PrSyncState => {
     let state = statesByKey.get(key);
@@ -133,6 +158,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         batchOptions: null,
         batchTimer: null,
         batchDone: null,
+        inFlightDone: null,
         dispatchChain: Promise.resolve(),
         staleEpoch: 0,
         reconciledEpoch: 0,
@@ -143,20 +169,28 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     return state;
   };
 
+  let slotGen = 0;
   let activePushes = 0;
-  const pushWaiters: (() => void)[] = [];
+  const pushWaiters: { resolve: (gen: number) => void; reject: (err: Error) => void }[] = [];
 
-  const acquireSlot = (): Promise<void> => {
+  const acquireSlot = (): Promise<number> => {
     if (activePushes < CONCURRENCY) {
       activePushes++;
-      return Promise.resolve();
+      return Promise.resolve(slotGen);
     }
-    return new Promise((resolve) => pushWaiters.push(resolve));
+    const promise = new Promise<number>((resolve, reject) => pushWaiters.push({ resolve, reject }));
+    promise.catch(() => {});
+    return promise;
   };
 
-  const releaseSlot = (): void => {
+  const releaseSlot = (gen: number): void => {
+    if (gen !== slotGen) {
+      // The push was acquired in a previous generation before stop();
+      // do not decrement the current generation's active counter.
+      return;
+    }
     const next = pushWaiters.shift();
-    if (next) next();
+    if (next) next.resolve(slotGen);
     else activePushes--;
   };
 
@@ -171,19 +205,51 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       const generation = pathState.generation;
       const intent = pathState.latest;
       const epoch = state.staleEpoch;
-      await acquireSlot();
+      const intentPrincipal = pathState.principal;
+      const slot = await acquireSlot();
       try {
-        await push(pullRequestId, path, intent);
+        if (account && options.github) {
+          const ok = await withWriteLease(account, options.github, intentPrincipal, async (gh) => {
+            const pusher = push === defaultPusher ? gh.setViewed : push;
+            await pusher(pullRequestId, path, intent);
+            return true;
+          });
+          if (!ok) {
+            state.pending.delete(path);
+            return;
+          }
+        } else if (account) {
+          if (account.state().kind === "unverified") {
+            await account.whenWritable();
+          }
+          if (!account.canWrite()) {
+            state.pending.delete(path);
+            return;
+          }
+          const cur = account.state();
+          const currentPrincipal = cur.kind === "signed-in" ? cur.principal : null;
+          if (intentPrincipal !== null && !isSamePrincipal(intentPrincipal, currentPrincipal)) {
+            state.pending.delete(path);
+            return;
+          }
+          await push(pullRequestId, path, intent);
+        } else {
+          await push(pullRequestId, path, intent);
+        }
         if (pathState.generation === generation) {
           state.failed.delete(path);
           pathState.confirmed = intent;
         }
-      } catch {
+      } catch (err: unknown) {
+        if (err instanceof AccountChangedError || (account && !account.canWrite())) {
+          state.pending.delete(path);
+          return;
+        }
         if (pathState.generation === generation && state.staleEpoch === epoch) {
           state.failed.set(path, intent);
         }
       } finally {
-        releaseSlot();
+        releaseSlot(slot);
       }
       if (pathState.generation === generation) {
         state.pending.delete(path);
@@ -198,17 +264,20 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     path: string,
     reviewed: boolean,
     push: ViewedPusher,
+    principal: Principal | null = currentOrLastKnownPrincipal(),
   ): Promise<void> => {
     const existing = state.paths.get(path);
     if (existing) {
       existing.generation += 1;
       existing.latest = reviewed;
+      existing.principal = principal;
       if (state.pending.has(path)) return existing.settled;
     }
     const pathState: PathState = existing ?? {
       generation: 0,
       latest: reviewed,
       settled: Promise.resolve(),
+      principal,
     };
     state.paths.set(path, pathState);
     state.pending.add(path);
@@ -217,22 +286,37 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     return pathState.settled;
   };
 
-  const defaultPusher: ViewedPusher = options.github ? options.github.setViewed : github.setViewed;
+  const defaultPusher: ViewedPusher | undefined = options.github?.setViewed;
 
   const pushViewedChanges = async (
     key: string,
     pullRequestId: string,
     changes: ViewedChange[],
-    push: ViewedPusher = defaultPusher,
+    push: ViewedPusher | undefined = defaultPusher,
   ): Promise<void> => {
+    if (!push) {
+      throw new Error("pushViewedChanges requires a ViewedPusher or configured GitHub client");
+    }
     const state = stateFor(key);
     const changedPaths = new Set(changes.map((change) => change.path));
     const waits: Promise<void>[] = [];
     for (const [path, reviewed] of state.failed) {
-      if (!changedPaths.has(path)) waits.push(enqueue(state, pullRequestId, path, reviewed, push));
+      if (!changedPaths.has(path)) {
+        const principal = state.paths.get(path)?.principal ?? currentOrLastKnownPrincipal();
+        waits.push(enqueue(state, pullRequestId, path, reviewed, push, principal));
+      }
     }
-    for (const { path, reviewed } of changes) {
-      waits.push(enqueue(state, pullRequestId, path, reviewed, push));
+    for (const { path, reviewed, principal } of changes) {
+      waits.push(
+        enqueue(
+          state,
+          pullRequestId,
+          path,
+          reviewed,
+          push,
+          principal ?? currentOrLastKnownPrincipal(),
+        ),
+      );
     }
     await Promise.all(waits);
   };
@@ -244,11 +328,16 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     batchOpts: QueueViewedOptions,
   ): Promise<void> => {
     state.batchTimer = null;
-    const batch = [...state.buffered].map(([path, reviewed]) => ({ path, reviewed }));
+    const batch = [...state.buffered].map(([path, item]) => ({
+      path,
+      reviewed: item.reviewed,
+      principal: item.principal,
+    }));
     state.buffered.clear();
     state.batchOptions = null;
     const done = state.batchDone;
     state.batchDone = null;
+    state.inFlightDone = done;
     let settled: Promise<void> | undefined;
     const link = state.dispatchChain.then(async () => {
       let headMatches = true;
@@ -268,6 +357,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     state.dispatchChain = link;
     await link;
     if (settled) await settled;
+    state.inFlightDone = null;
     done?.resolve();
   };
 
@@ -282,6 +372,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
       if (state.batchTimer) clearTimeout(state.batchTimer);
       void dispatchBatch(state, key, pullRequestId, state.batchOptions);
     }
+    const principal = currentOrLastKnownPrincipal();
     for (const { path, reviewed } of changes) {
       if (opts.skipIfAlreadyPushed && reviewed) {
         const pathState = state.paths.get(path);
@@ -294,15 +385,18 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
           continue;
         }
       }
-      state.buffered.set(path, reviewed);
+      state.buffered.set(path, { reviewed, principal });
     }
     state.batchOptions = opts;
     if (!state.batchDone) {
       let resolve!: () => void;
-      const promise = new Promise<void>((r) => {
+      let reject!: (err: Error) => void;
+      const promise = new Promise<void>((r, rj) => {
         resolve = r;
+        reject = rj;
       });
-      state.batchDone = { promise, resolve };
+      promise.catch(() => {});
+      state.batchDone = { promise, resolve, reject };
     }
     if (state.batchTimer) clearTimeout(state.batchTimer);
     state.batchTimer = setTimeout(() => {
@@ -331,7 +425,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   const hasPendingUnmark = (key: string, path: string): boolean => {
     const state = statesByKey.get(key);
     if (!state) return false;
-    if (state.buffered.get(path) === false) return true;
+    if (state.buffered.get(path)?.reviewed === false) return true;
     if (state.failed.get(path) === false) return true;
     if (state.pending.has(path) && state.paths.get(path)?.latest === false) return true;
     return false;
@@ -356,13 +450,23 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   };
 
   const stop = (): void => {
+    slotGen++;
     for (const state of statesByKey.values()) {
-      if (state.batchTimer) clearTimeout(state.batchTimer);
-      state.batchDone?.resolve();
+      if (state.batchTimer) {
+        clearTimeout(state.batchTimer);
+        state.batchTimer = null;
+      }
+      state.batchDone?.reject(new AccountChangedError("account changed"));
+      state.batchDone = null;
+      state.inFlightDone?.reject(new AccountChangedError("account changed"));
+      state.inFlightDone = null;
     }
+    for (const waiter of pushWaiters) {
+      waiter.reject(new AccountChangedError("account changed"));
+    }
+    pushWaiters.length = 0;
     statesByKey.clear();
     activePushes = 0;
-    pushWaiters.length = 0;
   };
 
   const recordConfirmed = (key: string, path: string, viewed: boolean): void => {
@@ -376,6 +480,7 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
         latest: viewed,
         settled: Promise.resolve(),
         confirmed: viewed,
+        principal: null,
       });
     }
   };

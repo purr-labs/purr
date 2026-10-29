@@ -6,7 +6,7 @@
 //
 // The design's own number, "remaining < 500 points", is read directly now:
 // `RemoteSearchState.remaining` (api-types) rides on every browse response —
-// the shared `GhBudget`'s last-known GraphQL headroom, added specifically so
+// the shared GitHub budget's last-known GraphQL headroom, added specifically so
 // this gate would not have to approximate it. (An earlier version of this
 // module gated on `status` alone — "budget"/"rate-limited" being the
 // server's own refusal verdict — because that field did not exist yet; kept

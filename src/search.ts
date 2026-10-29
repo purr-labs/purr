@@ -22,7 +22,7 @@
 //    search per scope; a newer query replaces the pending one without
 //    spawning, so an abandoned query costs nothing (it used to run to
 //    completion and still be billed).
-//  - **The budget gate.** No call is spawned while `GhBudget` says the bucket
+//  - **The budget gate.** No call is spawned while `GitHubBudget` says the bucket
 //    is exhausted or below its reserve, and a rate-limited answer is cached
 //    UNTIL `resetAt` rather than evicted — the two rules that turn the old
 //    retry storm into silence plus a countdown.
@@ -39,9 +39,11 @@ import type {
   SearchResultPr,
 } from "@purr/api-types";
 
+import type { Account } from "./account/account.ts";
 import { isNetworkError, isOnline as defaultIsOnline } from "./connectivity.ts";
-import { ghBudget, type GhBudget } from "./ghBudget.ts";
-import { RateLimitedError } from "./github.ts";
+import type { GitHubBudget } from "./githubBudget.ts";
+import { RateLimitedError, type GitHub } from "./github.ts";
+import { responseError } from "./responseErrors.ts";
 import { isValidRepoSegment } from "@purr/github-refs";
 import { refKey } from "./sessions.ts";
 
@@ -120,7 +122,9 @@ export interface PrSearcherDeps {
   /** Recents load asynchronously — gh calls must never block the event loop. */
   recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
   /** The shared rate budget. Defaults to the process-wide meter. */
-  budget?: Pick<GhBudget, "reserveFor" | "markExhausted">;
+  budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted">;
+  github?: GitHub;
+  account?: Account;
   /** Online predicate. Defaults to the shared connectivity tracker. */
   isOnline?: () => boolean;
   connectivity?: { isOnline: () => boolean };
@@ -153,7 +157,10 @@ export interface PrSearchInput {
   signal?: AbortSignal;
 }
 
-export type PrSearcher = (input: PrSearchInput) => Promise<SearchPrsPayload>;
+export interface PrSearcher {
+  (input: PrSearchInput): Promise<SearchPrsPayload>;
+  dropViewerKeys?: () => void;
+}
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
 const MAX_CACHE_ENTRIES = 50;
@@ -247,7 +254,9 @@ interface ScopeQueue {
 export const createPrSearcher = ({
   remote,
   recents,
-  budget = ghBudget,
+  budget: explicitBudget,
+  github,
+  account: explicitAccount,
   isOnline,
   connectivity,
   viewerKey = () => "@me",
@@ -256,6 +265,9 @@ export const createPrSearcher = ({
   yoursTtlMs = 300_000,
   now = Date.now,
 }: PrSearcherDeps): PrSearcher => {
+  const budget = explicitBudget ?? github?.budget;
+  if (!budget) throw new Error("createPrSearcher requires budget or github");
+  const account = explicitAccount ?? github?.account;
   const onlineCheck = isOnline ?? connectivity?.isOnline ?? defaultIsOnline;
   const textCache = new Map<string, CacheEntry>();
   const scopeCache = new Map<string, CacheEntry>();
@@ -310,11 +322,16 @@ export const createPrSearcher = ({
     stagger = 0,
   ): Promise<TierOutcome> => {
     sweep(cache);
+    const startGen = account?.generation();
     const entry: CacheEntry = { expiresAt: now() + ttl, promise: Promise.resolve().then(run) };
     cache.set(key, entry);
     void entry.promise.then(
       (outcome) => {
         if (cache.get(key) !== entry) return;
+        if (account && account.generation() !== startGen) {
+          cache.delete(key);
+          return;
+        }
         const until = expiryFor(outcome, ttl, stagger);
         if (until === null) cache.delete(key);
         else entry.expiresAt = until;
@@ -469,12 +486,23 @@ export const createPrSearcher = ({
         };
       }
       if (isNetworkError(error)) return { prs: [], total: 0, state: { status: "offline" } };
+      const st = account?.state();
+      const classified = responseError(error, {
+        accountHost: account?.host().host,
+        login:
+          st?.kind === "signed-in"
+            ? st.principal.login
+            : (account?.lastKnownPrincipal()?.login ?? ""),
+      });
       return {
         prs: [],
         total: 0,
         state: {
           status: "error",
-          message: error instanceof Error ? error.message : String(error),
+          message: classified.message,
+          ...(classified.code ? { code: classified.code } : {}),
+          ...(classified.url ? { url: classified.url } : {}),
+          ...(classified.org ? { org: classified.org } : {}),
         },
       };
     }
@@ -507,7 +535,7 @@ export const createPrSearcher = ({
       RECOVERY_STAGGER_MS,
     );
 
-  return async ({ query, scope, signal }) => {
+  const searcher: PrSearcher = async ({ query, scope, signal }) => {
     const key = formatScopeParam(scope);
     const trimmed = query.trim();
 
@@ -562,6 +590,12 @@ export const createPrSearcher = ({
       ? { prs, remote: remoteState, remoteError: remoteState.message }
       : { prs, remote: remoteState };
   };
+
+  searcher.dropViewerKeys = () => {
+    yoursCache.clear();
+  };
+
+  return searcher;
 };
 
 /**

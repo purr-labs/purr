@@ -18,10 +18,9 @@
  *
  * So the endpoint is undocumented but no longer unsanctioned: it is the
  * transport behind a first-party GA CLI command reachable with the token purr
- * already has. We therefore drive it *through `gh api`* (see
- * `github.uploadUserAttachmentAsync`) rather than hand-rolling HTTP, so gh
- * owns auth, host resolution (GHES included) and token refresh — if GitHub
- * changes the endpoint, we inherit gh's fix instead of shipping our own.
+ * already has. We drive it over HTTP directly via the `uploads` endpoint (see
+ * `github.uploadUserAttachmentAsync`), posting the raw bytes as an octet-stream
+ * with lease-authorized authentication and host resolution.
  *
  * Alternatives evaluated and rejected:
  *  - gists (`gh gist create`): text-oriented; binary/image content is

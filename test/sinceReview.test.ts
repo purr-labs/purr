@@ -7,19 +7,22 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import {
+  defaultConnectivity,
   isOnline,
-  reportGhFailure,
+  reportGitHubFailure,
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
-import { viewerLastReview } from "../src/github.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
 import {
   attachLastReview,
@@ -47,7 +50,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     async (ref, ledger, previous) => {
       // These doubles build their sessions up front: move each onto the
       // ledger the manager acquired, as a real build would have used it.
-      const session = await openFn!(ref, ledger, previous);
+      const session = await openFn(ref, ledger, previous);
       if (session.ledger !== ledger) {
         Object.assign(ledger.state, session.state);
         session.state = ledger.state;
@@ -134,6 +137,17 @@ const fakeSession = (
   base,
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
+  account: fakeAccount(),
+});
+
+const sessionDeps = (gh: FakeGitHub) => ({
+  github: gh.github,
+  connectivity: gh.connectivity,
+  baseChangeDeps: createBaseChangeDeps({
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  }),
 });
 
 interface WireReviewNode {
@@ -188,13 +202,13 @@ const latestReview = (login: string, state = "APPROVED", submittedAt = "2026-08-
 /* ------------------------------------------------------ the GraphQL query */
 
 void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED" })]),
   );
 
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.deepEqual(lookup, {
     login: "octocat",
     review: {
@@ -209,8 +223,13 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
   });
 
   const queries = gh
-    .calls()
-    .map((args) => args.find((arg) => arg.startsWith("query=")) ?? "")
+    .requests()
+    .filter((r) => r.endpoint === "graphql")
+    .map((r) => {
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      const b = r.body as { query?: string };
+      return b.query ?? "";
+    })
     .filter(Boolean);
   assert.equal(queries.length, 1, "the viewer login rides the same request");
   const query = queries[0] ?? "";
@@ -226,7 +245,7 @@ void test("viewerLastReview takes ONE gh call and excludes only PENDING reviews"
 });
 
 void test("viewerLastReview reports a cursor to page older reviews with, only when GitHub says there IS an older page", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([reviewNode()], "octocat", [], {
@@ -234,12 +253,12 @@ void test("viewerLastReview reports a cursor to page older reviews with, only wh
       startCursor: "cursor-abc",
     }),
   );
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(lookup.reviewCommitsBefore, "cursor-abc");
 });
 
 void test("viewerLastReview reports no cursor when GitHub says this page reached the start", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([reviewNode()], "octocat", [], {
@@ -247,16 +266,16 @@ void test("viewerLastReview reports no cursor when GitHub says this page reached
       startCursor: "cursor-abc",
     }),
   );
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(lookup.reviewCommitsBefore, null);
 });
 
 void test("viewerLastReview reports no cursor when the response carries no pageInfo at all (older fixtures)", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   // No fourth argument: REVIEWS_RESPONSE omits `pageInfo` from the wire body
   // entirely, exactly like a response gh returned before this field existed.
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode()]));
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(lookup.reviewCommitsBefore, null);
 });
 
@@ -266,7 +285,8 @@ void test("attachLastReview diffs from the reviewed commit when the strip lists 
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   session.pr.latestReviews = [latestReview("octocat", "CHANGES_REQUESTED", "2026-08-31T10:00:00Z")];
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED", commit: { oid: c1 } })]),
@@ -290,7 +310,8 @@ void test("attachLastReview anchors on the query's newest review, never the revi
   // The strip still lists the older review (it lags a fresh submission); the
   // anchor reads only the query, so it moves to c3 regardless.
   session.pr.latestReviews = [latestReview("octocat")];
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c3 } })]));
 
   await attachLastReview(session);
@@ -304,7 +325,8 @@ void test("rereadLastReview answers whether the viewer's last review moved", asy
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
   await attachLastReview(session);
   assert.equal(session.lastReview?.reviewedOid, c1);
@@ -329,7 +351,8 @@ void test("a rebuild that started before purr's own post keeps the last review t
   const { root, base, c1, c3 } = buildFixture(t);
   const commits = [{ oid: c1 }, { oid: c3 }];
   const served = fakeSession(root, base, c3, commits);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  served.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
   await attachLastReview(served);
   const before = structuredClone(served.lastReview);
@@ -342,6 +365,7 @@ void test("a rebuild that started before purr's own post keeps the last review t
     await gate;
     // The rebuild read the reviews before the post landed.
     const rebuilt = fakeSession(root, base, c3, commits);
+    rebuilt.deps = sessionDeps(gh);
     rebuilt.viewerLogin = served.viewerLogin;
     rebuilt.lastReview = before;
     return rebuilt;
@@ -360,8 +384,12 @@ void test("a rebuild that started before purr's own post keeps the last review t
   gh.respondWhen("reviews(last:100", "!error");
   // Review lookups only: the rebuild still imports GitHub's Viewed states.
   const reviewLookups = (): number =>
-    gh.recorded().filter((c) => `${c.args.join(" ")} ${c.stdin ?? ""}`.includes("reviews(last:100"))
-      .length;
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" && JSON.stringify(r.body ?? "").includes("reviews(last:100"),
+      ).length;
   const lookups = reviewLookups();
   release?.();
   await rebuilding;
@@ -375,7 +403,8 @@ void test("a rebuild under another signed-in account keeps that account's own la
   const { root, base, c1, c3 } = buildFixture(t);
   const commits = [{ oid: c1 }, { oid: c3 }];
   const served = fakeSession(root, base, c3, commits);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  served.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
   await attachLastReview(served);
   assert.ok(served.lastReview);
@@ -385,6 +414,7 @@ void test("a rebuild under another signed-in account keeps that account's own la
     if (opens === 1) return served;
     // `gh auth switch` between the open and the refresh: someone who never reviewed.
     const rebuilt = fakeSession(root, base, c3, commits);
+    rebuilt.deps = sessionDeps(gh);
     rebuilt.viewerLogin = `${served.viewerLogin ?? ""}-other`;
     rebuilt.lastReview = null;
     return rebuilt;
@@ -400,51 +430,27 @@ void test("two re-reads of one session run one at a time, so an older lookup nev
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 } })]));
   await attachLastReview(session);
-  // A gh whose FIRST review lookup is held until released (answering the
-  // older review); later lookups answer the newer one at once.
-  const bin = tmpDir(t, "purr-gh-gated-");
-  const older = join(bin, "older.json");
-  const newer = join(bin, "newer.json");
-  writeFileSync(
-    older,
-    REVIEWS_RESPONSE([reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" })]),
-  );
-  writeFileSync(
-    newer,
-    REVIEWS_RESPONSE([
-      reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" }),
-      reviewNode({ commit: { oid: c3 }, submittedAt: "2026-09-02T00:00:00Z" }),
-    ]),
-  );
-  writeFileSync(
-    join(bin, "gh"),
-    [
-      `#!${process.execPath}`,
-      'const fs = require("node:fs");',
-      `const dir = ${JSON.stringify(bin)};`,
-      "let first = false;",
-      'try { fs.writeFileSync(dir + "/started", "", { flag: "wx" }); first = true; } catch {}',
-      "if (first) {",
-      '  const timer = setInterval(() => { if (fs.existsSync(dir + "/release")) { clearInterval(timer); process.stdout.write(fs.readFileSync(dir + "/older.json")); } }, 5);',
-      "} else {",
-      '  process.stdout.write(fs.readFileSync(dir + "/newer.json"));',
-      "}",
-    ].join("\n"),
-  );
-  chmodSync(join(bin, "gh"), 0o755);
-  const path = process.env.PATH;
-  process.env.PATH = `${bin}:${path}`;
-  t.after(() => (process.env.PATH = path));
+
+  const olderPayload = REVIEWS_RESPONSE([
+    reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" }),
+  ]);
+  const newerPayload = REVIEWS_RESPONSE([
+    reviewNode({ commit: { oid: c1 }, submittedAt: "2026-09-01T00:00:00Z" }),
+    reviewNode({ commit: { oid: c3 }, submittedAt: "2026-09-02T00:00:00Z" }),
+  ]);
+
+  const gate = gh.respondWhenGated("reviews(last:100", olderPayload);
+  gh.respondWhen("reviews(last:100", newerPayload);
+
   const first = rereadLastReview(session);
-  for (let i = 0; i < 400 && !existsSync(join(bin, "started")); i++) {
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
+  await gate.reached();
   const second = rereadLastReview(session);
-  await new Promise((resolve) => setTimeout(resolve, 100));
-  writeFileSync(join(bin, "release"), "");
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  gate.release();
   await Promise.all([first, second]);
   assert.equal(session.lastReview?.reviewedOid, c3);
 });
@@ -455,7 +461,8 @@ void test("a since scope that throws while resolving never fails the session bui
   const { root, base, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c3 }]);
   const gone = "9".repeat(40);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: gone } })]));
   const errors = t.mock.method(console, "error", () => {});
   const throwing = {
@@ -478,7 +485,8 @@ void test("re-attaching a session keeps the older review pages it already paged 
   // A since link paged one older page in: c1 came from it.
   session.reviewCommits = [c1, c2];
   session.reviewCommitsBefore = "cursor-older";
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE(
@@ -502,7 +510,8 @@ void test("re-attaching after more than a page of new reviews pages from the fre
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
   session.reviewCommits = [c1];
   session.reviewCommitsBefore = "cursor-older";
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
   // The fresh first page shares nothing with what the session knew: the
   // reviews between them are past the old cursor's reach.
   gh.respondWhen(
@@ -520,18 +529,18 @@ void test("re-attaching after more than a page of new reviews pages from the fre
 });
 
 void test("viewerLastReview falls back to its own list for a self-review", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ state: "DISMISSED" })]));
   // Verified live: GitHub omits the PR author's own reviews from
   // `latestReviews` entirely, and purr's stacked workflow is self-review — so
   // an empty strip must not mean "no review". DISMISSED still anchors.
-  const { review } = await viewerLastReview("octo/purr", 7);
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(review?.oid, "f".repeat(40));
   assert.equal(review?.state, "DISMISSED");
 });
 
 void test("viewerLastReview ignores other people's reviews and walks back past a null commit", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([
@@ -542,12 +551,12 @@ void test("viewerLastReview ignores other people's reviews and walks back past a
       reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
     ]),
   );
-  const { review } = await viewerLastReview("octo/purr", 7);
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(review?.oid, "1".repeat(40));
 });
 
 void test("viewerLastReview asks by author when the viewer's review is older than the last 100", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
   gh.respondWhen(
@@ -564,20 +573,22 @@ void test("viewerLastReview asks by author when the viewer's review is older tha
       },
     }),
   );
-  const { login, review } = await viewerLastReview("octo/purr", 7);
+  const { login, review } = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(login, "octocat");
   assert.equal(review?.oid, "3".repeat(40));
   assert.equal(review?.state, "APPROVED");
-  const queries = gh.calls().filter((args) => args.some((arg) => arg.startsWith("query=")));
+  const queries = gh.requests().filter((r) => r.endpoint === "graphql");
   assert.equal(queries.length, 2);
-  assert.ok(queries[1]?.includes("login=octocat"), "the second query names the viewer");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const secondVars = (queries[1]?.body as { variables?: Record<string, unknown> })?.variables;
+  assert.equal(secondVars?.login, "octocat", "the second query names the viewer");
 });
 
 const ownReviews = (nodes: WireReviewNode[]) =>
   JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes } } } } });
 
 void test("the by-author fallback walks back past a review with no commit", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others));
   gh.respondWhen(
@@ -587,47 +598,50 @@ void test("the by-author fallback walks back past a review with no commit", asyn
       reviewNode({ commit: null, submittedAt: "2026-08-31T23:00:00Z" }),
     ]),
   );
-  const { review } = await viewerLastReview("octo/purr", 7);
+  const { review } = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(review?.oid, "4".repeat(40));
   // The fake answers whatever it's asked; GitHub answers only what `last:`
   // allows, so the query must ask for more than the newest one.
-  const query = gh
-    .calls()
-    .flatMap((args) => args.filter((arg) => arg.includes("author:$login")))
-    .join("");
+  const query =
+    gh
+      .requests()
+      .filter((r) => r.endpoint === "graphql")
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      .map((r) => (r.body as { query?: string }).query ?? "")
+      .find((q) => q.includes("author:$login")) ?? "";
   const asked = Number(/reviews\(last:(\d+),author/.exec(query)?.[1] ?? 0);
   assert.ok(asked > 1, `asks for ${asked}`);
 });
 
 void test("a failed by-author fallback still names the viewer", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const others = Array.from({ length: 100 }, () => reviewNode({ viewerDidAuthor: false }));
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE(others, "new-login"));
   gh.respondWhen("author:$login", "!error");
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.equal(lookup.login, "new-login");
   assert.equal(lookup.review, null);
 });
 
 void test("a full page holding the viewer's usable review makes no second call", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const nodes = Array.from({ length: 99 }, () => reviewNode({ viewerDidAuthor: false }));
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([...nodes, reviewNode()]));
-  assert.equal((await viewerLastReview("octo/purr", 7)).review?.oid, "f".repeat(40));
-  assert.equal(gh.calls().filter((args) => args.some((arg) => arg.startsWith("query="))).length, 1);
+  assert.equal((await gh.github.viewerLastReview("octo/purr", 7)).review?.oid, "f".repeat(40));
+  assert.equal(gh.requests().filter((r) => r.endpoint === "graphql").length, 1);
 });
 
 void test("viewerLastReview makes no second call when the page is not full", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
-  await viewerLastReview("octo/purr", 7);
-  assert.equal(gh.calls().filter((args) => args.some((arg) => arg.startsWith("query="))).length, 1);
+  await gh.github.viewerLastReview("octo/purr", 7);
+  assert.equal(gh.requests().filter((r) => r.endpoint === "graphql").length, 1);
 });
 
 void test("viewerLastReview reports no prior review of the viewer's as null, still naming the viewer", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ viewerDidAuthor: false })]));
-  assert.deepEqual(await viewerLastReview("octo/purr", 7), {
+  assert.deepEqual(await gh.github.viewerLastReview("octo/purr", 7), {
     login: "octocat",
     review: null,
     reviewCommits: ["f".repeat(40)],
@@ -638,7 +652,7 @@ void test("viewerLastReview reports no prior review of the viewer's as null, sti
 });
 
 void test("viewerLastReview returns every author's review commit, deduplicated", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([
@@ -648,12 +662,12 @@ void test("viewerLastReview returns every author's review commit, deduplicated",
       reviewNode({ commit: null }),
     ]),
   );
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.deepEqual(lookup.reviewCommits, ["1".repeat(40), "2".repeat(40)]);
 });
 
 void test("viewerLastReview returns base-change events and the base tip from the same request", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE(
@@ -681,7 +695,7 @@ void test("viewerLastReview returns base-change events and the base tip from the
       "b".repeat(40),
     ),
   );
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.deepEqual(lookup.baseChanges, [
     { kind: "retarget", at: "2026-09-01T00:00:00Z", previousRefName: "layer1" },
     { kind: "force-push", at: "2026-09-02T00:00:00Z", before: "a".repeat(40) },
@@ -690,24 +704,26 @@ void test("viewerLastReview returns base-change events and the base tip from the
   assert.equal(lookup.baseTip, "b".repeat(40));
   const query =
     gh
-      .calls()
-      .flat()
-      .find((arg) => arg.startsWith("query=")) ?? "";
+      .requests()
+      .filter((r) => r.endpoint === "graphql")
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      .map((r) => (r.body as { query?: string }).query ?? "")
+      .find((q) => q.includes("pullRequest(number:")) ?? "";
   assert.match(query, /beforeCommit\{oid\}/);
   assert.match(query, /previousRefName/);
   assert.match(query, /baseRef\{target\{oid\}\}/);
-  assert.equal(gh.calls().length, 1, "no extra request");
+  assert.equal(gh.requests().length, 1, "no extra request");
 });
 
 void test("an event with no old ref still counts", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE([reviewNode()], "octocat", [
       { __typename: "BaseRefChangedEvent", createdAt: "2026-09-01T00:00:00Z" },
     ]),
   );
-  const lookup = await viewerLastReview("octo/purr", 7);
+  const lookup = await gh.github.viewerLastReview("octo/purr", 7);
   assert.deepEqual(lookup.baseChanges, [
     { kind: "force-push", at: "2026-09-01T00:00:00Z", before: null },
   ]);
@@ -804,7 +820,8 @@ void test("attachLastReview sets baseChanged only for base changes after the rev
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  session.deps = sessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE(
@@ -826,7 +843,7 @@ void test("attachLastReview sets baseChanged only for base changes after the rev
     false,
     "a retarget BEFORE the review doesn't count",
   );
-  assert.equal(gh.calls().length, 1);
+  assert.equal(gh.requests().length, 1);
   assert.deepEqual(session.reviewCommits, [c1]);
 });
 
@@ -835,7 +852,8 @@ void test("attachLastReview sets baseChanged for a base change after the review 
   t.after(resetConnectivity);
   const { root, base, c1, c3 } = buildFixture(t);
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  session.deps = sessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE(
@@ -871,7 +889,8 @@ void test("attachLastReview clears baseChanged when the base only moved forward"
   shell(root, `git add z.ts && git -c user.email=t@t -c user.name=t commit -qm 'forward'`);
   const forward = shell(root, `git rev-parse HEAD`).trim();
   shell(root, `git checkout -q main`);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  session.deps = sessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     REVIEWS_RESPONSE(
@@ -898,16 +917,17 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
   isolateState(t);
   resetConnectivity();
   t.after(() => resetConnectivity());
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   const { root, base, c1, c2, c3 } = buildFixture(t);
   // Take the tracker offline the way any failed gh call does.
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal(isOnline(), false);
 
   // The carried payload was resolved against the OLD history: it said
   // "at-head" when the PR ended at c1. Copying it verbatim would keep
   // claiming "no changes since your review" after c2 and c3 landed.
   const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c2 }, { oid: c3 }]);
+  session.deps = sessionDeps(gh);
   await attachLastReview(session, {
     anchor: "anchor-c1",
     reviewedOid: c1,
@@ -918,7 +938,7 @@ void test("attachLastReview never calls gh while offline, and re-resolves what i
     baseline: "exact" as const,
     baseChanged: false,
   });
-  assert.deepEqual(gh.calls(), [], "offline: no gh call at all, so no network timeout");
+  assert.deepEqual(gh.requests(), [], "offline: no gh call at all, so no network timeout");
   assert.equal(session.lastReview?.status, "changes");
   assert.equal(session.lastReview?.reviewedOid, c1);
   assert.equal(session.lastReview?.baseline, "exact");
@@ -928,13 +948,15 @@ void test("attachLastReview re-resolves a carried anchor the new history no long
   isolateState(t);
   resetConnectivity();
   t.after(() => resetConnectivity());
-  installFakeGh(t).respond("!error:kaboom"); // an API failure, not a network one
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  gh.respond("!error:kaboom"); // an API failure, not a network one
   const { root, base, c1, c2, c3 } = buildFixture(t);
   // The PR was force-pushed back to c2 while gh was failing; the carried
   // payload's reviewed commit (c3) is no longer a PR commit, but it is still
   // local, and c2 (the new head) is still its ancestor — so the resolver
   // still finds an exact answer, just against the new history.
   const session = fakeSession(root, base, c2, [{ oid: c1 }, { oid: c2 }]);
+  session.deps = sessionDeps(gh);
   await attachLastReview(
     session,
     {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-// perf/perf.mjs — purr's performance gate. Boots the fixture (perf/fixture.mjs),
-// drives headless Chrome over CDP, runs each scenario N times, and compares
-// the medians to perf/budgets.json (`check`) or to another ref (`--base`).
+// perf/perf.mjs — purr's performance gate. Boots the fixture (perf/fixture.mjs via
+// perf/serve.ts), drives headless Chrome over CDP, runs each scenario N times, and
+// compares the medians to perf/budgets.json (`check`) or to another ref (`--base`).
 //   bun perf/perf.mjs run   [--runs 5] [--only <scenario>] [--json out.json]
 //   bun perf/perf.mjs check [--runs 5] [--base <ref>] [--fresh]
 //   bun perf/perf.mjs run --heap <scenario>   (allocation profile, top frames)

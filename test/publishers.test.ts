@@ -8,12 +8,24 @@ import type { Scope } from "@purr/scope";
 import { commitTree } from "./helpers/reviewScenario.ts";
 import { commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createLedger } from "../src/ledger.ts";
+import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { attachLastReview, invalidateCommitShapes } from "../src/review.ts";
 import { ensureScope, entryStateOf } from "../src/scopeResolver.ts";
 import type { Session } from "../src/review.ts";
+
+const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => ({
+  github: gh.github,
+  connectivity: gh.connectivity,
+  baseChangeDeps: createBaseChangeDeps({
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: gh.account,
+  }),
+});
 
 void test("attachLastReview on current session raises revision by exactly one; second identical call raises nothing", async (t) => {
   const prev = process.env.PURR_STATE_DIR;
@@ -29,7 +41,8 @@ void test("attachLastReview on current session raises revision by exactly one; s
   const state = emptyReviewState();
   const session = sessionFor(root, oids, state);
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = makeSessionDeps(gh);
   const reviewResponse = JSON.stringify({
     data: {
       viewer: { login: "alice" },
@@ -98,10 +111,12 @@ void test("attachLastReview on an unattached (building) session assigns fields w
     state,
     ledger,
     dir: root,
+    account: fakeAccount(),
   };
   assert.equal(ledger.standing(building), "building");
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  building.deps = makeSessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     JSON.stringify({
@@ -152,7 +167,8 @@ void test("attachLastReview on a retired session assigns nothing and publishes n
   assert.equal(session.ledger.standing(session), "retired");
 
   const revBefore = session.ledger.revision;
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = makeSessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     JSON.stringify({
@@ -247,7 +263,8 @@ void test("a newly discovered review outside the current PR commits must resolve
   session.reviewCommitsBefore = null;
   session.viewerLogin = "alice";
   session.lastReview = null;
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
+  session.deps = makeSessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",
     JSON.stringify({

@@ -23,12 +23,24 @@ import * as connectivity from "./connectivity.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
-import * as github from "./github.ts";
+import {
+  AccountChangedError,
+  isSamePrincipal,
+  type Account,
+  type Principal,
+} from "./account/account.ts";
+import type {
+  DraftReviewThreadInput,
+  GitHub,
+  PullRequest,
+  StatusCheckRollupItem,
+  ViewerReview,
+  ViewerReviewLookup,
+} from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import { isGeneratedFile } from "./generated.ts";
 import { OTHER_PATHSPECS, SIGNIFICANT_PATHSPECS, whitespaceSignificant } from "./whitespace.ts";
 import { aggregateSuffixes } from "./suffix.ts";
-import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import * as store from "./state.ts";
 import type { ReviewState } from "./state.ts";
 import { createReadOnlyLedger, publishOn, type Ledger } from "./ledger.ts";
@@ -38,16 +50,19 @@ import { coverageCounts, scopeCoverage, scopeTally, type FileCoverage } from "./
 import * as marks from "./marks.ts";
 import { unplacedReviewCount } from "./marks.ts";
 import { diffPosition } from "./commitAnchor.ts";
-import { baseChangedSince, defaultBaseChangeDeps, type BaseChangeDeps } from "./baseChange.ts";
+import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
 
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedSync as ViewedSyncType } from "./viewedSync.ts";
+import { withWriteLease } from "./writeLease.ts";
 
 export interface ReviewDeps {
-  github?: github.GitHub;
+  github?: GitHub;
   connectivity?: connectivity.Connectivity;
   viewedSync?: ViewedSyncType;
   baseChangeDeps?: BaseChangeDeps;
+  warmMergeCommits?: (session: Session, deps?: ScopeDeps) => Promise<void>;
+  account?: Account;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
@@ -111,6 +126,7 @@ export interface Session {
    * session over a failed refetch, same as `lastReview`.
    */
   viewerLogin?: string;
+  principal?: Principal;
   /** Every submitted review's commit on this PR (any author) — `since:` link candidates. */
   reviewCommits?: string[];
   /**
@@ -142,6 +158,7 @@ export interface Session {
    */
   clone?: SessionClonePayload;
   deps?: ReviewDeps;
+  account: Account;
 }
 
 /** Options for producing a diff scoped to the session. */
@@ -170,14 +187,15 @@ const LANE_WAIT_MS = 5_000;
 
 const buildSession = async (
   repo: string,
-  pr: github.PullRequest,
+  pr: PullRequest,
   dir: string,
   managed: boolean,
   ledger: Ledger,
   laneBusyWhen?: () => boolean,
-  deps?: ReviewDeps,
+  deps?: ReviewDeps & { github: GitHub },
 ): Promise<Session> => {
-  const gh = deps?.github ?? github;
+  const gh = deps?.github;
+  if (!gh) throw new Error("buildSession requires github in deps");
   // GitHub's merge base, resolved BEFORE the fetch takes the clone's git lock
   // — and only when it will actually be used, so a full clone (which computes
   // its own) never pays for the call. `git merge-base` cannot answer on a
@@ -192,6 +210,7 @@ const buildSession = async (
     dir,
     managed,
     mergeBase,
+    account: gh.account,
     // Bounded ONLY while the clone's deepen job is in its finishing
     // `--unshallow` — one fetch of all the remaining history — so a refresh or
     // a second PR queued behind THAT reports what is happening instead of
@@ -217,6 +236,7 @@ const buildSession = async (
     dir,
     clone: { managed, history },
     deps,
+    account: gh.account,
   };
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
   // the PR's current title — the ONLY place purr ever learns a PR's title
@@ -236,7 +256,11 @@ const buildSession = async (
   // A PR another process owns is only read here: that process records it.
   if (!ledger.readOnly && (state.repoPath !== dir || state.title !== pr.title)) {
     if (state.lastInteractionAt === undefined) {
-      state.lastInteractionAt = store.currentInteractionStamp(repo, pr.number);
+      state.lastInteractionAt = store.currentInteractionStamp(
+        repo,
+        pr.number,
+        session.account?.host().host,
+      );
     }
     state.repoPath = dir;
     state.title = pr.title;
@@ -255,12 +279,13 @@ export const ledgerForCli = async (
   owners: PrOwners,
   repo: string,
   number: number,
+  host: string = "github.com",
 ): Promise<Ledger> => {
   try {
-    return await owners.acquire(repo, number);
+    return await owners.acquire(repo, number, host);
   } catch (error) {
     if (error instanceof OwnedElsewhereError) {
-      return createReadOnlyLedger(repo, number, store.load(repo, number));
+      return createReadOnlyLedger(repo, number, store.load(repo, number, host));
     }
     throw error;
   }
@@ -270,17 +295,21 @@ export const ledgerForCli = async (
 export const openSession = async (
   target: string | undefined,
   owners: PrOwners,
-  deps?: ReviewDeps,
+  deps: ReviewDeps,
 ): Promise<Session> => {
-  const gh = deps?.github ?? github;
+  const gh = deps.github;
+  if (!gh) throw new Error("openSession requires github in deps");
   const pr = await gh.pullRequest(target);
   const repo = await gh.currentRepo();
   // Record the clone's toplevel, not a possibly-transient subdirectory.
   const dir = (await git.gitOrNull("rev-parse", "--show-toplevel"))?.trim() || process.cwd();
   // The cwd is the user's own clone by construction — never purr's cache, so
   // never a directory purr will run a fetch job in.
-  const ledger = await ledgerForCli(owners, repo, pr.number);
-  const session = await buildSession(repo, pr, dir, false, ledger, undefined, deps);
+  const ledger = await ledgerForCli(owners, repo, pr.number, gh.account.host().host);
+  const session = await buildSession(repo, pr, dir, false, ledger, undefined, {
+    ...deps,
+    github: gh,
+  });
   // `commitViews` reads every merge commit's resolved scope from the cache.
   // `sessions.ts` warms beside its GitHub calls; this caller has none.
   await warmMergeCommits(session);
@@ -310,10 +339,11 @@ export interface OpenSessionForOptions {
   /** The PR's acquired ledger: the session serves its state. */
   ledger: Ledger;
   deps?: ReviewDeps;
-  github?: github.GitHub;
+  github?: GitHub;
   connectivity?: connectivity.Connectivity;
   viewedSync?: ViewedSyncType;
   baseChangeDeps?: BaseChangeDeps;
+  expectedPrId?: string;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
@@ -329,6 +359,7 @@ export const openSessionFor = async ({
   connectivity: explicitConnectivity,
   viewedSync: explicitViewedSync,
   baseChangeDeps: explicitBaseChangeDeps,
+  expectedPrId,
 }: OpenSessionForOptions): Promise<Session> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
@@ -337,15 +368,16 @@ export const openSessionFor = async ({
     ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
     ...(explicitBaseChangeDeps ? { baseChangeDeps: explicitBaseChangeDeps } : {}),
   };
-  const gh = effectiveDeps.github ?? github;
+  const gh = effectiveDeps.github;
+  if (!gh) throw new Error("openSessionFor requires github in deps or options");
   return buildSession(
     repo,
-    await gh.pullRequestFor(repo, number),
+    await gh.pullRequestFor(repo, number, expectedPrId ? { expectedPrId } : undefined),
     dir,
     managed,
     ledger,
     laneBusyWhen,
-    effectiveDeps,
+    { ...effectiveDeps, github: gh },
   );
 };
 
@@ -743,6 +775,7 @@ const reviewedFields = (
  * (reviewed-independent) shape — the cheap part of `viewBetween`, no `git`
  * spawns involved. */
 import type { Scope } from "@purr/scope";
+import { isMissingBodyQuirk } from "./githubErrors.ts";
 const applyReviewed = async (
   session: Session,
   shape: { files: FileShape[]; churn: ChurnPayload },
@@ -869,7 +902,7 @@ export const lastReviewAnchor = (reviewedOid: string, submittedAt: string): stri
 
 export const lastReviewPayloadFor = async (
   session: Session,
-  review: github.ViewerReview,
+  review: ViewerReview,
   baseChanged: boolean,
   deps: ScopeDeps = defaultScopeDeps,
   reviewCommits?: readonly string[],
@@ -910,7 +943,10 @@ const rereads = new WeakMap<Session, Promise<unknown>>();
 export const rereadLastReview = (session: Session): Promise<boolean> => {
   const run = async (): Promise<boolean> => {
     const before = reviewAnchor(session.lastReview);
-    const scopeDeps = createScopeDeps({ connectivity: session.deps?.connectivity });
+    const scopeDeps = createScopeDeps({
+      connectivity: session.deps?.connectivity,
+      account: session.account,
+    });
     await attachLastReview(
       session,
       session.lastReview,
@@ -947,13 +983,19 @@ export const adoptLastReview = async (
 ): Promise<void> => {
   const newer = from.lastReview;
   if (!newer || from.viewerLogin !== session.viewerLogin) return;
+  if (from.principal && session.principal && !isSamePrincipal(from.principal, session.principal)) {
+    return;
+  }
   if (!newerLastReview(newer, session.lastReview)) return;
   const reviewCommits = [
     ...new Set([...(session.reviewCommits ?? []), ...(from.reviewCommits ?? [])]),
   ];
   const effectiveScopeDeps =
     deps ??
-    createScopeDeps({ connectivity: reviewDeps?.connectivity ?? session.deps?.connectivity });
+    createScopeDeps({
+      connectivity: reviewDeps?.connectivity ?? session.deps?.connectivity,
+      account: session.account,
+    });
   await attachLastReview(
     session,
     newer,
@@ -980,15 +1022,15 @@ export const attachLastReview = async (
   deps?: ScopeDeps,
   { lookup: ask = true, reviewDeps }: { lookup?: boolean; reviewDeps?: ReviewDeps } = {},
 ): Promise<void> => {
-  const gh = reviewDeps?.github ?? session.deps?.github ?? github;
+  const gh = reviewDeps?.github ?? session.deps?.github;
   const conn = reviewDeps?.connectivity ?? session.deps?.connectivity ?? connectivity;
-  const effectiveScopeDeps = deps ?? createScopeDeps({ connectivity: conn });
-  const bcDeps =
-    reviewDeps?.baseChangeDeps ?? session.deps?.baseChangeDeps ?? defaultBaseChangeDeps;
+  const effectiveScopeDeps =
+    deps ?? createScopeDeps({ connectivity: conn, account: session.account });
+  const bcDeps = reviewDeps?.baseChangeDeps ?? session.deps?.baseChangeDeps;
   // The since entry is one row of the session: a failure resolving it drops
   // the row, never the whole session build (or a review submit's reply).
   const payloadOrNull = async (
-    review: github.ViewerReview,
+    review: ViewerReview,
     baseChanged: boolean,
     reviewCommits?: readonly string[],
   ): Promise<LastReviewPayload | null> => {
@@ -1024,13 +1066,18 @@ export const attachLastReview = async (
   let nextReviewCommitsBefore: string | null | undefined;
   let nextLastReview: LastReviewPayload | null | undefined;
 
-  let lookup: github.ViewerReviewLookup | null = null;
-  if (ask && conn.isOnline()) {
+  const startGen = session.account?.generation();
+  let lookup: ViewerReviewLookup | null = null;
+  if (ask && conn.isOnline() && gh) {
     try {
       lookup = await gh.viewerLastReview(session.repo, session.pr.number);
     } catch {
       lookup = null;
     }
+  }
+
+  if (session.account && startGen !== undefined && session.account.generation() !== startGen) {
+    return;
   }
 
   if (!lookup) {
@@ -1040,8 +1087,9 @@ export const attachLastReview = async (
     nextLastReview = await carried(nextReviewCommits);
   } else {
     nextViewerLogin = lookup.login;
-    const known = session.reviewCommits;
-    if (known === undefined || session.reviewCommitsBefore === undefined) {
+    const sameViewer = session.viewerLogin === undefined || session.viewerLogin === lookup.login;
+    const known = sameViewer ? session.reviewCommits : undefined;
+    if (known === undefined || session.reviewCommitsBefore === undefined || !sameViewer) {
       nextReviewCommits = lookup.reviewCommits;
       nextReviewCommitsBefore = lookup.reviewCommitsBefore;
     } else {
@@ -1050,16 +1098,20 @@ export const attachLastReview = async (
       nextReviewCommitsBefore = !joined ? lookup.reviewCommitsBefore : session.reviewCommitsBefore;
     }
     const review = lookup.review;
-    const baseChanged =
-      review !== null &&
-      (await baseChangedSince(
+    let baseChanged = false;
+    if (review !== null) {
+      if (!bcDeps) {
+        throw new Error("attachLastReview requires baseChangeDeps when a review is present");
+      }
+      baseChanged = await baseChangedSince(
         session,
         review.oid,
         review.submittedAt,
         lookup.baseChanges,
         lookup.baseTip,
         bcDeps,
-      ));
+      );
+    }
     nextLastReview = review ? await payloadOrNull(review, baseChanged, nextReviewCommits) : null;
   }
 
@@ -1074,10 +1126,23 @@ export const attachLastReview = async (
 
   await publishOn(session, () => {
     session.viewerLogin = nextViewerLogin;
+    const curState = session.account.state();
+    session.principal = curState.kind === "signed-in" ? curState.principal : undefined;
     session.reviewCommits = nextReviewCommits;
     session.reviewCommitsBefore = nextReviewCommitsBefore;
     session.lastReview = nextLastReview;
   });
+};
+
+/**
+ * Drops viewer-dependent state on principal change or sign-out.
+ */
+export const dropSessionViewerState = (session: Session): void => {
+  session.viewerLogin = undefined;
+  session.principal = undefined;
+  session.lastReview = undefined;
+  session.reviewCommits = undefined;
+  session.reviewCommitsBefore = undefined;
 };
 
 /**
@@ -1097,9 +1162,9 @@ export const attachCommitChecks = async (
   previous?: Session["commitChecks"],
   deps?: ReviewDeps,
 ): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github ?? github;
+  const gh = deps?.github ?? session.deps?.github;
   const conn = deps?.connectivity ?? session.deps?.connectivity ?? connectivity;
-  if (!conn.isOnline()) {
+  if (!conn.isOnline() || !gh) {
     session.commitChecks = previous;
     return;
   }
@@ -2253,22 +2318,36 @@ export const syncViewed = async (
   session: Session,
   deps?: ReviewDeps,
 ): Promise<SyncViewedResult> => {
-  const gh = deps?.github ?? session.deps?.github ?? github;
+  const gh = deps?.github ?? session.deps?.github;
+  if (!gh) throw new Error("syncViewed requires a github client");
   const vs = deps?.viewedSync ?? session.deps?.viewedSync ?? viewedSync;
+  const account = deps?.account ?? session.account ?? session.deps?.github?.account ?? gh.account;
   const mode = currentWhitespaceMode();
   const paths = (await headShape(session)).files.map((f) => f.path);
   const coverage = await scopeCoverage(session, undefined, mode);
-  const remote = await gh.viewedStates(session.repo, session.pr.number);
-  const { changes, counted } = syncChanges(paths, coverage, remote);
-  for (const change of changes) {
-    await gh.setViewed(session.pr.id, change.path, change.reviewed);
-    vs.recordConfirmed(
-      `${session.repo}#${session.pr.number}`.toLowerCase(),
-      change.path,
-      change.reviewed,
-    );
+
+  const runWithClient = async (client: GitHub): Promise<SyncViewedResult> => {
+    const remote = await client.viewedStates(session.repo, session.pr.number);
+    const { changes, counted } = syncChanges(paths, coverage, remote);
+    for (const change of changes) {
+      await client.setViewed(session.pr.id, change.path, change.reviewed);
+      vs.recordConfirmed(
+        `${session.repo}#${session.pr.number}`.toLowerCase(),
+        change.path,
+        change.reviewed,
+      );
+    }
+    return { pushed: changes.length, total: counted };
+  };
+
+  if (account) {
+    const cur = account.state();
+    const intentOwner =
+      cur.kind === "signed-in" ? cur.principal : (account.lastKnownPrincipal() ?? null);
+    const res = await withWriteLease(account, gh, intentOwner, (client) => runWithClient(client));
+    return res ?? { pushed: 0, total: 0 };
   }
-  return { pushed: changes.length, total: counted };
+  return await runWithClient(gh);
 };
 
 /** The ids of `state`'s records on `path`, as one comparable string. */
@@ -2329,9 +2408,9 @@ const viewedToImport = async (
  * The state is the one every session of the PR shares (`store.stateFor`), so the import is in the session still serving the PR at once.
  */
 export const importViewedStates = async (session: Session, deps?: ReviewDeps): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github ?? github;
+  const gh = deps?.github ?? session.deps?.github;
   const conn = deps?.connectivity ?? session.deps?.connectivity ?? connectivity;
-  if (!conn.isOnline()) return;
+  if (!conn.isOnline() || !gh) return;
   const mode = currentWhitespaceMode();
   try {
     // What the records were when GitHub was asked: a file the reviewer
@@ -2374,7 +2453,7 @@ export const importViewedStates = async (session: Session, deps?: ReviewDeps): P
 };
 
 /** A legacy local draft as the pending-review thread it becomes. */
-const asThread = (draft: store.LegacyDraft): github.DraftReviewThreadInput => ({
+const asThread = (draft: store.LegacyDraft): DraftReviewThreadInput => ({
   path: draft.path,
   line: draft.line,
   side: draft.side === "LEFT" ? "LEFT" : "RIGHT",
@@ -2389,52 +2468,69 @@ const asThread = (draft: store.LegacyDraft): github.DraftReviewThreadInput => ({
  * local drafts for the next open and never fails the open itself.
  */
 export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github ?? github;
+  const gh = deps?.github ?? session.deps?.github;
   // Drafts can only be cleared by the PR's owner: a read-only view leaves them.
-  if (session.ledger.readOnly) return;
+  if (session.ledger.readOnly || !gh) return;
   const legacy = store.legacyLocalDrafts(session.state);
   if (!legacy) return;
-  try {
-    const existing = await gh.getPendingReview(session.repo, session.pr.number);
-    if (!existing) {
-      // No pending review yet: body + every draft go up in ONE atomic
-      // mutation — a failure posts nothing, so a retry can't duplicate.
-      await gh.createPendingReviewWithThreads(
-        session.pr.id,
-        legacy.reviewBody,
-        legacy.drafts.map(asThread),
-      );
-    } else {
-      // Joining an existing pending review has no atomic batch mutation, so
-      // each draft is cleared (and persisted) the moment it posts — a
-      // mid-way failure keeps only the drafts that never made it up.
-      if (legacy.reviewBody) {
-        try {
-          await gh.updatePendingReviewBody(existing.id, legacy.reviewBody);
-        } catch {
-          // A bodyless pending review permanently rejects body edits; the
-          // drafts still migrate, and the body is unrecoverable either way.
-          console.log(
-            `could not carry the saved review body onto the existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
-          );
+
+  const account = deps?.account ?? session.account ?? session.deps?.github?.account ?? gh.account;
+
+  const runWithClient = async (pinnedGh: GitHub): Promise<void> => {
+    try {
+      const existing = await pinnedGh.getPendingReview(session.repo, session.pr.number);
+      if (!existing) {
+        // No pending review yet: body + every draft go up in ONE atomic
+        // mutation — a failure posts nothing, so a retry can't duplicate.
+        await pinnedGh.createPendingReviewWithThreads(
+          session.pr.id,
+          legacy.reviewBody,
+          legacy.drafts.map(asThread),
+        );
+      } else {
+        // Joining an existing pending review has no atomic batch mutation, so
+        // each draft is cleared (and persisted) the moment it posts — a
+        // mid-way failure keeps only the drafts that never made it up.
+        if (legacy.reviewBody) {
+          try {
+            await pinnedGh.updatePendingReviewBody(existing.id, legacy.reviewBody);
+          } catch (error) {
+            // Only GitHub's bodyless-review quirk is non-fatal: the drafts
+            // still migrate, and the body is unrecoverable either way. Any
+            // other failure (an account change included) keeps the saved
+            // text for the next open.
+            if (!isMissingBodyQuirk(error)) throw error;
+            console.log(
+              `could not carry the saved review body onto the existing pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
+            );
+          }
+        }
+        for (const draft of legacy.drafts) {
+          await pinnedGh.addReviewThread(existing.id, { ...asThread(draft), subjectType: "LINE" });
+          store.clearLegacyLocalDraft(session.state, draft);
+          persist(session);
         }
       }
-      for (const draft of legacy.drafts) {
-        await gh.addReviewThread(existing.id, { ...asThread(draft), subjectType: "LINE" });
-        store.clearLegacyLocalDraft(session.state, draft);
-        persist(session);
+      store.clearLegacyLocalDrafts(session.state);
+      persist(session);
+      console.log(
+        `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
+      );
+    } catch (error) {
+      if (error instanceof AccountChangedError) {
+        throw error;
       }
+      const message = error instanceof Error ? error.message : String(error);
+      console.log(
+        `could not migrate local drafts for ${terminalSafe(session.repo)}#${session.pr.number} (kept locally): ${terminalSafe(message)}`,
+      );
     }
-    store.clearLegacyLocalDrafts(session.state);
-    persist(session);
-    console.log(
-      `migrated ${legacy.drafts.length} local drafts to a GitHub pending review (${terminalSafe(session.repo)}#${session.pr.number})`,
-    );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    console.log(
-      `could not migrate local drafts for ${terminalSafe(session.repo)}#${session.pr.number} (kept locally): ${terminalSafe(message)}`,
-    );
+  };
+
+  if (account) {
+    await withWriteLease(account, gh, null, (client) => runWithClient(client));
+  } else {
+    await runWithClient(gh);
   }
 };
 
@@ -2443,7 +2539,8 @@ export const warmMergeCommits = async (
   deps?: ScopeDeps,
   limit = 4,
 ): Promise<void> => {
-  const scopeDeps = deps ?? createScopeDeps({ connectivity: session.deps?.connectivity });
+  const scopeDeps =
+    deps ?? createScopeDeps({ connectivity: session.deps?.connectivity, account: session.account });
   // Merge commits, and any commit at a shallow boundary (`endpointsOf`).
   const merges: typeof session.pr.commits = [];
   for (const c of session.pr.commits) {

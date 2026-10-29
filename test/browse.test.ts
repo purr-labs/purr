@@ -11,7 +11,8 @@ import assert from "node:assert/strict";
 
 import type { BrowsePrRow, FinderScope, PrInvolvement } from "@purr/api-types";
 
-import { createGhBudget } from "../src/ghBudget.ts";
+import { createGitHubBudget } from "../src/githubBudget.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { RateLimitedError } from "../src/github.ts";
 import {
   createPrBrowser,
@@ -48,7 +49,7 @@ const row = (overrides: Partial<BrowsePrRow> = {}): BrowsePrRow => ({
   ...overrides,
 });
 
-const openBudget = (now: () => number = () => 0) => createGhBudget({ now });
+const openBudget = (now: () => number = () => 0) => createGitHubBudget({ now });
 
 /** A fixed clock for the recently-closed cutoff test. */
 const FIXED_CLOCK = (): number => Date.parse("2026-09-02T00:00:00Z");
@@ -218,7 +219,7 @@ void test("the reserve gate refuses before spawning, and says why", async () => 
 
 void test("a budget refusal backs off briefly and re-checks the meter, not the full GraphQL hour window (F4)", async () => {
   let clock = Date.parse("2026-09-02T00:00:00.000Z");
-  const budget = createGhBudget({ now: () => clock });
+  const budget = createGitHubBudget({ now: () => clock });
   // 150 remaining is below the reserve floor — refused as "budget" (purr's
   // own headroom), not a real GitHub rate limit; the resetAt attached here
   // is only the CURRENT hour window's, not specific to this refusal — the
@@ -258,7 +259,7 @@ void test("a rate limit is cached until resetAt — no retry inside the closed w
   let clock = Date.parse("2026-09-02T00:00:00.000Z");
   const resetAt = "2026-09-02T00:01:00.000Z";
   let calls = 0;
-  const budget = createGhBudget({ now: () => clock });
+  const budget = createGitHubBudget({ now: () => clock });
   const browse = createPrBrowser({
     now: () => clock,
     budget,
@@ -316,9 +317,9 @@ void test("an offline failure is reported as offline, not as a broken fetch", as
     budget: openBudget(),
     remote: () =>
       Promise.reject(
-        Object.assign(new Error("exit 1"), {
-          stderr: 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com',
-        }),
+        new GitHubNetworkError(
+          'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com',
+        ),
       ),
   });
   const outcome = await browse({ ...REQUEST_BASE, scope: GLOBAL });

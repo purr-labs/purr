@@ -1,0 +1,591 @@
+{
+  "data": {
+    "repository": {
+      "pullRequest": {
+        "id": "PR_kwDOAZ7xs87yj7Qu",
+        "number": 64533,
+        "headRefOid": "d48d663ef5dbbcffe2db505a074add91c973f390",
+        "updatedAt": "2026-07-18T01:54:22Z",
+        "statusCheckRollup": {
+          "nodes": [
+            {
+              "commit": {
+                "statusCheckRollup": {
+                  "contexts": {
+                    "nodes": [
+                      {
+                        "__typename": "CheckRun",
+                        "name": "coverage-windows",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Coverage Windows"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "startedAt": "2026-07-16T14:33:29Z",
+                        "completedAt": "2026-07-16T15:11:19Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120677/job/87650653351"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-release-commit",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters (release proposals)"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "startedAt": "2026-07-16T14:26:53Z",
+                        "completedAt": "2026-07-16T14:27:24Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29506623083/job/87648932618"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build-docs",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Test and upload documentation to artifacts"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "CANCELLED",
+                        "startedAt": "2026-07-16T14:33:38Z",
+                        "completedAt": "2026-07-16T14:49:53Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120384/job/87650652399"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "stale-comment",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:35Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507132062/job/87650692633"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "stale-comment",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:36Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133229/job/87650696594"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "stale-comment",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:36Z",
+                        "completedAt": "2026-07-16T14:33:36Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133624/job/87650697797"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "coverage-linux",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Coverage Linux"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:27Z",
+                        "completedAt": "2026-07-16T14:33:26Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507121256/job/87650656432"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "Notify on Review Wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Notify on Review Wanted"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:42Z",
+                        "completedAt": "2026-07-16T14:33:34Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507132011/job/87650727152"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "Notify on Review Wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Notify on Review Wanted"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:36Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133103/job/87650695678"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "Notify on Review Wanted",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Notify on Review Wanted"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:39Z",
+                        "completedAt": "2026-07-16T14:33:39Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507137091/job/87650710433"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "build-tarball",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Build from tarball"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:31Z",
+                        "completedAt": "2026-07-16T14:39:23Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120191/job/87650651456"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "label",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Label PRs"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:26Z",
+                        "completedAt": "2026-07-16T14:33:34Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507117005/job/87650641681"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-addon-docs",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:31Z",
+                        "completedAt": "2026-07-16T14:35:20Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651385"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test-linux (ubuntu-24.04)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Test Linux"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:28Z",
+                        "completedAt": "2026-07-16T16:44:46Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120259/job/87650651804"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test-internet",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Test internet"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:33Z",
+                        "completedAt": "2026-07-16T15:32:07Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120579/job/87650653376"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test-macOS",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Test macOS"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:29Z",
+                        "completedAt": "2026-07-16T15:43:43Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120249/job/87650652405"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test-linux (ubuntu-24.04-arm)",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Test Linux"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:31Z",
+                        "completedAt": "2026-07-16T15:51:00Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120259/job/87650651819"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "fast-track",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:45Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507132062/job/87650736716"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "fast-track",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:41Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133229/job/87650721970"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "fast-track",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:45Z",
+                        "completedAt": "2026-07-16T14:33:36Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133624/job/87650737115"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "test-tarball-linux",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Build from tarball"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:39:28Z",
+                        "completedAt": "2026-07-16T15:54:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120191/job/87652218790"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-cpp",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:34:18Z",
+                        "completedAt": "2026-07-16T14:36:48Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651468"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "notable-change",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:42Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507132062/job/87650726456"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "notable-change",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:36Z",
+                        "completedAt": "2026-07-16T14:33:35Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133229/job/87650696637"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "notable-change",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Comment on issues and PRs when labeled"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:43Z",
+                        "completedAt": "2026-07-16T14:33:36Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507133624/job/87650728540"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "format-cpp",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SKIPPED",
+                        "startedAt": "2026-07-16T14:33:26Z",
+                        "completedAt": "2026-07-16T14:33:25Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650652280"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-js-and-md",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "startedAt": "2026-07-16T14:33:32Z",
+                        "completedAt": "2026-07-16T14:38:09Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651357"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-py",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:30Z",
+                        "completedAt": "2026-07-16T14:35:04Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651334"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-yaml",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:30Z",
+                        "completedAt": "2026-07-16T14:34:31Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651419"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-sh",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:28Z",
+                        "completedAt": "2026-07-16T14:33:44Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651709"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-codeowners",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "FAILURE",
+                        "startedAt": "2026-07-16T14:33:28Z",
+                        "completedAt": "2026-07-16T14:33:58Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651336"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-pr-url",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:31Z",
+                        "completedAt": "2026-07-16T14:33:41Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651393"
+                      },
+                      {
+                        "__typename": "CheckRun",
+                        "name": "lint-readme",
+                        "checkSuite": {
+                          "workflowRun": {
+                            "workflow": {
+                              "name": "Linters"
+                            }
+                          }
+                        },
+                        "status": "COMPLETED",
+                        "conclusion": "SUCCESS",
+                        "startedAt": "2026-07-16T14:33:29Z",
+                        "completedAt": "2026-07-16T14:33:42Z",
+                        "detailsUrl": "https://github.com/nodejs/node/actions/runs/29507120224/job/87650651457"
+                      }
+                    ],
+                    "pageInfo": {
+                      "hasNextPage": false,
+                      "endCursor": "MzM"
+                    }
+                  }
+                }
+              }
+            }
+          ]
+        },
+        "reviewRequests": {
+          "nodes": [
+            {
+              "requestedReviewer": null
+            }
+          ]
+        },
+        "latestReviews": {
+          "nodes": []
+        },
+        "reviews": {
+          "nodes": [],
+          "pageInfo": {
+            "hasNextPage": false,
+            "endCursor": null
+          },
+          "totalCount": 0
+        },
+        "state": "CLOSED",
+        "isDraft": true,
+        "title": "V22.24.0 proposal",
+        "assignees": {
+          "nodes": [],
+          "totalCount": 0
+        },
+        "reviewDecision": null,
+        "baseRefName": "v22.x",
+        "mergedAt": null,
+        "mergedBy": null,
+        "mergeCommit": null,
+        "closedAt": "2026-07-17T22:17:28Z",
+        "mergeStateStatus": "UNKNOWN",
+        "mergeable": "UNKNOWN"
+      }
+    }
+  }
+}

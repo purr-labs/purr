@@ -1,0 +1,916 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { tmpDir } from "./helpers/tmp.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { defaultGitRunner } from "../src/git.ts";
+import { resolveBaseRepo, findPullRequest } from "../src/repoResolve.ts";
+import { selectHost } from "../src/account/hostSelection.ts";
+import { mapGhPullRequestListItem } from "../src/prQueries.ts";
+import { SubjectNotFoundError } from "../src/githubErrors.ts";
+
+const initGitRepo = (dir: string, defaultBranch = "main") => {
+  execFileSync("git", ["-C", dir, "init", "-q", "-b", defaultBranch]);
+  execFileSync("git", ["-C", dir, "config", "user.name", "Test User"]);
+  execFileSync("git", ["-C", dir, "config", "user.email", "test@example.com"]);
+  execFileSync("git", ["-C", dir, "commit", "--allow-empty", "-qm", "initial"]);
+};
+
+/* ------------------------------------------------ resolveBaseRepo tests */
+
+void test("resolveBaseRepo: GH_REPO wins over git remotes", async (t) => {
+  const root = tmpDir(t, "purr-gh-repo-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/origin-owner/origin-repo.git",
+  ]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: { GH_REPO: "acme/override" },
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "acme", repo: "override" });
+
+  // With explicit host in GH_REPO
+  const withHost = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: { GH_REPO: "github.com/acme/with-host" },
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(withHost, { owner: "acme", repo: "with-host" });
+});
+
+void test("resolveBaseRepo: GH_REPO bad format throws with gh message", async () => {
+  await assert.rejects(
+    async () => {
+      await resolveBaseRepo(
+        {
+          git: defaultGitRunner,
+          env: { GH_REPO: "invalid-format" },
+          host: "github.com",
+          sshHostOf: async (alias) => alias,
+        },
+        "/tmp",
+      );
+    },
+    {
+      message: 'expected the "[HOST/]OWNER/REPO" format, got "invalid-format"',
+    },
+  );
+});
+
+void test("resolveBaseRepo: GH_REPO host mismatch throws naming both hosts", async () => {
+  await assert.rejects(
+    async () => {
+      await resolveBaseRepo(
+        {
+          git: defaultGitRunner,
+          env: { GH_REPO: "ghe.example.com/acme/tool" },
+          host: "github.com",
+          sshHostOf: async (alias) => alias,
+        },
+        "/tmp",
+      );
+    },
+    {
+      message: 'GH_REPO host "ghe.example.com" does not match account host "github.com"',
+    },
+  );
+});
+
+void test("resolveBaseRepo: gh-resolved=base beats origin", async (t) => {
+  const root = tmpDir(t, "purr-resolved-base-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/fork-owner/fork-repo.git",
+  ]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "upstream",
+    "https://github.com/base-owner/base-repo.git",
+  ]);
+  execFileSync("git", ["-C", root, "config", "remote.upstream.gh-resolved", "base"]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "base-owner", repo: "base-repo" });
+});
+
+void test("resolveBaseRepo: gh-resolved=acme/tool on existing remote -> acme/tool", async (t) => {
+  const root = tmpDir(t, "purr-resolved-named-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/someone/other.git",
+  ]);
+  // Configured resolution on an existing remote pointing elsewhere
+  execFileSync("git", ["-C", root, "config", "remote.origin.gh-resolved", "acme/tool"]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "acme", repo: "tool" });
+
+  // A gh-resolved setting on a nonexistent remote is ignored (gh only reads remotes in git remote -v)
+  execFileSync("git", ["-C", root, "config", "--unset", "remote.origin.gh-resolved"]);
+  execFileSync("git", ["-C", root, "config", "remote.nonexistent.gh-resolved", "ignored/repo"]);
+  const resIgnored = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(resIgnored, { owner: "someone", repo: "other" });
+});
+
+void test("resolveBaseRepo: remote precedence upstream > github > origin", async (t) => {
+  const root = tmpDir(t, "purr-remote-order-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/owner-origin/my-repo.git",
+  ]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "github",
+    "https://github.com/owner-github/my-repo.git",
+  ]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "upstream",
+    "https://github.com/owner-upstream/my-repo.git",
+  ]);
+
+  // 1. With upstream, github, origin -> upstream wins
+  const res1 = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(res1, { owner: "owner-upstream", repo: "my-repo" });
+
+  // 2. Remove upstream -> github wins over origin
+  execFileSync("git", ["-C", root, "remote", "remove", "upstream"]);
+  const res2 = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(res2, { owner: "owner-github", repo: "my-repo" });
+
+  // 3. Remove github -> origin wins
+  execFileSync("git", ["-C", root, "remote", "remove", "github"]);
+  const res3 = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(res3, { owner: "owner-origin", repo: "my-repo" });
+});
+
+void test("resolveBaseRepo: SCP syntax without user github.com:owner/repo.git parses as SCP", async (t) => {
+  const root = tmpDir(t, "purr-scp-nouser-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "github.com:Bob/SuperTool.git"]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "Bob", repo: "SuperTool" });
+});
+
+void test("resolveBaseRepo: SSH alias resolution via sshHostOf", async (t) => {
+  const root = tmpDir(t, "purr-ssh-alias-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "git@work-alias:company/super-tool.git",
+  ]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => (alias === "work-alias" ? "github.com" : alias),
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "company", repo: "super-tool" });
+
+  // When alias resolves to a different host, it does not match
+  const resNonMatching = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => (alias === "work-alias" ? "gitlab.internal.corp" : alias),
+    },
+    root,
+  );
+  assert.equal(resNonMatching, null);
+});
+
+void test("resolveBaseRepo: git: scheme does not translate via sshHostOf", async (t) => {
+  const root = tmpDir(t, "purr-git-proto-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "git://work-alias/company/super-tool.git",
+  ]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => (alias === "work-alias" ? "github.com" : alias),
+    },
+    root,
+  );
+
+  // git:// protocol does not use SSH alias translation, so host remains work-alias (not matching github.com)
+  assert.equal(res, null);
+});
+
+void test("resolveBaseRepo: falls back to push URL when fetch URL fails to parse", async (t) => {
+  const root = tmpDir(t, "purr-push-fallback-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "file:///invalid/local/path"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "set-url",
+    "--push",
+    "origin",
+    "https://github.com/push-owner/push-repo.git",
+  ]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: {},
+      host: "github.com",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+
+  assert.deepEqual(res, { owner: "push-owner", repo: "push-repo" });
+});
+
+/* ------------------------------------------------ findPullRequest tests */
+
+void test("findPullRequest: two forks with fix -> owner-qualified match with mixed-case owner Bob", async (t) => {
+  const root = tmpDir(t, "purr-fork-finder-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "checkout", "-q", "-b", "fix"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/upstream/repo.git",
+  ]);
+  execFileSync("git", ["-C", root, "remote", "add", "bob", "https://github.com/Bob/repo.git"]);
+  execFileSync("git", ["-C", root, "config", "branch.fix.remote", "bob"]);
+  execFileSync("git", ["-C", root, "config", "branch.fix.merge", "refs/heads/fix"]);
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 10,
+                state: "OPEN",
+                baseRefName: "main",
+                headRefName: "fix",
+                isCrossRepository: true,
+                headRepositoryOwner: { login: "alice" },
+              },
+              {
+                number: 20,
+                state: "OPEN",
+                baseRefName: "main",
+                headRefName: "fix",
+                isCrossRepository: true,
+                headRepositoryOwner: { login: "Bob" },
+              },
+            ],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "current" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.deepEqual(found, { number: 20 });
+});
+
+void test("findPullRequest: branch.<b>.remote / pushRemote can be a URL", async (t) => {
+  const root = tmpDir(t, "purr-url-remote-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "checkout", "-q", "-b", "feature-url"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "config",
+    "branch.feature-url.pushremote",
+    "https://github.com/BobFork/repo.git",
+  ]);
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 77,
+                state: "OPEN",
+                baseRefName: "main",
+                headRefName: "feature-url",
+                isCrossRepository: true,
+                headRepositoryOwner: { login: "BobFork" },
+              },
+            ],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "current" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.deepEqual(found, { number: 77 });
+});
+
+void test("findPullRequest: reject owner:branch selectors with more than one colon", async (t) => {
+  const gh = fakeGitHub(t);
+
+  await assert.rejects(
+    async () => {
+      await findPullRequest(
+        { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+        { kind: "branch", branch: "foo:bar:baz" },
+        { owner: "upstream", repo: "repo" },
+      );
+    },
+    {
+      message: "invalid qualified head ref format 'foo:bar:baz'",
+    },
+  );
+});
+
+void test("findPullRequest: tracking refs/pull/42/head -> 42, no search request", async (t) => {
+  const root = tmpDir(t, "purr-pr-ref-tracking-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "checkout", "-q", "-b", "pr-branch"]);
+  execFileSync("git", ["-C", root, "config", "branch.pr-branch.merge", "refs/pull/42/head"]);
+
+  const gh = fakeGitHub(t);
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "current" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.deepEqual(found, { number: 42 });
+  // Ensure no network or GraphQL requests were made
+  assert.equal(gh.requests().length, 0);
+});
+
+void test("findPullRequest: renamed local branch uses upstream name", async (t) => {
+  const root = tmpDir(t, "purr-renamed-branch-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "checkout", "-q", "-b", "local-branch-name"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/upstream/repo.git",
+  ]);
+  execFileSync("git", ["-C", root, "config", "branch.local-branch-name.remote", "origin"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "config",
+    "branch.local-branch-name.merge",
+    "refs/heads/upstream-feature-branch",
+  ]);
+  execFileSync("git", ["-C", root, "config", "push.default", "upstream"]);
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 101,
+                state: "OPEN",
+                baseRefName: "main",
+                headRefName: "upstream-feature-branch",
+                isCrossRepository: false,
+                headRepositoryOwner: { login: "upstream" },
+              },
+            ],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "current" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.deepEqual(found, { number: 101 });
+  const gql = gh.requests().find((r) => r.endpoint === "graphql");
+  assert.ok(gql, "GraphQL query was dispatched");
+  const body = gql?.body;
+  const variables =
+    body &&
+    typeof body === "object" &&
+    "variables" in body &&
+    typeof body.variables === "object" &&
+    body.variables !== null
+      ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        (body.variables as Record<string, unknown>)
+      : undefined;
+  assert.equal(variables?.headRefName, "upstream-feature-branch");
+});
+
+void test("findPullRequest: non-default branch with only a merged PR -> returns it", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 55,
+                state: "MERGED",
+                baseRefName: "main",
+                headRefName: "feature-done",
+                isCrossRepository: false,
+                headRepositoryOwner: { login: "upstream" },
+              },
+            ],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "branch", branch: "feature-done" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.deepEqual(found, { number: 55 });
+});
+
+void test("findPullRequest: default branch with only a historical merged PR -> returns null", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 1,
+                state: "MERGED",
+                baseRefName: "main",
+                headRefName: "main",
+                isCrossRepository: false,
+                headRepositoryOwner: { login: "upstream" },
+              },
+            ],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  const found = await findPullRequest(
+    { git: defaultGitRunner, github: gh.github, sshHostOf: async (a) => a },
+    { kind: "branch", branch: "main" },
+    { owner: "upstream", repo: "repo" },
+  );
+
+  assert.equal(found, null);
+});
+
+void test("listPullRequests: purr list uses GraphQL repository.pullRequests with exact author mapping", async (t) => {
+  const root = tmpDir(t, "purr-list-repo-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/smoke.git"]);
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({
+      data: {
+        repository: {
+          nameWithOwner: "octo/smoke",
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "PurrPullRequestList",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [
+              {
+                number: 10,
+                title: "Fix bug",
+                author: {
+                  login: "octo",
+                  id: "U_1",
+                  name: "Octocat",
+                },
+                updatedAt: "2026-10-18T00:00:00Z",
+                isDraft: false,
+                headRefName: "bugfix",
+                additions: 12,
+                deletions: 3,
+                changedFiles: 2,
+              },
+              {
+                number: 11,
+                title: "Bot update",
+                author: {
+                  login: "dependabot",
+                },
+                updatedAt: "2026-10-18T01:00:00Z",
+                isDraft: false,
+                headRefName: "deps",
+                additions: 5,
+                deletions: 1,
+                changedFiles: 1,
+              },
+              {
+                number: 12,
+                title: "Ghost author",
+                author: null,
+                updatedAt: "2026-10-18T02:00:00Z",
+                isDraft: false,
+                headRefName: "ghost-pr",
+                additions: 0,
+                deletions: 0,
+                changedFiles: 0,
+              },
+            ],
+            pageInfo: {
+              hasNextPage: false,
+              endCursor: null,
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const list = await gh.github.listPullRequests();
+  assert.equal(list.length, 3);
+  assert.deepEqual(list[0]?.author, {
+    id: "U_1",
+    is_bot: false,
+    login: "octo",
+    name: "Octocat",
+  });
+  assert.deepEqual(list[1]?.author, {
+    is_bot: true,
+    login: "app/dependabot",
+  });
+  assert.equal(list[2]?.author, null);
+
+  assert.equal(gh.requests().length, 2);
+});
+
+void test("mapGhPullRequestListItem: maps bot and null authors correctly", () => {
+  const botItem = mapGhPullRequestListItem({
+    number: 1,
+    title: "bot pr",
+    author: { login: "github-actions" },
+  });
+  assert.deepEqual(botItem.author, {
+    is_bot: true,
+    login: "app/github-actions",
+  });
+
+  const nullItem = mapGhPullRequestListItem({
+    number: 2,
+    title: "null author pr",
+    author: null,
+  });
+  assert.equal(nullItem.author, null);
+});
+
+void test("listPullRequests: pages at min(limit, 100) and deduplicates", async (t) => {
+  const root = tmpDir(t, "purr-list-paged-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/smoke.git"]);
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({
+      data: {
+        repository: {
+          nameWithOwner: "octo/smoke",
+        },
+      },
+    }),
+  );
+
+  const page1Nodes = Array.from({ length: 100 }, (_, i) => ({
+    number: i + 1,
+    title: `PR ${i + 1}`,
+    author: { login: `user${i + 1}`, id: `U_${i + 1}` },
+  }));
+
+  const page2Nodes = Array.from({ length: 50 }, (_, i) => ({
+    number: i + 101,
+    title: `PR ${i + 101}`,
+    author: { login: `user${i + 101}`, id: `U_${i + 101}` },
+  }));
+
+  gh.respondWhen(
+    "PurrPullRequestList",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: page1Nodes,
+            pageInfo: {
+              hasNextPage: true,
+              endCursor: "cursor_100",
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  gh.respondWhen(
+    "PurrPullRequestList",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: page2Nodes,
+            pageInfo: {
+              hasNextPage: false,
+              endCursor: null,
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const list = await gh.github.listPullRequests(150);
+  assert.equal(list.length, 150);
+  assert.equal(list[0]?.number, 1);
+  assert.equal(list[149]?.number, 150);
+
+  // 1 canonical repo query + 2 pull request list pages = 3 total GraphQL requests
+  const gqlRequests = gh.requests().filter((r) => r.endpoint === "graphql");
+  assert.equal(gqlRequests.length, 3);
+});
+
+void test("pullRequest: throws gh compatible not-found message when no PR found", async (t) => {
+  const root = tmpDir(t, "purr-not-found-");
+  initGitRepo(root);
+  execFileSync("git", ["-C", root, "remote", "add", "origin", "https://github.com/octo/smoke.git"]);
+
+  const origCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(origCwd));
+
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({
+      data: {
+        repository: {
+          nameWithOwner: "octo/smoke",
+        },
+      },
+    }),
+  );
+  gh.respondWhen(
+    "PullRequestForBranch",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequests: {
+            nodes: [],
+          },
+          defaultBranchRef: { name: "main" },
+        },
+      },
+    }),
+  );
+
+  await assert.rejects(
+    async () => {
+      await gh.github.pullRequest("missing-branch");
+    },
+    (err: unknown) =>
+      err instanceof SubjectNotFoundError &&
+      err.message === 'no pull requests found for branch "missing-branch"',
+  );
+});
+
+void test("resolveBaseRepo: GH_REPO with https port resolves end to end", async (t) => {
+  const root = tmpDir(t, "purr-gh-repo-port-");
+  initGitRepo(root);
+
+  const env = { GH_REPO: "https://ghe.example:8443/o/r" };
+  const hostSelection = selectHost({ env });
+  if ("error" in hostSelection) assert.fail(hostSelection.error);
+  const host = hostSelection.host;
+  assert.equal(host, "ghe.example:8443");
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env,
+      host,
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(res, { owner: "o", repo: "r" });
+});
+
+void test("resolveBaseRepo: https origin with port matches GH_HOST with port", async (t) => {
+  const root = tmpDir(t, "purr-origin-port-");
+  initGitRepo(root);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://ghe.example:8443/origin-owner/origin-repo.git",
+  ]);
+
+  const res = await resolveBaseRepo(
+    {
+      git: defaultGitRunner,
+      env: { GH_HOST: "ghe.example:8443" },
+      host: "ghe.example:8443",
+      sshHostOf: async (alias) => alias,
+    },
+    root,
+  );
+  assert.deepEqual(res, { owner: "origin-owner", repo: "origin-repo" });
+});

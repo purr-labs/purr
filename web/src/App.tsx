@@ -29,7 +29,15 @@ import {
   toggleWhitespace,
   undoLastReview,
 } from "./actions.ts";
-import { isCloneBusyError, isOwnershipError, isTransientError } from "./api.ts";
+import {
+  ApiError,
+  isCloneBusyError,
+  isNetworkError,
+  isOfflineError,
+  isOwnershipError,
+  isTransientError,
+  DiscardedResponseError,
+} from "./api.ts";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -217,7 +225,15 @@ const useSessionErrorEscape = (): void => {
   const failed = pr !== null && session.isError && session.data === undefined;
   // A PR another window owns (or one this server is letting go) is not a
   // verdict on the PR either: the tab stays and names why.
-  const transient = isTransientError(session.error) || isOwnershipError(session.error);
+  const transient =
+    isTransientError(session.error) ||
+    isOwnershipError(session.error) ||
+    session.error instanceof DiscardedResponseError ||
+    (session.error instanceof ApiError &&
+      (session.error.code === "sso-required" ||
+        session.error.code === "org-restricted" ||
+        session.error.code === "not-found-or-inaccessible" ||
+        session.error.code === "forbidden"));
   const message = session.error?.message ?? "unknown error";
   const escaped = useRef(new Set<string>());
   const closedInPass = useRef(false);
@@ -1208,7 +1224,9 @@ export const App = (): ReactNode => {
       />
     ) : pr === null ? (
       <Landing />
-    ) : session.data === undefined && session.isError ? (
+    ) : session.data === undefined &&
+      session.isError &&
+      !(session.error instanceof DiscardedResponseError) ? (
       <main
         className="pr-loading"
         role="alert"
@@ -1219,17 +1237,29 @@ export const App = (): ReactNode => {
           Could not open {pr.owner}/{pr.repo}#{pr.number}
         </p>
         <p className="pr-loading-hint">
-          {isCloneBusyError(session.error)
-            ? // Not a failure and not an offline: this repo's history download is
-              // in its final fetch and holds the clone. `useCloneBusyRetry`
-              // above is already watching for that to end, so this line explains
-              // a wait rather than asking for anything.
-              "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
-            : isOwnershipError(session.error)
-              ? (session.error?.message ?? "This PR is open in another purr window.")
-              : isTransientError(session.error)
-                ? "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
-                : (session.error?.message ?? "unknown error")}
+          {isCloneBusyError(session.error) ? (
+            // Not a failure and not an offline: this repo's history download is
+            // in its final fetch and holds the clone. `useCloneBusyRetry`
+            // above is already watching for that to end, so this line explains
+            // a wait rather than asking for anything.
+            "This repo's history download is finishing and is using the clone — this PR will open as soon as it does. You can stop the download in Settings → Storage."
+          ) : isOwnershipError(session.error) ? (
+            (session.error?.message ?? "This PR is open in another purr window.")
+          ) : session.error instanceof ApiError &&
+            session.error.code === "sso-required" &&
+            typeof session.error.payload.url === "string" ? (
+            <a href={session.error.payload.url} target="_blank" rel="noreferrer">
+              {session.error.message}
+            </a>
+          ) : session.error instanceof ApiError &&
+            session.error.code === "forbidden" &&
+            typeof session.error.payload.detail === "string" ? (
+            `${session.error.message} — ${session.error.payload.detail}`
+          ) : isOfflineError(session.error) || isNetworkError(session.error) ? (
+            "GitHub is unreachable. Your open tabs are safe — retry once you are back online."
+          ) : (
+            ((session.error as Error | null)?.message ?? "unknown error")
+          )}
         </p>
         <button type="button" className="btn" onClick={() => void session.refetch()}>
           Try again

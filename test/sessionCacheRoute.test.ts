@@ -13,13 +13,19 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { openEvents, waitForEvent } from "./helpers/sseClient.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { postJson } from "./helpers/prServer.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { startServer, type StartServerOptions } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
-import { reportGhFailure, resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import {
+  defaultConnectivity,
+  reportGitHubFailure,
+  resetForTests as resetConnectivity,
+} from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
@@ -50,7 +56,7 @@ const makeScratchRepos = (root: string): { cloneDir: string; headOid: string } =
 };
 
 const prJson = (headOid: string, title = "Smoke PR"): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title,
@@ -91,27 +97,56 @@ const prJson = (headOid: string, title = "Smoke PR"): string =>
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
-const mockGhReviewResponses = (
-  fakeGh: ReturnType<typeof installFakeGh>,
-  headOid: string,
-  title = "Smoke PR",
-): void => {
-  fakeGh.respondWhen("pr view", prJson(headOid, title));
+const mockGhReviewResponses = (fakeGh: FakeGitHub, headOid: string, title = "Smoke PR"): void => {
+  fakeGh.respondWhen("PurrPullRequest", prJson(headOid, title));
   fakeGh.respondWhen(
     "reviews(states:[PENDING]",
     JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
   );
   fakeGh.respondWhen(
     "reviewThreads(first:50",
-    JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   fakeGh.respondWhen(
     "comments(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   fakeGh.respondWhen(
     "timelineItems(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            timelineItems: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   fakeGh.respondWhen(
     "query ViewerLastReview",
@@ -148,14 +183,18 @@ const mockGhReviewResponses = (
 };
 
 const startTestServer = async (
-  options: StartServerOptions = {},
+  fakeGh: FakeGitHub,
+  options: Partial<StartServerOptions> = {},
 ): Promise<{ server: Server; url: string }> => {
+  const { github: optGithub, connectivity: optConn, ...rest } = options;
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
     sessionCache: true,
-    ...options,
+    github: optGithub ?? fakeGh.github,
+    connectivity: optConn ?? fakeGh.connectivity,
+    ...rest,
   });
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -186,7 +225,7 @@ void test("disk session cache restores session and review instantly on reopen, r
   });
 
   const { cloneDir, headOid } = makeScratchRepos(root);
-  const fakeGh = installFakeGh(t);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
 
   // Setup saved session pointing to cloneDir so resolveRepoDir uses it
   const store = await import("../src/state.ts");
@@ -203,7 +242,7 @@ void test("disk session cache restores session and review instantly on reopen, r
   mockGhReviewResponses(fakeGh, headOid);
 
   // Run 1: first server open
-  const run1 = await startTestServer();
+  const run1 = await startTestServer(fakeGh);
   try {
     const res1 = await fetch(`${run1.url}/api/pr/octo/diskcacheroute/1/session`);
     assert.equal(res1.status, 200);
@@ -229,9 +268,9 @@ void test("disk session cache restores session and review instantly on reopen, r
   resetViewedSync();
 
   // Reset fakeGh recorded calls and clear queued responses.
-  const callsBeforeRun2 = fakeGh.calls().length;
+  const reqsBeforeRun2 = fakeGh.requests().length;
   // The first-seen status check observes no upstream change:
-  fakeGh.respondWhen(PR_STATUS_FIELDS, prJson(headOid));
+  fakeGh.respondWhen("PurrPullRequestStatus", prJson(headOid));
   // A payload restored from disk is suspect and refreshed in the background:
   fakeGh.respondWhen(
     "reviews(states:[PENDING]",
@@ -239,19 +278,52 @@ void test("disk session cache restores session and review instantly on reopen, r
   );
   fakeGh.respondWhen(
     "reviewThreads(first:50",
-    JSON.stringify([{ data: { repository: { pullRequest: { reviewThreads: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   fakeGh.respondWhen(
     "comments(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { comments: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
   fakeGh.respondWhen(
     "timelineItems(first:100",
-    JSON.stringify([{ data: { repository: { pullRequest: { timelineItems: { nodes: [] } } } } }]),
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            timelineItems: {
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
   );
 
   // Run 2: start fresh server (simulating app relaunch)
-  const run2 = await startTestServer();
+  const run2 = await startTestServer(fakeGh);
   const sse = await openEvents(run2.url);
 
   try {
@@ -283,34 +355,30 @@ void test("disk session cache restores session and review instantly on reopen, r
 
     // Wait for the background refresh to complete via review-changed SSE
     await waitForEvent(sse.events, "review-changed");
-    const callsDuringRun2 = fakeGh.calls().slice(callsBeforeRun2);
-    const statusCalls = callsDuringRun2.filter((c) => c.some((a) => a.includes(PR_STATUS_FIELDS)));
+    const reqsDuringRun2 = fakeGh.requests().slice(reqsBeforeRun2);
+    const allDuringRun2 = reqsDuringRun2.map((r) => JSON.stringify(r.body ?? ""));
+    const statusCalls = allDuringRun2.filter(
+      (a) => a.includes(PR_STATUS_FIELDS) || a.includes("PurrPullRequestStatus"),
+    );
     assert.equal(statusCalls.length, 1, "1 status check");
-    const reviewCalls = callsDuringRun2.filter((c) =>
-      c.some(
-        (a) =>
-          a.includes("reviews(states:[PENDING]") ||
-          a.includes("reviewThreads(first:50") ||
-          a.includes("comments(first:100") ||
-          a.includes("timelineItems(first:100"),
-      ),
+    const reviewCalls = allDuringRun2.filter(
+      (a) =>
+        a.includes("reviews(states:[PENDING]") ||
+        a.includes("reviewThreads(first:50") ||
+        a.includes("comments(first:100") ||
+        a.includes("timelineItems(first:100"),
     );
     assert.equal(reviewCalls.length, 4, "4 review refresh queries");
-    const recordedDuringRun2 = fakeGh.recorded().slice(callsBeforeRun2);
-    const queueCalls = recordedDuringRun2.filter((c) =>
-      (c.stdin ?? "").includes("mergeQueueEntry"),
-    );
+    const queueCalls = allDuringRun2.filter((s) => s.includes("mergeQueueEntry"));
     assert.equal(queueCalls.length, 1, "1 queue batch");
-    const queueTargetCalls = callsDuringRun2.filter((c) =>
-      c.some((a) => a.includes("MergeBoxQueue")),
-    );
+    const queueTargetCalls = allDuringRun2.filter((s) => s.includes("MergeBoxQueue"));
     assert.equal(queueTargetCalls.length, 1, "1 queue target lookup");
     assert.equal(
-      callsDuringRun2.length,
+      reqsDuringRun2.length,
       7,
       "exact total 7 gh calls: 1 status + 4 review + 1 queue batch + 1 queue target lookup",
     );
-    const callsAfterRun2 = fakeGh.calls().length;
+    const callsAfterRun2 = fakeGh.requests().length;
 
     // Now test POST /refresh on run2: user explicitly asks for refresh
     mockGhReviewResponses(fakeGh, headOid, "Smoke PR (Updated)");
@@ -325,7 +393,10 @@ void test("disk session cache restores session and review instantly on reopen, r
     // Subsequent GET review fetches fresh
     const refreshedReviewRes = await fetch(`${run2.url}/api/pr/octo/diskcacheroute/1/review`);
     assert.equal(refreshedReviewRes.status, 200);
-    assert.ok(fakeGh.calls().length > callsAfterRun2, "POST refresh made real gh calls to rebuild");
+    assert.ok(
+      fakeGh.requests().length > callsAfterRun2,
+      "POST refresh made real gh calls to rebuild",
+    );
   } finally {
     sse.close();
     await closeServer(run2.server);
@@ -334,7 +405,11 @@ void test("disk session cache restores session and review instantly on reopen, r
 
   // Run 3: test offline restore from disk cache. Offline, the poller's
   // first-seen status check fails the way gh fails without a network.
-  reportGhFailure(new Error("check your internet connection"));
+  reportGitHubFailure(new GitHubNetworkError("check your internet connection"));
+  fakeGh.respondAlways(
+    "PurrPullRequestStatus",
+    "!error:error connecting to api.github.com\ncheck your internet connection",
+  );
   fakeGh.respondAlways(
     PR_STATUS_FIELDS,
     "!error:error connecting to api.github.com\ncheck your internet connection",
@@ -343,7 +418,7 @@ void test("disk session cache restores session and review instantly on reopen, r
     "mergeQueueEntry",
     "!error:error connecting to api.github.com\ncheck your internet connection",
   );
-  const run3 = await startTestServer();
+  const run3 = await startTestServer(fakeGh);
 
   try {
     const offlineSessionRes = await fetch(`${run3.url}/api/pr/octo/diskcacheroute/1/session`);

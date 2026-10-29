@@ -101,6 +101,7 @@ import {
   removedFromQueueToast,
   autoMergeEnabledToast,
   mergeWhenReadyToast,
+  mergeFailed,
 } from "./lib/mergeCopy.ts";
 import { threadAnchorLine } from "./lib/threads.ts";
 import {
@@ -2651,6 +2652,40 @@ export const deleteComment = (id: string): Promise<void> => {
   });
 };
 
+export const adoptOutbox = async (
+  entryIds: string[],
+  targetPr?: PrRefPayload,
+): Promise<ReviewPayload | null> => {
+  const pr = targetPr ?? activePr();
+  if (!pr) return null;
+  const at = reviewWriteSeq(pr);
+  try {
+    const review = await post<ReviewPayload>(prUrl(pr, "/outbox/adopt"), { entryIds });
+    await adoptReview(pr, at, review);
+    return review;
+  } catch (error) {
+    failureToast("Adopt failed", error);
+    return null;
+  }
+};
+
+export const discardOutbox = async (
+  entryIds: string[],
+  targetPr?: PrRefPayload,
+): Promise<ReviewPayload | null> => {
+  const pr = targetPr ?? activePr();
+  if (!pr) return null;
+  const at = reviewWriteSeq(pr);
+  try {
+    const review = await post<ReviewPayload>(prUrl(pr, "/outbox/discard"), { entryIds });
+    await adoptReview(pr, at, review);
+    return review;
+  } catch (error) {
+    failureToast("Discard failed", error);
+    return null;
+  }
+};
+
 /**
  * Replies to a thread. GitHub's semantics: the reply joins an open pending
  * review, or posts immediately when there is none — the refetched payload
@@ -3070,7 +3105,13 @@ const mergePullRequestOn = async (
     if (operation !== null) settleMergeOperation(operation);
     // A failed operation of ours toasts through the settle path; anything else here.
     if (operation?.state !== "failed" || operation.clientToken !== input.clientToken) {
-      failureToast("Merge failed", error);
+      if (error instanceof ApiError && error.code === "repository-moved") {
+        toast(mergeFailed(error.message, "repository-moved"));
+      } else if (error instanceof ApiError && error.code === "rate-limited") {
+        toast(mergeFailed(error.message, "rate-limited"));
+      } else {
+        failureToast("Merge failed", error);
+      }
     }
     throw error;
   }

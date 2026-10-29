@@ -1,4 +1,4 @@
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -22,6 +22,7 @@ import {
   ALL_SCOPE_PARAMS,
 } from "../src/server.ts";
 import { endpointsOf } from "../src/scopeResolver.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const json = async (response: Response): Promise<any> => {
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
@@ -284,8 +285,14 @@ void test("GET diff?commit=<merge> returns 200 and zero files for clean merge", 
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -293,7 +300,7 @@ void test("GET diff?commit=<merge> returns 200 and zero files for clean merge", 
   const pr = `${baseUrl}/api/pr/octo/prrel/1`;
 
   gh.respond(
-    JSON.stringify({
+    rawPrResponse({
       id: "PR_prrel1",
       number: 1,
       title: "PR Relative Smoke",
@@ -369,8 +376,14 @@ void test("GET diff?commit=<merge> returns conflict resolution files", async (t)
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -378,7 +391,7 @@ void test("GET diff?commit=<merge> returns conflict resolution files", async (t)
   const pr = `${baseUrl}/api/pr/octo/prrel8/8`;
 
   gh.respond(
-    JSON.stringify({
+    rawPrResponse({
       id: "PR_prrel8",
       number: 8,
       title: "PR Relative Smoke 8",

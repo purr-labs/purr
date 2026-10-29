@@ -20,6 +20,7 @@ import { requireRange } from "../src/server.ts";
 import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
 import { blobAt } from "../src/git.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -91,6 +92,7 @@ const fakeSession = (
   base,
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
+  account: fakeAccount(),
 });
 
 void test("parseRangeScope accepts from..to of full oids and nothing else", () => {

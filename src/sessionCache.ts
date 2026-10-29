@@ -23,6 +23,7 @@ import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@pur
 import * as git from "./git.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import type { Session } from "./review.ts";
+import type { Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -31,6 +32,7 @@ export const CACHE_VERSION = 2;
 export interface CachedSessionPayload {
   version: typeof CACHE_VERSION;
   cachedAt: string;
+  principal?: { host: string; userId: string };
   repo: string;
   pr: PullRequest;
   head: string;
@@ -90,24 +92,65 @@ const isCachedSessionPayload = (value: unknown): value is CachedSessionPayload =
   typeof value.head === "string" &&
   typeof value.base === "string" &&
   typeof value.dir === "string" &&
-  isRecord(value.pr);
+  isRecord(value.pr) &&
+  (value.principal === undefined ||
+    (isRecord(value.principal) &&
+      typeof value.principal.host === "string" &&
+      typeof value.principal.userId === "string"));
 
-/** Directory where cached session files live: `<cacheDir>/sessions`. */
-export const sessionCacheDir = (deps: SessionCacheDeps = defaultDeps): string =>
-  join(deps.cacheDir(), "sessions");
+import { normalizeHost } from "./account/hostProfile.ts";
+
+/** Directory where cached session files live: `<cacheDir>/sessions` (or `<cacheDir>/<host>/sessions`). */
+export const sessionCacheDir = (
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
+): string => {
+  const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
+  const deps =
+    typeof hostOrDeps === "object" && hostOrDeps !== null
+      ? hostOrDeps
+      : (explicitDeps ?? defaultDeps);
+  const base = deps.cacheDir();
+  return host === "github.com" ? join(base, "sessions") : join(base, host, "sessions");
+};
 
 /** Filepath for a given PR's session cache: `<cacheDir>/sessions/<owner>__<repo>__<number>.json`. */
-export const sessionCacheFile = (ref: PrRef, deps: SessionCacheDeps = defaultDeps): string =>
-  join(
-    sessionCacheDir(deps),
+export const sessionCacheFile = (
+  ref: PrRef,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
+): string => {
+  const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
+  const deps =
+    typeof hostOrDeps === "object" && hostOrDeps !== null
+      ? hostOrDeps
+      : (explicitDeps ?? defaultDeps);
+  return join(
+    sessionCacheDir(host, deps),
     `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}.json`,
   );
+};
+
+const resolveHostAndDeps = (
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
+): { host: string; deps: SessionCacheDeps } => {
+  if (typeof hostOrDeps === "string") {
+    return { host: normalizeHost(hostOrDeps), deps: explicitDeps ?? defaultDeps };
+  }
+  if (typeof hostOrDeps === "object" && hostOrDeps !== null) {
+    return { host: "github.com", deps: hostOrDeps };
+  }
+  return { host: "github.com", deps: explicitDeps ?? defaultDeps };
+};
 
 const readCacheFileRaw = (
   ref: PrRef,
-  deps: SessionCacheDeps = defaultDeps,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
 ): CachedSessionPayload | null => {
-  const file = sessionCacheFile(ref, deps);
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  const file = sessionCacheFile(ref, host, deps);
   if (!deps.existsSync(file)) return null;
   try {
     const raw = deps.readFileSync(file, "utf8");
@@ -124,11 +167,13 @@ const readCacheFileRaw = (
 const writeCacheFileAtomic = (
   ref: PrRef,
   payload: CachedSessionPayload,
-  deps: SessionCacheDeps = defaultDeps,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
 ): void => {
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   try {
-    deps.mkdirSync(sessionCacheDir(deps), { recursive: true });
-    const file = sessionCacheFile(ref, deps);
+    deps.mkdirSync(sessionCacheDir(host, deps), { recursive: true });
+    const file = sessionCacheFile(ref, host, deps);
     const temp = `${file}.${randomUUID()}.tmp`;
     deps.writeFileSync(temp, JSON.stringify(payload, null, 2));
     deps.renameSync(temp, file);
@@ -145,10 +190,25 @@ const writeCacheFileAtomic = (
 export const loadSession = async (
   ref: PrRef,
   ledger: Ledger,
+  account: Account,
   deps: SessionCacheDeps = defaultDeps,
 ): Promise<RestoredSessionEntry | null> => {
-  const data = readCacheFileRaw(ref, deps);
+  const host = account.host().host;
+  const data = readCacheFileRaw(ref, host, deps);
   if (!data) return null;
+
+  const curState = account.state();
+  const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+
+  if (data.principal !== undefined) {
+    if (
+      !curPrincipal ||
+      data.principal.host !== curPrincipal.host ||
+      data.principal.userId !== curPrincipal.userId
+    ) {
+      return null;
+    }
+  }
 
   const { dir, head, base, repo } = data;
   if (!deps.existsSync(dir)) return null;
@@ -171,6 +231,16 @@ export const loadSession = async (
     ? new Map(data.commitChecks)
     : undefined;
 
+  // Plain legacy rule: a legacy file (no principal) keeps viewer-dependent fields
+  // only if its viewerLogin equals the current principal's login; a legacy file without viewerLogin drops viewer fields.
+  const isLegacy = data.principal === undefined;
+  const keepLegacyViewerFields =
+    isLegacy &&
+    curPrincipal !== null &&
+    data.viewerLogin != null &&
+    data.viewerLogin.toLowerCase() === curPrincipal.login.toLowerCase();
+  const dropViewerFields = isLegacy && !keepLegacyViewerFields;
+
   const session: Session = {
     repo: data.repo,
     pr: data.pr,
@@ -180,10 +250,16 @@ export const loadSession = async (
     ledger,
     dir,
     clone,
-    ...(data.viewerLogin !== undefined ? { viewerLogin: data.viewerLogin ?? undefined } : {}),
-    ...(data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
-    ...(data.reviewCommits !== undefined ? { reviewCommits: data.reviewCommits } : {}),
-    ...(data.reviewCommitsBefore !== undefined
+    account,
+    ...(!dropViewerFields && curPrincipal ? { principal: curPrincipal } : {}),
+    ...(!dropViewerFields && data.viewerLogin !== undefined
+      ? { viewerLogin: data.viewerLogin ?? undefined }
+      : {}),
+    ...(!dropViewerFields && data.lastReview !== undefined ? { lastReview: data.lastReview } : {}),
+    ...(!dropViewerFields && data.reviewCommits !== undefined
+      ? { reviewCommits: data.reviewCommits }
+      : {}),
+    ...(!dropViewerFields && data.reviewCommitsBefore !== undefined
       ? { reviewCommitsBefore: data.reviewCommitsBefore }
       : {}),
     ...(commitChecks ? { commitChecks } : {}),
@@ -191,7 +267,7 @@ export const loadSession = async (
 
   return {
     session,
-    ...(data.reviewPayload ? { reviewPayload: data.reviewPayload } : {}),
+    ...(!dropViewerFields && data.reviewPayload ? { reviewPayload: data.reviewPayload } : {}),
   };
 };
 
@@ -203,16 +279,25 @@ export const saveSession = (
   ref: PrRef,
   session: Session,
   reviewPayload?: ReviewPayload,
+  host: string = session.account?.host().host ?? session.principal?.host ?? "github.com",
   deps: SessionCacheDeps = defaultDeps,
 ): void => {
-  const existing = readCacheFileRaw(ref, deps);
+  const normHost = normalizeHost(host);
+  const existing = readCacheFileRaw(ref, normHost, deps);
   const commitChecks: [string, StatusCheckRollupItem[] | null][] | undefined = session.commitChecks
     ? [...session.commitChecks.entries()]
     : existing?.commitChecks;
 
+  const curState = session.account?.state();
+  const principal =
+    curState && curState.kind === "signed-in"
+      ? { host: curState.principal.host, userId: curState.principal.userId }
+      : existing?.principal;
+
   const payload: CachedSessionPayload = {
     version: CACHE_VERSION,
     cachedAt: new Date().toISOString(),
+    ...(principal ? { principal } : {}),
     repo: session.repo,
     pr: session.pr,
     head: session.head,
@@ -233,15 +318,17 @@ export const saveSession = (
         : {}),
   };
 
-  writeCacheFileAtomic(ref, payload, deps);
+  writeCacheFileAtomic(ref, payload, normHost, deps);
 };
 
 /** Loads only the cached review payload from disk, if present. */
 export const loadReviewPayload = (
   ref: PrRef,
-  deps: SessionCacheDeps = defaultDeps,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
 ): ReviewPayload | null => {
-  const data = readCacheFileRaw(ref, deps);
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  const data = readCacheFileRaw(ref, host, deps);
   return data?.reviewPayload ?? null;
 };
 
@@ -249,25 +336,37 @@ export const loadReviewPayload = (
 export const saveReviewPayload = (
   ref: PrRef,
   reviewPayload: ReviewPayload,
-  deps: SessionCacheDeps = defaultDeps,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
 ): void => {
-  const existing = readCacheFileRaw(ref, deps);
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  const existing = readCacheFileRaw(ref, host, deps);
   if (!existing) return;
   existing.reviewPayload = reviewPayload;
-  writeCacheFileAtomic(ref, existing, deps);
+  writeCacheFileAtomic(ref, existing, host, deps);
 };
 
 /** Clears the cached review payload, forcing the next review read to fetch fresh from GitHub. */
-export const invalidateReviewPayload = (ref: PrRef, deps: SessionCacheDeps = defaultDeps): void => {
-  const existing = readCacheFileRaw(ref, deps);
+export const invalidateReviewPayload = (
+  ref: PrRef,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
+): void => {
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  const existing = readCacheFileRaw(ref, host, deps);
   if (!existing || existing.reviewPayload === undefined) return;
   delete existing.reviewPayload;
-  writeCacheFileAtomic(ref, existing, deps);
+  writeCacheFileAtomic(ref, existing, host, deps);
 };
 
 /** Completely removes the session cache file for a PR (e.g. when clone was evicted). */
-export const deleteSession = (ref: PrRef, deps: SessionCacheDeps = defaultDeps): void => {
-  const file = sessionCacheFile(ref, deps);
+export const deleteSession = (
+  ref: PrRef,
+  hostOrDeps?: string | SessionCacheDeps,
+  explicitDeps?: SessionCacheDeps,
+): void => {
+  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  const file = sessionCacheFile(ref, host, deps);
   try {
     if (deps.existsSync(file)) {
       deps.unlinkSync(file);

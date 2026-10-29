@@ -8,6 +8,20 @@ const BEFORE = "x\nb\n  c\n  d\n";
 const AFTER = "x\nc\nd\nb\n";
 const ROW = 4;
 
+const viewedRequestsOf = (gh: { requests: () => { endpoint: string; body?: unknown }[] }) =>
+  gh.requests().filter((r) => {
+    if (r.endpoint !== "graphql") return false;
+    const q =
+      typeof r.body === "object" &&
+      r.body !== null &&
+      "query" in r.body &&
+      typeof (r.body as Record<string, unknown>).query === "string"
+        ? // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          ((r.body as Record<string, unknown>).query as string)
+        : "";
+    return q.includes("markFileAsViewed") || q.includes("unmarkFileAsViewed");
+  });
+
 void test("a hidden-mode tick on a row the real diff calls unchanged is kept and counts only while hidden", async (t) => {
   const s = await scenario(t, [{ "a.ts": BEFORE }, { "a.ts": AFTER }]);
   await s.setMode("hidden");
@@ -163,46 +177,40 @@ void test("whitespace toggle to hidden pushes Viewed true exactly for files it c
   assert.equal(res2.status, 200);
 
   for (let i = 0; i < 200; i++) {
-    const cList = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+    const cList = viewedRequestsOf(s.gh).filter((r) =>
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (r.body as { query: string }).query.includes("markFileAsViewed"),
+    );
     if (cList.length >= 2) break;
     await new Promise((r) => setTimeout(r, 10));
   }
 
-  const callsBeforeHidden = s.gh
-    .calls()
-    .filter((c) => c.some((arg) => arg.includes("markFileAsViewed"))).length;
+  const callsBeforeHidden = viewedRequestsOf(s.gh).filter((r) =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    (r.body as { query: string }).query.includes("markFileAsViewed"),
+  ).length;
 
   await s.setMode("hidden");
   await new Promise((r) => setTimeout(r, 100));
 
-  let viewedCallsAfterHidden = s.gh
-    .calls()
-    .filter((c) =>
-      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-    );
+  const viewedCallsAfterHidden = viewedRequestsOf(s.gh);
 
   assert.equal(viewedCallsAfterHidden.length, callsBeforeHidden + 1);
-  assert.ok(
-    viewedCallsAfterHidden[viewedCallsAfterHidden.length - 1]!.some((arg: string) =>
-      arg.includes("markFileAsViewed"),
-    ),
-  );
-  assert.ok(
-    viewedCallsAfterHidden[viewedCallsAfterHidden.length - 1]!.some((arg: string) =>
-      arg.includes("a.ts"),
-    ),
-  );
+  const lastReq = viewedCallsAfterHidden[viewedCallsAfterHidden.length - 1]!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const lastBody = (lastReq.body ?? {}) as {
+    query?: string;
+    variables?: { input?: { path?: string } };
+  };
+  assert.ok(lastBody.query?.includes("markFileAsViewed"));
+  assert.equal(lastBody.variables?.input?.path, "a.ts");
 
   const callsBeforeShown = viewedCallsAfterHidden.length;
 
   await s.setMode("shown");
   await new Promise((r) => setTimeout(r, 100));
 
-  let viewedCallsAfterShown = s.gh
-    .calls()
-    .filter((c) =>
-      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-    );
+  const viewedCallsAfterShown = viewedRequestsOf(s.gh);
 
   assert.equal(viewedCallsAfterShown.length, callsBeforeShown);
 
@@ -211,11 +219,7 @@ void test("whitespace toggle to hidden pushes Viewed true exactly for files it c
   await s.setMode("hidden");
   await new Promise((r) => setTimeout(r, 100));
 
-  let viewedCallsAfterHidden2 = s.gh
-    .calls()
-    .filter((c) =>
-      c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-    );
+  const viewedCallsAfterHidden2 = viewedRequestsOf(s.gh);
 
   assert.equal(viewedCallsAfterHidden2.length, callsBeforeHidden2);
 });
@@ -259,9 +263,12 @@ void test("a whitespace flip pushes nothing for an already Viewed file", async (
   const res = await s.check("a.ts", "head", true, "shown");
   assert.equal(res.status, 200);
 
-  let viewedCalls: string[][] = [];
+  let viewedCalls: ReturnType<typeof viewedRequestsOf> = [];
   for (let i = 0; i < 200; i++) {
-    viewedCalls = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+    viewedCalls = viewedRequestsOf(s.gh).filter((r) =>
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      (r.body as { query: string }).query.includes("markFileAsViewed"),
+    );
     if (viewedCalls.length > 0) break;
     await new Promise((r) => setTimeout(r, 10));
   }
@@ -270,7 +277,10 @@ void test("a whitespace flip pushes nothing for an already Viewed file", async (
   await s.setMode("hidden");
   await new Promise((r) => setTimeout(r, 100));
 
-  viewedCalls = s.gh.calls().filter((c) => c.some((arg) => arg.includes("markFileAsViewed")));
+  viewedCalls = viewedRequestsOf(s.gh).filter((r) =>
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    (r.body as { query: string }).query.includes("markFileAsViewed"),
+  );
   assert.equal(viewedCalls.length, 1);
 });
 
@@ -326,26 +336,21 @@ void test("a stale Undo after a mode toggle is rejected without withdrawing View
   const undoRes = await s.write("review/undo", {}, "hidden");
   assert.equal(undoRes.status, 400);
 
-  let viewedCalls: string[][] = [];
+  let viewedCalls: ReturnType<typeof viewedRequestsOf> = [];
   for (let i = 0; i < 200; i++) {
-    viewedCalls = s.gh
-      .calls()
-      .filter((c) =>
-        c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-      );
+    viewedCalls = viewedRequestsOf(s.gh);
     if (viewedCalls.length > 0) {
       await new Promise((r) => setTimeout(r, 50));
-      viewedCalls = s.gh
-        .calls()
-        .filter((c) =>
-          c.some((arg) => arg.includes("markFileAsViewed") || arg.includes("unmarkFileAsViewed")),
-        );
+      viewedCalls = viewedRequestsOf(s.gh);
       break;
     }
     await new Promise((r) => setTimeout(r, 10));
   }
   assert.equal(viewedCalls.length, 1);
-  assert.ok(viewedCalls[0]!.some((arg) => arg.includes("markFileAsViewed")));
+  assert.ok(
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    (viewedCalls[0]!.body as { query: string }).query.includes("markFileAsViewed"),
+  );
 });
 
 void test("pushViewedForModeFlip excludes nothingToReview files and includes completed real files", async (t) => {

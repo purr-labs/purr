@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import type { Session } from "../../src/review.ts";
 import { withLedger } from "./ledger.ts";
+import { fakeAccount } from "./fakeGitHubEngine.ts";
 
 export interface SinceScenario {
   name: string;
@@ -177,4 +178,5 @@ export const sessionFor = (
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir: root,
   reviewCommits,
+  account: fakeAccount(),
 });

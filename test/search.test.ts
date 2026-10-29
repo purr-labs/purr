@@ -3,8 +3,8 @@ import assert from "node:assert/strict";
 
 import type { FinderScope, SearchResultPr } from "@purr/api-types";
 
-import { createGhBudget } from "../src/ghBudget.ts";
-import { searchPrs as ghSearchPrs } from "../src/github.ts";
+import { createGitHubBudget } from "../src/githubBudget.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import {
   createPrSearcher,
   createRecentsProvider,
@@ -13,7 +13,8 @@ import {
   parseScopeParam,
   type RemoteSearchRequest,
 } from "../src/search.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 
 const result = (overrides: Partial<SearchResultPr> = {}): SearchResultPr => ({
   owner: "octo",
@@ -27,7 +28,30 @@ const GLOBAL: FinderScope = { kind: "global" };
 const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
 
 /** A budget with no reported numbers: everything is spendable. */
-const openBudget = (now: () => number = () => 0) => createGhBudget({ now });
+const openBudget = (now: () => number = () => 0) => createGitHubBudget({ now });
+
+const createTestBudget = (gh: FakeGitHub, now: () => number) =>
+  createGitHubBudget({
+    now,
+    lookupResetAt: async (bucket: string) => {
+      try {
+        const lease = await gh.account.lease();
+        const res = await gh.http(lease, {
+          method: "GET",
+          endpoint: "rest",
+          path: "/rate_limit",
+          write: false,
+        });
+        if (res.status < 200 || res.status >= 300) return null;
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+        const parsed = JSON.parse(res.body) as { resources?: Record<string, { reset?: number }> };
+        const reset = parsed?.resources?.[bucket]?.reset;
+        return typeof reset === "number" ? new Date(reset * 1000).toISOString() : null;
+      } catch {
+        return null;
+      }
+    },
+  });
 
 /* ---------------------------------------------------------- mergeSearchPrs */
 
@@ -96,7 +120,7 @@ const stubSearcher = ({
   now?: () => number;
   rows?: (request: RemoteSearchRequest) => SearchResultPr[];
   total?: (request: RemoteSearchRequest) => number;
-  budget?: ReturnType<typeof createGhBudget>;
+  budget?: ReturnType<typeof createGitHubBudget>;
   recents?: SearchResultPr[];
 } = {}) => {
   const asked: RemoteSearchRequest[] = [];
@@ -435,9 +459,9 @@ void test("offline spends nothing: no tier spawns a doomed process", async () =>
   // purr already KNOWS whether gh can reach GitHub — every gh call reports in.
   // Without consulting that, one keystroke fired three processes and waited out
   // their DNS timeouts to rediscover it, three times.
-  const { resetForTests, reportGhFailure } = await import("../src/connectivity.ts");
+  const { resetForTests, reportGitHubFailure } = await import("../src/connectivity.ts");
   resetForTests();
-  reportGhFailure({ stderr: "dial tcp: lookup api.github.com: no such host" });
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   try {
     const { search, asked } = stubSearcher({ recents: [result({ source: "open" })] });
     const payload = await search({ query: "theme", scope: PURR });
@@ -469,9 +493,9 @@ void test("an offline gh failure is reported as offline, not as a broken search"
     now: () => 0,
     remote: () =>
       Promise.reject(
-        Object.assign(new Error("exit 1"), {
-          stderr: 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com',
-        }),
+        new GitHubNetworkError(
+          'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com',
+        ),
       ),
   });
   const payload = await search({ query: "theme", scope: GLOBAL });
@@ -587,22 +611,37 @@ const settledPrefixes = (query: string): string[] =>
     (prefix) => prefix.trim(),
   );
 
-const graphqlBody = (stdin: string | undefined): { q: string } => {
-  // oxlint-disable-next-line no-unsafe-type-assertion -- the fake recorded searchPrs's own body
-  const parsed = JSON.parse(stdin ?? "{}") as { variables?: { q?: string } };
-  return { q: parsed.variables?.q ?? "" };
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === "object" && v !== null && !Array.isArray(v);
+
+const graphqlBody = (req: FakeRecordedRequest | undefined): { q: string } => {
+  if (isRecord(req?.body)) {
+    const raw = typeof req.body === "string" ? JSON.parse(req.body) : req.body;
+    if (isRecord(raw) && isRecord(raw.variables) && typeof raw.variables.q === "string") {
+      return { q: raw.variables.q };
+    }
+  }
+  return { q: "" };
 };
 
+const getSearchRequests = (gh: FakeGitHub): FakeRecordedRequest[] =>
+  gh.requests().filter((r) => {
+    const q = typeof r.body === "string" ? r.body : JSON.stringify(r.body ?? {});
+    return r.endpoint === "graphql" && q.includes("search(query:$q");
+  });
+
 const graphqlSearcher = (
-  budget: ReturnType<typeof createGhBudget>,
+  budget: ReturnType<typeof createGitHubBudget>,
   now: () => number,
+  gh: FakeGitHub,
 ): ReturnType<typeof createPrSearcher> =>
   createPrSearcher({
     recents: () => [],
     budget,
     now,
+    github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await ghSearchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request);
       return { prs: rows, total };
     },
   });
@@ -630,7 +669,7 @@ const RESPONSE = (issueCount: number): string =>
   });
 
 void test("rate budget: a 22-char typing session in global scope costs one call per settled query", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const prefixes = settledPrefixes(SESSION_QUERY);
   // One canned answer per possible spawn, all rule-matched so concurrency is
   // irrelevant; the ASSERTION is on how many are actually consumed.
@@ -640,13 +679,14 @@ void test("rate budget: a 22-char typing session in global scope costs one call 
   const search = graphqlSearcher(
     openBudget(() => clock),
     () => clock,
+    gh,
   );
   for (const prefix of prefixes) {
     clock += 300; // one settled query per keystroke: hunt-and-peck cadence
     await search({ query: prefix, scope: GLOBAL });
   }
 
-  const bodies = gh.recorded().map((call) => graphqlBody(call.stdin));
+  const bodies = getSearchRequests(gh).map((call) => graphqlBody(call));
   const involves = bodies.filter((body) => body.q.includes("involves:@me"));
   const texts = bodies.filter((body) => !body.q.includes("involves:@me"));
 
@@ -664,7 +704,7 @@ void test("rate budget: a 22-char typing session in global scope costs one call 
     remoteSettles,
     `at most one spawn per settled query (${texts.length} spawns for ${remoteSettles} distinct settles)`,
   );
-  assert.equal(gh.recorded().length, remoteSettles + 1);
+  assert.equal(getSearchRequests(gh).length, remoteSettles + 1);
   assert.equal(
     new Set(texts.map((body) => body.q)).size,
     texts.length,
@@ -672,19 +712,19 @@ void test("rate budget: a 22-char typing session in global scope costs one call 
   );
   // The old code's number, for the record: 8x2 + 1 + 13x3 = 56 REST searches
   // against a 30/MINUTE bucket. These are 1-point GraphQL calls out of 5000/hr.
-  assert.ok(gh.recorded().length <= 22, `${gh.recorded().length} calls, was 56`);
+  assert.ok(getSearchRequests(gh).length <= 22, `${getSearchRequests(gh).length} calls, was 56`);
   assert.ok(
     bodies.every((body) => body.q.startsWith("is:pr is:open")),
     "every call is a PR search, never an issue search",
   );
   t.diagnostic(
-    `global scope: ${prefixes.length} settles -> ${gh.recorded().length} spawns ` +
+    `global scope: ${prefixes.length} settles -> ${getSearchRequests(gh).length} spawns ` +
       `(${texts.length} text + ${involves.length} involves); was 56`,
   );
 });
 
 void test("rate budget: the same session in a complete repo scope costs exactly one call", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // 37 open PRs: the prefetch holds the WHOLE scope, so nothing else may run.
   gh.respondWhen("search(query:$q", RESPONSE(37));
   for (let i = 0; i < 30; i++) gh.respondWhen("search(query:$q", RESPONSE(37));
@@ -693,6 +733,7 @@ void test("rate budget: the same session in a complete repo scope costs exactly 
   const search = graphqlSearcher(
     openBudget(() => clock),
     () => clock,
+    gh,
   );
   for (const prefix of settledPrefixes(SESSION_QUERY)) {
     clock += 300;
@@ -700,20 +741,25 @@ void test("rate budget: the same session in a complete repo scope costs exactly 
     assert.equal(payload.remote.complete, true, prefix);
   }
 
-  assert.equal(gh.recorded().length, 1, "ONE call for a 22-keystroke session");
-  t.diagnostic(`complete repo scope: 22 settles -> ${gh.recorded().length} spawn`);
+  assert.equal(getSearchRequests(gh).length, 1, "ONE call for a 22-keystroke session");
+  t.diagnostic(`complete repo scope: 22 settles -> ${getSearchRequests(gh).length} spawn`);
   assert.equal(
-    graphqlBody(gh.recorded()[0]?.stdin).q,
+    graphqlBody(getSearchRequests(gh)[0]).q,
     "is:pr is:open repo:faux-org/demo sort:updated-desc",
     "the prefetch is the scope with NO text — that is what makes it reusable",
   );
 });
 
 void test("rate budget: a 403 mid-session spends nothing more until resetAt", async (t) => {
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const prefixes = settledPrefixes(SESSION_QUERY);
-  const RATE_LIMITED =
-    "!error:HTTP 403: API rate limit exceeded for user ID 1234567. (https://api.github.com/graphql)";
+  const RATE_LIMITED = {
+    status: 403,
+    body: {
+      message:
+        "API rate limit exceeded for user ID 1234567. If you reach out to GitHub Support for help, please include the request ID.",
+    },
+  };
   // Two healthy answers (the yours tier and the first text search), then the
   // 403 at settle 5, then healthy answers again — which must NOT be reached
   // until the clock passes resetAt.
@@ -722,19 +768,16 @@ void test("rate budget: a 403 mid-session spends nothing more until resetAt", as
   gh.respondWhen("search(query:$q", RESPONSE(1200));
   gh.respondWhen("search(query:$q", RESPONSE(1200));
   gh.respondWhen("search(query:$q", RATE_LIMITED);
-  // The budget's free reset lookup, then plenty of healthy answers.
-  gh.respond(
-    ...Array.from({ length: 40 }, () => JSON.stringify({ resources: { graphql: { reset: 600 } } })),
-  );
+  gh.respondAlways("GET /rate_limit", JSON.stringify({ resources: { graphql: { reset: 600 } } }));
   for (let i = 0; i < 40; i++) gh.respondWhen("search(query:$q", RESPONSE(1200));
 
   let clock = 0;
-  const budget = createGhBudget({ now: () => clock });
-  const search = graphqlSearcher(budget, () => clock);
+  const budget = createTestBudget(gh, () => clock);
+  const search = graphqlSearcher(budget, () => clock, gh);
 
   /** Spawns whose composed query is a text search (i.e. not the `yours` tier). */
   const textSpawns = (): number =>
-    gh.recorded().filter((call) => !graphqlBody(call.stdin).q.includes("involves:@me")).length;
+    getSearchRequests(gh).filter((call) => !graphqlBody(call).q.includes("involves:@me")).length;
 
   const statuses: string[] = [];
   // The spawn counts AT THE MOMENT the window closed. Captured inside the loop:
@@ -747,7 +790,7 @@ void test("rate budget: a 403 mid-session spends nothing more until resetAt", as
     const status = (await search({ query: prefix, scope: GLOBAL })).remote.status;
     statuses.push(status);
     if (status === "rate-limited" && spawnsAtLimit === null) {
-      spawnsAtLimit = gh.recorded().length;
+      spawnsAtLimit = getSearchRequests(gh).length;
       textAtLimit = textSpawns();
     }
   }
@@ -765,7 +808,7 @@ void test("rate budget: a 403 mid-session spends nothing more until resetAt", as
   // resetAt is 600s (from the lookup); the whole rest of the session is inside
   // the closed window, so not one further spawn is allowed.
   assert.equal(
-    gh.recorded().length,
+    getSearchRequests(gh).length,
     spawnsAtLimit,
     `ZERO spawns across ${refusedSettles} settles inside the closed window`,
   );
@@ -791,27 +834,27 @@ void test("a reopening window is not greeted with a burst: the current query goe
   // Both tiers rate-limited, so both entries expire off the SAME `resetAt`.
   // Without the stagger they retry in the same instant — two or three calls at
   // once, at the worst possible moment (a secondary limit may still be live).
-  const gh = installFakeGh(t, { defaultDeny: true });
-  const RATE_LIMITED =
-    "!error:HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)";
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const RATE_LIMITED = {
+    status: 403,
+    body: { message: "API rate limit exceeded for user ID 1." },
+  };
   // ONE 403 is all it takes: it closes the bucket, so the text tier behind it
   // is refused by the gate without spending a call of its own. Both tiers end
   // up holding a rate-limited entry off the same `resetAt` — which is exactly
   // the burst risk the stagger exists for.
   gh.respondWhen("search(query:$q", RATE_LIMITED);
-  gh.respond(
-    ...Array.from({ length: 20 }, () => JSON.stringify({ resources: { graphql: { reset: 60 } } })),
-  );
+  gh.respondAlways("GET /rate_limit", JSON.stringify({ resources: { graphql: { reset: 60 } } }));
   for (let i = 0; i < 10; i++) gh.respondWhen("search(query:$q", RESPONSE(1200));
 
   let clock = 0;
-  const budget = createGhBudget({ now: () => clock });
-  const search = graphqlSearcher(budget, () => clock);
+  const budget = createTestBudget(gh, () => clock);
+  const search = graphqlSearcher(budget, () => clock, gh);
 
   const limited = await search({ query: "theme", scope: GLOBAL });
   assert.equal(limited.remote.status, "rate-limited");
   const searches = (): number =>
-    gh.recorded().filter((call) => graphqlBody(call.stdin).q.startsWith("is:pr")).length;
+    getSearchRequests(gh).filter((call) => graphqlBody(call).q.startsWith("is:pr")).length;
   assert.equal(searches(), 1, "the tier behind the 403 was refused by the gate, not sent");
   const atLimit = searches();
 
@@ -839,16 +882,17 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
   // only thing that can stop a repeat. `resetAt` is 600s out and the TTL is 60s,
   // and the probe happens at 100s: inside the window, past the TTL. Correct code
   // makes no call; the mutant refetches.
-  const gh = installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true });
   // Every search sends the same GraphQL query TEXT (only the `q` variable
   // differs), so a rule cannot be aimed by content — only by position. The
   // tiers run in order, so rule 0 answers `yours` and rule 1 answers the text
   // search, which is the one that must be rate-limited here.
   gh.respondWhen("search(query:$q", RESPONSE(1200));
-  gh.respondWhen(
-    "search(query:$q",
-    "!error:HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)",
-  );
+  gh.respondWhen("search(query:$q", {
+    status: 403,
+    body: { message: "API rate limit exceeded for user ID 1." },
+  });
+  gh.respondAlways("GET /rate_limit", JSON.stringify({ resources: { graphql: { reset: 600 } } }));
   gh.respond(
     ...Array.from({ length: 20 }, () => JSON.stringify({ resources: { graphql: { reset: 600 } } })),
   );
@@ -863,21 +907,22 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
     recents: () => [],
     budget: openGate,
     now: () => clock,
+    github: gh.github,
     remote: async (request) => {
-      const { rows, total } = await ghSearchPrs(request);
+      const { rows, total } = await gh.github.searchPrs(request);
       return { prs: rows, total };
     },
   });
 
   const first = await search({ query: "theme", scope: GLOBAL });
   assert.equal(first.remote.status, "rate-limited");
-  const spawns = gh.recorded().length;
+  const spawns = getSearchRequests(gh).length;
 
   clock = 100_000; // past the 60s TTL, still 500s inside the closed window
   const repeat = await search({ query: "theme", scope: GLOBAL });
   assert.equal(repeat.remote.status, "rate-limited");
   assert.equal(
-    gh.recorded().length,
+    getSearchRequests(gh).length,
     spawns,
     "the rate-limited entry lives until resetAt, not until the ordinary TTL",
   );
@@ -885,5 +930,5 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
   clock = 600_001; // past resetAt
   const recovered = await search({ query: "theme", scope: GLOBAL });
   assert.equal(recovered.remote.status, "ok");
-  assert.ok(gh.recorded().length > spawns, "and it does retry once the window reopens");
+  assert.ok(getSearchRequests(gh).length > spawns, "and it does retry once the window reopens");
 });

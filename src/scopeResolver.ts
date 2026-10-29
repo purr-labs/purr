@@ -12,6 +12,7 @@ import * as connectivity from "./connectivity.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 import { publishOn, type Ledger } from "./ledger.ts";
+import type { Account, Lease } from "./account/account.ts";
 
 import * as git from "./git.ts";
 import {
@@ -37,6 +38,7 @@ export interface ScopeSession extends PrRelativeSession {
   pr: { commits: readonly { oid: string }[] };
   reviewCommits?: readonly string[];
   ledger?: Ledger;
+  account: Account;
 }
 
 export interface ResolvedScope {
@@ -112,17 +114,28 @@ export interface ScopeDeps {
   reviewCommits?: readonly string[];
 }
 
-export const createScopeDeps = (
-  options: {
-    connectivity?: connectivity.Connectivity;
-  } = {},
-): ScopeDeps => ({
+export const createScopeDeps = (options: {
+  connectivity?: connectivity.Connectivity;
+  account: Account;
+}): ScopeDeps => ({
   mergeTree: defaultPrRelativeDeps.mergeTree,
-  fetchOid: git.fetchOid,
+  fetchOid: async (oid: string, dir: string) => {
+    let lease: Lease | null = null;
+    try {
+      lease = await options.account.lease();
+    } catch {
+      lease = null;
+    }
+    return git.fetchOid(oid, dir, { account: options.account, lease });
+  },
   isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
 });
 
-export const defaultScopeDeps: ScopeDeps = createScopeDeps();
+export const defaultScopeDeps: ScopeDeps = {
+  mergeTree: defaultPrRelativeDeps.mergeTree,
+  fetchOid: () => Promise.resolve(false),
+  isOnline: () => connectivity.isOnline(),
+};
 
 /**
  * A since R that couldn't be loaded: the scope falls back to the whole PR,
@@ -600,7 +613,7 @@ export const ensureScopes = async (
   for (const raw of scopes) {
     let scope: Scope;
     try {
-      scope = validateScope(session, raw);
+      scope = validateScope(session, raw, deps);
     } catch {
       continue; // the handler answers 400 with its own message
     }
@@ -814,12 +827,12 @@ export const reresolveScopes = async (
     const key = `${x}\u0000${y}`;
     let pending = pairs.get(key);
     if (!pending) {
-      pending = computePrRelativeResolution(session, x, y, { mergeTree: deps.mergeTree }).then(
-        (pair) => {
-          settled.set(key, pair);
-          return pair;
-        },
-      );
+      pending = computePrRelativeResolution(session, x, y, {
+        mergeTree: deps.mergeTree,
+      }).then((pair) => {
+        settled.set(key, pair);
+        return pair;
+      });
       pairs.set(key, pending);
     }
     return pending;

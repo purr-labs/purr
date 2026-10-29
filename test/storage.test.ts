@@ -23,7 +23,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { join, relative } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { makeBareSlot } from "./helpers/bareSlot.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 import {
   scanCache,
@@ -61,7 +62,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     async (ref, ledger, previous) => {
       // These doubles build their sessions up front: move each onto the
       // ledger the manager acquired, as a real build would have used it.
-      const session = await openFn!(ref, ledger, previous);
+      const session = await openFn(ref, ledger, previous);
       if (session.ledger !== ledger) {
         Object.assign(ledger.state, session.state);
         session.state = ledger.state;
@@ -973,7 +974,7 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
   );
 });
 
-const fakeSession = (dir: string): Session => ({
+const fakeSession = (dir: string, gh?: FakeGitHub): Session => ({
   repo: "o/r",
   // Only identity matters to the manager here; the PR body is never read.
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
@@ -982,14 +983,16 @@ const fakeSession = (dir: string): Session => ({
   base: "base",
   ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
   dir,
+  account: gh?.account ?? fakeAccount(),
+  ...(gh ? { deps: { github: gh.github, connectivity: gh.connectivity } } : {}),
 });
 
 void test("createStorageJanitor.gc re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respondAlways("viewerViewedState", "!error");
   const { cache } = useTempDirs(t);
   const dir = makeClone(cache, "o", "r", daysAgo(40));
-  const sessions = createSessionManager(() => fakeSession(dir));
+  const sessions = createSessionManager(() => fakeSession(dir, gh));
 
   const storage = createStorageJanitor();
   storage.attachSessions(sessions);
@@ -1012,6 +1015,41 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
     "protected NOW — the confirmed list from before must not force it",
   );
   assert.ok(existsSync(dir), "never actually touched");
+});
+
+void test("createStorageJanitor protects GHES mid-clone sessions via account host", async (t) => {
+  const ghesHost = "ghe.corp.internal";
+  const { cache } = useTempDirs(t);
+  const dir = makeBareSlot(join(cache, "repos", ghesHost, "o", "ghes-repo"));
+  const fetchHead = join(dir, "FETCH_HEAD");
+  writeFileSync(fetchHead, "deadbeef\t\tbranch 'main' of https://ghe.corp.internal/o/ghes-repo\n");
+  const stale = daysAgo(40);
+  utimesSync(fetchHead, stale, stale);
+
+  const ref = { owner: "o", repo: "ghes-repo", number: 1 };
+
+  let resolveOpen!: (s: Session) => void;
+  const openPromise = new Promise<Session>((resolve) => {
+    resolveOpen = resolve;
+  });
+
+  const gh = fakeGitHub(t);
+  const sessions = createSessionManager(() => openPromise);
+
+  const storage = createStorageJanitor();
+  storage.attachSessions(sessions, ghesHost);
+
+  const inFlightOpen = sessions.open(ref);
+
+  const plan = await storage.gc({ dryRun: true });
+  assert.equal(
+    plan.evicted.some((e) => e.repo === "o/ghes-repo"),
+    false,
+    "GHES clone is protected while open is in flight",
+  );
+
+  resolveOpen(fakeSession(dir, gh));
+  await inFlightOpen;
 });
 
 void test("createStorageJanitor.gc restricts eviction to the confirmed repos list — a fresh-plan repo outside it is kept, not evicted", async (t) => {

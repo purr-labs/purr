@@ -13,6 +13,7 @@ import { createLedger, ledgerKey, NotOwnerError, type Ledger } from "./ledger.ts
 import { tryLock as realTryLock, type PrLock } from "./prLock.ts";
 import { clearTransactions } from "./reviewUndo.ts";
 import * as store from "./state.ts";
+import { storageRoot } from "./hostStorage.ts";
 
 export interface OwnerInfo {
   host: string;
@@ -56,11 +57,12 @@ export interface PrOwnersOptions {
   onRelease?: (ledger: Ledger) => void;
   /** After a ledger's lock is acquired and held: notified with the new ledger. */
   onAcquire?: (ledger: Ledger) => void;
+  host?: string | (() => string);
 }
 
 export interface PrOwners {
   /** The ledger for the PR, acquiring it (and releasing an idle PR past the budget) if needed. */
-  acquire(repo: string, number: number): Promise<Ledger>;
+  acquire(repo: string, number: number, host?: string): Promise<Ledger>;
   /** The held, not-closing ledger for the PR, if any. */
   get(repo: string, number: number): Ledger | undefined;
   /** Keys of the PRs whose locks are held (closing ones included). */
@@ -84,24 +86,28 @@ export interface PrOwners {
 }
 
 /** The owner file of a PR, as a process the lock refused reads it. */
-export const readOwner = (repo: string, number: number): OwnerInfo | null => {
+export const readOwner = (
+  repo: string,
+  number: number,
+  host: string = "github.com",
+): OwnerInfo | null => {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(readFileSync(store.ownerFileFor(repo, number), "utf8"));
+    parsed = JSON.parse(readFileSync(store.ownerFileFor(repo, number, host), "utf8"));
   } catch {
     return null;
   }
   if (typeof parsed !== "object" || parsed === null) return null;
-  const host = "host" in parsed ? parsed.host : undefined;
+  const h = "host" in parsed ? parsed.host : undefined;
   const pid = "pid" in parsed ? parsed.pid : undefined;
   const port = "port" in parsed ? parsed.port : undefined;
   const cwd = "cwd" in parsed ? parsed.cwd : undefined;
   const instance = "instance" in parsed ? parsed.instance : undefined;
-  if (typeof host !== "string" || typeof pid !== "number" || typeof cwd !== "string") return null;
+  if (typeof h !== "string" || typeof pid !== "number" || typeof cwd !== "string") return null;
   // A process on another host is never reachable (spec §2.5, Scope).
-  const reachable = host === hostname() && typeof port === "number" ? port : null;
+  const reachable = h === hostname() && typeof port === "number" ? port : null;
   return {
-    host,
+    host: h,
     pid,
     port: reachable,
     cwd,
@@ -113,6 +119,7 @@ interface Held {
   ledger: Ledger;
   lock: PrLock;
   lastUsed: number;
+  host: string;
   /** Set once a release started; resolves when the lock is closed. */
   releasing?: Promise<void>;
 }
@@ -137,6 +144,7 @@ export const createPrOwners = ({
   info = () => ({ port: null, cwd: process.cwd() }),
   onRelease,
   onAcquire,
+  host: hostOption,
 }: PrOwnersOptions = {}): PrOwners => {
   const held = new Map<string, Held>();
   const acquiring = new Map<string, Promise<Ledger>>();
@@ -147,7 +155,10 @@ export const createPrOwners = ({
   /** Set by `closeAll`: no acquisition lands after it. */
   let closed = false;
 
-  const writeOwner = (ledger: Ledger): void => {
+  const resolveHost = (override?: string): string =>
+    override ?? (typeof hostOption === "function" ? hostOption() : (hostOption ?? "github.com"));
+
+  const writeOwner = (ledger: Ledger, host: string): void => {
     const { cwd, port: infoPort } = info();
     const owner: OwnerInfo = {
       host: hostname(),
@@ -156,7 +167,7 @@ export const createPrOwners = ({
       port: port ?? infoPort,
       cwd,
     };
-    const file = store.ownerFileFor(ledger.repo, ledger.number);
+    const file = store.ownerFileFor(ledger.repo, ledger.number, host);
     const temp = `${file}.${process.pid}.tmp`;
     try {
       writeFileSync(temp, JSON.stringify(owner));
@@ -192,7 +203,9 @@ export const createPrOwners = ({
         console.error(`purr: releasing ${key} failed`, error);
       } finally {
         // The owner file goes first: once the lock is free it names nobody.
-        rmSync(store.ownerFileFor(entry.ledger.repo, entry.ledger.number), { force: true });
+        rmSync(store.ownerFileFor(entry.ledger.repo, entry.ledger.number, entry.host), {
+          force: true,
+        });
         entry.lock.close();
         held.delete(key);
       }
@@ -243,7 +256,12 @@ export const createPrOwners = ({
     return turn;
   };
 
-  const acquireNow = async (repo: string, number: number, key: string): Promise<Ledger> => {
+  const acquireNow = async (
+    repo: string,
+    number: number,
+    key: string,
+    resolvedHost: string,
+  ): Promise<Ledger> => {
     await held.get(key)?.releasing;
     await makeRoom();
     // The slot is given back the moment the lock is held (it then counts in
@@ -255,7 +273,7 @@ export const createPrOwners = ({
       reserved -= 1;
     };
     try {
-      return await lockAndLoad(repo, number, key, giveBack);
+      return await lockAndLoad(repo, number, key, giveBack, resolvedHost);
     } finally {
       giveBack();
     }
@@ -267,38 +285,40 @@ export const createPrOwners = ({
     number: number,
     key: string,
     onHeld: () => void,
+    resolvedHost: string,
   ): Promise<Ledger> => {
     if (closed) throw new NotOwnerError(key);
-    mkdirSync(store.stateDir(), { recursive: true });
-    const lock = await tryLock(store.lockFileFor(repo, number));
-    if (!lock) throw new OwnedElsewhereError(readOwner(repo, number));
+    mkdirSync(storageRoot("state", resolvedHost), { recursive: true });
+    const lock = await tryLock(store.lockFileFor(repo, number, resolvedHost));
+    if (!lock) throw new OwnedElsewhereError(readOwner(repo, number, resolvedHost));
     if (closed) {
       lock.close();
       throw new NotOwnerError(key);
     }
     try {
-      const state = store.load(repo, number);
+      const state = store.load(repo, number, resolvedHost);
       // Writing the epoch touches the file: a state file from before
       // `lastInteractionAt` keeps its recents position from its mtime now.
-      state.lastInteractionAt ??= store.currentInteractionStamp(repo, number);
+      state.lastInteractionAt ??= store.currentInteractionStamp(repo, number, resolvedHost);
       const epoch = (state.epoch ?? 0) + 1;
       state.epoch = epoch;
-      store.save(repo, number, state);
+      store.save(repo, number, state, resolvedHost);
       let lastUsed = now();
       const ledger = createLedger({
         repo,
         number,
         epoch,
         state,
+        save: (r, p, s) => store.save(r, p, s, resolvedHost),
         onAdmit: () => {
           const entry = held.get(key);
           if (entry) entry.lastUsed = now();
           else lastUsed = now();
         },
       });
-      held.set(key, { ledger, lock, lastUsed });
+      held.set(key, { ledger, lock, lastUsed, host: resolvedHost });
       onHeld();
-      writeOwner(ledger);
+      writeOwner(ledger, resolvedHost);
       onAcquire?.(ledger);
       for (const listener of acquireListeners) listener(ledger);
       return ledger;
@@ -309,7 +329,7 @@ export const createPrOwners = ({
   };
 
   return {
-    acquire: (repo, number) => {
+    acquire: (repo, number, overrideHost) => {
       const key = ledgerKey(repo, number);
       if (closed) return Promise.reject(new NotOwnerError(key));
       const current = held.get(key);
@@ -319,7 +339,8 @@ export const createPrOwners = ({
       }
       const running = acquiring.get(key);
       if (running) return running;
-      const work = acquireNow(repo, number, key).finally(() => acquiring.delete(key));
+      const resolvedHost = resolveHost(overrideHost);
+      const work = acquireNow(repo, number, key, resolvedHost).finally(() => acquiring.delete(key));
       acquiring.set(key, work);
       return work;
     },
@@ -375,7 +396,7 @@ export const createPrOwners = ({
     },
     setPort: (p) => {
       port = p;
-      for (const h of held.values()) writeOwner(h.ledger);
+      for (const h of held.values()) writeOwner(h.ledger, h.host);
     },
   };
 };

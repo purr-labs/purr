@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import http from "node:http";
 
 import { startServer } from "../src/server.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   BOOT_ID,
   EventBroker,
@@ -100,11 +101,14 @@ const startTestServer = async (
   resetForTests();
   const eventBroker =
     brokerOrOptions instanceof EventBroker ? brokerOrOptions : new EventBroker(brokerOrOptions);
+  const gh = fakeGitHub(t, { defaultDeny: true });
   const server = await startServer({
     initial: null,
     port: 0,
     open: false,
     eventBroker,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
 
   t.after(() => {

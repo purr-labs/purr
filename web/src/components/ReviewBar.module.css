@@ -134,3 +134,31 @@
   align-items: center;
   gap: var(--space-2, 4px);
 }
+
+.held-outbox {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 4px);
+  margin: var(--space-4, 8px) 0;
+}
+
+.held-outbox-item {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2, 4px);
+  padding: var(--space-4, 8px);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--r-control);
+  background: var(--bg-sunken);
+  font-size: var(--fs-small);
+}
+
+.held-outbox-text {
+  color: var(--text);
+}
+
+.held-outbox-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2, 4px);
+}

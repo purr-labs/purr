@@ -3,7 +3,7 @@
 // reviewersAssigneesRoute.test.ts.
 //
 // THE RULE THIS FILE ENFORCES: no test in it may ever merge a real PR. Every
-// fixture installs `installFakeGh(t, { defaultDeny: true })`, which exits 1 on
+// fixture installs `fakeGitHub(t, { defaultDeny: true })`, which exits 1 on
 // ANY GraphQL body containing `mutation` unless a `respondWhen` rule was
 // registered for it, and on any unanswered call at all. So a test that forgets a
 // rule fails loudly rather than silently receiving `{}`, and a mutation can only
@@ -21,7 +21,8 @@ import { readFileSync } from "node:fs";
 
 import { pollObservationFrom, pollerOf } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
-import { reportGhFailure } from "../src/connectivity.ts";
+import { reportGitHubFailure } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { MergeReadPayload, PrChecksPayload } from "@purr/api-types";
 import {
   boxJson,
@@ -30,6 +31,7 @@ import {
   noSubmission,
   mergedStatus,
 } from "./helpers/mergeRouteFixture.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const closedStatus = (headOid: string): string =>
   JSON.stringify({
@@ -69,7 +71,7 @@ void test("GET .../merge derives the box from one GraphQL read", async (t) => {
   assert.equal(box.branchDeletion.offered, true);
   assert.equal(box.mergeDisabled, false);
   // Exactly one gh call, and it was a read.
-  assert.equal(gh.calls().length, 1);
+  assert.equal(gh.requests().length, 1);
   noSubmission(gh);
   assert.equal(box.stack, null, "a non-stacked PR carries no stack");
 });
@@ -94,7 +96,7 @@ void test("GET .../merge applies server-side lifecycle override when poller stat
   const { pr, headOid, gh, server } = await openFixture(t);
   const poller = pollerOf(server);
   assert.ok(poller);
-  gh.respondWhen("pr view 1", mergedStatus(headOid));
+  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(mergedStatus(headOid)));
   await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
 
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
@@ -111,7 +113,7 @@ void test("GET .../merge clears cancelActions when a queued PR is reported MERGE
   const { pr, headOid, gh, server } = await openFixture(t);
   const poller = pollerOf(server);
   assert.ok(poller);
-  gh.respondWhen("pr view 1", mergedStatus(headOid));
+  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(mergedStatus(headOid)));
   await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
 
   gh.respondWhen(
@@ -137,7 +139,7 @@ void test("GET .../merge applies server-side lifecycle override when poller stat
   const { pr, headOid, gh, server } = await openFixture(t);
   const poller = pollerOf(server);
   assert.ok(poller);
-  gh.respondWhen("pr view 1", closedStatus(headOid));
+  gh.respondWhen("PurrPullRequestStatus", rawPrResponse(closedStatus(headOid)));
   await poller.pollNow({ owner: "octo", repo: "smoke", number: 1 });
 
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
@@ -233,9 +235,11 @@ void test("GET .../merge asks for the base branch's merge queue by name", async 
   const { pr, headOid, gh } = await openFixture(t);
   gh.respondWhen("viewerMergeHeadlineText", boxJson(headOid));
   assert.equal((await fetch(`${pr}/merge`)).status, 200);
-  const [read] = gh.recorded();
-  assert.ok(read!.args.includes("base=main"), `base variable missing from ${read!.args.join(" ")}`);
-  assert.ok(read!.args.includes("number=1"));
+  const [read] = gh.requests();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const vars = (read?.body as { variables?: Record<string, unknown> })?.variables ?? {};
+  assert.equal(vars.base, "main", "base variable missing");
+  assert.equal(vars.number, 1);
 });
 
 void test("GET .../merge reports a READ viewer as having no write access", async (t) => {
@@ -254,14 +258,14 @@ void test("GET .../merge offline answers the persisted operations without touchi
   // Offline, a merge read still shows what purr recorded (async-merge spec §3.6);
   // it just has no fresh box to offer.
   const { pr, gh } = await openFixture(t);
-  const before = gh.calls().length;
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  const before = gh.requests().length;
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   const res = await fetch(`${pr}/merge`);
   assert.equal(res.status, 200);
   const read = await json<MergeReadPayload>(res);
   assert.equal(read.box, null);
   assert.equal(read.boxError?.code, "offline");
-  assert.equal(gh.calls().length, before, "no gh call happened");
+  assert.equal(gh.requests().length, before, "no gh call happened");
 });
 
 void test("GET .../merge reports the kill switch in the payload", async (t) => {
@@ -346,14 +350,9 @@ void test("the poll's mergeability reaches a mutation's checks response", async 
     "requestReviews",
     JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }),
   );
-  // `acknowledgeOwnUpdate`'s refetch is `gh pr view --json …`, NOT GraphQL, so no
-  // `respondWhen` rule can match it (rules match query text) — it has to come
-  // off the FIFO queue, whose index counts every call including the two the
-  // rules above answer. Hence two ignored slots, then the status payload.
-  gh.respond(
-    "{}",
-    "{}",
-    JSON.stringify({
+  gh.respondWhen(
+    "PurrPullRequestStatus",
+    rawPrResponse({
       headRefOid: headOid,
       updatedAt: "2026-09-01T00:05:00Z",
       statusCheckRollup: [],
@@ -368,7 +367,7 @@ void test("the poll's mergeability reaches a mutation's checks response", async 
   );
   const mutated = await fetch(`${pr}/review/reviewers`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({ login: "alice" }),
   });
   assert.equal(mutated.status, 200);

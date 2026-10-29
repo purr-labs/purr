@@ -406,7 +406,7 @@ fi
 BODY
         ;;
     esac
-    printf 'exec %s --no-env-file --config=%s %s "$@"\n' \
+    printf 'exec %s --no-env-file --config=%s --use-system-ca %s "$@"\n' \
       "$(sh_quote "$RUNTIME_BIN")" "$(sh_quote "$SERVER_DIR/bunfig.toml")" "$(sh_quote "$SERVER_DIR/cli.mjs")"
   } >"$tmp"
   chmod 755 "$tmp"

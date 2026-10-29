@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { lineMap, lineMapFromDiff } from "../src/git.ts";
@@ -19,6 +19,7 @@ import type { Session } from "../src/review.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 // The LIVE implementation the GET .../lines route calls (`review.blobLinesFor`):
 // there is no second copy of the split/clip rule any more — `git.blobLineArray`
@@ -206,7 +207,7 @@ const makeScratchRepos = (
 };
 
 const prJson = (midOid: string, headOid: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_mapsmoke1",
     number: 1,
     title: "Line map smoke PR",
@@ -273,8 +274,14 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -395,11 +402,15 @@ void test("GET .../linemap: maps between PR blobs; rejects unknown revs/paths (4
   assert.equal(foreign.status, 403);
   // Read-only: whatever the server's background polling asked gh in the
   // meantime, nothing here ever issued a mutation or a non-GET REST call.
-  for (const args of gh.calls()) {
-    assert.ok(!args.includes("-X"), `unexpected explicit method in gh call: ${args.join(" ")}`);
-    assert.ok(
-      !args.some((arg) => /^mutation\b|\bmutation\s*\(/.test(arg)),
-      `unexpected GraphQL mutation: ${args.join(" ")}`,
-    );
+  for (const req of gh.requests()) {
+    if (req.endpoint !== "graphql") {
+      assert.equal(req.method, "GET", `unexpected explicit method: ${req.method}`);
+    } else {
+      const q =
+        typeof req.body === "object" && req.body !== null && "query" in req.body
+          ? String((req.body as Record<string, unknown>).query)
+          : "";
+      assert.ok(!/^mutation\b|\bmutation\s*\(/.test(q), `unexpected GraphQL mutation: ${q}`);
+    }
   }
 });

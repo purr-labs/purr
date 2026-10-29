@@ -90,6 +90,8 @@ import { adoptMode, modeGen } from "./lib/whitespaceMode.ts";
 import { useCachedQueries, useCachedQuery } from "./lib/useCachedQuery.ts";
 import type { BlobRef, LineMapLookup } from "./lib/threadPlacement.ts";
 import { queryClient } from "./queryClient.ts";
+import { DiscardedResponseError, onAccountRevisionChange } from "./api.ts";
+import { dropQueuedIntents } from "./lib/reviewQueue.ts";
 import { settleMergeOperation } from "./lib/mergeOperations.ts";
 import { effectiveContext, prTabKey, upsertTabIdentity, useUi } from "./store.ts";
 import { adopts, SupersededAnswer } from "./lib/adoption.ts";
@@ -462,7 +464,10 @@ export const rangeViewQuery = (ref: PrRefPayload, scope: string) => ({
   },
   staleTime: Infinity,
   retry: (failures: number, error: Error) =>
-    (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
+    (isOwnerChanged(error) ||
+      error instanceof SupersededAnswer ||
+      error instanceof DiscardedResponseError) &&
+    failures < 5,
   retryDelay: (failures: number) => 250 * 2 ** failures,
   retryOnMount: false,
 });
@@ -659,7 +664,10 @@ export const sessionQueryOptions = (ref: PrRefPayload) => ({
   // The server was letting the PR go when this read came: read it again,
   // which acquires it afresh, once the release has had a moment to finish.
   retry: (failures: number, error: Error) =>
-    (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
+    (isOwnerChanged(error) ||
+      error instanceof SupersededAnswer ||
+      error instanceof DiscardedResponseError) &&
+    failures < 5,
   retryDelay: (failures: number) => 250 * 2 ** failures,
   queryFn: async ({
     client = queryClient,
@@ -744,17 +752,55 @@ export const useMentionUrlResolver = (): ((login: string) => string) => {
   );
 };
 
+const subscribeBootHost = (callback: () => void): (() => void) =>
+  queryClient.getQueryCache().subscribe((event) => {
+    if (event.query.queryKey[0] === "boot") {
+      callback();
+    }
+  });
+
+const getBootHost = (): string =>
+  queryClient.getQueryData<BootPayload>(["boot"])?.host ?? "github.com";
+
+export const isGitHubDerivedQuery = (query: Query): boolean => {
+  const first = query.queryKey[0];
+  if (typeof first !== "string") return false;
+  return (
+    first !== "boot" &&
+    first !== "connectivity" &&
+    first !== "storage" &&
+    first !== "auth" &&
+    first !== "whitespace-mode"
+  );
+};
+
+export const handleAccountRevisionChange = async (
+  client: QueryClient = queryClient,
+): Promise<void> => {
+  await client.cancelQueries({ predicate: isGitHubDerivedQuery });
+  client.removeQueries({ predicate: isGitHubDerivedQuery });
+  resetTabIdentityAttempts();
+  useUi.setState({ identities: {} });
+  dropQueuedIntents();
+  void client.invalidateQueries({ queryKey: ["boot"], refetchType: "all" });
+};
+
+onAccountRevisionChange(async () => {
+  await handleAccountRevisionChange(queryClient);
+});
+
 /**
  * Resolves an image URL: absolute URLs pass through; relative URLs are resolved
  * to the PR-scoped raw blob endpoint.
  */
 export const useImageUrlResolver = (): ((url: string) => string) => {
   const pr = useRoutedPr();
+  const accountHost = useSyncExternalStore(subscribeBootHost, getBootHost, getBootHost);
   return useCallback(
     (url: string) => {
       const proxied = (() => {
         try {
-          return assetProxyEntry(new URL(url)) !== null;
+          return assetProxyEntry(new URL(url), accountHost) !== null;
         } catch {
           return false;
         }
@@ -765,7 +811,7 @@ export const useImageUrlResolver = (): ((url: string) => string) => {
       const cleanPath = url.replace(/^\.?\//, "");
       return `/api/pr/${pr.owner}/${pr.repo}/${String(pr.number)}/raw?path=${encodeURIComponent(cleanPath)}&rev=head`;
     },
-    [pr],
+    [pr, accountHost],
   );
 };
 
@@ -804,7 +850,10 @@ export const marksQueryOptions = (ref: PrRefPayload, scope: string) => {
   return {
     queryKey: marksKey(ref, normalizedScope),
     retry: (failures: number, error: Error) =>
-      (isOwnerChanged(error) || error instanceof SupersededAnswer) && failures < 5,
+      (isOwnerChanged(error) ||
+        error instanceof SupersededAnswer ||
+        error instanceof DiscardedResponseError) &&
+      failures < 5,
     retryDelay: (failures: number) => 250 * 2 ** failures,
     queryFn: async ({
       client = queryClient,
@@ -3127,6 +3176,11 @@ export const useBoot = (enabled: boolean): UseQueryResult<BootPayload> =>
     enabled,
     staleTime: Infinity,
     queryFn: () => api<BootPayload>("/api/boot", { signal: AbortSignal.timeout(BOOT_TIMEOUT_MS) }),
+    // A boot answered across an account switch is discarded while the
+    // revision resyncs; asking again keeps the PR the CLI opened.
+    retry: (failures: number, error: Error) =>
+      error instanceof DiscardedResponseError && failures < 5,
+    retryDelay: (failures: number) => 250 * 2 ** failures,
   });
 
 /** Saved purr sessions plus the cwd repo's open PRs, for the landing list. */

@@ -1,0 +1,208 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
+
+void test("mutation admission: switch source to B, advance TTL, POST reaction with A revision -> 409 and zero remote writes", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "mutation-admit-reaction-");
+  const base = commitFile(root, "a", "a", "base");
+  const head = commitFile(root, "a", "b", "head");
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+  });
+
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+
+  const revA = gh.account.revision();
+  const stateA = gh.account.state();
+  assert.equal(stateA.kind, "signed-in");
+
+  // Switch source to B and advance past TTL (60s)
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60_001);
+
+  let remoteWriteAttempted = false;
+  const origAddReaction = gh.github.addReaction;
+  gh.github.addReaction = async (...args) => {
+    remoteWriteAttempted = true;
+    return origAddReaction(...args);
+  };
+  gh.respondWhen(
+    "addReaction",
+    JSON.stringify({ data: { addReaction: { reaction: { content: "THUMBS_UP" } } } }),
+  );
+
+  // Send mutation carrying A's revision
+  const res = await fetch(`${s.pr}/review/reactions`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-purr-account": revA,
+    },
+    body: JSON.stringify({ subjectId: "S", content: "THUMBS_UP" }),
+  });
+
+  assert.equal(res.status, 409);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body["code"], "account-changed");
+  assert.equal(remoteWriteAttempted, false, "must not attempt remote write under new account");
+  const reactionRequests = gh
+    .requests()
+    .filter(
+      (x) =>
+        String(x.body).includes("addReaction") || JSON.stringify(x.body).includes("addReaction"),
+    );
+  assert.equal(reactionRequests.length, 0, "zero remote reaction mutations dispatched");
+});
+
+void test("mutation admission: account switch discovered between read and write steps of review submit throws 409 and does not write as B", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "mutation-admit-submit-");
+  const base = commitFile(root, "a", "a", "base");
+  const head = commitFile(root, "a", "b", "head");
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+  });
+
+  const opened = await fetch(`${s.pr}/session`);
+  assert.equal(opened.status, 200, await opened.text());
+
+  const revA = gh.account.revision();
+
+  // Gate the read step so we can switch accounts between read and write
+  const gate = gh.respondWhenGated(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviews: { nodes: [{ id: "PRR_1", body: "" }] },
+          },
+        },
+      },
+    }),
+  );
+
+  gh.respondWhen(
+    "submitPullRequestReview",
+    JSON.stringify({
+      data: {
+        submitPullRequestReview: {
+          pullRequestReview: {
+            state: "COMMENTED",
+            url: "https://github.com/octo/smoke/pull/1#review",
+          },
+        },
+      },
+    }),
+  );
+
+  const submitPromise = fetch(`${s.pr}/review/submit`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-purr-account": revA,
+    },
+    body: JSON.stringify({ event: "COMMENT", body: "Review text" }),
+  });
+
+  await gate.reached();
+
+  // Switch account to B and discover the switch via lease (e.g. background poll or concurrent request)
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60_001);
+  await gh.account.lease();
+
+  gate.release();
+
+  const res = await submitPromise;
+  assert.equal(res.status, 409);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const body = (await res.json()) as Record<string, unknown>;
+  assert.equal(body["code"], "account-changed");
+
+  const submitRequests = gh
+    .requests()
+    .filter(
+      (x) =>
+        String(x.body).includes("submitPullRequestReview") ||
+        JSON.stringify(x.body).includes("submitPullRequestReview"),
+    );
+  assert.equal(submitRequests.length, 0, "no submit mutation dispatched as B");
+});
+
+void test("source-scan discipline: mutation handlers in server.ts do not reference unadmittedRootGithub", () => {
+  const serverTs = readFileSync(join(import.meta.dirname, "../src/server.ts"), "utf8");
+
+  // Verify that options.github was renamed to unadmittedRootGithub
+  assert.ok(
+    serverTs.includes("github: unadmittedRootGithub"),
+    "server.ts must name root client unadmittedRootGithub",
+  );
+
+  // Extract the prRoutes block
+  const prRoutesStart = serverTs.indexOf("const prRoutes: Record<string, PrRouteHandler> = {");
+  assert.ok(prRoutesStart !== -1, "prRoutes table must exist");
+  const prRoutesEnd = serverTs.indexOf(
+    "const routes: Record<string, RouteHandler> = {",
+    prRoutesStart,
+  );
+  assert.ok(prRoutesEnd !== -1, "routes table must exist");
+  const prRoutesCode = serverTs.slice(prRoutesStart, prRoutesEnd);
+
+  // Extract MUTATION_ROUTES handlers from prRoutesCode
+  // None of the mutation route bodies may contain unadmittedRootGithub
+  const mutationRouteKeys = [
+    "POST review/comments",
+    "PATCH review/comments",
+    "DELETE review/comments",
+    "POST review/replies",
+    "POST review/resolve",
+    "POST review/unresolve",
+    "POST review/reactions",
+    "POST review/body",
+    "POST review/submit",
+    "DELETE review",
+    "POST review/conversation",
+    "PATCH review/conversation",
+    "DELETE review/conversation",
+    "POST outbox/adopt",
+    "POST outbox/discard",
+    "PATCH review/description",
+    "POST merge",
+    "POST merge/delete-branch",
+    "POST merge/enable-auto",
+    "POST merge/disable-auto",
+    "POST merge/dequeue",
+    "POST review/reviewers/request",
+    "POST review/reviewers",
+    "DELETE review/reviewers",
+    "POST review/assignees",
+    "DELETE review/assignees",
+  ];
+
+  for (const key of mutationRouteKeys) {
+    const keyIdx = prRoutesCode.indexOf(`"${key}":`);
+    assert.ok(keyIdx !== -1, `mutation route ${key} must exist in prRoutes`);
+    const nextKeyIdx = prRoutesCode.indexOf('":', keyIdx + key.length + 3);
+    const handlerBody = prRoutesCode.slice(keyIdx, nextKeyIdx !== -1 ? nextKeyIdx : undefined);
+    assert.ok(
+      !handlerBody.includes("unadmittedRootGithub"),
+      `mutation route ${key} must not reference unadmittedRootGithub`,
+    );
+  }
+});

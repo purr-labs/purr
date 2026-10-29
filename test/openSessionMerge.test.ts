@@ -4,14 +4,15 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 
 import { commitViews, openSession } from "../src/review.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testOwners } from "./helpers/ledger.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const shell = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -32,7 +33,7 @@ void test("openSession resolves merge commits, so a PR that merged its base list
     if (previousState === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = previousState;
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = tmpDir(t, "purr-open-merge-");
   const originDir = join(root, "origin.git");
   mkdirSync(originDir, { recursive: true });
@@ -54,39 +55,44 @@ void test("openSession resolves merge commits, so a PR that merged its base list
   shell(clone, "git checkout -q feature && git merge -q --no-edit main");
   const merge = shell(clone, "git rev-parse HEAD");
   shell(clone, `git push -q origin ${mainTip}:refs/heads/main ${merge}:refs/pull/1/head`);
+  shell(clone, "git remote add upstream https://github.com/octo/smoke.git");
 
-  gh.respondWhen("repo view", JSON.stringify({ nameWithOwner: "octo/smoke" }));
   gh.respondWhen(
-    "pr view",
-    JSON.stringify({
-      id: "PR_1",
-      number: 1,
-      title: "t",
-      body: "",
-      url: "https://github.com/octo/smoke/pull/1",
-      author: { login: "smoke" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: merge,
-      isDraft: false,
-      state: "OPEN",
-      additions: 1,
-      deletions: 0,
-      changedFiles: 1,
-      commits: [commit(change), commit(merge)],
-      files: [{ path: "b.txt", additions: 1, deletions: 0 }],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      updatedAt: "2026-09-01T00:00:00Z",
-    }),
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "octo/smoke" } } }),
   );
+  const prPayload = rawPrResponse({
+    id: "PR_1",
+    number: 1,
+    title: "t",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: merge,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    commits: [commit(change), commit(merge)],
+    files: [{ path: "b.txt", additions: 1, deletions: 0 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    updatedAt: "2026-09-01T00:00:00Z",
+  });
+  gh.respondWhen("PurrPullRequest", prPayload);
   const cwd = process.cwd();
   process.chdir(clone);
   t.after(() => process.chdir(cwd));
 
-  const session = await openSession("1", testOwners());
+  const session = await openSession("1", testOwners(), {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   const views = await commitViews(session, "shown");
   assert.deepEqual(
     views.map((view) => view.oid),
@@ -94,4 +100,74 @@ void test("openSession resolves merge commits, so a PR that merged its base list
   );
   assert.equal(views[1]?.baseline, "replayed");
   assert.deepEqual(views[1]?.files, [], "the merge adds nothing of the PR's own");
+});
+
+void test("openSession on a GHES host scopes the ledger and state files to the GHES host", async (t) => {
+  const stateDir = tmpDir(t, "purr-open-ghes-state-");
+  const previousState = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    if (previousState === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = previousState;
+  });
+
+  const ghesHost = "ghes.corp.internal";
+  const gh = fakeGitHub(t, { host: ghesHost });
+  const root = tmpDir(t, "purr-open-ghes-");
+  const originDir = join(root, "origin.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const clone = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, clone], { stdio: "ignore" });
+  shell(clone, "git config user.email s@s && git config user.name smoke");
+  writeFileSync(join(clone, "a.txt"), "a\n");
+  shell(clone, "git add -A && git commit -qm base");
+  shell(clone, "git branch -M main");
+  const mainTip = shell(clone, "git rev-parse HEAD");
+  shell(clone, `git push -q origin ${mainTip}:refs/heads/main ${mainTip}:refs/pull/1/head`);
+  shell(clone, `git remote add upstream https://${ghesHost}/octo/smoke.git`);
+
+  gh.respondWhen(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "octo/smoke" } } }),
+  );
+  const prPayload = rawPrResponse({
+    id: "PR_1",
+    number: 1,
+    title: "t",
+    body: "",
+    url: `https://${ghesHost}/octo/smoke/pull/1`,
+    author: { login: "smoke" },
+    baseRefName: "main",
+    headRefName: "main",
+    headRefOid: mainTip,
+    isDraft: false,
+    state: "OPEN",
+    additions: 1,
+    deletions: 0,
+    changedFiles: 1,
+    commits: [commit(mainTip)],
+    files: [{ path: "a.txt", additions: 1, deletions: 0 }],
+    updatedAt: "2026-09-01T00:00:00Z",
+  });
+  gh.respondWhen("PurrPullRequest", prPayload);
+  const cwd = process.cwd();
+  process.chdir(clone);
+  t.after(() => process.chdir(cwd));
+
+  const session = await openSession("1", testOwners(), {
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+
+  assert.equal(session.account.host().host, ghesHost);
+  assert.equal(session.ledger.key, `octo/smoke#1`);
+  const ghesStateFile = join(stateDir, ghesHost, "octo__smoke__1.json");
+  assert.equal(existsSync(ghesStateFile), true, "state file written under GHES host folder");
+  const defaultStateFile = join(stateDir, "octo__smoke__1.json");
+  assert.equal(
+    existsSync(defaultStateFile),
+    false,
+    "state file not written under default host folder",
+  );
 });

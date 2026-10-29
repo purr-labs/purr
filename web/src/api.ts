@@ -8,6 +8,9 @@ export class OfflineError extends Error {}
 export const isOfflineError = (error: unknown): error is OfflineError =>
   error instanceof OfflineError;
 
+export const isNetworkError = (error: unknown): error is NetworkError =>
+  error instanceof NetworkError;
+
 /**
  * The local purr server itself did not answer — it is restarting, or the browser
  * has no network at all. Distinguished from every other failure because it says
@@ -104,23 +107,234 @@ export const isTransientError = (error: unknown): boolean =>
   error instanceof NetworkError ||
   (error instanceof ApiError && error.status >= 500);
 
+export class DiscardedResponseError extends Error {
+  constructor(message = "Response discarded: account revision mismatch") {
+    super(message);
+    this.name = "DiscardedResponseError";
+  }
+}
+
+export type AdoptionKind = "boot" | "auth" | "normal";
+
+export type AdoptionResult =
+  | { decision: "adopt"; revision: string }
+  | { decision: "discard+resync"; message: string }
+  | { decision: "discard"; message: string }
+  | { decision: "pass" };
+
+const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
+  "/api/boot": "boot",
+  "/api/auth": "auth",
+};
+
+export const pathKindOf = (path: string): AdoptionKind => {
+  let pathname = path;
+  try {
+    pathname = new URL(path, "http://localhost").pathname;
+  } catch {
+    // keep path as is
+  }
+  return EXACT_PATH_KINDS[pathname] ?? "normal";
+};
+
+export const adoptionOf = (
+  kind: AdoptionKind,
+  requestRev: string | null,
+  responseRev: string | null,
+  payloadRev: string | null,
+  currentRev: string | null,
+): AdoptionResult => {
+  if (kind === "boot") {
+    if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
+      return {
+        decision: "discard+resync",
+        message: "Response discarded: account revision mismatch between header and payload",
+      };
+    }
+    const rev = responseRev ?? payloadRev;
+    if (rev && currentRev === null) {
+      return { decision: "adopt", revision: rev };
+    }
+    return { decision: "pass" };
+  }
+
+  if (kind === "auth") {
+    if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
+      return {
+        decision: "discard",
+        message: "Response discarded: account revision mismatch between header and payload",
+      };
+    }
+    const rev = responseRev ?? payloadRev;
+    if (rev && rev !== currentRev) {
+      return { decision: "adopt", revision: rev };
+    }
+    return { decision: "pass" };
+  }
+
+  // kind === "normal"
+  if (responseRev === null) {
+    return { decision: "pass" };
+  }
+  if (requestRev === null && currentRev === null) {
+    return { decision: "adopt", revision: responseRev };
+  }
+  if (responseRev !== requestRev || responseRev !== currentRev) {
+    if (requestRev === currentRev) {
+      return {
+        decision: "discard+resync",
+        message: "Response discarded: account revision mismatch",
+      };
+    }
+    return {
+      decision: "discard",
+      message: "Response discarded: account revision mismatch",
+    };
+  }
+  return { decision: "pass" };
+};
+
+let currentRevision: string | null = null;
+let inFlightAuth: Promise<unknown> | null = null;
+
+export const getAccountRevision = (): string | null => currentRevision;
+
+type RevisionListener = (rev: string) => void | Promise<void>;
+const revisionListeners = new Set<RevisionListener>();
+
+export const onAccountRevisionChange = (listener: RevisionListener): (() => void) => {
+  revisionListeners.add(listener);
+  return () => {
+    revisionListeners.delete(listener);
+  };
+};
+
+export const setAccountRevision = async (rev: string | null): Promise<void> => {
+  const previous = currentRevision;
+  currentRevision = rev;
+  if (rev !== null && previous !== null && rev !== previous) {
+    for (const listener of revisionListeners) {
+      await listener(rev);
+    }
+  }
+};
+
+export const resetAccountRevisionForTests = (): void => {
+  currentRevision = null;
+  inFlightAuth = null;
+};
+
+const RESYNC_BACKOFF_MS = [500, 1000, 2000, 5000];
+
+export const resyncAuth = async (): Promise<unknown> => {
+  if (inFlightAuth) return inFlightAuth;
+  inFlightAuth = (async () => {
+    let attempt = 0;
+    try {
+      while (true) {
+        try {
+          const response = await fetch("/api/auth");
+          const respRev = response.headers?.get?.("x-purr-account") ?? null;
+          let payload: Record<string, unknown> | null = null;
+          try {
+            // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+            payload = (await response.json()) as Record<string, unknown>;
+          } catch {}
+          const rev = respRev ?? (typeof payload?.revision === "string" ? payload.revision : null);
+          if (rev && rev !== currentRevision) {
+            await setAccountRevision(rev);
+          }
+          return payload;
+        } catch (err) {
+          attempt++;
+          if (attempt > 5) {
+            throw err;
+          }
+          const delay = RESYNC_BACKOFF_MS[Math.min(attempt - 1, RESYNC_BACKOFF_MS.length - 1)]!;
+          await new Promise((resolve) => setTimeout(resolve, delay));
+        }
+      }
+    } finally {
+      inFlightAuth = null;
+    }
+  })();
+  return inFlightAuth;
+};
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
 export const api = async <T = unknown>(path: string, options?: RequestInit): Promise<T> => {
+  const method = (options?.method ?? "GET").toUpperCase();
+  const isNonGet = method !== "GET" && method !== "HEAD";
+  const pathKind = pathKindOf(path);
+
+  // If auth resync is running and this is not auth itself, wait for it
+  if (inFlightAuth !== null && pathKind === "normal") {
+    await inFlightAuth;
+  }
+
+  const requestRevision = currentRevision;
+
+  const headers: Record<string, string> = {};
+  if (options?.headers) {
+    if (options.headers instanceof Headers) {
+      options.headers.forEach((v, k) => {
+        headers[k] = v;
+      });
+    } else if (Array.isArray(options.headers)) {
+      for (const [k, v] of options.headers) headers[k] = v;
+    } else {
+      Object.assign(headers, options.headers);
+    }
+  }
+  if (options?.body && !headers["content-type"] && !headers["Content-Type"]) {
+    headers["content-type"] = "application/json";
+  }
+  if (isNonGet && currentRevision !== null) {
+    headers["X-Purr-Account"] = currentRevision;
+  }
+
   let response: Response;
   try {
     response = await fetch(path, {
       ...options,
-      headers: options?.body ? { "content-type": "application/json" } : undefined,
+      headers: Object.keys(headers).length > 0 ? headers : undefined,
     });
   } catch (cause) {
     throw new NetworkError("purr is not responding", { cause });
   }
+
+  const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
+
   // A 204 carries nothing to parse — an acknowledgement, say.
-  const payload = response.status === 204 ? undefined : await response.json();
+  const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
+  const payload = isRecord(rawPayload) ? rawPayload : undefined;
+
+  const payloadRev = typeof payload?.revision === "string" ? payload.revision : null;
+  const adoption = adoptionOf(
+    pathKind,
+    requestRevision,
+    responseRevision,
+    payloadRev,
+    currentRevision,
+  );
+
+  if (adoption.decision === "adopt") {
+    await setAccountRevision(adoption.revision);
+  } else if (adoption.decision === "discard+resync") {
+    await resyncAuth();
+    throw new DiscardedResponseError(adoption.message);
+  } else if (adoption.decision === "discard") {
+    throw new DiscardedResponseError(adoption.message);
+  }
+
   if (!response.ok) {
     if (payload === undefined) throw new ApiError("request failed", response.status);
     throw failureOf(response.status, payload);
   }
-  return payload;
+
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return rawPayload as T;
 };
 
 const text = (value: unknown): string | undefined =>
@@ -134,14 +348,15 @@ const failureOf = (status: number, payload: Record<string, unknown>): Error => {
   }
   const committed = typeof payload.committed === "number" ? payload.committed : undefined;
   const epoch = typeof payload.epoch === "number" ? payload.epoch : undefined;
-  return new ApiError(
-    text(payload.detail) ?? text(payload.error) ?? "request failed",
-    actualStatus,
-    text(payload.code),
-    committed,
-    epoch,
-    payload,
-  );
+  const code = text(payload.code);
+  const msg =
+    code === "forbidden" ||
+    code === "sso-required" ||
+    code === "org-restricted" ||
+    code === "not-found-or-inaccessible"
+      ? (text(payload.message) ?? text(payload.error))
+      : (text(payload.detail) ?? text(payload.error) ?? text(payload.message));
+  return new ApiError(msg ?? "request failed", actualStatus, code, committed, epoch, payload);
 };
 
 /** A stream that ended before its closing record: the server or the connection gave out. */
@@ -157,12 +372,27 @@ export async function* apiNdjson<T extends { kind: string }>(
   path: string,
   signal: AbortSignal,
 ): AsyncGenerator<T> {
+  const pathKind = pathKindOf(path);
+  if (inFlightAuth !== null && pathKind === "normal") {
+    await inFlightAuth;
+  }
+  const requestRevision = currentRevision;
   let response: Response;
   try {
     response = await fetch(path, { signal });
   } catch (cause) {
     if (signal.aborted) throw cause;
     throw new NetworkError("purr is not responding", { cause });
+  }
+  const responseRevision = response.headers?.get?.("x-purr-account") ?? null;
+  const adoption = adoptionOf(pathKind, requestRevision, responseRevision, null, currentRevision);
+  if (adoption.decision === "adopt") {
+    await setAccountRevision(adoption.revision);
+  } else if (adoption.decision === "discard+resync") {
+    void resyncAuth();
+    throw new DiscardedResponseError(adoption.message);
+  } else if (adoption.decision === "discard") {
+    throw new DiscardedResponseError(adoption.message);
   }
   if (!response.ok) throw failureOf(response.status, await response.json());
   if (!response.body) throw new StreamEndedError("the response had no body");

@@ -6,7 +6,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { createPrOwners, OwnedElsewhereError, readOwner } from "../src/prOwners.ts";
 import { tryLock } from "../src/prLock.ts";
 import { ledgerForCli, openSessionFor } from "../src/review.ts";
@@ -53,9 +54,9 @@ void test("the TUI's check on a PR a window owns goes through that window, and t
 void test("opening a PR a window owns from the CLI reads it and saves nothing", async (t) => {
   const { repo, head, file } = await owned(t);
   const before = readFileSync(file, "utf8");
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
-    JSON.stringify({
+    rawPrResponse({
       id: "PR_smoke1",
       number: 1,
       title: "A new title",
@@ -89,7 +90,14 @@ void test("opening a PR a window owns from the CLI reads it and saves nothing", 
     }),
   );
   const ledger = await ledgerForCli(createPrOwners({ tryLock }), "octo/smoke", 1);
-  const session = await openSessionFor({ repo: "octo/smoke", number: 1, dir: repo, ledger });
+  const session = await openSessionFor({
+    repo: "octo/smoke",
+    number: 1,
+    dir: repo,
+    ledger,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   assert.equal(session.ledger.readOnly, true);
   assert.equal(readFileSync(file, "utf8"), before, "the state file is untouched");
 });

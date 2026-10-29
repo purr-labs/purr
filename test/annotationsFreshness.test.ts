@@ -9,9 +9,10 @@ import type { Server } from "node:http";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetEvents } from "../src/events.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", args, { cwd, encoding: "utf8" }).trim();
@@ -49,7 +50,7 @@ const prJson = (
   commit1Oid: string,
   headCheckRuns: { name: string; status: string; completedAt: string | null }[],
 ): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: "PR_smoke1",
     number: 1,
     title: "Smoke PR",
@@ -205,10 +206,10 @@ void test("Freshness: event published when head completed-run fingerprint change
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
@@ -245,7 +246,13 @@ void test("Freshness: event published when head completed-run fingerprint change
     prJson(headOid, commit1Oid, [{ name: "lint", status: "IN_PROGRESS", completedAt: null }]),
   );
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -342,10 +349,10 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   let queued = 0;
   const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
@@ -390,10 +397,17 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     },
   });
 
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
   gh.respondWhen("commits(first:100)", initialCommitChecks);
   queueNext(prJson(headOid, commit1Oid, []));
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -402,10 +416,6 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
 
   const sseClient = await connectSse(base);
   t.after(() => sseClient.close());
-
-  // Open session
-  const sessionRes = await fetch(`${pr}/session`);
-  assert.equal(sessionRes.status, 200);
 
   // Set up response for the re-read of commitChecksRollups: commit 1 now COMPLETED
   const updatedCommitChecks = JSON.stringify({
@@ -447,8 +457,12 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
     },
   });
 
-  gh.respondWhen("commits(first:100)", updatedCommitChecks);
+  gh.respondAlways("commits(first:100)", updatedCommitChecks);
   gh.respond(...Array.from({ length: 15 }, () => prJson(headOid, commit1Oid, [])));
+
+  // Open session
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
 
   // Wait for the check-annotations-updated event for commit 1
   const event = await sseClient.waitForEvent(
@@ -464,13 +478,20 @@ void test("Freshness: per-commit rollups refresh re-reads when check is pending,
 
   // Now all checks on commit1 are COMPLETED.
   // Count how many times commitChecksRollups was called
-  const commitCheckCallsBefore = gh.calls().filter((c) => c.includes("commits(first:100)")).length;
+  const countCommitCheckRequests = () =>
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" && JSON.stringify(r.body ?? "").includes("commits(first:100)"),
+      ).length;
+  const commitCheckCallsBefore = countCommitCheckRequests();
 
   // Let 120ms pass (multiple poller ticks)
   await new Promise((r) => setTimeout(r, 120));
 
   // "With nothing pending, make NO call" — commitChecksRollups must not be called again!
-  const commitCheckCallsAfter = gh.calls().filter((c) => c.includes("commits(first:100)")).length;
+  const commitCheckCallsAfter = countCommitCheckRequests();
   assert.equal(commitCheckCallsAfter, commitCheckCallsBefore);
 
   sseClient.close();
@@ -503,8 +524,8 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
     notes: [],
     repoPath: cloneDir,
   });
-  const gh = installFakeGh(t);
-  // Commit 1's run is still going, so every tick re-reads the per-commit rollups.
+  const gh = fakeGitHub(t);
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
   gh.respondWhen(
     "commits(first:100)",
     JSON.stringify({
@@ -541,14 +562,21 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
       },
     }),
   );
-  gh.respond(prJson(headOid, commit1Oid, []));
+  gh.respondAlways("commits(first:100)", { status: 500, body: { message: "boom" } });
+  gh.respond(...Array.from({ length: 20 }, () => prJson(headOid, commit1Oid, [])));
 
   const errors: string[] = [];
   t.mock.method(console, "error", (message: unknown) => {
     errors.push(String(message));
   });
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   // Closed even when an assertion below fails — a server left open hangs the run.
   t.after(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const address = server.address();
@@ -556,9 +584,6 @@ void test("Freshness: a failing per-commit re-read is logged once per streak, no
   const sessionRes = await fetch(`http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/session`);
   assert.equal(sessionRes.status, 200);
 
-  // Every re-read now fails (the rules are one-shot, so arm several ticks' worth).
-  for (let i = 0; i < 10; i++) gh.respondWhen("commits(first:100)", "!error:boom");
-  gh.respond(...Array.from({ length: 15 }, () => prJson(headOid, commit1Oid, [])));
   await new Promise((r) => setTimeout(r, 300));
 
   const reReads = errors.filter((message) =>
@@ -593,7 +618,7 @@ void test("Freshness: nothing survives server.close()", async (t) => {
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
 
   const commitChecksPayload = JSON.stringify({
     data: {
@@ -621,12 +646,17 @@ void test("Freshness: nothing survives server.close()", async (t) => {
   });
 
   gh.respondWhen("commits(first:100)", commitChecksPayload);
-  // By content, not call order: the session build is the only `gh pr view`
-  // asking for `title,body`. Queued by order, a background gh call that ran
-  // first could take this answer and the session build would get `{}` (404).
-  gh.respondWhen("title,body", prJson(headOid, commit1Oid, []));
+  // By content, not call order: the session build is the only PR lookup
+  // asking for PurrPullRequest.
+  gh.respondWhen("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
 
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   // A failed assertion before the explicit close below must not leave the
   // server (and its SSE stream) open: that hangs the whole file.
   t.after(() => {

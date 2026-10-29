@@ -26,8 +26,13 @@ import {
   updateEntryBody,
   type ReplayDeps,
 } from "../src/outbox.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
+import type { PrTarget } from "../src/github.ts";
+import type { Principal } from "../src/account/account.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { ReviewPayload, ReviewThreadPayload } from "@purr/api-types";
+
+const TEST_OWNER: Principal = { host: "github.com", userId: "U_octo", login: "octo" };
 
 const useTempStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-outbox-");
@@ -46,16 +51,28 @@ const PR = 7;
 const PR_ID = "PR_node1";
 
 const queueComment = (body = "a comment"): ReturnType<typeof addEntry> =>
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body },
-  });
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body },
+    },
+    TEST_OWNER,
+  );
 
 const queueFileComment = (body = "a file comment"): ReturnType<typeof addEntry> =>
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: { path: "src/a.ts", subjectType: "FILE", body },
-  });
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "FILE", body },
+    },
+    TEST_OWNER,
+  );
 
 const EMPTY: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
 
@@ -110,7 +127,7 @@ void test("addEntry persists to the state dir and survives a reload", (t) => {
   assert.equal(loaded.pullRequestId, PR_ID);
   assert.equal(loaded.entries.length, 1);
   assert.equal(loaded.entries[0]!.id, entry.id);
-  assert.equal(outboxCount(), 1);
+  assert.equal(outboxCount(dir, TEST_OWNER), 1);
   assert.equal(listOutboxes().length, 1);
 });
 
@@ -119,7 +136,7 @@ void test("listOutboxes survives repo names containing '__' (contents, not filen
   // GitHub allows "__" in repo names; a filename reverse-parse by "__" would
   // reconstruct "some/dunder" and orphan this outbox forever.
   const repo = "some/dunder__repo";
-  addEntry(repo, 12, "PR_dunder", { kind: "conversation", body: "queued" });
+  addEntry(repo, 12, "PR_dunder", { kind: "conversation", body: "queued" }, TEST_OWNER);
   const listed = listOutboxes();
   assert.equal(listed.length, 1);
   assert.equal(listed[0]!.repo, repo);
@@ -138,13 +155,19 @@ void test("removeEntry deletes the file once the outbox empties", (t) => {
   assert.equal(removeEntry(REPO, PR, entry.id), true);
   assert.equal(removeEntry(REPO, PR, entry.id), false);
   assert.equal(existsSync(join(dir, "octo__repo__7.outbox.json")), false);
-  assert.equal(outboxCount(), 0);
+  assert.equal(outboxCount(dir, TEST_OWNER), 0);
 });
 
 void test("updateEntryBody edits a queued entry in place and clears its syncError", (t) => {
   useTempStateDir(t);
   const comment = queueComment("first draft");
-  const reply = addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "re" });
+  const reply = addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "reply", threadId: "T1", body: "re" },
+    TEST_OWNER,
+  );
 
   assert.equal(updateEntryBody(REPO, PR, comment.id, "edited"), true);
   assert.equal(updateEntryBody(REPO, PR, reply.id, "re, edited"), true);
@@ -167,19 +190,25 @@ void test("local ids round-trip through the prefix helpers", () => {
 
 void test("mergeOutbox renders queued comments as local pending threads", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "LINE",
-      line: 9,
-      side: "RIGHT",
-      startLine: 4,
-      startSide: "RIGHT",
-      body: "range note",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "LINE",
+        line: 9,
+        side: "RIGHT",
+        startLine: 4,
+        startSide: "RIGHT",
+        body: "range note",
+      },
     },
-  });
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+    TEST_OWNER,
+  );
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(isLocalId(thread.id), true);
@@ -199,19 +228,25 @@ void test("mergeOutbox renders queued comments as local pending threads", (t) =>
 
 void test("mergeOutbox renders a queued single comment as NOT pending — it never joins a review", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "LINE",
-      line: 9,
-      side: "RIGHT",
-      body: "single note",
-      mode: "single",
-      commitId: "headsha1",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "LINE",
+        line: 9,
+        side: "RIGHT",
+        body: "single note",
+        mode: "single",
+        commitId: "headsha1",
+      },
     },
-  });
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+    TEST_OWNER,
+  );
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
   const comment = merged.threads[0]!.comments[0]!;
   assert.equal(comment.local, true);
   assert.equal(comment.pending, false);
@@ -220,11 +255,17 @@ void test("mergeOutbox renders a queued single comment as NOT pending — it nev
 
 void test("mergeOutbox renders a queued FILE comment as a local file-level thread", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: { path: "src/a.ts", subjectType: "FILE", body: "whole-file note" },
-  });
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: { path: "src/a.ts", subjectType: "FILE", body: "whole-file note" },
+    },
+    TEST_OWNER,
+  );
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
   assert.equal(merged.threads.length, 1);
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
@@ -238,17 +279,23 @@ void test("mergeOutbox renders a queued FILE comment as a local file-level threa
 
 void test("mergeOutbox renders a queued FILE+single comment as a local, non-pending file-level thread", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "FILE",
-      body: "whole-file single note",
-      mode: "single",
-      commitId: "headsha1",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "FILE",
+        body: "whole-file single note",
+        mode: "single",
+        commitId: "headsha1",
+      },
     },
-  });
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+    TEST_OWNER,
+  );
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
   const thread = merged.threads[0]!;
   assert.equal(thread.subjectType, "FILE");
   assert.equal(thread.comments[0]!.pending, false);
@@ -257,15 +304,15 @@ void test("mergeOutbox renders a queued FILE+single comment as a local, non-pend
 
 void test("mergeOutbox appends replies to their thread and conversation comments to the conversation", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" });
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" });
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "local reply" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "local conv" }, TEST_OWNER);
   const payload: ReviewPayload = {
     pending: null,
     threads: [realThread("T1")],
     conversation: [],
     timeline: [],
   };
-  const merged = mergeOutbox(payload, loadOutbox(REPO, PR));
+  const merged = mergeOutbox(payload, loadOutbox(REPO, PR), TEST_OWNER);
 
   const thread = merged.threads.find((candidate) => candidate.id === "T1")!;
   assert.equal(thread.comments.length, 2);
@@ -283,8 +330,14 @@ void test("mergeOutbox appends replies to their thread and conversation comments
 
 void test("mergeOutbox keeps a reply visible even when its thread is missing from the payload", (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T_gone", body: "orphaned reply" });
-  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR));
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    { kind: "reply", threadId: "T_gone", body: "orphaned reply" },
+    TEST_OWNER,
+  );
+  const merged = mergeOutbox(EMPTY, loadOutbox(REPO, PR), TEST_OWNER);
   assert.equal(merged.threads.length, 1);
   assert.equal(merged.threads[0]!.comments[0]!.body, "orphaned reply");
   assert.equal(merged.threads[0]!.comments[0]!.local, true);
@@ -309,10 +362,12 @@ const recordingDeps = (
       const anchor = input.subjectType === "FILE" ? "file" : `${input.line}`;
       log.push(`comment ${repo}#${number} ${pullRequestId} ${input.path}:${anchor} ${input.body}`);
     },
-    addSingleComment: async (repo, number, commitId, input) => {
+    addSingleComment: async (target: PrTarget, commitId, input) => {
       await overrides.single?.(input.body);
       const anchor = input.subjectType === "FILE" ? "file" : `${input.line}`;
-      log.push(`single ${repo}#${number}@${commitId} ${input.path}:${anchor} ${input.body}`);
+      log.push(
+        `single ${target.repo}#${target.number}@${commitId} ${input.path}:${anchor} ${input.body}`,
+      );
     },
     replyToThread: async (threadId, body) => {
       await overrides.reply?.(body);
@@ -326,9 +381,7 @@ const recordingDeps = (
 };
 
 const networkError = (): Error =>
-  Object.assign(new Error("gh failed"), {
-    stderr: "dial tcp: lookup api.github.com: no such host",
-  });
+  new GitHubNetworkError("dial tcp: lookup api.github.com: no such host");
 
 const apiError = (message: string): Error =>
   Object.assign(new Error(message), { stderr: `GraphQL: ${message}` });
@@ -336,20 +389,26 @@ const apiError = (message: string): Error =>
 void test("a synced single comment or reply reports a published review; pending and conversation comments don't", async (t) => {
   useTempStateDir(t);
   queueComment("pending");
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "LINE",
-      line: 5,
-      side: "RIGHT",
-      body: "single",
-      mode: "single",
-      commitId: "headsha1",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "LINE",
+        line: 5,
+        side: "RIGHT",
+        body: "single",
+        mode: "single",
+        commitId: "headsha1",
+      },
     },
-  });
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "reply" });
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "conv" });
+    TEST_OWNER,
+  );
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "reply" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "conv" }, TEST_OWNER);
   const published: string[] = [];
   const deps = {
     ...recordingDeps(),
@@ -357,7 +416,7 @@ void test("a synced single comment or reply reports a published review; pending 
       published.push(`${repo}#${number}`);
     },
   };
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 4, failed: 0, aborted: false });
   assert.deepEqual(published, [`${REPO}#${PR}`, `${REPO}#${PR}`]);
 });
@@ -365,11 +424,11 @@ void test("a synced single comment or reply reports a published review; pending 
 void test("replayOutbox dispatches in order through the normal mutations and drops successes", async (t) => {
   useTempStateDir(t);
   queueComment("one");
-  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "two" });
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "three" });
+  addEntry(REPO, PR, PR_ID, { kind: "reply", threadId: "T1", body: "two" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "three" }, TEST_OWNER);
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 3, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [
     `comment ${REPO}#${PR} ${PR_ID} src/a.ts:5 one`,
@@ -381,21 +440,27 @@ void test("replayOutbox dispatches in order through the normal mutations and dro
 
 void test("replayOutbox dispatches a single-comment entry through addSingleComment, never touching the pending review", async (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "LINE",
-      line: 5,
-      side: "RIGHT",
-      body: "single",
-      mode: "single",
-      commitId: "headsha1",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "LINE",
+        line: 5,
+        side: "RIGHT",
+        body: "single",
+        mode: "single",
+        commitId: "headsha1",
+      },
     },
-  });
+    TEST_OWNER,
+  );
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:5 single`]);
   assert.equal(loadOutbox(REPO, PR), null);
@@ -406,7 +471,7 @@ void test("replayOutbox dispatches a queued FILE comment with no line/side", asy
   queueFileComment("needs a rewrite");
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`comment ${REPO}#${PR} ${PR_ID} src/a.ts:file needs a rewrite`]);
   assert.equal(loadOutbox(REPO, PR), null);
@@ -414,19 +479,25 @@ void test("replayOutbox dispatches a queued FILE comment with no line/side", asy
 
 void test("replayOutbox dispatches a FILE+single entry through addSingleComment with no line/side", async (t) => {
   useTempStateDir(t);
-  addEntry(REPO, PR, PR_ID, {
-    kind: "comment",
-    comment: {
-      path: "src/a.ts",
-      subjectType: "FILE",
-      body: "whole-file single",
-      mode: "single",
-      commitId: "headsha1",
+  addEntry(
+    REPO,
+    PR,
+    PR_ID,
+    {
+      kind: "comment",
+      comment: {
+        path: "src/a.ts",
+        subjectType: "FILE",
+        body: "whole-file single",
+        mode: "single",
+        commitId: "headsha1",
+      },
     },
-  });
+    TEST_OWNER,
+  );
 
   const deps = recordingDeps();
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: false });
   assert.deepEqual(deps.log, [`single ${REPO}#${PR}@headsha1 src/a.ts:file whole-file single`]);
   assert.equal(loadOutbox(REPO, PR), null);
@@ -435,12 +506,12 @@ void test("replayOutbox dispatches a FILE+single entry through addSingleComment 
 void test("a real API failure keeps the entry with a syncError and continues", async (t) => {
   useTempStateDir(t);
   queueComment("fails");
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "lands" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "lands" }, TEST_OWNER);
 
   const deps = recordingDeps({
     comment: () => Promise.reject(apiError("path diff too large")),
   });
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 1, failed: 1, aborted: false });
 
   const kept = loadOutbox(REPO, PR)!;
@@ -449,7 +520,7 @@ void test("a real API failure keeps the entry with a syncError and continues", a
   assert.match(kept.entries[0]!.syncError ?? "", /path diff too large/);
 
   // The syncError surfaces on the merged local comment…
-  const merged = mergeOutbox(EMPTY, kept);
+  const merged = mergeOutbox(EMPTY, kept, TEST_OWNER);
   assert.match(merged.threads[0]!.comments[0]!.syncError ?? "", /path diff too large/);
   // …and the user can delete the stuck local comment by its local id.
   assert.equal(removeEntry(REPO, PR, fromLocalId(merged.threads[0]!.comments[0]!.id)), true);
@@ -459,14 +530,14 @@ void test("a real API failure keeps the entry with a syncError and continues", a
 void test("a network failure aborts the replay and keeps the remainder untouched", async (t) => {
   useTempStateDir(t);
   queueComment("first lands");
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "network dies here" });
-  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "never attempted" });
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "network dies here" }, TEST_OWNER);
+  addEntry(REPO, PR, PR_ID, { kind: "conversation", body: "never attempted" }, TEST_OWNER);
 
   const deps = recordingDeps({
     conversation: (body) =>
       body === "network dies here" ? Promise.reject(networkError()) : Promise.resolve(),
   });
-  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps);
+  const outcome = await replayOutbox(loadOutbox(REPO, PR)!, deps, TEST_OWNER);
   assert.deepEqual(outcome, { synced: 1, failed: 0, aborted: true });
 
   const kept = loadOutbox(REPO, PR)!;
@@ -489,10 +560,10 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
   const deps = recordingDeps({ comment: () => gate });
 
   assert.equal(lastSyncResult(), null);
-  const first = replayAllOutboxes(deps);
+  const first = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
   assert.equal(isReplaying(), true);
   // A second trigger while the first runs is a no-op — never a double dispatch.
-  const second = replayAllOutboxes(deps);
+  const second = replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
   release();
   await Promise.all([first, second]);
   assert.equal(isReplaying(), false);
@@ -509,12 +580,12 @@ void test("replayAllOutboxes is single-flight and records the last sync result",
 });
 
 void test("an aborted replayAllOutboxes run does not record a completed sync", async (t) => {
-  useTempStateDir(t);
+  const dir = useTempStateDir(t);
   queueComment("unreachable");
   const deps = recordingDeps({ comment: () => Promise.reject(networkError()) });
-  await replayAllOutboxes(deps);
+  await replayAllOutboxes(deps, { currentPrincipal: TEST_OWNER });
   assert.equal(lastSyncResult(), null);
-  assert.equal(outboxCount(), 1);
+  assert.equal(outboxCount(dir, TEST_OWNER), 1);
 });
 
 void test("replayAllOutboxes with different representations of the same store is single-flight and binds store", async (t) => {
@@ -534,6 +605,7 @@ void test("replayAllOutboxes with different representations of the same store is
       kind: "comment",
       comment: { path: "src/a.ts", subjectType: "LINE", line: 5, side: "RIGHT", body: "canonical" },
     },
+    TEST_OWNER,
     dir,
   );
 
@@ -547,14 +619,14 @@ void test("replayAllOutboxes with different representations of the same store is
   const path2 = sym;
   const path3 = `${dir}/`;
 
-  const first = replayAllOutboxes(deps, { stateDir: path1 });
+  const first = replayAllOutboxes(deps, { stateDir: path1, currentPrincipal: TEST_OWNER });
   assert.equal(isReplaying(path1), true);
   assert.equal(isReplaying(path2), true);
   assert.equal(isReplaying(path3), true);
 
   // The second and third replay calls with symlink/slash must recognize the in-flight replay on the canonical store.
-  const second = replayAllOutboxes(deps, { stateDir: path2 });
-  const third = replayAllOutboxes(deps, { stateDir: path3 });
+  const second = replayAllOutboxes(deps, { stateDir: path2, currentPrincipal: TEST_OWNER });
+  const third = replayAllOutboxes(deps, { stateDir: path3, currentPrincipal: TEST_OWNER });
   release();
   await Promise.all([first, second, third]);
   assert.equal(isReplaying(path1), false);
@@ -592,6 +664,7 @@ void test("retargeting a symlink alias while a post is awaiting must not leave t
         body: "symlink entry",
       },
     },
+    TEST_OWNER,
     dirA,
   );
 
@@ -603,13 +676,13 @@ void test("retargeting a symlink alias while a post is awaiting must not leave t
     },
   });
 
-  await replayAllOutboxes(deps1, { stateDir: symlinkPath });
+  await replayAllOutboxes(deps1, { stateDir: symlinkPath, currentPrincipal: TEST_OWNER });
 
   // The original entry in dirA must have been removed using the captured canonical store
   assert.equal(loadOutbox(REPO, PR, dirA), null, "entry must be removed from canonical store A");
 
   // A subsequent replay on dirA must find nothing queued and dispatch nothing
   const deps2 = recordingDeps();
-  await replayAllOutboxes(deps2, { stateDir: dirA });
+  await replayAllOutboxes(deps2, { stateDir: dirA, currentPrincipal: TEST_OWNER });
   assert.equal(deps2.log.length, 0, "no second post on the next replay");
 });

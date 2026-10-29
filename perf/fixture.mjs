@@ -1,9 +1,9 @@
 // perf/fixture.mjs — the benchmark's fixture: a deterministic repo with one
 // 10,000-line file, a 60-file folder of mixed sizes and a generated lockfile,
-// every file changed between base and head, served by purr against the fake
-// `gh` (.smoke/fake-gh.cjs). Nothing here can reach GitHub: the server's PATH
-// holds only the shim, bun and git.
+// every file changed between base and head, served by purr against the in-process
+// fake GitHub fetch (.smoke/fakeGitHubFetch.ts). Nothing here can reach GitHub.
 import cp from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -168,13 +168,16 @@ export function buildFixture(dir) {
  * from THIS checkout's `.smoke/`.
  */
 export async function bootFixture({ root, port, dir }) {
-  const here = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
+  const serveTs = path.join(root, "perf", "serve.ts");
+  if (!fs.existsSync(serveTs)) {
+    throw new Error(
+      `cannot boot fixture: ${serveTs} does not exist (base checkout predates in-process HTTP harness)`,
+    );
+  }
   fs.rmSync(dir, { recursive: true, force: true });
   fs.mkdirSync(dir, { recursive: true });
   const fixture = buildFixture(dir);
-  const bin = path.join(dir, "bin");
   const stateDir = path.join(dir, "state");
-  fs.mkdirSync(bin, { recursive: true });
   fs.mkdirSync(stateDir, { recursive: true });
   const additions = fixture.files.reduce((sum, file) => sum + file.additions, 0);
   const deletions = fixture.files.reduce((sum, file) => sum + file.deletions, 0);
@@ -198,30 +201,33 @@ export async function bootFixture({ root, port, dir }) {
       changedFiles: fixture.files.length,
     }),
   );
-  const bunBin = process.execPath;
-  const gitBin = cp.execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  fs.symlinkSync(bunBin, path.join(bin, "bun"));
-  fs.symlinkSync(gitBin, path.join(bin, "git"));
-  fs.writeFileSync(
-    path.join(bin, "gh"),
-    `#!/bin/sh\nexec "${bunBin}" "${path.join(here, ".smoke", "fake-gh.cjs")}" "$@"\n`,
-    { mode: 0o755 },
-  );
   fs.writeFileSync(
     path.join(stateDir, "octo__smoke__42.json"),
     JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
   );
+  const smokeToken = "smoke_token_octocat";
+  const smokeFp = crypto.createHash("sha256").update(smokeToken).digest("hex");
+  fs.writeFileSync(
+    path.join(stateDir, "fingerprints.json"),
+    JSON.stringify(
+      {
+        [smokeFp]: { host: "github.com", userId: "U_octocat", login: "octocat" },
+      },
+      null,
+      2,
+    ) + "\n",
+  );
+  const bunBin = process.execPath;
   const proc = cp.spawn(
     bunBin,
-    [path.join(root, "bin", "purr.ts"), "42", "--port", String(port), "--no-open"],
+    ["--use-system-ca", serveTs, "--dir", dir, "--port", String(port)],
     {
       cwd: fixture.clone,
       stdio: ["ignore", "ignore", "pipe"],
       env: {
-        PATH: bin,
+        PATH: process.env.PATH,
         HOME: dir,
         PURR_STATE_DIR: stateDir,
-        PURR_SMOKE_DIR: dir,
         PURR_CACHE_DIR: path.join(dir, "cache"),
       },
     },

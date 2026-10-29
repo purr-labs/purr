@@ -18,16 +18,20 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { execFileSync, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { chmodSync } from "node:fs";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import type { TestContext } from "node:test";
 import { writeStateFile } from "./helpers/stateFile.ts";
 
 import { startServer } from "../src/server.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { isSubjectMissingError } from "../src/server.ts";
+import { GitHubApiError, SubjectNotFoundError } from "../src/githubErrors.ts";
+import { setGitLauncherForTests, GitError } from "../src/git.ts";
 import * as store from "../src/state.ts";
 import * as uiState from "../src/uiState.ts";
 
@@ -47,39 +51,23 @@ const useTempStateDir = (t: TestContext): string => {
  * ui-state routes must not shell out to gh at all, and a fake that answered
  * happily could hide a session build behind a passing assertion.
  */
-const denyGh = (t: TestContext): { calls: () => string[][] } => {
-  const dir = tmpDir(t, "purr-deny-gh-");
-  writeFileSync(
-    join(dir, "gh"),
-    `#!${process.execPath}
-const fs = require("node:fs");
-const path = require("node:path");
-fs.writeFileSync(
-  path.join(${JSON.stringify(dir)}, "call-" + process.pid + ".json"),
-  JSON.stringify(process.argv.slice(2)),
-);
-process.stderr.write("gh: denied by test");
-process.exit(1);
-`,
-  );
-  chmodSync(join(dir, "gh"), 0o755);
-  const previousPath = process.env.PATH;
-  process.env.PATH = `${dir}${delimiter}${previousPath ?? ""}`;
-  t.after(() => {
-    process.env.PATH = previousPath;
-  });
-  return {
-    calls: () =>
-      readdirSync(dir)
-        .filter((name) => name.startsWith("call-"))
-        // oxlint-disable-next-line no-unsafe-type-assertion -- the fake itself wrote this JSON
-        .map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as string[]),
-  };
-};
+const denyGh = (t: TestContext): FakeGitHub => fakeGitHub(t, { defaultDeny: true });
 
 /** Starts a sessionless server (no PR pre-opened, browser-open disabled) on a random port. */
-const startTestServer = async (t: TestContext, shell?: "desktop"): Promise<string> => {
-  const server = await startServer({ initial: null, port: 0, open: false, shell });
+const startTestServer = async (
+  t: TestContext,
+  opts?: { shell?: "desktop"; gh?: FakeGitHub } | "desktop",
+): Promise<string> => {
+  const shell = typeof opts === "string" ? opts : opts?.shell;
+  const gh = typeof opts === "object" && opts?.gh ? opts.gh : fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    shell,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   if (address === null || typeof address === "string") {
@@ -191,12 +179,12 @@ void test("PUT pr keys buckets by canonical lowercase ref, so case-variant URLs 
 void test("the per-PR PUT never opens a session — gh is never invoked", async (t) => {
   useTempStateDir(t);
   const gh = denyGh(t);
-  const base = await startTestServer(t);
+  const base = await startTestServer(t, { gh });
 
   const response = await putJson(base, "/api/ui-state/pr/octo/purr/7", { scope: "head" });
   assert.equal(response.status, 200);
   assert.deepEqual(
-    gh.calls(),
+    gh.requests(),
     [],
     "persisting UI state must work offline and instantly: no gh, no git, no session",
   );
@@ -213,7 +201,7 @@ void test("the per-PR PUT never opens a session — gh is never invoked", async 
 void test("a 50-entry tabIdentities map is stored whole, in one PUT, with no gh call", async (t) => {
   useTempStateDir(t);
   const gh = denyGh(t);
-  const base = await startTestServer(t);
+  const base = await startTestServer(t, { gh });
 
   const tabs = Array.from({ length: 50 }, (_, i) => ({
     owner: "octo",
@@ -247,7 +235,7 @@ void test("a 50-entry tabIdentities map is stored whole, in one PUT, with no gh 
   const stored = (await getState(base)).session.tabIdentities;
   assert.deepEqual(stored, tabIdentities, "the whole map survives the round trip, unchanged");
   assert.deepEqual(
-    gh.calls(),
+    gh.requests(),
     [],
     "persisting identity snapshots must never open a session — no gh, ever",
   );
@@ -845,8 +833,6 @@ void test("the per-PR route bounds the PR number rather than minting a bucket pe
 void test("a failure naming a missing ref/PR is a 404, not a 500", () => {
   const cases = [
     "fatal: couldn't find remote ref refs/pull/7/head",
-    "GraphQL: Could not resolve to a PullRequest with the number of 7.",
-    "GraphQL: Could not resolve to a Repository with the name 'octo/gone'.",
     "fatal: bad object 0000000",
     "error: pathspec 'nope' did not match any file(s) known to git",
   ];
@@ -855,6 +841,43 @@ void test("a failure naming a missing ref/PR is a 404, not a 500", () => {
   }
   // ...and it reads the message too, not only stderr.
   assert.equal(isSubjectMissingError(new Error("couldn't find remote ref refs/pull/9/head")), true);
+
+  // GitHubApiError with NOT_FOUND or 404
+  const notFoundGraphql = new GitHubApiError(
+    "Could not resolve to a PullRequest with the number of 7.",
+    {
+      status: 200,
+      headers: new Headers(),
+      body: {},
+      errors: [
+        {
+          type: "NOT_FOUND",
+          message: "Could not resolve to a PullRequest with the number of 7.",
+        },
+      ],
+    },
+  );
+  assert.equal(isSubjectMissingError(notFoundGraphql), true);
+
+  const notFoundRest = new GitHubApiError("Not Found", {
+    status: 404,
+    headers: new Headers(),
+    body: { message: "Not Found" },
+  });
+  assert.equal(isSubjectMissingError(notFoundRest), true);
+
+  assert.equal(
+    isSubjectMissingError(
+      new SubjectNotFoundError('no pull requests found for branch "missing-branch"'),
+    ),
+    true,
+  );
+  assert.equal(
+    isSubjectMissingError(
+      new SubjectNotFoundError("could not resolve to a PullRequest: octo/smoke#1"),
+    ),
+    true,
+  );
 });
 
 void test("an unreachable-GitHub or systemic failure is NOT reclassified as missing", () => {
@@ -883,26 +906,71 @@ void test("a network-shaped failure still wins over the missing-subject check", 
 
 void test("a session build that fails on a missing ref answers 404 through the route", async (t) => {
   useTempStateDir(t);
-  const gh = installFakeGh(t);
-  // What `gh pr view` / `git fetch` say when the PR is gone.
-  gh.respond("!error:fatal: couldn't find remote ref refs/pull/7/head");
-  const base = await startTestServer(t);
+  const gh = fakeGitHub(t);
+  t.after(
+    setGitLauncherForTests(() => ({
+      spawn: (_args) => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        });
+        setImmediate(() => {
+          child.stderr.write("fatal: couldn't find remote ref refs/pull/7/head\n");
+          child.emit("close", 128, null);
+        });
+        // oxlint-disable-next-line no-unsafe-type-assertion
+        return child as unknown as ChildProcess;
+      },
+      execFile: (args) =>
+        Promise.reject(
+          new GitError(args, 128, "fatal: couldn't find remote ref refs/pull/7/head\n"),
+        ),
+    })),
+  );
+  const base = await startTestServer(t, { gh });
 
   const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
   assert.equal(response.status, 404, "a gone PR is a verdict on the PR, not a server fault");
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const payload = (await response.json()) as { error?: string; detail?: string };
-  assert.equal(payload.error, "gh exited 1");
-  assert.match(payload.detail ?? "", /couldn't find remote ref/);
+  assert.equal(payload.error, "git exited 128");
+  assert.equal(payload.detail, "command failed");
 });
 
 void test("a session build that fails on an unreachable GitHub still answers 503", async (t) => {
   useTempStateDir(t);
-  const gh = installFakeGh(t);
-  gh.respond(
-    "!error:fatal: unable to access 'https://github.com/': Could not resolve host: github.com",
+  const gh = fakeGitHub(t);
+  t.after(
+    setGitLauncherForTests(() => ({
+      spawn: (_args) => {
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          kill: () => true,
+        });
+        setImmediate(() => {
+          child.stderr.write(
+            "fatal: unable to access 'https://github.com/': Could not resolve host: github.com\n",
+          );
+          child.emit("close", 128, null);
+        });
+        // oxlint-disable-next-line no-unsafe-type-assertion
+        return child as unknown as ChildProcess;
+      },
+      execFile: (args) =>
+        Promise.reject(
+          new GitError(
+            args,
+            128,
+            "fatal: unable to access 'https://github.com/': Could not resolve host: github.com\n",
+          ),
+        ),
+    })),
   );
-  const base = await startTestServer(t);
+  const base = await startTestServer(t, { gh });
 
   const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
   assert.equal(
@@ -910,21 +978,68 @@ void test("a session build that fails on an unreachable GitHub still answers 503
     503,
     "unreachable keeps priority — the retry affordance depends on it",
   );
-  const payload: unknown = await response.json();
-  assert.ok(
-    typeof payload === "object" &&
-      payload !== null &&
-      "offline" in payload &&
-      payload.offline === true,
-  );
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const payload = (await response.json()) as { offline?: boolean };
+  assert.equal(payload.offline, true);
 });
 
 void test("a systemic gh failure is still a 500, so the client reads it as transient", async (t) => {
   useTempStateDir(t);
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond("!error:gh: Bad credentials (HTTP 401)");
-  const base = await startTestServer(t);
+  const base = await startTestServer(t, { gh });
 
   const response = await fetch(`${base}/api/pr/octo/smoke/7/session`);
   assert.equal(response.status, 500, "an expired token is not a verdict on the PR");
+});
+
+void test("a route fails with 404 when an unknown branch target is requested", async (t) => {
+  const stateDir = useTempStateDir(t);
+  const root = tmpDir(t, "purr-scratch-");
+  const originDir = join(root, "github.com", "octo", "smoke.git");
+  mkdirSync(originDir, { recursive: true });
+  execFileSync("git", ["init", "-q", "--bare", originDir]);
+  const cloneDir = join(root, "clone");
+  execFileSync("git", ["clone", "-q", originDir, cloneDir], {
+    stdio: ["ignore", "ignore", "ignore"],
+  });
+  writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
+  const gh = fakeGitHub(t);
+  const base = await startTestServer(t, {
+    gh: {
+      ...gh,
+      github: {
+        ...gh.github,
+        pullRequestFor: () =>
+          Promise.reject(
+            new SubjectNotFoundError('no pull requests found for branch "missing-branch"'),
+          ),
+      },
+    },
+  });
+
+  const response = await fetch(`${base}/api/pr/octo/smoke/1/session`);
+  assert.equal(response.status, 404);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const payload = (await response.json()) as { error?: string };
+  assert.equal(payload.error, 'no pull requests found for branch "missing-branch"');
+});
+
+void test("GET .../merge reports an unresolvable PR as a boxError, keeping operations (async-merge §3.6)", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t);
+  gh.respondWhen("MergeBox", JSON.stringify({ data: { repository: { pullRequest: null } } }));
+  const base = await startTestServer(t, { gh });
+
+  const response = await fetch(`${base}/api/pr/octo/smoke/1/merge`);
+  assert.equal(response.status, 200);
+  // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
+  const payload = (await response.json()) as {
+    box: unknown;
+    boxError?: { error: string };
+    operations: unknown[];
+  };
+  assert.equal(payload.box, null);
+  assert.match(payload.boxError?.error ?? "", /could not resolve to a PullRequest: octo\/smoke#1/);
+  assert.ok(Array.isArray(payload.operations));
 });

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { initRepo, sessionFor } from "./helpers/prServer.ts";
 import { commitTree } from "./helpers/reviewScenario.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import {
   applyReviewWrite as applyReviewWriteRaw,
   undoReviewWrite,
@@ -517,12 +517,13 @@ void test("§6 test 13: Viewed import of b.ts clears the item; undoing earlier m
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = initRepo(t, "purr-rename-13-");
   const base = commitTree(root, { "init.txt": "init\n" }, "base");
   const c1 = commitTree(root, { "a.ts": "1\n2\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
+  s1.deps = { github: gh.github, connectivity: gh.connectivity };
 
   const manual = await applyReviewWrite(s1, {
     scope: c1,
@@ -535,25 +536,24 @@ void test("§6 test 13: Viewed import of b.ts clears the item; undoing earlier m
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\n2\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
+  s2.deps = { github: gh.github, connectivity: gh.connectivity };
   assert.equal((await changedSinceReview(s2)).entries.length, 1);
 
   // Viewed import of b.ts clears the item (imports have no undo entry)
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "b.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "b.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
   await importViewedStates(s2);
   assert.equal((await changedSinceReview(s2)).entries.length, 0);
@@ -734,12 +734,13 @@ void test("§6 test 20: A name-only undo racing a Viewed import fetch: import le
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = initRepo(t, "purr-rename-20-");
   const base = commitTree(root, { "init.txt": "init\n" }, "base");
   const c1 = commitTree(root, { "a.ts": "1\n2\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
+  s1.deps = { github: gh.github, connectivity: gh.connectivity };
   await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
@@ -751,6 +752,7 @@ void test("§6 test 20: A name-only undo racing a Viewed import fetch: import le
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": null, "b.ts": "1\n2\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
+  s2.deps = { github: gh.github, connectivity: gh.connectivity };
 
   // Name write
   const nameWrite = await applyReviewWrite(s2, {
@@ -900,12 +902,13 @@ void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked 
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
   });
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const root = initRepo(t, "purr-noise-8-");
   const base = commitTree(root, { "init.txt": "init\n" }, "base");
   const c1 = commitTree(root, { "a.ts": "A\nB\nC\n" }, "c1");
   const state = emptyState();
   const s1 = sessionFor(root, [base, c1], state);
+  s1.deps = { github: gh.github, connectivity: gh.connectivity };
   await applyReviewWrite(s1, {
     scope: "head",
     expectedBase: base,
@@ -917,25 +920,24 @@ void test("changed-since-noise §6 test 8: Viewed import acknowledges a blocked 
   git(root, "checkout", "-q", "--detach", c1);
   const c2 = commitTree(root, { "a.ts": "A\nC\n" }, "c2");
   const s2 = sessionFor(root, [base, c1, c2], state);
+  s2.deps = { github: gh.github, connectivity: gh.connectivity };
   assert.equal((await changedSinceReview(s2)).entries.length, 1);
   const depth = stackDepth(reviewKey(s2));
 
   gh.respondWhen(
     "viewerViewedState",
-    JSON.stringify([
-      {
-        data: {
-          repository: {
-            pullRequest: {
-              files: {
-                nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
-                pageInfo: { hasNextPage: false, endCursor: null },
-              },
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            files: {
+              nodes: [{ path: "a.ts", viewerViewedState: "VIEWED" }],
+              pageInfo: { hasNextPage: false, endCursor: null },
             },
           },
         },
       },
-    ]),
+    }),
   );
   await importViewedStates(s2);
   assert.equal((await changedSinceReview(s2)).entries.length, 0);

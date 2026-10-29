@@ -16,6 +16,7 @@ import {
 import type { Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 const C1 = "1".repeat(40),
   C2 = "2".repeat(40),
@@ -202,6 +203,7 @@ void test("a session whose history build fails is not cached as an empty chain",
       { repo: "octo/repo", number: 1 },
     ),
     dir: join(root, "missing"),
+    account: fakeAccount(),
   };
   await assert.rejects(() => sessionIncarnations(session));
   session.dir = root;

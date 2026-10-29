@@ -403,7 +403,10 @@ export const operationNotices = (
     return {
       op: unsettled,
       tone: "blocked",
-      text: mergeFailed(unsettled.result?.message ?? "GitHub refused the merge"),
+      text: mergeFailed(
+        unsettled.result?.message ?? "GitHub refused the merge",
+        unsettled.result?.code,
+      ),
       lines: unsettled.layers === null ? [] : [layerResults(unsettled.layers)],
       dismissible: true,
       link: null,

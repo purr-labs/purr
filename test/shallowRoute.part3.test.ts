@@ -133,7 +133,7 @@ const harness = async (
   const deepen =
     options.withDeepen === false
       ? undefined
-      : createDeepener({ commitsTotal: () => Promise.resolve(31), spawn: spy });
+      : createDeepener({ github: gh.github, commitsTotal: () => Promise.resolve(31), spawn: spy });
   const storage = createStorageJanitor();
   if (deepen) {
     storage.attachDeepen(() => deepen.activeDirs());
@@ -176,7 +176,7 @@ const harness = async (
  * diff from this and never from that.
  */
 const serveBuild = (h: Harness, overrides: Parameters<typeof prJson>[1] = {}): void => {
-  h.gh.respondWhen("pr view", prJson(h.fixture, overrides));
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, overrides));
   h.gh.respondWhen(
     "compare/",
     JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase }, files: [] }),
@@ -245,7 +245,7 @@ void test("under on-demand, a blame on a clone purr did NOT create starts no dow
       baseRefName: "main",
       commits: h.fixture.prCommits.map((oid) => ({ oid })),
     },
-    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase },
+    { dir: ownDir, managed: true, mergeBase: h.fixture.mergeBase, account: h.gh.account },
   );
   writeStateFile(
     process.env.PURR_STATE_DIR ?? "",
@@ -315,7 +315,7 @@ void test("a second PR opened during a long deepen step waits for the step and s
 
   // The second PR of the same repo, opened while that step holds the lane.
   h.gh.respondWhen(
-    "pr view",
+    "PurrPullRequest",
     prJson(h.fixture, {
       number: 2,
       commits: second.prCommits.map((oid) => ({ oid })),

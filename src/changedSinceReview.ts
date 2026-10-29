@@ -284,7 +284,12 @@ export const ensureSignalScopes = async (session: Session, deps?: ScopeDeps): Pr
       .map((m) => m.markedAt)
       .filter((rev) => rev !== session.head && commits.has(rev)),
   );
-  const scopeDeps = deps ?? createScopeDeps({ connectivity: session.deps?.connectivity });
+  const scopeDeps =
+    deps ??
+    createScopeDeps({
+      connectivity: session.deps?.connectivity,
+      account: session.account,
+    });
   await Promise.all(
     [...reviewed].map(async (oid) => {
       try {

@@ -1,16 +1,14 @@
 // Comment attachments (src/attachments.ts + `github.uploadUserAttachmentAsync`):
-// the request validator's size/type/base64 caps, and the gh transport's argv.
+// the request validator's size/type/base64 caps, and the HTTP uploads transport.
 //
-// The transport is the undocumented-but-first-party `user-attachments` upload
-// endpoint that `gh --attach` itself uses; see the research note at the top of
-// src/attachments.ts. These tests pin the argv we send it (and the fact that
-// the byte payload rides a temp FILE, not stdin — the endpoint rejects a
-// chunked request with "Bad Content-Length").
+// The transport is the first-party `user-attachments` upload endpoint
+// (POST /user-attachments/assets) over HTTP with a Uint8Array body and
+// Content-Type: application/octet-stream; no temp files or child processes.
 
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readdirSync } from "node:fs";
 import http from "node:http";
 
 import {
@@ -29,14 +27,19 @@ import {
 } from "../src/server.ts";
 import { isKnownAttachmentRepo } from "../src/sessions.ts";
 import { assetProxyEntry } from "@purr/github-refs";
+import { createAccount } from "../src/account/account.ts";
 import * as store from "../src/state.ts";
 import {
+  createConnectivity,
+  defaultConnectivity,
   isOnline,
-  reportGhFailure,
+  reportGitHubFailure,
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
-import { uploadUserAttachmentAsync } from "../src/github.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
+import { createGitHub } from "../src/github.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 const PNG = Buffer.from(
@@ -178,40 +181,53 @@ void test("asAttachmentBody requires every field and an owner/name repo", () => 
   assert.throws(() => asAttachmentBody({ ...good, data: undefined }), /data must be a string/);
 });
 
-void test("uploadUserAttachmentAsync posts the bytes as a file and returns the asset URL", async (t) => {
-  const gh = installFakeGh(t);
+void test("uploadUserAttachmentAsync posts the bytes over HTTP uploads and returns the asset URL", async (t) => {
+  const gh = fakeGitHub(t);
   // Sequential calls (repo-id lookup, then the upload), so FIFO is deterministic.
   gh.respond(
     JSON.stringify({ id: 4242 }),
     JSON.stringify({ url: "https://example.test/assets/u-1" }),
   );
 
-  const url = await uploadUserAttachmentAsync({
+  const privateTmp = tmpDir(t, "purr-attach-tmp-");
+  const previousTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = privateTmp;
+  t.after(() => {
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+  });
+
+  const url = await gh.github.uploadUserAttachmentAsync({
     repo: "octo/argv-probe",
     name: "shot.png",
     contentType: "image/png",
     bytes: PNG,
   });
   assert.equal(url, "https://example.test/assets/u-1");
+  assert.deepEqual(
+    readdirSync(privateTmp),
+    [],
+    "private tmpdir remains empty — no temp files created",
+  );
 
-  const upload = gh.calls().find((args) => args.some((a) => a.includes("user-attachments")));
-  assert.ok(upload, "expected a user-attachments upload call");
-  assert.deepEqual(upload.slice(0, 3), ["api", "--method", "POST"]);
-  const target = new URL(upload[3] ?? "");
-  assert.equal(target.host, "uploads.github.com");
-  assert.equal(target.pathname, "/user-attachments/assets");
-  assert.equal(target.searchParams.get("name"), "shot.png");
-  assert.equal(target.searchParams.get("content_type"), "image/png");
-  // The repo id comes from the preceding `gh api repos/...` lookup.
-  assert.equal(target.searchParams.get("repository_id"), "4242");
-  assert.ok(upload.includes("Content-Type: application/octet-stream"));
+  const reqs = gh.requests();
+  assert.equal(reqs.length, 2);
 
-  // `--input <path>`, never `--input -`: the endpoint needs a Content-Length,
-  // which gh cannot declare for a stream.
-  const inputAt = upload.indexOf("--input");
-  assert.ok(inputAt > 0, "expected an --input flag");
-  const inputPath = upload[inputAt + 1];
-  assert.ok(inputPath && inputPath !== "-", `expected a file path, got ${String(inputPath)}`);
+  const [repoLookup, upload] = reqs;
+  assert.equal(repoLookup?.endpoint, "rest");
+  assert.equal(repoLookup?.method, "GET");
+  assert.equal(repoLookup?.path, "/repos/octo/argv-probe");
+
+  assert.equal(upload?.endpoint, "uploads");
+  assert.equal(upload?.method, "POST");
+  assert.equal(upload?.path, "/user-attachments/assets");
+  assert.deepEqual(upload?.query, {
+    name: "shot.png",
+    content_type: "image/png",
+    repository_id: "4242",
+  });
+  assert.ok(upload?.body instanceof Uint8Array);
+  assert.ok(Buffer.from(upload.body).equals(PNG));
 });
 
 // Attachments are deliberately NOT outboxed: an upload is a blob transfer with
@@ -235,22 +251,27 @@ const withSavedSession = (t: TestContext): void => {
 };
 
 void test("the attachments route refuses to upload while offline, before calling gh", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   t.after(resetConnectivity);
   resetConnectivity();
   withSavedSession(t);
-  reportGhFailure({ stderr: "dial tcp: lookup api.github.com: no such host" });
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal(isOnline(), false);
 
-  const server = await startServer({ port: 0, open: false });
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const callsBefore = gh.calls().length;
+  const callsBefore = gh.requests().length;
 
   const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
       repo: "octo/widgets",
       name: "shot.png",
@@ -263,14 +284,14 @@ void test("the attachments route refuses to upload while offline, before calling
   const body = (await response.json()) as { offline?: boolean; error?: string };
   assert.equal(body.offline, true);
   assert.equal(body.error, OFFLINE_MESSAGE);
-  assert.equal(gh.calls().length, callsBefore, "no gh call should have been attempted");
+  assert.equal(gh.requests().length, callsBefore, "no gh call should have been attempted");
 
   // 400 BEFORE 503: an over-cap or wrong-type file is invalid whether or not
   // the network is up, and answering "you're offline" sends the user chasing
   // the wrong problem. Still offline for both of these.
   const oversize = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
       repo: "octo/widgets",
       name: "big.png",
@@ -285,7 +306,7 @@ void test("the attachments route refuses to upload while offline, before calling
 
   const badType = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
       repo: "octo/widgets",
       name: "x.html",
@@ -302,28 +323,94 @@ void test("the attachments route refuses to upload while offline, before calling
 // Every upload used to re-learn the repo's numeric id with its own `gh api
 // repos/...` call, so a multi-file drop cost two child processes per file.
 void test("the repository id is looked up once and reused across uploads", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   gh.respond(
     JSON.stringify({ id: 4242 }),
     JSON.stringify({ url: "https://example.test/a" }),
     JSON.stringify({ url: "https://example.test/b" }),
   );
   const upload = { repo: "octo/cached", name: "a.png", contentType: "image/png", bytes: PNG };
-  assert.equal(await uploadUserAttachmentAsync(upload), "https://example.test/a");
-  assert.equal(await uploadUserAttachmentAsync(upload), "https://example.test/b");
+  assert.equal(await gh.github.uploadUserAttachmentAsync(upload), "https://example.test/a");
+  assert.equal(await gh.github.uploadUserAttachmentAsync(upload), "https://example.test/b");
 
   const repoLookups = gh
-    .calls()
-    .filter((args) => args.some((arg) => arg.startsWith("repos/octo/cached")));
+    .requests()
+    .filter((r) => r.endpoint === "rest" && r.path === "/repos/octo/cached");
   assert.equal(repoLookups.length, 1, "the repo id should be cached after the first lookup");
 });
 
-void test("uploadUserAttachmentAsync removes its temp file, and errors when no URL comes back", async (t) => {
-  const gh = installFakeGh(t);
+void test("uploadUserAttachmentAsync: repository lookup in-flight does not cross account generations (A-denied / B-allowed)", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+
+  const gate = gh.respondWhenGated("GET /repos/octo/widgets", {
+    status: 404,
+    body: { message: "Not Found" },
+  });
+  const upload = {
+    repo: "octo/widgets",
+    name: "a.png",
+    contentType: "image/png",
+    bytes: Buffer.from("fake"),
+  };
+
+  const leaseA = await gh.account.lease();
+  const reqA = gh.github
+    .withLease(leaseA)
+    .uploadUserAttachmentAsync(upload)
+    .catch((e: unknown) => ({
+      name: e instanceof Error ? e.name : "Error",
+      // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+      status: (e as any)?.status,
+    }));
+  await gate.reached();
+
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60001);
+  const leaseB = await gh.account.lease();
+  const bClient = gh.github.withLease(leaseB);
+
+  gh.respondWhen("GET /repos/octo/widgets", { status: 200, body: { id: 123 } });
+  gh.respondWhen("POST /user-attachments/assets", {
+    status: 200,
+    body: { url: "https://github.com/user-attachments/assets/fake" },
+  });
+
+  const reqB = bClient.uploadUserAttachmentAsync(upload);
+  await new Promise((r) => setTimeout(r, 15));
+  gate.release();
+
+  const [resA, resB] = await Promise.all([reqA, reqB]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  assert.equal((resA as any).status, 404, "A should fail with 404");
+  assert.equal(
+    resB,
+    "https://github.com/user-attachments/assets/fake",
+    "B should succeed with its own lookup and upload",
+  );
+
+  const repoLookups = gh
+    .requests()
+    .filter((r) => r.endpoint === "rest" && r.path === "/repos/octo/widgets");
+  assert.equal(repoLookups.length, 2, "B must perform its own repository lookup at generation 3");
+  assert.equal(repoLookups[0]?.generation, 1);
+  assert.equal(repoLookups[1]?.generation, 3);
+});
+
+void test("uploadUserAttachmentAsync errors when no URL comes back, leaving temp dir unchanged", async (t) => {
+  const gh = fakeGitHub(t);
   gh.respond(JSON.stringify({ id: 1 }), JSON.stringify({}));
 
+  const privateTmp = tmpDir(t, "purr-attach-tmp-");
+  const previousTmpdir = process.env.TMPDIR;
+  process.env.TMPDIR = privateTmp;
+  t.after(() => {
+    if (previousTmpdir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = previousTmpdir;
+  });
+
   await assert.rejects(
-    uploadUserAttachmentAsync({
+    gh.github.uploadUserAttachmentAsync({
       repo: "octo/no-url",
       name: "shot.png",
       contentType: "image/png",
@@ -331,12 +418,28 @@ void test("uploadUserAttachmentAsync removes its temp file, and errors when no U
     }),
     /no asset URL/,
   );
+  assert.deepEqual(readdirSync(privateTmp), [], "private tmpdir remains empty on failure");
+});
 
-  // The spooled temp file is cleaned up even on the failure path.
-  const upload = gh.calls().find((args) => args.some((a) => a.includes("user-attachments")));
-  const inputPath = upload?.[(upload?.indexOf("--input") ?? -1) + 1];
-  assert.ok(inputPath);
-  assert.throws(() => readFileSync(inputPath), /ENOENT/);
+void test("uploadUserAttachmentAsync rejects on GHES profile where uploads are not supported", async () => {
+  const engine = createFakeGitHubEngine();
+  const account = engine.fakeAccount({ host: "git.corp.example" });
+  const client = createGitHub({
+    http: engine.httpTransport({ account }),
+    account,
+    connectivity: createConnectivity(),
+  });
+  engine.respond(JSON.stringify({ id: 1 }));
+
+  await assert.rejects(
+    client.uploadUserAttachmentAsync({
+      repo: "octo/ghes",
+      name: "shot.png",
+      contentType: "image/png",
+      bytes: PNG,
+    }),
+    /attachments are not supported on this host/,
+  );
 });
 
 void test("isKnownAttachmentRepo accepts an open session's repo, case-insensitively", () => {
@@ -361,19 +464,24 @@ void test("isKnownAttachmentRepo rejects a repo purr is not reviewing", () => {
 });
 
 void test("the attachments route 400s for a repo purr is not reviewing, before calling gh", async (t) => {
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
   t.after(resetConnectivity);
   resetConnectivity();
   withSavedSession(t);
-  const server = await startServer({ port: 0, open: false });
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
-  const callsBefore = gh.calls().length;
+  const callsBefore = gh.requests().length;
 
   const response = await fetch(`http://127.0.0.1:${String(address.port)}/api/attachments`, {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json", "x-purr-account": gh.account.revision() },
     body: JSON.stringify({
       repo: "someone/else",
       name: "shot.png",
@@ -386,11 +494,16 @@ void test("the attachments route 400s for a repo purr is not reviewing, before c
   const payload = (await response.json()) as { error?: string };
   assert.match(payload.error ?? "", /not one of the reviewed pull requests/);
   // Nothing was uploaded: the refusal happens before any gh invocation.
-  assert.equal(gh.calls().length, callsBefore);
+  assert.equal(gh.requests().length, callsBefore);
 });
 
+const startAssetProxyServer = (t: import("node:test").TestContext) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  return startServer({ port: 0, open: false, github: gh.github, connectivity: gh.connectivity });
+};
+
 void test("the asset-proxy route validates URL parameters and hosts", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -431,10 +544,12 @@ void test("the asset-proxy route validates URL parameters and hosts", async (t) 
 });
 
 void test("asset proxy entry and redirect validation", () => {
+  // account: github.com
   // entry → { sendToken: true }
-  assert.deepEqual(assetProxyEntry(new URL("https://github.com/user-attachments/assets/abc")), {
-    sendToken: true,
-  });
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://github.com/user-attachments/assets/abc"), "github.com"),
+    { sendToken: true },
+  );
 
   // entry → { sendToken: false }
   for (const url of [
@@ -442,7 +557,7 @@ void test("asset proxy entry and redirect validation", () => {
     "https://private-user-images.githubusercontent.com/1/x.png?jwt=y",
     "https://user-images.githubusercontent.com/1/x.png",
   ]) {
-    assert.deepEqual(assetProxyEntry(new URL(url)), { sendToken: false }, url);
+    assert.deepEqual(assetProxyEntry(new URL(url), "github.com"), { sendToken: false }, url);
   }
 
   // entry → null
@@ -459,9 +574,54 @@ void test("asset proxy entry and redirect validation", () => {
     "https://attacker-github.com/user-attachments/assets/abc",
     "https://evilgithubusercontent.com/x",
     "https://githubusercontent.com.evil.example/x",
+    "https://acme.ghe.com/user-attachments/assets/abc",
   ]) {
-    assert.equal(assetProxyEntry(new URL(url)), null, url);
+    assert.equal(assetProxyEntry(new URL(url), "github.com"), null, url);
   }
+
+  // account: acme.ghe.com (tenant)
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://acme.ghe.com/user-attachments/assets/abc"), "acme.ghe.com"),
+    { sendToken: true },
+  );
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://acme.ghe.com/user-attachments/assets/abc"), "ACME.ghe.com"),
+    { sendToken: true },
+  );
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://github.com/user-attachments/assets/abc"), "acme.ghe.com"),
+    { sendToken: false },
+  );
+  for (const nullUrl of [
+    "https://other.ghe.com/user-attachments/assets/abc",
+    "https://x.acme.ghe.com/user-attachments/assets/x",
+    "https://acme.ghe.com.evil.example/user-attachments/assets/x",
+    "https://acme.ghe.com./user-attachments/assets/x",
+    "https://api.acme.ghe.com/user-attachments/assets/x",
+  ]) {
+    assert.equal(assetProxyEntry(new URL(nullUrl), "acme.ghe.com"), null, nullUrl);
+  }
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://avatars.githubusercontent.com/u/1"), "acme.ghe.com"),
+    { sendToken: false },
+  );
+
+  // account: git.corp.example (GHES)
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://github.com/user-attachments/assets/abc"), "git.corp.example"),
+    { sendToken: false },
+  );
+  assert.equal(
+    assetProxyEntry(
+      new URL("https://git.corp.example/user-attachments/assets/abc"),
+      "git.corp.example",
+    ),
+    null,
+  );
+  assert.deepEqual(
+    assetProxyEntry(new URL("https://avatars.githubusercontent.com/u/1"), "git.corp.example"),
+    { sendToken: false },
+  );
 
   // redirect allowed
   for (const url of [
@@ -485,7 +645,7 @@ void test("asset proxy entry and redirect validation", () => {
 });
 
 void test("the asset-proxy route redirects and response policy", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -581,7 +741,7 @@ void test("the asset-proxy route redirects and response policy", async (t) => {
 });
 
 void test("the asset-proxy route rejects upstream responses exceeding content-length without reading body", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => {
     server.closeAllConnections?.();
     server.close();
@@ -635,10 +795,14 @@ void test("the asset-proxy route rejects upstream responses exceeding content-le
 });
 
 void test("the asset-proxy route sends token only on first hop and only for github.com attachments", async (t) => {
-  const gh = installFakeGh(t);
-  gh.respondAlways("auth token", "fake-gh-token\n");
+  const gh = fakeGitHub(t);
 
-  const server = await startServer({ port: 0, open: false });
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -683,7 +847,7 @@ void test("the asset-proxy route sends token only on first hop and only for gith
   assert.equal(res1.status, 200);
   assert.equal(recordedCalls.length, 2);
   assert.equal(recordedCalls[0]?.url, "https://github.com/user-attachments/assets/x");
-  assert.equal(recordedCalls[0]?.headers.get("authorization"), "Bearer fake-gh-token");
+  assert.equal(recordedCalls[0]?.headers.get("authorization"), "Bearer token_octocat");
   assert.equal(recordedCalls[1]?.url, "https://private-user-images.githubusercontent.com/x.png");
   assert.equal(recordedCalls[1]?.headers.get("authorization"), null);
 
@@ -698,8 +862,173 @@ void test("the asset-proxy route sends token only on first hop and only for gith
   assert.equal(callsSince[0]?.headers.get("authorization"), null);
 });
 
+void test("the asset-proxy route with GHES account proxies github.com attachments without Authorization", async (t) => {
+  const gh = fakeGitHub(t);
+  const ghesAccount = gh.fakeAccount({ host: "git.corp.example", token: "fake-ghes-token" });
+
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: ghesAccount,
+  });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+
+    if (urlString === "https://github.com/user-attachments/assets/x") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/x")}`,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(recordedCalls.length, 1);
+  assert.equal(recordedCalls[0]?.url, "https://github.com/user-attachments/assets/x");
+  assert.equal(recordedCalls[0]?.headers.get("authorization"), null);
+});
+
+void test("the asset-proxy route with signed-out account proxies github.com attachments without Authorization", async (t) => {
+  const gh = fakeGitHub(t);
+  const signedOutAccount = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => {
+      throw new Error("should not be called");
+    },
+    fingerprints: {
+      get: () => null,
+      set: () => {},
+    },
+    now: () => Date.now(),
+  });
+  await signedOutAccount.ready;
+
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: signedOutAccount,
+  });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+
+    if (urlString === "https://github.com/user-attachments/assets/x") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  const res = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://github.com/user-attachments/assets/x")}`,
+  );
+  assert.equal(res.status, 200);
+  assert.equal(recordedCalls.length, 1);
+  assert.equal(recordedCalls[0]?.url, "https://github.com/user-attachments/assets/x");
+  assert.equal(recordedCalls[0]?.headers.get("authorization"), null);
+});
+
+void test("the asset-proxy route with tenant account proxies tenant attachments with token and refuses other tenants", async (t) => {
+  const gh = fakeGitHub(t);
+  const tenantAccount = gh.fakeAccount({ host: "acme.ghe.com", token: "fake-ghe-token" });
+
+  const server = await startServer({
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+    account: tenantAccount,
+  });
+  t.after(() => void server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${String(address.port)}`;
+
+  const recordedCalls: { url: string; headers: Headers }[] = [];
+  const originalFetch = globalThis.fetch;
+
+  t.mock.method(globalThis, "fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+    const urlString =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    if (urlString.startsWith(base)) {
+      return originalFetch(input, init);
+    }
+    const headers = new Headers(init?.headers);
+    recordedCalls.push({ url: urlString, headers });
+
+    if (urlString === "https://acme.ghe.com/user-attachments/assets/x") {
+      return new Response(null, {
+        status: 302,
+        headers: { location: "https://private-user-images.githubusercontent.com/x.png" },
+      });
+    }
+    if (urlString === "https://private-user-images.githubusercontent.com/x.png") {
+      return new Response(PNG, {
+        status: 200,
+        headers: { "content-type": "image/png" },
+      });
+    }
+    throw new Error(`Unexpected fetch URL: ${urlString}`);
+  });
+
+  // Allowed tenant attachment carries the token on hop 0, stripped on redirect
+  const res1 = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://acme.ghe.com/user-attachments/assets/x")}`,
+  );
+  assert.equal(res1.status, 200);
+  assert.equal(recordedCalls.length, 2);
+  assert.equal(recordedCalls[0]?.url, "https://acme.ghe.com/user-attachments/assets/x");
+  assert.equal(recordedCalls[0]?.headers.get("authorization"), "Bearer fake-ghe-token");
+  assert.equal(recordedCalls[1]?.url, "https://private-user-images.githubusercontent.com/x.png");
+  assert.equal(recordedCalls[1]?.headers.get("authorization"), null);
+
+  // Attachment from another tenant is refused
+  const res2 = await fetch(
+    `${base}/api/asset-proxy?url=${encodeURIComponent("https://other.ghe.com/user-attachments/assets/x")}`,
+  );
+  assert.equal(res2.status, 400);
+});
+
 void test("the asset-proxy route enforces redirect cap", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -739,7 +1068,7 @@ void test("the asset-proxy route enforces redirect cap", async (t) => {
 });
 
 void test("the asset-proxy route cancels upstream body on non-OK response", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => void server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -778,7 +1107,7 @@ void test("the asset-proxy route cancels upstream body on non-OK response", asyn
 });
 
 void test("the asset-proxy route cancels and rejects upstream streaming body exceeding MAX_ASSET_BYTES", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => {
     server.closeAllConnections?.();
     server.close();
@@ -835,7 +1164,7 @@ void test("the asset-proxy route returns 504 when upstream fetch times out", asy
     setAssetProxyTimeoutForTests();
   });
 
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => {
     server.closeAllConnections?.();
     server.close();
@@ -881,7 +1210,7 @@ void test("the asset-proxy route returns 504 when upstream fetch times out", asy
 });
 
 void test("the asset-proxy route silently handles client hang-up mid-fetch", async (t) => {
-  const server = await startServer({ port: 0, open: false });
+  const server = await startAssetProxyServer(t);
   t.after(() => {
     server.closeAllConnections?.();
     server.close();

@@ -1007,6 +1007,22 @@ describe("operation notices (§4.4)", () => {
       op({ state: "failed", result: { message: "nope" } }),
     ]).operationNotice;
     expect(failed).toMatchObject({ role: "alert", dismissible: true, text: mergeFailed("nope") });
+    const moved = view(makeMergeBox(), {}, mergePrContext, [
+      op({ state: "failed", result: { message: "moved", code: "repository-moved" } }),
+    ]).operationNotice;
+    expect(moved).toMatchObject({
+      role: "alert",
+      dismissible: true,
+      text: "This repository has moved — reopen the pull request",
+    });
+    const rateLimited = view(makeMergeBox(), {}, mergePrContext, [
+      op({ state: "failed", result: { message: "rate limit", code: "rate-limited" } }),
+    ]).operationNotice;
+    expect(rateLimited).toMatchObject({
+      role: "alert",
+      dismissible: true,
+      text: "GitHub rate limit reached — try again later",
+    });
     const unknown = view(makeMergeBox(), {}, mergePrContext, [
       op({ state: "outcome_unknown" }),
     ]).operationNotice;

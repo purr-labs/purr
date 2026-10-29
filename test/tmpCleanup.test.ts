@@ -1,6 +1,6 @@
 // Proves that `tmpDir()` (test/helpers/tmp.ts) actually removes the directory
 // it hands out — not just that it compiles. A helper that restores some OTHER
-// piece of state (as `installFakeGh` already did for `PATH`) but forgets the
+// piece of state (as cleanup handlers already did for `PATH`) but forgets the
 // `rmSync` would pass every ordinary test silently; that exact shape, times
 // roughly 120k `purr-fake-gh-*` directories, is what filled `/tmp` with 271k
 // directories and 39 GB and drove the disk to 100% during a long session.

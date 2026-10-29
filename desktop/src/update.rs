@@ -326,13 +326,13 @@ fn capture_stdout(mut command: Command, timeout: Duration) -> Option<String> {
     Some(out.trim().to_string())
 }
 
-/// The user's GitHub token, from `gh auth token`; `None` when `gh` is not
-/// known, fails, or has none. Registered for redaction before anything else
-/// can see it.
+/// The user's GitHub token, from `gh auth token --hostname github.com`; `None`
+/// when `gh` is not known, fails, or has none. Registered for redaction before
+/// anything else can see it.
 fn read_token(gh: Option<&GhCommand>) -> Option<String> {
     let gh = gh?;
     let mut command = Command::new(&gh.path);
-    command.args(["auth", "token"]);
+    command.args(["auth", "token", "--hostname", "github.com"]);
     if let Some(path) = &gh.env_path {
         command.env("PATH", path);
     }
@@ -900,7 +900,7 @@ mod tests {
             env_path: Some("/custom/bin".into()),
         };
         let token = read_token(Some(&command)).unwrap();
-        assert_eq!(token, "gho_auth token_/custom/bin");
+        assert_eq!(token, "gho_auth token --hostname github.com_/custom/bin");
         assert_eq!(
             redact::redact(&format!("Bearer {token}")),
             "Bearer [redacted]"

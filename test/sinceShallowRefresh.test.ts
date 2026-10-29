@@ -16,12 +16,12 @@ import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
 
 import { shallowP2 } from "./helpers/shallowP2.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fullBareClone, makeScratchRemote, prJson } from "./helpers/scratchRemote.ts";
 import { ensureScope, resolutionOf, resolvedScope } from "../src/scopeResolver.ts";
 
 import { resolveShallowScopes, startServer } from "../src/server.ts";
-import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
+import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { Deepener } from "../src/deepen.ts";
 import type { ScopeBaselineChangedEvent } from "@purr/api-types";
@@ -138,8 +138,8 @@ const startShallowServer = async (t: TestContext) => {
     resetConnectivity();
   });
 
-  const gh = installFakeGh(t, { defaultDeny: true });
-  gh.respondWhen("pr view", prJson(fixture));
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
+  gh.respondWhen("PurrPullRequest", prJson(fixture));
   gh.respondWhen(
     "compare/",
     JSON.stringify({ merge_base_commit: { sha: fixture.mergeBase }, files: [] }),
@@ -171,6 +171,8 @@ const startShallowServer = async (t: TestContext) => {
     port: 0,
     open: false,
     deepen: fakeDeepener,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   t.after(() => server.close());
   assert.ok(

@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { ABSENT_BLOB } from "../src/state.ts";
 import * as git from "../src/git.ts";
 
@@ -304,6 +305,7 @@ void test("fetchPullRequest validates baseRefName via check-ref-format and fetch
       runner: fakeRunner,
       managed: false,
       dir,
+      account: fakeAccount({ host: "github.com" }),
     });
 
     return calls;

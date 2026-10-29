@@ -14,6 +14,7 @@ import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
 import {
   addSecondPr,
@@ -100,6 +101,7 @@ const managed = (
   dir,
   managed: true,
   mergeBase: fixture.mergeBase,
+  account: fakeAccount({ host: "github.com" }),
   ...overrides,
 });
 
@@ -113,18 +115,15 @@ const fetchArgv = (argv: string[][]): string[][] => argv.filter((args) => args.i
 
 /* ------------------------------------------------------------------ test 1 */
 
-void test("initCacheClone writes exactly the url + the two credential helpers, and reads as depth-limited", async (t) => {
+void test("initCacheClone writes exactly the url without credential helpers, and reads as depth-limited", async (t) => {
   const root = scratchRoot(t, "shallow-init");
   const fixture = makeScratchRemote(root, { baseCommits: 8 });
   const dir = await initAgainst(fixture, join(root, "cache"));
 
   assert.equal(scratchGit(dir, "config", "core.bare"), "true");
   assert.equal(scratchGit(dir, "config", "remote.origin.url"), fixture.originDir);
-  // The empty reset FIRST (it is what masks a user's global helpers), then
-  // gh's own. Read off the config file, since `git config --get-all` output
-  // starts with an empty line that any trim would swallow.
   const config = readFileSync(join(dir, "config"), "utf8");
-  assert.match(config, /\n\thelper =\s*\n\thelper = !gh auth git-credential\n/);
+  assert.ok(!config.includes("helper ="), `unexpected credential helper in config:\n${config}`);
   // No fetch refspec — the shape `gh repo clone --bare` writes, which the
   // storage design's "refs never move after clone" invariant leans on.
   assert.ok(!config.includes("fetch ="), `unexpected refspec in config:\n${config}`);
@@ -300,7 +299,12 @@ void test("a second PR into the same shallow clone composes: more roots, both di
   const second = addSecondPr(fixture, 8, 2);
   const secondRange = await fetchPullRequest(
     { number: 8, baseRefName: "main", commits: second.prCommits.map((oid) => ({ oid })) },
-    { dir, managed: true, mergeBase: second.baseRefOid },
+    {
+      dir,
+      managed: true,
+      mergeBase: second.baseRefOid,
+      account: fakeAccount({ host: "github.com" }),
+    },
   );
 
   assert.ok((await shallowRoots(dir)).size >= rootsAfterFirst);
@@ -483,6 +487,7 @@ void test("a clone purr did not create is never depth-limited by purr, however s
     managed: false,
     runner: spy.runner,
     mergeBase: fixture.mergeBase,
+    account: fakeAccount({ host: "github.com" }),
   });
 
   // Not one depth flag reached their repository. `--depth=k` into an ALREADY
@@ -523,6 +528,7 @@ void test("a clone purr did not create is never depth-limited by purr, however s
     managed: false,
     runner: bareSpy.runner,
     mergeBase: fixture.mergeBase,
+    account: fakeAccount({ host: "github.com" }),
   });
   assert.deepEqual(
     bareSpy.argv.flat().filter((arg) => arg.startsWith("--depth")),
@@ -553,7 +559,12 @@ void test("opening a stacked PR leaves the first PR's commits intact", async (t)
 
   await fetchPullRequest(
     { number: 9, baseRefName: "pr", commits: stacked.prCommits.map((oid) => ({ oid })) },
-    { dir, managed: true, mergeBase: fixture.headOid },
+    {
+      dir,
+      managed: true,
+      mergeBase: fixture.headOid,
+      account: fakeAccount({ host: "github.com" }),
+    },
   );
 
   // Every one of PR 1's per-commit views is byte-identical to before.

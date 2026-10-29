@@ -12,16 +12,24 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 
 import type { RecentPrsPayload, SearchPrsPayload } from "@purr/api-types";
 
-import { ghBudget } from "../src/ghBudget.ts";
 import { startServer } from "../src/server.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
+const isGraphqlQueryMatching = (r: FakeRecordedRequest, match: string): boolean => {
+  const body = r.body;
+  if (!body || typeof body !== "object") return false;
+  if (!("query" in body) || typeof body.query !== "string") return false;
+  return body.query.includes(match);
+};
 
 /**
  * An empty state dir, so `listSessions()` contributes nothing: recents are then
@@ -31,13 +39,32 @@ const json = async <T>(response: Response): Promise<T> => (await response.json()
 const withEmptyStateDir = (t: TestContext): void => {
   const previous = process.env.PURR_STATE_DIR;
   process.env.PURR_STATE_DIR = tmpDir(t, "purr-finder-open-");
+  const root = tmpDir(t, "purr-finder-repo-");
+  execFileSync("git", ["-C", root, "init", "-q"]);
+  execFileSync("git", [
+    "-C",
+    root,
+    "remote",
+    "add",
+    "origin",
+    "https://github.com/faux-org/demo.git",
+  ]);
+  const cwd = process.cwd();
+  process.chdir(root);
   t.after(() => {
+    process.chdir(cwd);
     process.env.PURR_STATE_DIR = previous;
   });
 };
 
-const startTestServer = async () => {
-  const server = await startServer({ initial: null, port: 0, open: false });
+const startTestServer = async (fake: FakeGitHub) => {
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: fake.github,
+    connectivity: fake.connectivity,
+  });
   const address = server.address();
   if (address === null || typeof address === "string") {
     throw new Error("server.address() did not return an AddressInfo");
@@ -45,20 +72,34 @@ const startTestServer = async () => {
   return { server, base: `http://127.0.0.1:${address.port}` };
 };
 
-const REPO_VIEW = JSON.stringify({ nameWithOwner: "faux-org/demo" });
-const PR_LIST = JSON.stringify([
-  {
-    number: 42,
-    title: "Theme switcher",
-    author: { login: "octocat" },
-    updatedAt: "2026-09-02T00:00:00Z",
-    isDraft: false,
-    headRefName: "theme-switch",
-    additions: 1,
-    deletions: 1,
-    changedFiles: 1,
+const REPO_VIEW = JSON.stringify({
+  data: {
+    repository: {
+      nameWithOwner: "faux-org/demo",
+    },
   },
-]);
+});
+const PR_LIST = JSON.stringify({
+  data: {
+    repository: {
+      pullRequests: {
+        nodes: [
+          {
+            number: 42,
+            title: "Theme switcher",
+            author: { login: "octocat" },
+            updatedAt: "2026-09-02T00:00:00Z",
+            isDraft: false,
+            headRefName: "theme-switch",
+            additions: 1,
+            deletions: 1,
+            changedFiles: 1,
+          },
+        ],
+      },
+    },
+  },
+});
 
 /** The scope prefetch's answer: a small repo, so the whole set is held. */
 const SEARCH_RESPONSE = JSON.stringify({
@@ -83,26 +124,23 @@ const SEARCH_RESPONSE = JSON.stringify({
 });
 
 void test("opening the finder costs one repo view, one pr list, and one graphql search", async (t) => {
-  ghBudget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
-  t.after(() => ghBudget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" }));
+  const gh = fakeGitHub(t);
+  gh.github.budget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
+  t.after(() => {
+    gh.github.budget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
+  });
 
   withEmptyStateDir(t);
-  const gh = installFakeGh(t);
   gh.respondWhen("search(query:$q", SEARCH_RESPONSE);
-  // The two recents calls, answered by content-independent FIFO. Deliberately
-  // MORE slots than the assertion allows, so an extra spawn would be answered
-  // happily and caught by the count rather than by a mystery parse failure.
-  gh.respond(REPO_VIEW, PR_LIST, REPO_VIEW, PR_LIST, REPO_VIEW, PR_LIST);
+  gh.respondWhen("PurrCanonicalRepository", REPO_VIEW);
+  gh.respondWhen("PurrPullRequestList", PR_LIST);
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
   // The client fires both endpoints together, but they are awaited in sequence
-  // here on purpose: the fake answers non-GraphQL calls FIFO by spawn order, and
-  // concurrent `repo view`/`pr list`/`graphql` spawns race for those slots (see
-  // helpers/fakeGh.ts's header). Sequencing changes nothing about what is being
-  // counted — without a shared cache the search route re-runs `recentPrs` and
-  // spawns its own `repo view` + `pr list` either way.
+  // here on purpose: without a shared cache the search route re-runs `recentPrs`
+  // and dispatches its own canonical repo + pr list queries either way.
   const recent = await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
   const search = await fetch(`${base}/api/prs/search?q=&scope=repo%3Afaux-org%2Fdemo`).then(
     json<SearchPrsPayload>,
@@ -111,31 +149,43 @@ void test("opening the finder costs one repo view, one pr list, and one graphql 
   assert.equal(recent.prs.length, 1, "the recents tier answered");
   assert.ok(search.prs.length >= 1, "the scoped tier answered");
 
-  const args = gh.calls().map((call) => call.join(" "));
-  const repoViews = args.filter((line) => line.startsWith("repo view"));
-  const prLists = args.filter((line) => line.startsWith("pr list"));
-  const graphql = args.filter((line) => line.startsWith("api graphql"));
+  const graphql = gh.requests().filter((r) => r.endpoint === "graphql");
+  const repoQueries = graphql.filter((r) => isGraphqlQueryMatching(r, "PurrCanonicalRepository"));
+  const prListQueries = graphql.filter((r) => isGraphqlQueryMatching(r, "PurrPullRequestList"));
+  const searchQueries = graphql.filter((r) => isGraphqlQueryMatching(r, "search(query:$q"));
 
-  assert.equal(repoViews.length, 1, `repo view spawned ${repoViews.length}x, want 1`);
-  assert.equal(prLists.length, 1, `pr list spawned ${prLists.length}x, want 1`);
-  assert.equal(graphql.length, 1, "one GraphQL call: the scope prefetch");
-  assert.equal(gh.calls().length, 3, `finder open cost ${gh.calls().length} spawns, want 3`);
+  assert.equal(
+    repoQueries.length,
+    1,
+    `canonical repo query dispatched ${repoQueries.length}x, want 1`,
+  );
+  assert.equal(
+    prListQueries.length,
+    1,
+    `pr list query dispatched ${prListQueries.length}x, want 1`,
+  );
+  assert.equal(searchQueries.length, 1, "one GraphQL call: the scope prefetch");
+  assert.equal(gh.requests().length, 3, "finder open cost 3 requests");
 });
 
 void test("a second open inside the cache window costs only the scoped search", async (t) => {
-  ghBudget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
-  t.after(() => ghBudget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" }));
+  const gh = fakeGitHub(t);
+  gh.github.budget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
+  t.after(() => {
+    gh.github.budget.record("graphql", { remaining: 4998, resetAt: "2026-09-02T01:00:00Z" });
+  });
 
   withEmptyStateDir(t);
-  const gh = installFakeGh(t);
   gh.respondWhen("search(query:$q", SEARCH_RESPONSE);
-  gh.respond(REPO_VIEW, PR_LIST, REPO_VIEW, PR_LIST);
+  gh.respondWhen("PurrCanonicalRepository", REPO_VIEW);
+  gh.respondWhen("PurrPullRequestList", PR_LIST);
 
-  const { server, base } = await startTestServer();
+  const { server, base } = await startTestServer(gh);
   t.after(() => server.close());
 
+  const totalCalls = () => gh.requests().length;
   await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
-  const before = gh.calls().length;
+  const before = totalCalls();
   // Reopening within the 30s window: the recents half is free, and the scope
   // prefetch is already cached too, so this is zero further spawns.
   await fetch(`${base}/api/prs/recent`).then(json<RecentPrsPayload>);
@@ -143,9 +193,16 @@ void test("a second open inside the cache window costs only the scoped search", 
     json<SearchPrsPayload>,
   );
   assert.equal(
-    gh.calls().filter((call) => call[0] === "repo" || call[0] === "pr").length,
+    gh
+      .requests()
+      .filter(
+        (r) =>
+          r.endpoint === "graphql" &&
+          (isGraphqlQueryMatching(r, "PurrCanonicalRepository") ||
+            isGraphqlQueryMatching(r, "PurrPullRequestList")),
+      ).length,
     2,
     "still just the one repo view + pr list from the first open",
   );
-  assert.ok(gh.calls().length - before <= 1, "at most the one new GraphQL search");
+  assert.ok(totalCalls() - before <= 1, "at most the one new GraphQL search");
 });

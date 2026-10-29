@@ -13,13 +13,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Server } from "node:http";
 
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { startServer } from "../src/server.ts";
 import { PR_STATUS_FIELDS } from "../src/github.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { PrActivityPayload } from "@purr/api-types";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -58,7 +59,7 @@ const makeScratchRepo = (root: string): { cloneDir: string; headOids: Record<num
 };
 
 const prJson = (number: number, headOid: string, updatedAt: string): string =>
-  JSON.stringify({
+  rawPrResponse({
     id: `PR_smoke${number}`,
     number,
     title: `Smoke PR ${number}`,
@@ -95,10 +96,10 @@ const prJson = (number: number, headOid: string, updatedAt: string): string =>
 /** Same "pad with generic answers, then queue the real payload" convention
  * checksRoute.test.ts uses — each session open also fires the best-effort
  * last-review lookup (two more gh calls). */
-const makeQueueNext = (gh: ReturnType<typeof installFakeGh>) => {
+const makeQueueNext = (gh: FakeGitHub) => {
   let queued = 0;
   return (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.calls().length - queued) }, () => "{}");
+    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
     gh.respond(...padding, payload);
     queued += padding.length + 1;
   };
@@ -106,11 +107,7 @@ const makeQueueNext = (gh: ReturnType<typeof installFakeGh>) => {
 
 const withServer = async (
   t: TestContext,
-  run: (
-    base: string,
-    gh: ReturnType<typeof installFakeGh>,
-    headOids: Record<number, string>,
-  ) => Promise<void>,
+  run: (base: string, gh: FakeGitHub, headOids: Record<number, string>) => Promise<void>,
 ): Promise<void> => {
   const root = tmpDir(t, "purr-activity-route-");
   const stateDir = join(root, "state");
@@ -130,8 +127,14 @@ const withServer = async (
       repoPath: cloneDir,
     });
   }
-  const gh = installFakeGh(t);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");
@@ -145,6 +148,10 @@ void test("GET /api/activity aggregates two tracked PRs and ignores a never-trac
     // `openTracked` every PR-scoped route goes through — and the poller's
     // first-seen status check finds the PR unchanged.
     for (const number of [1, 2]) {
+      gh.respondWhen(
+        "PurrPullRequestStatus",
+        prJson(number, headOids[number]!, "2026-01-01T00:00:00Z"),
+      );
       gh.respondWhen(
         `view ${number} --repo octo/smoke --json ${PR_STATUS_FIELDS}`,
         prJson(number, headOids[number]!, "2026-01-01T00:00:00Z"),
@@ -269,9 +276,15 @@ void test("GET /api/activity's touch reaches the SAME live poller a scheduled ti
   const { cloneDir, headOids } = makeScratchRepo(root);
   writeStateFile(stateDir, "octo/smoke", 1, { collapsed: [], notes: [], repoPath: cloneDir });
 
-  const gh = installFakeGh(t);
+  const gh = fakeGitHub(t);
   const queueNext = makeQueueNext(gh);
-  const server: Server = await startServer({ initial: null, port: 0, open: false });
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(() => server.close());
   const address = server.address();
   assert.ok(address && typeof address !== "string");

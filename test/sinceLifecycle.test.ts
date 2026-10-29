@@ -22,12 +22,12 @@ import type {
 } from "@purr/api-types";
 
 import { tmpDir } from "./helpers/tmp.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import {
+  flatPrJson,
   fullBareClone,
   makeScratchRemote,
-  prJson,
   scratchGit,
   type ScratchRemote,
 } from "./helpers/scratchRemote.ts";
@@ -35,10 +35,12 @@ import { startServer } from "../src/server.ts";
 import { EventBroker } from "../src/events.ts";
 import { CACHE_VERSION } from "../src/sessionCache.ts";
 import {
+  defaultConnectivity,
   isOnline,
-  reportGhFailure,
+  reportGitHubFailure,
   resetForTests as resetConnectivity,
 } from "../src/connectivity.ts";
+import { GitHubNetworkError } from "../src/githubErrors.ts";
 import type { Deepener } from "../src/deepen.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses, mirroring the client's `api<T>`
@@ -118,9 +120,9 @@ const restoredServer = async (
       head: fixture.headOid,
       base: fixture.trueMergeBase,
       dir: clone,
-      pr: JSON.parse(prJson(fixture)),
+      pr: JSON.parse(flatPrJson(fixture)),
       clone: { managed: false, history: "full" },
-      viewerLogin: "me",
+      viewerLogin: "octocat",
       lastReview: snapshot,
       reviewCommits: [reviewed, otherReview],
     }),
@@ -134,7 +136,7 @@ const restoredServer = async (
     process.env.PURR_STATE_DIR = previous.state;
     resetConnectivity();
   });
-  installFakeGh(t, { defaultDeny: true });
+  const gh = fakeGitHub(t, { defaultDeny: true, connectivity: defaultConnectivity });
 
   const hook: { onComplete: ((dir: string) => void) | null } = { onComplete: null };
   const deepen: Deepener = {
@@ -163,6 +165,8 @@ const restoredServer = async (
     sessionCache: true,
     deepen,
     eventBroker,
+    github: gh.github,
+    connectivity: gh.connectivity,
   });
   t.after(() => server.close());
   const address = server.address();
@@ -239,7 +243,7 @@ void test("a since view returns the revisions its resolution introduced (offline
   const f = await restoredServer(t, {
     lastReview: { baseline: "replayed", baselineReason: undefined },
   });
-  reportGhFailure(new Error("dial tcp: lookup api.github.com: no such host"));
+  reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   assert.equal(isOnline(), false);
   const session = await get<SessionPayload>(`${f.api}/session`);
   assert.ok(!session.sinceRevs.includes(f.otherReview), "nobody resolved the other link yet");

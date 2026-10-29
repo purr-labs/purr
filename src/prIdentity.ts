@@ -1,7 +1,7 @@
 // The `GET /api/prs/identity` backend — one batched answer for every open tab
 // (docs/superpowers/specs/2026-09-03-tab-identity-design.md §3.3).
 //
-// The same discipline as src/browse.ts, smaller: ONE `GhBudget` reservation per
+// The same discipline as src/browse.ts, smaller: ONE `GitHubBudget` reservation per
 // call whatever N is, the same rate-limit/offline/error classification the
 // finder and the dashboard use, and a 30s single-flight cache keyed by the
 // (sorted, deduplicated) key list so a StrictMode double mount, a reload, or a
@@ -24,7 +24,7 @@ import type {
 } from "@purr/api-types";
 
 import { isNetworkError } from "./connectivity.ts";
-import { ghBudget, type GhBudget } from "./ghBudget.ts";
+import type { GitHubBudget } from "./githubBudget.ts";
 import { RateLimitedError } from "./github.ts";
 
 export interface PrIdentityDeps {
@@ -34,7 +34,7 @@ export interface PrIdentityDeps {
   /** `state.savedIdentity` — the title the last session build recorded, dated
    * by the state file's mtime (§3.4). Never spawns anything. */
   saved: (ref: PrRefPayload) => PrIdentity | null;
-  budget?: Pick<GhBudget, "reserveFor" | "markExhausted" | "snapshot">;
+  budget: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
   ttlMs?: number;
   now?: () => number;
 }
@@ -81,7 +81,7 @@ const dedupe = (refs: readonly PrRefPayload[]): PrRefPayload[] => {
 export const createPrIdentityProvider = ({
   remote,
   saved,
-  budget = ghBudget,
+  budget,
   ttlMs = 30_000,
   now = Date.now,
 }: PrIdentityDeps): PrIdentityProvider => {

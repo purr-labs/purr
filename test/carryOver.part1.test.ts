@@ -770,6 +770,12 @@ void test("a fetch that cannot reach GitHub carries by content and says offline"
   assert.ok((await git.missingObjects([c1], root)).has(c1), "the old commit is gone");
   // gh still answers (ONLINE below), but nothing listens on port 9 for git.
   run(root, "remote", "set-url", "origin", "https://127.0.0.1:9/x.git");
+  const prevProto = process.env.GIT_ALLOW_PROTOCOL;
+  process.env.GIT_ALLOW_PROTOCOL = "file:https";
+  t.after(() => {
+    if (prevProto === undefined) delete process.env.GIT_ALLOW_PROTOCOL;
+    else process.env.GIT_ALLOW_PROTOCOL = prevProto;
+  });
 
   const next = sessionFor(root, [B, c1b], state);
   const { plan, result } = await carry(next);

@@ -7,7 +7,8 @@
 
 import * as connectivity from "./connectivity.ts";
 import * as git from "./git.ts";
-import * as github from "./github.ts";
+import type { BaseChange, GitHub } from "./github.ts";
+import type { Account, Lease } from "./account/account.ts";
 
 export interface BaseChangeDeps {
   mergedHeadOf: (repo: string, refName: string, at: string) => Promise<string | null>;
@@ -24,26 +25,22 @@ export interface BaseChangeDeps {
 const replaySoundCache = new Map<string, boolean>();
 const mergedHeadOfCache = new Map<string, string>();
 
-export const createBaseChangeDeps = (
-  options: {
-    github?: github.GitHub;
-    connectivity?: connectivity.Connectivity;
-    mergedHeadCache?: Map<string, string>;
-  } = {},
-): BaseChangeDeps => ({
-  mergedHeadOf: options.github ? options.github.mergedHeadOf : github.mergedHeadOf,
-  mergeTree: git.mergeTreeWriteTree,
-  fetchOid: git.fetchOid,
-  isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
-  mergedHeadCache: options.mergedHeadCache ?? new Map(),
-});
-
-export const defaultBaseChangeDeps: BaseChangeDeps = {
-  mergedHeadOf: github.mergedHeadOf,
-  mergeTree: git.mergeTreeWriteTree,
-  fetchOid: git.fetchOid,
-  isOnline: connectivity.isOnline,
-  mergedHeadCache: mergedHeadOfCache,
+export const createBaseChangeDeps = (options: {
+  github: GitHub;
+  connectivity: connectivity.Connectivity;
+  mergedHeadCache?: Map<string, string>;
+  account: Account;
+  lease?: Lease | null;
+}): BaseChangeDeps => {
+  const gh = options.github;
+  return {
+    mergedHeadOf: (repo, refName, at) => gh.mergedHeadOf(repo, refName, at),
+    mergeTree: git.mergeTreeWriteTree,
+    fetchOid: (oid, dir) =>
+      git.fetchOid(oid, dir, { account: options.account, lease: options.lease }),
+    isOnline: options.connectivity.isOnline,
+    mergedHeadCache: options.mergedHeadCache ?? new Map(),
+  };
 };
 
 export const resetBaseChangeCacheForTests = (): void => {
@@ -59,7 +56,7 @@ export const replaySound = async (
   reviewed: string,
   old: string,
   baseTip: string,
-  deps: BaseChangeDeps = defaultBaseChangeDeps,
+  deps: BaseChangeDeps,
 ): Promise<boolean> => {
   // Not cached: the clone may deepen later.
   if (await git.depthLimited(dir)) return false;
@@ -83,7 +80,7 @@ export const replaySound = async (
 
 const oldTipOf = async (
   repo: string,
-  change: github.BaseChange,
+  change: BaseChange,
   deps: BaseChangeDeps,
 ): Promise<string | null> => {
   if (change.kind === "force-push") return change.before;
@@ -103,9 +100,9 @@ export const baseChangedSince = async (
   session: { repo: string; dir: string },
   reviewed: string,
   submittedAt: string,
-  changes: readonly github.BaseChange[],
+  changes: readonly BaseChange[],
   baseTip: string | null,
-  deps: BaseChangeDeps = defaultBaseChangeDeps,
+  deps: BaseChangeDeps,
 ): Promise<boolean> => {
   const after = changes.filter((change) => Date.parse(change.at) > Date.parse(submittedAt));
   if (after.length === 0) return false;

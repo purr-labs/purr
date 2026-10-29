@@ -6,7 +6,9 @@ import { useRef, useState, type ReactNode } from "react";
 import type { SubmitEvent } from "@purr/api-types";
 
 import {
+  adoptOutbox,
   deleteComment,
+  discardOutbox,
   discardReview,
   jumpToPendingComment,
   setReviewBody,
@@ -43,6 +45,8 @@ const EVENTS: Array<{ value: SubmitEvent; label: string }> = [
   { value: "COMMENT", label: "Comment" },
   { value: "REQUEST_CHANGES", label: "Request changes" },
 ];
+
+const plural = (n: number, one: string, many: string): string => `${n} ${n === 1 ? one : many}`;
 
 const close = (): void => useUi.setState({ drawerOpen: false });
 
@@ -294,8 +298,41 @@ export const ReviewBar = (): ReactNode => {
           Close
         </Button>
       </div>
-      {!hasPending && (
+      {!hasPending && (!review.heldOutbox || review.heldOutbox.length === 0) && (
         <div className="loc">No pending review — comments in the diff start one.</div>
+      )}
+      {review.heldOutbox && review.heldOutbox.length > 0 && (
+        <div className={styles["held-outbox"]} aria-label="Held outbox comments">
+          {review.heldOutbox.map((group, idx) => {
+            const isLegacy = group.owner === null;
+            const text = isLegacy
+              ? `${plural(group.count, "comment was", "comments were")} queued before purr's update — post ${group.count === 1 ? "it" : "them"} as @${session?.viewerLogin ?? "me"}, or discard`
+              : `${plural(group.count, "comment", "comments")} queued as @${group.owner?.login} — sign in as @${group.owner?.login} to send ${group.count === 1 ? "it" : "them"}, or discard`;
+            return (
+              <div key={idx} className={styles["held-outbox-item"]}>
+                <div className={styles["held-outbox-text"]}>{text}</div>
+                <div className={cx("btn-row btn-row-tight", styles["held-outbox-actions"])}>
+                  {isLegacy && (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => void adoptOutbox(group.entryIds, pr ?? undefined)}
+                    >
+                      Post as @{session?.viewerLogin ?? "me"}
+                    </Button>
+                  )}
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => void discardOutbox(group.entryIds, pr ?? undefined)}
+                  >
+                    Discard
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
       {pending.length > 0 && (
         <ul className={styles["review-bar-pending"]} aria-label="Pending comments">

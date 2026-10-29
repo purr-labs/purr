@@ -1,4 +1,5 @@
 import { parseSinceScope } from "../src/range.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 const toScope = (raw: string | null | undefined): Scope => {
   if (!raw) return { kind: "head" };
   const parsed = parseScope(raw);
@@ -46,9 +47,10 @@ import {
 } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "../src/git.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { installFakeGh } from "./helpers/fakeGh.ts";
+import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
+import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetViewedSync } from "../src/viewedSync.ts";
 import { startServer } from "../src/server.ts";
@@ -85,6 +87,7 @@ const buildFixture = (t: TestContext) => {
     base,
     head: c3,
     pr: { commits },
+    account: fakeAccount(),
   };
 
   return { root, base, c1, c2, c3, commits, session };
@@ -340,8 +343,14 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
     repoPath: cloneDir,
   });
 
-  const gh = installFakeGh(t);
-  const server = await startServer({ initial: null, port: 0, open: false });
+  const gh = fakeGitHub(t);
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
   t.after(async () => {
     resetViewedSync();
     resetConnectivity();
@@ -354,7 +363,7 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
   const pr = `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1`;
 
   gh.respondWhen(
-    "viewer",
+    "viewer { id login }",
     JSON.stringify({
       data: {
         viewer: { login: "author" },
@@ -363,47 +372,47 @@ void test("the marks batch guard still rejects a genuinely stale base and a malf
     }),
   );
 
-  gh.respond(
-    JSON.stringify({
-      id: "PR_smoke1",
-      number: 1,
-      title: "PR 1",
-      body: "",
-      url: "https://github.com/octo/smoke/pull/1",
-      author: { login: "author" },
-      baseRefName: "main",
-      headRefName: "feature",
-      headRefOid: headOid,
-      isDraft: false,
-      state: "OPEN",
-      additions: 2,
-      deletions: 1,
-      changedFiles: 1,
-      commits: [
-        {
-          oid: baseOid,
-          messageHeadline: "initial",
-          authoredDate: "2026-09-01T00:00:00Z",
-          committedDate: "2026-09-01T00:00:00Z",
-          authors: [{ login: "author" }],
-        },
-        {
-          oid: headOid,
-          messageHeadline: "update",
-          authoredDate: "2026-09-01T00:01:00Z",
-          committedDate: "2026-09-01T00:01:00Z",
-          authors: [{ login: "author" }],
-        },
-      ],
-      files: [{ path: "file.ts", additions: 2, deletions: 1 }],
-      reviewDecision: null,
-      statusCheckRollup: [],
-      reviewRequests: [],
-      latestReviews: [],
-      assignees: [],
-      updatedAt: "2026-09-01T00:01:00Z",
-    }),
-  );
+  const prPayload = rawPrResponse({
+    id: "PR_smoke1",
+    number: 1,
+    title: "PR 1",
+    body: "",
+    url: "https://github.com/octo/smoke/pull/1",
+    author: { login: "author" },
+    baseRefName: "main",
+    headRefName: "feature",
+    headRefOid: headOid,
+    isDraft: false,
+    state: "OPEN",
+    additions: 2,
+    deletions: 1,
+    changedFiles: 1,
+    commits: [
+      {
+        oid: baseOid,
+        messageHeadline: "initial",
+        authoredDate: "2026-09-01T00:00:00Z",
+        committedDate: "2026-09-01T00:00:00Z",
+        authors: [{ login: "author" }],
+      },
+      {
+        oid: headOid,
+        messageHeadline: "update",
+        authoredDate: "2026-09-01T00:01:00Z",
+        committedDate: "2026-09-01T00:01:00Z",
+        authors: [{ login: "author" }],
+      },
+    ],
+    files: [{ path: "file.ts", additions: 2, deletions: 1 }],
+    reviewDecision: null,
+    statusCheckRollup: [],
+    reviewRequests: [],
+    latestReviews: [],
+    assignees: [],
+    updatedAt: "2026-09-01T00:01:00Z",
+  });
+  gh.respondWhen("PurrPullRequest", prPayload);
+  gh.respond(prPayload);
 
   // 1. Valid commit-scoped batch with resolved 40-hex parent oid succeeds
   const validRes = await postJson(`${pr}/marks/batch`, {
