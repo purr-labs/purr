@@ -191,3 +191,24 @@ The token from `gh auth token` (`ghTokenAsync` in `src/github.ts`) grants access
 
 - The asset proxy attached the token to any `*.github.com` URL the page asked for, which made it an authenticated GitHub API reader for any script running in purr's page. It also followed redirects without re-checking them.
 - The desktop updater (`desktop/src/update.rs`) sent `Authorization` to whatever download URL the unsigned `latest.json` manifest named. A swapped manifest could have collected every user's token.
+
+---
+
+## 7. Idiomatic, Standard Code
+
+Purr is an ordinary React + TanStack Query web app on a Bun/TypeScript server. It does not need its own frameworks. Code should look familiar to anyone who knows these tools: use each library the way its documentation shows, and reach for a custom mechanism only when the standard one has been tried and shown not to fit.
+
+### 7.1 Rules
+
+- **The library's own feature first.** Before writing infrastructure, find the standard feature that does the job and use it as documented. For server state on the client that means TanStack Query: `queryOptions` factories, query keys that carry what the data depends on (PR, snapshot, account), `staleTime`/`gcTime`, `retry`/`retryDelay`, `refetchInterval`, `invalidateQueries`/`resetQueries`/`removeQueries`, and `useMutation` with `onMutate`/`cancelQueries`/rollback for optimistic writes.
+- **No parallel machinery.** Do not build a second scheduler, cache, store or event layer beside the one the library already has. Two mechanisms owning the same decision drift apart (see §5).
+- **A custom mechanism needs a written reason.** When the standard feature truly does not fit, say in the PR which feature was tried, what it could not do, and why the custom code is the smallest fix. Keep it small and in one place.
+- **Common dependencies are welcome, with the owner's agreement.** A well-known, maintained library that does what is needed is better than hand-written code. Propose it with its purpose, size and maintenance status, and add it only after the project owner agrees.
+- **Fix the cause, not the edge case.** When a review finds an edge case, first ask whether the standard approach would not have had it. Prefer moving to the standard approach over adding a guard.
+
+### 7.2 Red Flags
+
+- A new module that wraps, patches or monkey-patches a library's internals (`QueryCache.notify`, `client.clear`, …).
+- Hand-rolled retry/backoff, timers or polling where the library offers `retry`, `retryDelay` or `refetchInterval`.
+- Reading or writing the query cache directly in components instead of through queries and mutations.
+- A reviewer or newcomer needing a design document to follow ordinary data loading.
