@@ -12,6 +12,8 @@
 // the failure surfaced as `error`.
 
 import type { MentionablePayload, MentionableUser } from "@purr/api-types";
+import { createCache, type CacheAccount, type Classified, type DisposerScope } from "./cache.ts";
+import { AccountChangedError, SignedOutError } from "./account/account.ts";
 
 /**
  * Merges participant and remote candidates, one entry per login
@@ -65,7 +67,7 @@ export interface MentionableDeps<TContext> {
   /** The cache key for one context — e.g. `owner/repo#number`. */
   key: (context: TContext) => string;
   /** PR author plus thread/conversation commenters and reviewers. Never rejects. */
-  participants: (context: TContext) => Promise<MentionableUser[]>;
+  participants: (context: TContext) => Promise<Classified<MentionableUser[]>>;
   /** The repo-wide `mentionableUsers` GraphQL lookup, narrowed by `query`. May reject. */
   remote: (context: TContext, query: string) => Promise<MentionableUser[]>;
   /**
@@ -79,6 +81,8 @@ export interface MentionableDeps<TContext> {
    * keystroke and is merged on every response regardless of cache state.
    */
   alwaysAvailable?: () => MentionableUser[];
+  account: CacheAccount;
+  scope: DisposerScope;
   ttlMs?: number;
   now?: () => number;
 }
@@ -91,48 +95,6 @@ export type MentionableProvider<TContext> = (
 /** One PR's typed fragments produce few distinct queries; cap the churn. */
 const MAX_CACHE_ENTRIES = 200;
 
-/**
- * A single-flight TTL cache, generic over the cached value: concurrent
- * identical keys share one in-flight `compute()`. `shouldEvict` — checked
- * against the resolved value — drops the entry immediately instead of
- * riding out the TTL (a failed remote lookup shouldn't keep failing for
- * `ttlMs`); an actual rejection always evicts too, regardless of
- * `shouldEvict`. Expired entries are swept on insert and the cache is
- * capped, so it never grows unbounded. Exported for reuse by other
- * single-value-per-key caches (e.g. `src/userProfile.ts`'s hovercard cache).
- */
-export const createTtlCache = <V>(ttlMs: number, now: () => number) => {
-  const cache = new Map<string, { at: number; promise: Promise<V> }>();
-
-  const get = (
-    cacheKey: string,
-    compute: () => Promise<V>,
-    shouldEvict: (value: V) => boolean = () => false,
-  ): Promise<V> => {
-    const hit = cache.get(cacheKey);
-    if (hit && now() - hit.at < ttlMs) return hit.promise;
-    for (const [staleKey, entry] of cache) {
-      if (now() - entry.at >= ttlMs) cache.delete(staleKey);
-    }
-    while (cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest: string | undefined = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-    const promise = compute();
-    cache.set(cacheKey, { at: now(), promise });
-    const evict = (): void => {
-      if (cache.get(cacheKey)?.promise === promise) cache.delete(cacheKey);
-    };
-    promise.then((value) => {
-      if (shouldEvict(value)) evict();
-    }, evict);
-    return promise;
-  };
-
-  return { get };
-};
-
 /** The remote lookup's outcome, error captured rather than thrown — see `createMentionableProvider`. */
 interface RemoteOutcome {
   users: MentionableUser[];
@@ -144,31 +106,67 @@ export const createMentionableProvider = <TContext>({
   participants,
   remote,
   alwaysAvailable,
+  account,
+  scope,
   ttlMs = 5 * 60_000,
   now = Date.now,
 }: MentionableDeps<TContext>): MentionableProvider<TContext> => {
-  const participantsCache = createTtlCache<MentionableUser[]>(ttlMs, now);
-  const remoteCache = createTtlCache<RemoteOutcome>(ttlMs, now);
+  const participantsCache = createCache<TContext, MentionableUser[]>(
+    {
+      name: "mentionParticipants",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope, now },
+    (c) => key(c),
+  );
+
+  const remoteCache = createCache<string, RemoteOutcome>(
+    {
+      name: "mentionRemote",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope, now },
+    (k) => k,
+  );
 
   return async (context, query) => {
     const contextKey = key(context);
-    const participantList = await participantsCache.get(contextKey, () => participants(context));
     const remoteKey = `${contextKey}:${query.trim().toLowerCase()}`;
-    const remoteOutcome = await remoteCache.get(
-      remoteKey,
-      () =>
-        remote(context, query).then(
-          (users): RemoteOutcome => ({ users, error: undefined }),
-          (error: unknown): RemoteOutcome => ({
-            users: [],
-            error: error instanceof Error ? error.message : String(error),
-          }),
-        ),
-      // The compute() above never itself rejects (errors are captured as a
-      // resolved value), so this is what makes a failed lookup retry sooner
-      // than `ttlMs` instead of caching the failure.
-      (outcome) => outcome.error !== undefined,
-    );
+    const [participantAns, remoteAns] = await Promise.all([
+      participantsCache.get(context, () => participants(context)),
+      remoteCache.get(remoteKey, async () => {
+        try {
+          const users = await remote(context, query);
+          return { kind: "ok", value: { users, error: undefined } };
+        } catch (error) {
+          if (error instanceof SignedOutError || error instanceof AccountChangedError) {
+            return {
+              kind: "account",
+              value: {
+                users: [],
+                error: error.message,
+              },
+            };
+          }
+          return {
+            kind: "failure",
+            value: {
+              users: [],
+              error: error instanceof Error ? error.message : String(error),
+            },
+          };
+        }
+      }),
+    ]);
+    const participantList = participantAns.value;
+    const remoteOutcome = remoteAns.value;
+
     const users = dedupeMentionable([
       ...participantList,
       ...remoteOutcome.users,

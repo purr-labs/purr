@@ -33,6 +33,7 @@ import type { GitHub } from "./github.ts";
 import { AccountChangedError, type Lease } from "./account/account.ts";
 import { gitAuth, purrGitConfig, verifyUrlUnchanged, canonicalHttpsUrl } from "./gitAuth.ts";
 import { sizeOfDir } from "./storage.ts";
+import { createCache, type DisposerScope } from "./cache.ts";
 import type {
   ClonePayload,
   DeepenFailure,
@@ -400,6 +401,7 @@ export const jobPercent = (commitsLocal: number, commitsTotal: number | null): n
 
 export interface DeepenerOptions {
   github: GitHub;
+  scope: DisposerScope;
   queue?: FetchQueue;
   now?: () => number;
   spawn?: DeepenSpawn;
@@ -602,14 +604,27 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
    * faster than a step boundary anyway.
    */
   const readCacheTtlMs = options.readCacheTtlMs ?? 2_000;
-  const reads = new Map<string, { at: number; bytes: number; shallow: boolean }>();
+  const scope = options.scope;
+  const reads = createCache<string, { bytes: number; shallow: boolean }>(
+    {
+      name: "deepen-reads",
+      invalidation: {
+        on: "never",
+        why: "short local disk stat cache invalidated by git fetch",
+      },
+      okTtlMs: readCacheTtlMs,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope, now },
+    (k) => k,
+  );
   const readsFor = async (dir: string): Promise<{ bytes: number; shallow: boolean }> => {
-    const cached = reads.get(dir);
-    if (cached && now() - cached.at < readCacheTtlMs) return cached;
-    const shallow = await rawIsShallow(dir);
-    const fresh = { at: now(), bytes: rawSizeOf(dir), shallow };
-    reads.set(dir, fresh);
-    return fresh;
+    const answer = await reads.get(dir, async () => {
+      const shallow = await rawIsShallow(dir);
+      return { kind: "ok", value: { bytes: rawSizeOf(dir), shallow } };
+    });
+    return answer.value;
   };
   /** Drops the cached read for `dir` — after any fetch, which can change both. */
   const invalidateReads = (dir: string): void => {
@@ -639,7 +654,9 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
       return Number(raw?.trim() || 0);
     });
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: deepen unshallow jobs
   const jobs = new Map<string, Job>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: deepen completion listeners
   const completeListeners = new Set<(dir: string) => void>();
   const stamp = (): string => new Date(now()).toISOString();
   /**
@@ -744,14 +761,17 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
           const host = options.github.account.host().host;
           const repo = (await git.remoteRepoOf(dir, host)) ?? job.repo;
           const canonicalUrl = canonicalHttpsUrl(host, repo);
-          await purrGitConfig({ git: git.defaultGitRunner });
-          const auth = gitAuth(lease, canonicalUrl);
+          const configPath = await purrGitConfig({
+            git: git.defaultGitRunner,
+            scope: options.scope,
+          });
+          const auth = gitAuth(lease, canonicalUrl, configPath);
           const unchanged = await verifyUrlUnchanged(canonicalUrl, {
             cwd: dir,
             env: auth.env,
             args: auth.args,
           });
-          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
           fetchTarget = canonicalUrl;
           authEnv = finalAuth.env;
           authArgs = finalAuth.args;
@@ -1200,6 +1220,7 @@ export const createDeepener = (options: DeepenerOptions): Deepener => {
     },
 
     stopAll: () => {
+      reads.clear();
       for (const [dir, job] of jobs) {
         // Every job, running or not: a start still reading declines too, and a
         // step still queued on the fetch lane checks this before spawning.

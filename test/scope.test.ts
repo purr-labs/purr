@@ -46,6 +46,7 @@ import {
   type MarkBatchResponse,
 } from "@purr/api-types";
 import { EMPTY_TREE_SHA } from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
@@ -82,12 +83,16 @@ const buildFixture = (t: TestContext) => {
   const c3 = oid();
 
   const commits = [{ oid: base }, { oid: c1 }, { oid: c2 }, { oid: c3 }];
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const account = fakeAccount();
   const session: ScopeSession = {
     dir: root,
     base,
     head: c3,
     pr: { commits },
-    account: fakeAccount(),
+    owner: { scope, account },
+    account,
   };
 
   return { root, base, c1, c2, c3, commits, session };

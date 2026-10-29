@@ -11,6 +11,7 @@ import { languageFor } from "@purr/highlight";
 import { isGeneratedFile } from "./generated.ts";
 import { blobContent, blobsAt, checkAttrGenerated } from "./git.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import { createCache, type DisposerScope } from "./cache.ts";
 
 /** Resolutions kept (oldest out): a big PR's files at each of its revs. */
 const MAX_RESOLVED = 20_000;
@@ -50,19 +51,38 @@ export interface Highlighter {
   ) => Promise<string[] | null>;
 }
 
+export interface HighlightSidesOptions {
+  scope: DisposerScope;
+}
+
 export const createHighlightSides = (
   service: Highlighter,
   deps: HighlightSidesDeps = defaultDeps,
+  options: HighlightSidesOptions,
 ): {
   /** Each side's highlighting, in order; null for a side with no file at its rev. */
   highlight: (dir: string, sides: HighlightSide[]) => Promise<(HighlightPayload | null)[]>;
 } => {
-  const resolved = new Map<string, Resolved | null>();
+  const scope = options.scope;
+  const resolved = createCache<string, Resolved | null>(
+    {
+      name: "highlight-sides-resolved",
+      invalidation: {
+        on: "never",
+        why: "git blob oids and generated attributes at immutable revs",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: MAX_RESOLVED,
+    },
+    { scope },
+    (k) => k,
+  );
 
   const resolve = async (dir: string, sides: HighlightSide[]): Promise<void> => {
     const missing = new Map<string, Set<string>>();
     for (const side of sides) {
-      if (resolved.has(keyOf(dir, side))) continue;
+      if (resolved.peek(keyOf(dir, side)) !== undefined) continue;
       const paths = missing.get(side.rev) ?? new Set<string>();
       paths.add(side.path);
       missing.set(side.rev, paths);
@@ -76,16 +96,13 @@ export const createHighlightSides = (
         ]);
         for (const path of paths) {
           const oid = blobs[path];
-          resolved.set(
-            keyOf(dir, { rev, path }),
-            oid === undefined || oid === ABSENT_BLOB
-              ? null
-              : { oid, generated: isGeneratedFile(path, attrs[path]) },
-          );
-          if (resolved.size > MAX_RESOLVED) {
-            const oldest = resolved.keys().next();
-            if (!oldest.done) resolved.delete(oldest.value);
-          }
+          resolved.put(keyOf(dir, { rev, path }), {
+            kind: "ok",
+            value:
+              oid === undefined || oid === ABSENT_BLOB
+                ? null
+                : { oid, generated: isGeneratedFile(path, attrs[path]) },
+          });
         }
       }),
     );
@@ -96,7 +113,7 @@ export const createHighlightSides = (
       await resolve(dir, sides);
       return Promise.all(
         sides.map(async (side): Promise<HighlightPayload | null> => {
-          const blob = resolved.get(keyOf(dir, side));
+          const blob = resolved.peek(keyOf(dir, side))?.value;
           if (!blob) return null;
           const language = languageFor(side.path);
           if (!language || blob.generated) return { blob: blob.oid, language, lines: null };

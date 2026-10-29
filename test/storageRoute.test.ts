@@ -23,6 +23,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath } from "../src/sessions.ts";
 import { createStorageJanitor, DEFAULT_POLICY } from "../src/storage.ts";
 import type { GcResult, SessionPayload, StoragePayload, StoragePolicy } from "@purr/api-types";
+import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const git = (dir: string, ...args: string[]): string =>
@@ -153,7 +154,7 @@ const startTestServer = async (
   opts: { withStorage: boolean; gh?: FakeGitHub },
 ): Promise<{ base: string; storage: ReturnType<typeof createStorageJanitor> | null }> => {
   const gh = opts.gh ?? fakeGitHub(t);
-  const storage = opts.withStorage ? createStorageJanitor() : null;
+  const storage = opts.withStorage ? createStorageJanitor({ scope: createDisposerScope() }) : null;
   const server: Server = await startServer({
     initial: null,
     port: 0,

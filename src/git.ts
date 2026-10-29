@@ -28,6 +28,7 @@ import {
   verifyUrlUnchanged,
   canonicalHttpsUrl,
 } from "./gitAuth.ts";
+import { createCache, createDisposerScope, type Cache, type DisposerScope } from "./cache.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -790,22 +791,56 @@ export const isShallowRepository = async (dir?: string): Promise<boolean> =>
 export const cloneHistoryOf = async (dir?: string): Promise<CloneHistory> =>
   (await isShallowRepository(dir)) ? "shallow" : "full";
 
-const shallowFilePaths = new Map<string, string>();
+const createShallowFilePathsCache = (scope: DisposerScope): Cache<string, string | null> =>
+  createCache<string, string | null>(
+    {
+      name: "git-shallow-file-paths",
+      invalidation: {
+        on: "never",
+        why: "git internal path for clone repository is invariant",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  );
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: shallow file paths caches by scope
+const shallowFilePathsCaches = new WeakMap<DisposerScope, Cache<string, string | null>>();
+
+const shallowFilePathsCacheOf = (scope: DisposerScope): Cache<string, string | null> => {
+  let cache = shallowFilePathsCaches.get(scope);
+  if (!cache) {
+    cache = createShallowFilePathsCache(scope);
+    shallowFilePathsCaches.set(scope, cache);
+  }
+  return cache;
+};
+
+const processShallowFilePathsScope: DisposerScope = createDisposerScope();
 
 /**
  * Absolute path of the clone's `shallow` file, whether or not it exists.
  * `--git-path` answers relative to the process's cwd, which `-C dir` has
  * already moved to `dir` — so a relative answer is relative to `dir`.
  */
-const shallowFilePath = async (dir?: string): Promise<string | null> => {
+export const shallowFilePath = async (
+  dir?: string,
+  deps?: { scope?: DisposerScope },
+): Promise<string | null> => {
   const key = dir ?? process.cwd();
-  const known = shallowFilePaths.get(key);
-  if (known !== undefined) return known;
-  const path = (await gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"])))?.trim();
-  if (!path) return null;
-  const absolute = isAbsolute(path) ? path : join(key, path);
-  shallowFilePaths.set(key, absolute);
-  return absolute;
+  const cache = shallowFilePathsCacheOf(deps?.scope ?? processShallowFilePathsScope);
+  const peeked = cache.peek(key);
+  if (peeked && peeked.value !== null) return peeked.value;
+  const answer = await cache.get(key, async () => {
+    const path = (await gitOrNull(...inDir(dir, ["rev-parse", "--git-path", "shallow"])))?.trim();
+    if (!path) return { kind: "failure", value: null };
+    const absolute = isAbsolute(path) ? path : join(key, path);
+    return { kind: "ok", value: absolute };
+  });
+  return answer.value;
 };
 
 /**
@@ -1303,6 +1338,7 @@ export interface FetchPullRequestOptions {
   account: Account;
   lease?: Lease | null;
   effectiveUrl?: string;
+  scope?: DisposerScope;
 }
 
 /**
@@ -1338,6 +1374,7 @@ export const fetchPullRequest = async (
     account,
     lease,
     effectiveUrl,
+    scope,
   }: FetchPullRequestOptions,
 ): Promise<PullRequestRange> => {
   return queue.runExclusive(
@@ -1375,14 +1412,17 @@ export const fetchPullRequest = async (
           throw new Error(`cannot determine repository name for managed clone at ${cloneDir}`);
         }
         const canonicalUrl = canonicalHttpsUrl(host, repo);
-        await purrGitConfig({ git: runner });
-        const auth = gitAuth(activeLease ?? null, canonicalUrl);
+        if (!scope) {
+          throw new Error("fetchPullRequest requires a runtime scope for purrGitConfig");
+        }
+        const configPath = await purrGitConfig({ git: runner, scope });
+        const auth = gitAuth(activeLease ?? null, canonicalUrl, configPath);
         const unchanged = await verifyUrlUnchanged(canonicalUrl, {
           cwd: cloneDir,
           env: auth.env,
           args: auth.args,
         });
-        const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+        const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
         fetchTarget = canonicalUrl;
         effectiveRunner = createAuthGitRunner({
           account,
@@ -1404,14 +1444,17 @@ export const fetchPullRequest = async (
               originUrl === `https://${host}/${repo}`);
 
           if (isCanonicalHttps) {
-            await purrGitConfig({ git: runner });
-            const auth = gitAuth(activeLease ?? null, originUrl);
+            if (!scope) {
+              throw new Error("fetchPullRequest requires a runtime scope for purrGitConfig");
+            }
+            const configPath = await purrGitConfig({ git: runner, scope });
+            const auth = gitAuth(activeLease ?? null, originUrl, configPath);
             const unchanged = await verifyUrlUnchanged(originUrl, {
               cwd: cloneDir,
               env: auth.env,
               args: auth.args,
             });
-            const finalAuth = unchanged ? auth : gitAuth(null, originUrl);
+            const finalAuth = unchanged ? auth : gitAuth(null, originUrl, configPath);
             fetchTarget = originUrl;
             effectiveRunner = createAuthGitRunner({
               account,
@@ -2360,6 +2403,7 @@ export const fetchOidOutcome = (
     account: Account;
     lease?: Lease | null;
     effectiveUrl?: string;
+    scope?: DisposerScope;
   },
 ): Promise<FetchOidOutcome> =>
   fetchQueue.runExclusive(
@@ -2394,14 +2438,17 @@ export const fetchOidOutcome = (
         const canonicalUrl = repo ? canonicalHttpsUrl(host, repo) : options.effectiveUrl;
 
         if (canonicalUrl) {
-          await purrGitConfig({ git: defaultGitRunner });
-          const auth = gitAuth(activeLease ?? null, canonicalUrl);
+          if (!options.scope) {
+            throw new Error("fetchOid requires a runtime scope for purrGitConfig");
+          }
+          const configPath = await purrGitConfig({ git: defaultGitRunner, scope: options.scope });
+          const auth = gitAuth(activeLease ?? null, canonicalUrl, configPath);
           const unchanged = await verifyUrlUnchanged(canonicalUrl, {
             cwd: dir,
             env: auth.env,
             args: auth.args,
           });
-          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+          const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
           fetchTarget = canonicalUrl;
           env = finalAuth.env;
           prefixArgs = finalAuth.args;
@@ -2437,6 +2484,7 @@ export const fetchOid = async (
     account: Account;
     lease?: Lease | null;
     effectiveUrl?: string;
+    scope?: DisposerScope;
   },
 ): Promise<boolean> => (await fetchOidOutcome(oid, dir, options)) === "fetched";
 

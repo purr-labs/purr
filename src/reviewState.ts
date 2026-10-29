@@ -125,6 +125,7 @@ const normalizeGithubDecision = (
 // dismissal can still be the newest row chronologically, but it is never
 // "the latest REVIEW" in the sense this popover line and `deriveCourt`
 // both mean by it.
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: latest review state set
 const LATEST_REVIEW_STATES = new Set<ReviewerState>(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]);
 
 /** The newest submitted review among reviewers NOT currently `REQUESTED`,

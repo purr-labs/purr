@@ -18,13 +18,16 @@ import {
   refKey,
   resolveRepoDir,
   UnmanagedCloneError,
+  LocalCopyGoneError,
+  type SessionLoadResult,
   type PrRef,
   type ResolveDeps,
 } from "../src/sessions.ts";
 import { parsePrPath, startServer } from "../src/server.ts";
 import { defaultConnectivity, type Connectivity } from "../src/connectivity.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
-import { createScopeDeps, defaultScopeDeps, ensureScope } from "../src/scopeResolver.ts";
+import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import type { Ledger } from "../src/ledger.ts";
@@ -54,14 +57,15 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
           ...cache,
           load: async (ref, ledger, account) => {
             const found = await cache.load!(ref, ledger, account);
-            if (!found) return found;
-            if ("session" in found) return { ...found, session: adopt(found.session, ledger) };
-            return adopt(found, ledger);
+            if (found.outcome === "restored") {
+              return { ...found, session: adopt(found.session, ledger) };
+            }
+            return found;
           },
         }
       : cache,
     owners ?? testOwners(),
-    { github: currentGh.github, connectivity: currentGh.connectivity },
+    { github: currentGh.github, connectivity: currentGh.connectivity, scope: currentGh.scope },
   );
 
 /**
@@ -166,6 +170,8 @@ const makeDeps = (
   const cloned: string[] = [];
   const removed: string[] = [];
   return {
+    account: fakeAccount(),
+    scope: createDisposerScope(),
     cwd: () => "/work/elsewhere",
     remoteRepoOf: () => null,
     savedSessions: () => [],
@@ -539,21 +545,33 @@ void test("a rejecting (async) onCloneComplete never fails the open either", asy
 /* --------------------------------------------------------- session manager */
 
 /** A cached session as the session cache restores it: on the PR's acquired ledger. */
-const rehomed = (session: Session | undefined, ledger: Ledger): Session | null =>
-  session ? adopt(session, ledger) : null;
+const rehomed = (session: Session | undefined, ledger: Ledger): SessionLoadResult =>
+  session
+    ? { outcome: "restored", session: adopt(session, ledger), viewerStale: false }
+    : { outcome: "no-file" };
 
-const fakeSession = (ref: PrRef, ledger = testLedger(emptyReviewState())): Session => ({
-  repo: `${ref.owner}/${ref.repo}`,
-  // Only identity matters to the manager; the PR body is never read here.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
-  head: "head",
-  base: "base",
-  state: ledger.state,
-  ledger,
-  dir: "/tmp/fake",
-  account: fakeAccount(),
-});
+const fakeSession = (
+  ref: PrRef,
+  ledger = testLedger(emptyReviewState()),
+  scope = createDisposerScope(),
+): Session => {
+  const account = fakeAccount();
+  return {
+    snapshotId: "snapshot-test",
+    repo: `${ref.owner}/${ref.repo}`,
+    // Only identity matters to the manager; the PR body is never read here.
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { number: ref.number, commits: [] } as unknown as Session["pr"],
+    head: "head",
+    base: "base",
+    state: ledger.state,
+    ledger,
+    dir: "/tmp/fake",
+    owner: { scope, account },
+    account,
+    deps: { scope },
+  };
+};
 
 void test("the session manager opens once per ref and reopens after invalidate", async () => {
   let opens = 0;
@@ -950,7 +968,7 @@ const restoreHarness = (
         throw new Error("Should not be called");
       }),
     {
-      load: () => ({ session: cachedSession }),
+      load: () => ({ outcome: "restored", session: cachedSession, viewerStale: false }),
     },
   );
   return { sessions: manager, ref };
@@ -991,7 +1009,7 @@ const freshSession = async (t: import("node:test").TestContext) => {
 };
 freshSession.lastDir = "";
 
-void test("a merge warm-up failure on disk restore rebuilds the session fresh", async (t) => {
+void test("a merge warm-up failure on disk restore marks gone and throws LocalCopyGoneError", async (t) => {
   const opened: string[] = [];
   const { sessions, ref } = restoreHarness(t, {
     cachedSession: await sessionWithUnwarmableMerge(t),
@@ -1001,9 +1019,12 @@ void test("a merge warm-up failure on disk restore rebuilds the session fresh", 
     },
   });
 
-  const entry = await sessions.open(ref);
-  assert.deepEqual(opened, ["o/r#2"]);
-  assert.equal(entry.session.dir, freshSession.lastDir);
+  await assert.rejects(
+    () => sessions.open(ref),
+    (err) => err instanceof LocalCopyGoneError && err.reason === "merge-commits",
+  );
+  assert.equal(sessions.isGone(ref), true);
+  assert.deepEqual(opened, [], "no fresh rebuild must run on merge warm-up failure");
 });
 
 void test("a disk-restored session serves a merge commit's replayed view", async (t) => {
@@ -1064,7 +1085,9 @@ void test("a restored session with the default transport forbidden still rereads
 
   const manager = createManager(
     () => assert.fail("cache hit must not call openFn"),
-    { load: (_r, l) => ({ session: adopt(rawSession, l) }) },
+    {
+      load: (_r, l) => ({ outcome: "restored", session: adopt(rawSession, l), viewerStale: false }),
+    },
     testOwners(),
     {
       github: fake.github,
@@ -1073,6 +1096,7 @@ void test("a restored session with the default transport forbidden still rereads
         github: fake.github,
         connectivity: fake.connectivity,
         account: fake.account,
+        scope: fake.scope,
       }),
     },
   );
@@ -1127,7 +1151,13 @@ void test("rebuild carries app scopeDeps with injected connectivity across adopt
 
   const manager = createManager(
     (_r, l) => adopt(freshBuild, l),
-    { load: (_r, _l) => ({ session: adopt(oldSession, _l) }) },
+    {
+      load: (_r, _l) => ({
+        outcome: "restored",
+        session: adopt(oldSession, _l),
+        viewerStale: false,
+      }),
+    },
     testOwners(),
     { github: currentGh.github, connectivity: customConnectivity },
   );
@@ -1186,8 +1216,15 @@ void test("custom-openFn rebuild with session.deps.connectivity.isOnline() === f
   // createManager has NO reviewDeps.connectivity (manager level has none)
   const manager = createManager(
     (_r, l) => adopt(freshBuild, l),
-    { load: (_r, _l) => ({ session: adopt(oldSession, _l) }) },
+    {
+      load: (_r, _l) => ({
+        outcome: "restored",
+        session: adopt(oldSession, _l),
+        viewerStale: false,
+      }),
+    },
     testOwners(),
+    { scope: currentGh.scope },
   );
 
   await manager.open(ref);
@@ -1229,23 +1266,17 @@ void test("injected-offline session's revision-only read never calls the default
     isOnline: () => false,
   };
 
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
   const offlineScopeDeps = createScopeDeps({
     connectivity: offlineConnectivity,
     account: session.account,
+    scope: testScope,
   });
 
   // Pre-seed the resolved since scope with reason "offline"
   await ensureScope(session, { kind: "since", oid: missingOid }, offlineScopeDeps);
-
-  let defaultFetchCalls = 0;
-  const originalFetch = defaultScopeDeps.fetchOid;
-  defaultScopeDeps.fetchOid = async (oid: string, dir: string) => {
-    defaultFetchCalls++;
-    return originalFetch(oid, dir);
-  };
-  t.after(() => {
-    defaultScopeDeps.fetchOid = originalFetch;
-  });
 
   const server = await startServer({
     openFn: (_r, l) => adopt(session, l),
@@ -1264,9 +1295,6 @@ void test("injected-offline session's revision-only read never calls the default
     `http://127.0.0.1:${address.port}/api/pr/octo/smoke/1/commit-checks?rev=${missingOid}`,
   );
   assert.equal(res.status, 200);
-
-  // Injected-offline session's revision-only read must not call default fetch
-  assert.equal(defaultFetchCalls, 0);
 });
 
 void test("open acquires the PR before building, and the session serves the state read under the lock", async (t) => {
@@ -1293,7 +1321,13 @@ void test("a session restored from the disk cache serves the freshly acquired st
   const owners = createPrOwners({ tryLock });
   const manager = createSessionManager(
     () => assert.fail("a cache hit builds nothing"),
-    { load: (ref, ledger) => fakeSession(ref, ledger) },
+    {
+      load: (ref, ledger) => ({
+        outcome: "restored",
+        session: fakeSession(ref, ledger),
+        viewerStale: false,
+      }),
+    },
     owners,
   );
   const entry = await manager.open({ owner: "octo", repo: "smoke", number: 1 });

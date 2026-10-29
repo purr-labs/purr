@@ -5,8 +5,10 @@ import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { tmpDir } from "./helpers/tmp.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import * as git from "../src/git.ts";
 import { computePrRelativeLeft, foldBases, defaultPrRelativeDeps } from "../src/prRelative.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const G = "git -c user.email=t@t -c user.name=t";
 const sh = (cwd: string, command: string, env: NodeJS.ProcessEnv = process.env): string =>
@@ -210,10 +212,14 @@ void test("foldBases is deterministic without a user identity", async (t) => {
 void test("leftCommits never names the virtual base", async (t) => {
   const { ensurePrRelative } = await import("../src/prRelative.ts");
   const f = externalCrissCross(t);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
   const session = {
     dir: f.dir,
     base: f.base,
     pr: { commits: [{ oid: f.pr1 }] },
+    owner: { scope, account: fakeAccount() },
+    scope,
   };
   const resolution = await ensurePrRelative(session, f.root, f.pr1);
   assert.equal(resolution.virtualBase, true);

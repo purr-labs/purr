@@ -304,3 +304,52 @@ void test("publishOn must recheck session retirement after waiting for read gate
   assert.equal(landed, false, "the retired session's pending landing must be dropped");
   assert.equal(ledger.revision - at, 1, "exactly one publish from swap");
 });
+
+void test("ledger: stillCurrent false after a gate wait saves nothing and runs no install", async () => {
+  let saves = 0;
+  const { ledger, state } = attached({ save: () => saves++ });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let starts = 0;
+  const reader = ledger.read(async () => {
+    if (++starts <= 3) await ledger.publish({ install: () => {} });
+    else {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  await entered.promise;
+  const at = ledger.revision;
+  let isCurrent = true;
+  let installed = false;
+  const publishing = ledger.publish({
+    fields: { marks: [sampleMark()] },
+    install: () => {
+      installed = true;
+    },
+    stillCurrent: () => isCurrent,
+  });
+  isCurrent = false;
+  release.resolve();
+  await reader;
+  const out = await publishing;
+  assert.deepEqual(out, { revision: at, published: false, moved: true, abandoned: true });
+  assert.equal(saves, 0, "nothing was saved to disk");
+  assert.equal(installed, false, "install was not run");
+  assert.equal(ledger.revision, at, "revision did not advance");
+  assert.deepEqual(state.marks, [], "state was not modified");
+});
+
+void test("publishOn building session honors stillCurrent", async () => {
+  const { ledger } = attached();
+  const building = { ledger };
+  let installed = false;
+  await publishOn(
+    building,
+    () => {
+      installed = true;
+    },
+    { stillCurrent: () => false },
+  );
+  assert.equal(installed, false);
+});

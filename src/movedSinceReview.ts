@@ -10,47 +10,82 @@ import {
   scopeRevs,
   unmappedIntervals,
 } from "./marks.ts";
-import { defaultMoveService, type MoveService } from "./moveService.ts";
+import type { MoveService } from "./moveService.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakCache,
+  createWeakOwnerMemo,
+  type Cache,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
 
-const payloadCache = new WeakMap<
-  Session,
-  {
-    marks: readonly Mark[];
-    head: string;
-    generation: number;
-    anchorIdentities: readonly unknown[];
-    payload: MovedSinceReviewPayload;
-  }
->();
+export interface MovedSinceReviewPayloadEntry {
+  marks: readonly Mark[];
+  head: string;
+  generation: number;
+  anchorIdentities: readonly unknown[];
+  payload: MovedSinceReviewPayload;
+}
 
-const blobCache = new WeakMap<Session, Map<string, string>>();
+interface MovedSinceReviewCaches {
+  payloadCache: Cache<Session, MovedSinceReviewPayloadEntry>;
+  blobCache: PartitionedCache<Session, string, string>;
+}
 
-const cacheOf = <V>(caches: WeakMap<Session, Map<string, V>>, session: Session): Map<string, V> => {
-  let cache = caches.get(session);
-  if (!cache) {
-    cache = new Map();
-    caches.set(session, cache);
-  }
-  return cache;
-};
+const movedSinceReviewCachesOf = createWeakOwnerMemo<DisposerScope, MovedSinceReviewCaches>(
+  (scope) => ({
+    payloadCache: createWeakCache<Session, MovedSinceReviewPayloadEntry>(
+      {
+        name: "moved-since-review-payload",
+        invalidation: {
+          on: "never",
+          why: "code move detection between reviewed anchor and head",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+      },
+      { scope },
+    ),
+    blobCache: createPartitionedCache<Session, string, string>(
+      {
+        name: "moved-since-review-blobs",
+        invalidation: {
+          on: "never",
+          why: "code move detection between reviewed anchor and head",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 5000,
+      },
+      { scope },
+      (k) => k,
+    ),
+  }),
+);
 
 const blobsFor = async (
   session: Session,
   rev: string,
   paths: Iterable<string>,
 ): Promise<ReadonlyMap<string, string> | null> => {
-  const cache = cacheOf(blobCache, session);
+  const scope = review.sessionScopeOf(session);
+  const cache = movedSinceReviewCachesOf(scope).blobCache;
   const wanted = [...new Set(paths)];
-  const unread = wanted.filter((path) => !cache.has(`${rev}\0${path}`));
+  const unread = wanted.filter((path) => cache.peek(session, `${rev}\0${path}`) === undefined);
   if (unread.length > 0) {
     const read = await git.blobsAtChecked(rev, unread, session.dir);
     if (!read) return null;
-    for (const path of unread) cache.set(`${rev}\0${path}`, read[path] ?? ABSENT_BLOB);
+    for (const path of unread) {
+      cache.put(session, `${rev}\0${path}`, { kind: "ok", value: read[path] ?? ABSENT_BLOB });
+    }
   }
-  return new Map(wanted.map((path) => [path, cache.get(`${rev}\0${path}`) ?? ABSENT_BLOB]));
+  return new Map(
+    wanted.map((path) => [path, cache.peek(session, `${rev}\0${path}`)?.value ?? ABSENT_BLOB]),
+  );
 };
 
 /**
@@ -67,7 +102,7 @@ const blobsFor = async (
  */
 export const movedSinceReview = async (
   session: Session,
-  moveService: MoveService = defaultMoveService,
+  moveService: MoveService,
 ): Promise<MovedSinceReviewPayload> => {
   const marks = session.state?.marks ?? [];
   if (marks.length === 0 || !session.dir) {
@@ -186,7 +221,9 @@ export const movedSinceReview = async (
     currentAnchorIdentities.push(peeked ?? (await moveService.historicalStatus(pair, gen)));
   }
 
-  const hit = payloadCache.get(session);
+  const scope = review.sessionScopeOf(session);
+  const caches = movedSinceReviewCachesOf(scope);
+  const hit = caches.payloadCache.peek(session)?.value;
   if (
     hit &&
     hit.marks === marks &&
@@ -358,12 +395,15 @@ export const movedSinceReview = async (
     incomplete,
   };
 
-  payloadCache.set(session, {
-    marks,
-    head: session.head,
-    generation: gen,
-    anchorIdentities: currentAnchorIdentities,
-    payload,
+  caches.payloadCache.put(session, {
+    kind: "ok",
+    value: {
+      marks,
+      head: session.head,
+      generation: gen,
+      anchorIdentities: currentAnchorIdentities,
+      payload,
+    },
   });
 
   return payload;

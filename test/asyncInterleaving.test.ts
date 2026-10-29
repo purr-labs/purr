@@ -30,7 +30,7 @@ const fixture = async (t: TestContext) => {
   const session = sessionFor(clone, { base: p2.base, head: cut }, [cut]);
   session.pr = { ...session.pr, commits: [{ oid: cut }] };
   assert.deepEqual(
-    await parentEntryOf({ dir: clone, pr: session.pr }, cut),
+    await parentEntryOf({ dir: clone, pr: session.pr, owner: session.owner }, cut),
     { parents: [], shallow: true },
     "the PR head must sit at the shallow boundary",
   );

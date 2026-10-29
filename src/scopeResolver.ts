@@ -13,6 +13,7 @@ import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { createHash } from "node:crypto";
 import { publishOn, type Ledger } from "./ledger.ts";
 import type { Account, Lease } from "./account/account.ts";
+import { captureCurrency, maybeOwnerOf, type DisposerScope, type SessionOwner } from "./cache.ts";
 
 import * as git from "./git.ts";
 import {
@@ -38,6 +39,7 @@ export interface ScopeSession extends PrRelativeSession {
   pr: { commits: readonly { oid: string }[] };
   reviewCommits?: readonly string[];
   ledger?: Ledger;
+  owner: SessionOwner;
   account: Account;
 }
 
@@ -112,30 +114,64 @@ export interface ScopeDeps {
   /** The clock for `FETCH_RETRY_MS`; `Date.now` when absent. */
   now?: () => number;
   reviewCommits?: readonly string[];
+  account: Account;
+  scope: DisposerScope;
+  resolver?: ScopeResolver;
 }
 
 export const createScopeDeps = (options: {
   connectivity?: connectivity.Connectivity;
   account: Account;
-}): ScopeDeps => ({
-  mergeTree: defaultPrRelativeDeps.mergeTree,
-  fetchOid: async (oid: string, dir: string) => {
-    let lease: Lease | null = null;
-    try {
-      lease = await options.account.lease();
-    } catch {
-      lease = null;
-    }
-    return git.fetchOid(oid, dir, { account: options.account, lease });
-  },
-  isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
-});
-
-export const defaultScopeDeps: ScopeDeps = {
-  mergeTree: defaultPrRelativeDeps.mergeTree,
-  fetchOid: () => Promise.resolve(false),
-  isOnline: () => connectivity.isOnline(),
+  scope: DisposerScope;
+  resolver?: ScopeResolver;
+}): ScopeDeps => {
+  const resolver =
+    options.resolver ??
+    createScopeResolver({
+      account: options.account,
+      scope: options.scope,
+    });
+  return {
+    mergeTree: defaultPrRelativeDeps.mergeTree,
+    fetchOid: async (oid: string, dir: string) => {
+      let lease: Lease | null = null;
+      try {
+        lease = await options.account.lease();
+      } catch {
+        lease = null;
+      }
+      return git.fetchOid(oid, dir, {
+        account: options.account,
+        lease,
+        scope: options.scope,
+      });
+    },
+    isOnline: options.connectivity ? options.connectivity.isOnline : connectivity.isOnline,
+    account: options.account,
+    scope: options.scope,
+    resolver,
+  };
 };
+
+const createUncachedScopeResolver = (): ScopeResolver => ({
+  get resetEpoch() {
+    return 0;
+  },
+  get epoch() {
+    return 0;
+  },
+  get entries() {
+    return new WeakMap<ScopeSession, Map<string, Entry>>();
+  },
+  entriesOf(_session: ScopeSession): Map<string, Entry> {
+    return new Map();
+  },
+  reset(): void {},
+  dispose(): void {},
+  isDisposed(): boolean {
+    return false;
+  },
+});
 
 /**
  * A since R that couldn't be loaded: the scope falls back to the whole PR,
@@ -171,15 +207,29 @@ export const unavailableSince = async (
 export const recoverReviewed = async (
   session: ScopeSession,
   reviewed: string,
-  deps: ScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<{ fetched: boolean; offline: boolean }> => {
+  const resolver = resolverOf(session, deps);
+  const currency = captureCurrency(resolver);
+  const stillCurrent = (): boolean => currency.check();
+
   if (await git.depthLimited(session.dir)) return { fetched: false, offline: false };
-  if (!deps.isOnline()) return { fetched: false, offline: true };
-  const fetched = await deps.fetchOid(reviewed, session.dir);
+  if (!stillCurrent()) return { fetched: false, offline: false };
+  const online = deps ? deps.isOnline() : connectivity.isOnline();
+  if (!online) return { fetched: false, offline: true };
+
+  const fetched = deps?.fetchOid ? await deps.fetchOid(reviewed, session.dir) : false;
+  if (!stillCurrent()) return { fetched: false, offline: false };
+
   if (fetched) {
-    await publishOn(session, () => {
-      advanceHistoryGeneration(session);
-    });
+    await publishOn(
+      session,
+      () => {
+        if (!stillCurrent()) return;
+        advanceHistoryGeneration(session);
+      },
+      { stillCurrent },
+    );
   }
   return { fetched, offline: false };
 };
@@ -202,10 +252,20 @@ export class ScopeNotResolvedError extends Error {
  */
 export type EntryState =
   | { kind: "pending"; promise: Promise<ResolvedScope> }
-  | { kind: "settled"; value: ResolvedScope; at: number }
-  | { kind: "provisional"; value: ResolvedScope; at: number }
+  | ({ kind: "settled"; value: ResolvedScope } & Stamp)
+  | ({ kind: "provisional"; value: ResolvedScope } & Stamp)
   | { kind: "retrying"; previous: ResolvedScope; promise: Promise<ResolvedScope> }
-  | { kind: "degraded"; value: ResolvedScope; at: number; offline: boolean };
+  | ({ kind: "degraded"; value: ResolvedScope; offline: boolean } & Stamp);
+
+/**
+ * When a result landed, and under which account generation. Entries survive
+ * account changes; only a failure to fetch from GitHub depends on the
+ * account, so `isDue` retries those once the account has changed.
+ */
+interface Stamp {
+  at: number;
+  gen?: number;
+}
 
 interface Entry {
   scope: Scope;
@@ -217,7 +277,16 @@ interface Entry {
 /** How long a since R that GitHub wouldn't serve stays failed before one more fetch. */
 export const FETCH_RETRY_MS = 5 * 60 * 1000;
 
-const nowOf = (deps: ScopeDeps): number => (deps.now ?? Date.now)();
+const nowOf = (deps?: ScopeDeps): number => (deps?.now ?? Date.now)();
+
+const stampOf = (deps?: ScopeDeps): Stamp => ({
+  at: nowOf(deps),
+  gen: deps?.account?.generation(),
+});
+
+/** Whether the account changed since a result landed. */
+const accountChangedSince = (state: Stamp, deps?: ScopeDeps): boolean =>
+  state.gen !== undefined && deps?.account !== undefined && deps.account.generation() !== state.gen;
 
 /** What readers get from an entry: nothing while `pending`. */
 const valueOf = (entry: Entry): ResolvedScope | undefined => {
@@ -237,56 +306,181 @@ const promiseOf = (entry: Entry): Promise<ResolvedScope> =>
     : Promise.resolve(entry.state.value);
 
 /** The state a computed value lands in. */
-const landed = (value: ResolvedScope, at: number): EntryState =>
-  value.reason === "shallow" ? { kind: "provisional", value, at } : { kind: "settled", value, at };
+const landed = (value: ResolvedScope, stamp: Stamp): EntryState =>
+  value.reason === "shallow"
+    ? { kind: "provisional", value, ...stamp }
+    : { kind: "settled", value, ...stamp };
 
 /**
  * Whether an entry is due to be resolved again: an `unavailable` result once
  * purr is back online after `offline`, or `FETCH_RETRY_MS` after a failed
- * fetch; a `degraded` one lost while offline, once back online. A running
- * retry is never due.
+ * fetch or once the account has changed (another account may reach it); a
+ * `degraded` one lost while offline, once back online, or after an account
+ * change. A running retry is never due.
  */
-const isDue = (entry: Entry, deps: ScopeDeps): boolean => {
+const isDue = (entry: Entry, deps?: ScopeDeps): boolean => {
   const state = entry.state;
-  if (!deps.isOnline()) return false;
-  if (state.kind === "degraded") return state.offline;
+  const online = deps ? deps.isOnline() : connectivity.isOnline();
+  if (!online) return false;
+  if (state.kind === "degraded") return state.offline || accountChangedSince(state, deps);
   if (state.kind !== "settled" || state.value.baseline !== "unavailable") return false;
   if (state.value.reason === "offline") return true;
-  return state.value.reason === "fetch" && nowOf(deps) - state.at >= FETCH_RETRY_MS;
+  return (
+    state.value.reason === "fetch" &&
+    (nowOf(deps) - state.at >= FETCH_RETRY_MS || accountChangedSince(state, deps))
+  );
+};
+
+export interface ScopeResolver {
+  readonly resetEpoch: number;
+  readonly epoch: number;
+  readonly entries: WeakMap<ScopeSession, Map<string, Entry>>;
+  entriesOf(session: ScopeSession): Map<string, Entry>;
+  reset(newEpoch?: number): void;
+  dispose(): void;
+  isDisposed(): boolean;
+}
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: scope resolvers by scope
+const resolversByScope = new WeakMap<DisposerScope, Map<Account, ScopeResolver>>();
+
+export const createScopeResolver = (options: {
+  account: Account;
+  scope: DisposerScope;
+}): ScopeResolver => {
+  let byAccount = resolversByScope.get(options.scope);
+  if (!byAccount) {
+    byAccount = new Map();
+    resolversByScope.set(options.scope, byAccount);
+  }
+  const existing = byAccount.get(options.account);
+  if (existing && !existing.isDisposed()) return existing;
+
+  let resetEpoch = 0;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: scope resolver entries
+  let entries = new WeakMap<ScopeSession, Map<string, Entry>>();
+  let disposed = false;
+
+  const resolver: ScopeResolver = {
+    get resetEpoch() {
+      return resetEpoch;
+    },
+    get epoch() {
+      return resetEpoch;
+    },
+    get entries() {
+      return entries;
+    },
+    entriesOf(session: ScopeSession): Map<string, Entry> {
+      if (disposed) return new Map();
+      let map = entries.get(session);
+      if (!map) {
+        map = new Map();
+        entries.set(session, map);
+      }
+      return map;
+    },
+    reset(): void {
+      resetEpoch += 1;
+      entries = new WeakMap<ScopeSession, Map<string, Entry>>();
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      resetEpoch += 1;
+      entries = new WeakMap<ScopeSession, Map<string, Entry>>();
+      const map = resolversByScope.get(options.scope);
+      if (map && map.get(options.account) === resolver) {
+        map.delete(options.account);
+        if (map.size === 0) {
+          resolversByScope.delete(options.scope);
+        }
+      }
+    },
+    isDisposed(): boolean {
+      return disposed;
+    },
+  };
+
+  // Not reset on account change: every entry is a fact about git objects,
+  // keyed by its canonical commits, and is the same for any account. What a
+  // viewer may ask for (membership, review commits) is checked per request
+  // by `validateScope`. Clearing entries here once left reads of scopes
+  // resolved at session build failing after a sign-out and sign-in.
+  options.scope.add(() => {
+    resolver.dispose();
+  });
+
+  byAccount.set(options.account, resolver);
+  return resolver;
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: scope resolvers by session
+const resolversBySession = new WeakMap<ScopeSession, ScopeResolver>();
+
+export const resolverOf = (session: ScopeSession, deps?: ScopeDeps): ScopeResolver => {
+  if (deps?.resolver && !deps.resolver.isDisposed()) {
+    resolversBySession.set(session, deps.resolver);
+    return deps.resolver;
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- lookup optional scopeDeps on session holder
+  const sessionHolder = session as unknown as {
+    scopeDeps?: ScopeDeps;
+    deps?: { scopeDeps?: ScopeDeps };
+  };
+  const explicitResolver =
+    sessionHolder.scopeDeps?.resolver ?? sessionHolder.deps?.scopeDeps?.resolver;
+  if (explicitResolver && !explicitResolver.isDisposed()) {
+    resolversBySession.set(session, explicitResolver);
+    return explicitResolver;
+  }
+  const owner = maybeOwnerOf(session);
+  if (owner) {
+    const resolver = createScopeResolver(owner);
+    resolversBySession.set(session, resolver);
+    return resolver;
+  }
+  const existing = resolversBySession.get(session);
+  if (existing && !existing.isDisposed()) return existing;
+
+  return createUncachedScopeResolver();
 };
 
 /** The scopes whose results are due to be resolved again (`isDue`). */
-export const dueScopes = (session: ScopeSession, deps: ScopeDeps = defaultScopeDeps): Scope[] =>
-  [...(entries.get(session)?.values() ?? [])]
+export const dueScopes = (session: ScopeSession, deps?: ScopeDeps): Scope[] => {
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return [];
+  return [...(resolver.entries.get(session)?.values() ?? [])]
     .filter((entry) => isDue(entry, deps))
     .map((entry) => entry.scope);
+};
 
 /** Whether `scope` has a servable result that is not due to be resolved again. */
-export const isSettledScope = (
-  session: ScopeSession,
-  scope: Scope,
-  deps: ScopeDeps = defaultScopeDeps,
-): boolean => {
-  const entry = entries.get(session)?.get(formatScope(scope));
+export const isSettledScope = (session: ScopeSession, scope: Scope, deps?: ScopeDeps): boolean => {
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return false;
+  const entry = resolver.entries.get(session)?.get(formatScope(scope));
   return entry !== undefined && valueOf(entry) !== undefined && !isDue(entry, deps);
 };
 
 /** A scope's state, for tests and diagnostics; undefined when nothing is cached. */
-export const entryStateOf = (session: ScopeSession, scope: Scope): EntryState["kind"] | undefined =>
-  entries.get(session)?.get(formatScope(validateScope(session, scope)))?.state.kind;
-
-const entries = new WeakMap<ScopeSession, Map<string, Entry>>();
-
-const entriesOf = (session: ScopeSession): Map<string, Entry> => {
-  let map = entries.get(session);
-  if (!map) {
-    map = new Map();
-    entries.set(session, map);
-  }
-  return map;
+export const entryStateOf = (
+  session: ScopeSession,
+  scope: Scope,
+  deps?: ScopeDeps,
+): EntryState["kind"] | undefined => {
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return undefined;
+  return resolver.entries.get(session)?.get(formatScope(validateScope(session, scope, deps)))?.state
+    .kind;
 };
 
+const entriesOf = (session: ScopeSession, deps?: ScopeDeps): Map<string, Entry> =>
+  resolverOf(session, deps).entriesOf(session);
+
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: immutable empty map
 const EMPTY_MAP: ReadonlyMap<string, string> = new Map();
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: immutable empty set
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
 const toScope = (raw: Scope | string | null | undefined): Scope => {
@@ -421,22 +615,31 @@ type PairOf = (x: string, y: string) => Promise<PrRelativeResolution>;
 const sinceRecord = async (
   session: ScopeSession,
   scope: Scope & { kind: "since" },
-  deps: ScopeDeps,
+  deps: ScopeDeps | undefined,
   pairOf: PairOf,
+  epoch?: number,
+  resolver?: ScopeResolver,
 ): Promise<ResolvedScope> => {
   const reviewed = scope.oid;
   const shallow = await git.depthLimited(session.dir);
   let present = await git.hasCommit(reviewed, session.dir);
-  if (!present && !shallow && deps.isOnline()) {
+  const online = deps ? deps.isOnline() : connectivity.isOnline();
+  if (!present && !shallow && online && deps?.fetchOid) {
     present = await deps.fetchOid(reviewed, session.dir);
-    if (present) {
-      await publishOn(session, () => {
-        advanceHistoryGeneration(session);
-      });
+    const currency = resolver ? captureCurrency(resolver) : undefined;
+    const stillCurrent = () => (currency ? currency.check() : true);
+    if (present && stillCurrent()) {
+      await publishOn(
+        session,
+        () => {
+          advanceHistoryGeneration(session);
+        },
+        { stillCurrent },
+      );
     }
   }
   if (!present) {
-    const reason: ScopeBaselineReason = shallow ? "shallow" : deps.isOnline() ? "fetch" : "offline";
+    const reason: ScopeBaselineReason = shallow ? "shallow" : online ? "fetch" : "offline";
     const u = await unavailableSince(session, reviewed, reason);
     return {
       scope,
@@ -465,17 +668,21 @@ const computeEntry = (
   scope: Scope,
   x: string,
   y: string,
-  deps: ScopeDeps,
+  deps: ScopeDeps | undefined,
   pairOf: PairOf,
+  epoch?: number,
+  resolver?: ScopeResolver,
 ): Promise<ResolvedScope> =>
   scope.kind === "since"
-    ? sinceRecord(session, scope, deps, pairOf)
+    ? sinceRecord(session, scope, deps, pairOf, epoch, resolver)
     : pairOf(x, y).then((pair) => fromPair(scope, pair));
 
 const cachedPair =
-  (session: ScopeSession, deps: ScopeDeps): PairOf =>
+  (session: ScopeSession, deps?: ScopeDeps): PairOf =>
   (x, y) =>
-    ensurePrRelative(session, x, y, { mergeTree: deps.mergeTree });
+    ensurePrRelative(session, x, y, {
+      mergeTree: deps?.mergeTree ?? defaultPrRelativeDeps.mergeTree,
+    });
 
 /**
  * `pending` for a scope with no entry: the computation runs, then lands as
@@ -488,23 +695,41 @@ const begin = (
   scope: Scope,
   x: string,
   y: string,
-  deps: ScopeDeps,
+  deps: ScopeDeps | undefined,
+  resolver: ScopeResolver,
 ): Promise<ResolvedScope> => {
+  const epoch = resolver.resetEpoch;
+  const currency = captureCurrency(resolver);
+  const stillCurrent = () => currency.check();
   // The callbacks run after `entry` is initialized: `.then` never calls back synchronously.
-  const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
+  const promise = computeEntry(
+    session,
+    scope,
+    x,
+    y,
+    deps,
+    cachedPair(session, deps),
+    epoch,
+    resolver,
+  ).then(
     async (value) => {
+      if (!stillCurrent()) return value;
       try {
-        await publishOn(session, () => {
-          if (map.get(key) === entry) entry.state = landed(value, nowOf(deps));
-        });
+        await publishOn(
+          session,
+          () => {
+            if (map.get(key) === entry) entry.state = landed(value, stampOf(deps));
+          },
+          { stillCurrent },
+        );
       } catch (error) {
-        if (map.get(key) === entry) map.delete(key);
+        if (stillCurrent() && map.get(key) === entry) map.delete(key);
         throw error;
       }
       return value;
     },
     (error: unknown) => {
-      if (map.get(key) === entry) map.delete(key);
+      if (stillCurrent() && map.get(key) === entry) map.delete(key);
       throw error;
     },
   );
@@ -525,26 +750,45 @@ const beginRetry = (
   key: string,
   entry: Entry,
   previous: ResolvedScope,
-  deps: ScopeDeps,
+  deps: ScopeDeps | undefined,
+  resolver: ScopeResolver,
 ): Promise<ResolvedScope> => {
+  const epoch = resolver.resetEpoch;
+  const currency = captureCurrency(resolver);
+  const stillCurrent = () => currency.check();
   const { scope, x, y } = entry;
-  const promise = computeEntry(session, scope, x, y, deps, cachedPair(session, deps)).then(
+  const promise = computeEntry(
+    session,
+    scope,
+    x,
+    y,
+    deps,
+    cachedPair(session, deps),
+    epoch,
+    resolver,
+  ).then(
     async (value) => {
+      if (!stillCurrent()) return value;
       try {
-        await publishOn(session, () => {
-          if (map.get(key) === retrying) retrying.state = landed(value, nowOf(deps));
-        });
+        await publishOn(
+          session,
+          () => {
+            if (map.get(key) === retrying) retrying.state = landed(value, stampOf(deps));
+          },
+          { stillCurrent },
+        );
       } catch (error) {
-        if (map.get(key) === retrying) {
-          retrying.state = { kind: "settled", value: previous, at: nowOf(deps) };
+        if (stillCurrent() && map.get(key) === retrying) {
+          retrying.state = { kind: "settled", value: previous, ...stampOf(deps) };
         }
         throw error;
       }
       return value;
     },
     (error: unknown) => {
-      if (map.get(key) === retrying)
-        retrying.state = { kind: "settled", value: previous, at: nowOf(deps) };
+      if (stillCurrent() && map.get(key) === retrying) {
+        retrying.state = { kind: "settled", value: previous, ...stampOf(deps) };
+      }
       throw error;
     },
   );
@@ -562,7 +806,7 @@ const beginRetry = (
 export const ensureScope = (
   session: ScopeSession,
   raw: Scope,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<ResolvedScope> => {
   const scope = validateScope(session, raw, deps);
   const now = endpointsNow(session, scope);
@@ -576,16 +820,18 @@ const ensureWith = (
   session: ScopeSession,
   scope: Scope,
   { x, y, cached }: Endpoints,
-  deps: ScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<ResolvedScope> => {
   if (!cached) return Promise.resolve(syncResolved(scope, x, y));
-  const map = entriesOf(session);
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return Promise.resolve(syncResolved(scope, x, y));
+  const map = resolver.entriesOf(session);
   const key = formatScope(scope);
   const existing = map.get(key);
-  if (!existing) return begin(session, map, key, scope, x, y, deps);
+  if (!existing) return begin(session, map, key, scope, x, y, deps, resolver);
   const previous = valueOf(existing);
   if (previous !== undefined && isDue(existing, deps)) {
-    return beginRetry(session, map, key, existing, previous, deps);
+    return beginRetry(session, map, key, existing, previous, deps, resolver);
   }
   return promiseOf(existing);
 };
@@ -606,9 +852,13 @@ const ownLeft = (value: ResolvedScope): boolean =>
 export const ensureScopes = async (
   session: ScopeSession,
   scopes: readonly Scope[],
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<void> => {
-  const map = entriesOf(session);
+  const resolver = resolverOf(session, deps);
+  const currency = captureCurrency(resolver);
+  const stillCurrent = (): boolean => currency.check();
+
+  const map = entriesOf(session, deps);
   const named: Entry[] = [];
   for (const raw of scopes) {
     let scope: Scope;
@@ -635,32 +885,54 @@ export const ensureScopes = async (
     }
   }
   const missing = await git.missingObjects([...checks], session.dir);
+  if (!stillCurrent()) return;
   for (const entry of named) {
     const value = valueOf(entry);
     const state = entry.state;
     if (!value || state.kind === "retrying" || state.kind === "pending") continue;
     const key = formatScope(entry.scope);
     if (value.baseline === "replayed" && missing.has(value.left)) {
-      await publishOn(session, () => {
-        dropPrRelative(session, entry.x, entry.y);
-        for (const [other, sibling] of map)
-          if (valueOf(sibling)?.left === value.left) map.delete(other);
-      });
+      await publishOn(
+        session,
+        () => {
+          if (!stillCurrent()) return;
+          dropPrRelative(session, entry.x, entry.y);
+          for (const [other, sibling] of map)
+            if (valueOf(sibling)?.left === value.left) map.delete(other);
+        },
+        { stillCurrent },
+      );
       continue;
     }
     if (ownLeft(value) && missing.has(value.left)) {
-      await publishOn(session, () => {
-        map.delete(key);
-      });
+      await publishOn(
+        session,
+        () => {
+          if (!stillCurrent()) return;
+          map.delete(key);
+        },
+        { stillCurrent },
+      );
       continue;
     }
     if (value.reviewed !== undefined && missing.has(value.reviewed)) {
-      recoverMissingReviewed(session, map, key, entry, state, value, deps);
+      recoverMissingReviewed(
+        session,
+        map,
+        key,
+        entry,
+        state,
+        value,
+        deps,
+        resolver.resetEpoch,
+        resolver,
+      );
     }
   }
+  if (!stillCurrent()) return;
   for (const raw of scopes) {
     try {
-      validateScope(session, raw);
+      validateScope(session, raw, deps);
     } catch {
       continue;
     }
@@ -680,16 +952,27 @@ const recoverMissingReviewed = (
   entry: Entry,
   was: Exclude<EntryState, { kind: "pending" } | { kind: "retrying" }>,
   value: ResolvedScope,
-  deps: ScopeDeps,
+  deps?: ScopeDeps,
+  epoch?: number,
+  resolver?: ScopeResolver,
 ): void => {
+  const res = resolver ?? resolverOf(session, deps);
+  const currency = captureCurrency(res);
+  const stillCurrent = (): boolean => currency.check();
+
   const reviewed = value.reviewed!;
   const promise = recoverReviewed(session, reviewed, deps).then(
     async ({ fetched, offline }) => {
+      if (!stillCurrent()) return valueOf(recovering) ?? value;
       if (map.get(key) !== recovering) return valueOf(recovering)!;
       if (fetched) {
-        await publishOn(session, () => {
-          if (map.get(key) === recovering) recovering.state = was;
-        });
+        await publishOn(
+          session,
+          () => {
+            if (stillCurrent() && map.get(key) === recovering) recovering.state = was;
+          },
+          { stillCurrent },
+        );
         return value;
       }
       const leftCommits = new Map([...value.leftCommits].filter(([, oid]) => oid !== reviewed));
@@ -698,18 +981,26 @@ const recoverMissingReviewed = (
         leftCommit: value.leftCommit === reviewed ? null : value.leftCommit,
         leftCommits,
       };
-      await publishOn(session, () => {
-        if (map.get(key) === recovering) {
-          recovering.state = { kind: "degraded", value: degraded, at: nowOf(deps), offline };
-        }
-      });
+      await publishOn(
+        session,
+        () => {
+          if (stillCurrent() && map.get(key) === recovering) {
+            recovering.state = { kind: "degraded", value: degraded, offline, ...stampOf(deps) };
+          }
+        },
+        { stillCurrent },
+      );
       return degraded;
     },
     async (error: unknown) => {
-      if (map.get(key) === recovering) {
-        await publishOn(session, () => {
-          if (map.get(key) === recovering) recovering.state = was;
-        });
+      if (stillCurrent() && map.get(key) === recovering) {
+        await publishOn(
+          session,
+          () => {
+            if (stillCurrent() && map.get(key) === recovering) recovering.state = was;
+          },
+          { stillCurrent },
+        );
       }
       throw error;
     },
@@ -721,25 +1012,30 @@ const recoverMissingReviewed = (
 export const resolvedScope = async (
   session: ScopeSession,
   raw: Scope | string | null | undefined,
+  deps?: ScopeDeps,
 ): Promise<ResolvedScope> => {
   const scope = validateScope(session, toScope(raw));
   const { x, y, cached } = await endpointsOf(session, scope);
   if (!cached) return syncResolved(scope, x, y);
-  const entry = entries.get(session)?.get(formatScope(scope));
+  const resolver = resolverOf(session, deps);
+  const entry = resolver.entries.get(session)?.get(formatScope(scope));
   const value = entry ? valueOf(entry) : undefined;
   if (!value) throw new ScopeNotResolvedError(scope);
   return value;
 };
 
-export const resolvedScopesOf = (session: ScopeSession): ResolvedScope[] =>
-  [...(entries.get(session)?.values() ?? [])].flatMap((entry) => {
+export const resolvedScopesOf = (session: ScopeSession, deps?: ScopeDeps): ResolvedScope[] => {
+  const resolver = resolverOf(session, deps);
+  return [...(resolver.entries.get(session)?.values() ?? [])].flatMap((entry) => {
     const value = valueOf(entry);
     return value ? [value] : [];
   });
+};
 
-export const knownScopeRevs = (session: ScopeSession): Set<string> => {
+export const knownScopeRevs = (session: ScopeSession, deps?: ScopeDeps): Set<string> => {
+  const resolver = resolverOf(session, deps);
   const revs = new Set<string>();
-  for (const entry of entries.get(session)?.values() ?? []) {
+  for (const entry of resolver.entries.get(session)?.values() ?? []) {
     const r = valueOf(entry);
     if (!r) continue;
     if (r.reviewed !== undefined) {
@@ -759,18 +1055,22 @@ export const knownScopeRevs = (session: ScopeSession): Set<string> => {
 export const ensureScopeRevs = async (
   session: ScopeSession,
   revs: Iterable<string>,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<void> => {
   const wanted = new Set(revs);
   if (wanted.size === 0) return;
-  const scopes = resolvedScopesOf(session)
+  const scopes = resolvedScopesOf(session, deps)
     .filter((r) => wanted.has(r.left) || (r.reviewed !== undefined && wanted.has(r.reviewed)))
     .map((r) => r.scope);
   if (scopes.length > 0) await ensureScopes(session, scopes, deps);
 };
 
-export const hasProvisionalScopes = (session: ScopeSession): boolean =>
-  [...(entries.get(session)?.values() ?? [])].some((entry) => entry.state.kind === "provisional");
+export const hasProvisionalScopes = (session: ScopeSession, deps?: ScopeDeps): boolean => {
+  const resolver = resolverOf(session, deps);
+  return [...(resolver.entries.get(session)?.values() ?? [])].some(
+    (entry) => entry.state.kind === "provisional",
+  );
+};
 
 /**
  * History completed but its re-resolution failed: every provisional result
@@ -780,30 +1080,42 @@ export const hasProvisionalScopes = (session: ScopeSession): boolean =>
 export const settleProvisionalAs = async (
   session: ScopeSession,
   reason: ScopeBaselineReason,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<ResolvedScope[]> => {
-  const provisional = [...(entries.get(session)?.values() ?? [])].filter(
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return [];
+  const currency = captureCurrency(resolver);
+  const stillCurrent = () => currency.check();
+  const provisional = [...(resolver.entries.get(session)?.values() ?? [])].filter(
     (entry) => entry.state.kind === "provisional",
   );
   if (provisional.length === 0) return [];
   const moved: ResolvedScope[] = [];
-  await publishOn(session, () => {
-    for (const entry of provisional) {
-      if (entry.state.kind !== "provisional") continue;
-      const value: ResolvedScope = { ...entry.state.value, baseline: "approximate", reason };
-      entry.state = { kind: "settled", value, at: nowOf(deps) };
-      moved.push(value);
-    }
-  });
+  await publishOn(
+    session,
+    () => {
+      for (const entry of provisional) {
+        if (entry.state.kind !== "provisional") continue;
+        const value: ResolvedScope = { ...entry.state.value, baseline: "approximate", reason };
+        entry.state = { kind: "settled", value, ...stampOf(deps) };
+        moved.push(value);
+      }
+    },
+    { stillCurrent },
+  );
   return moved;
 };
 
 export const reresolveScopes = async (
   session: ScopeSession,
   when: (resolved: ResolvedScope) => boolean,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<ResolvedScope[]> => {
-  const map = entries.get(session);
+  const resolver = resolverOf(session, deps);
+  if (resolver.isDisposed()) return [];
+  const currency = captureCurrency(resolver);
+  const stillCurrent = () => currency.check();
+  const map = resolver.entries.get(session);
   if (!map) return [];
   const selected = [...map.entries()].filter(([, entry]) => {
     const value = valueOf(entry);
@@ -815,9 +1127,13 @@ export const reresolveScopes = async (
   // generation already (`reconcileOnce`); advancing again would only drop
   // every other cache a second time.
   if (parentMapIsCurrent(session)) {
-    await publishOn(session, () => {
-      advanceHistoryGeneration(session);
-    });
+    await publishOn(
+      session,
+      () => {
+        advanceHistoryGeneration(session);
+      },
+      { stillCurrent },
+    );
   }
 
   const pairs = new Map<string, Promise<PrRelativeResolution>>();
@@ -828,7 +1144,7 @@ export const reresolveScopes = async (
     let pending = pairs.get(key);
     if (!pending) {
       pending = computePrRelativeResolution(session, x, y, {
-        mergeTree: deps.mergeTree,
+        mergeTree: deps?.mergeTree ?? defaultPrRelativeDeps.mergeTree,
       }).then((pair) => {
         settled.set(key, pair);
         return pair;
@@ -840,23 +1156,35 @@ export const reresolveScopes = async (
   const next = await Promise.all(
     selected.map(async ([key, entry]) => {
       const { x, y } = await endpointsOf(session, entry.scope);
-      const value = await computeEntry(session, entry.scope, x, y, deps, offCache);
+      const value = await computeEntry(
+        session,
+        entry.scope,
+        x,
+        y,
+        deps,
+        offCache,
+        resolver.resetEpoch,
+      );
       return { key, entry, x, y, value };
     }),
   );
 
   // The swap: all installed in one publishOn.
   const moved: ResolvedScope[] = [];
-  await publishOn(session, () => {
-    for (const { entry } of next) dropPrRelative(session, entry.x, entry.y);
-    for (const pair of settled.values()) putPrRelative(session, pair);
-    for (const { key, entry, x, y, value } of next) {
-      const before = valueOf(entry);
-      map.set(key, { scope: entry.scope, x, y, state: landed(value, nowOf(deps)) });
-      // A reason alone counts: a "shallow" note that becomes "conflict" at the
-      // same left must still clear the "may update" note wherever it shows.
-      if (!before || resolutionOf(value) !== resolutionOf(before)) moved.push(value);
-    }
-  });
+  await publishOn(
+    session,
+    () => {
+      for (const { entry } of next) dropPrRelative(session, entry.x, entry.y);
+      for (const pair of settled.values()) putPrRelative(session, pair);
+      for (const { key, entry, x, y, value } of next) {
+        const before = valueOf(entry);
+        map.set(key, { scope: entry.scope, x, y, state: landed(value, stampOf(deps)) });
+        // A reason alone counts: a "shallow" note that becomes "conflict" at the
+        // same left must still clear the "may update" note wherever it shows.
+        if (!before || resolutionOf(value) !== resolutionOf(before)) moved.push(value);
+      }
+    },
+    { stillCurrent },
+  );
   return moved;
 };

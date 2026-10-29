@@ -40,6 +40,7 @@ export const createOperationRegistry = (
   const maxAgeMs = options.maxAgeMs ?? DEFAULT_MAX_AGE_MS;
   const now = options.now ?? clock ?? Date.now;
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: mutation operation idempotency registry
   const entries = new Map<string, OperationEntry>();
 
   const evictIfNeeded = (): void => {

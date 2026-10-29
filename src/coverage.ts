@@ -17,9 +17,15 @@ import {
   type Incarnations,
   type RelationTarget,
 } from "./incarnations.ts";
-import type { Session } from "./review.ts";
+import { sessionScopeOf, type Session } from "./review.ts";
 import type { ResolvedScopeOids } from "./scope.ts";
 import * as store from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakOwnerMemo,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
 
 /** One file's effective coverage in a scope. */
 export interface FileCoverage {
@@ -235,20 +241,34 @@ const acked = (
 
 import { recordReadIncomplete } from "./readCollector.ts";
 
-const cache = new WeakMap<
-  Session,
-  Map<
-    string,
+export interface ScopeCoverageEntry {
+  revision: number;
+  marksRef: unknown;
+  acksRef: unknown;
+  generation: number;
+  signal: ChangedSinceReview | null;
+  result: Map<string, FileCoverage>;
+}
+
+const scopeCoverageCacheOf = createWeakOwnerMemo<
+  DisposerScope,
+  PartitionedCache<Session, string, ScopeCoverageEntry>
+>((scope) =>
+  createPartitionedCache<Session, string, ScopeCoverageEntry>(
     {
-      revision: number;
-      marksRef: unknown;
-      acksRef: unknown;
-      generation: number;
-      signal: ChangedSinceReview | null;
-      result: Map<string, FileCoverage>;
-    }
-  >
->();
+      name: "scope-coverage",
+      invalidation: {
+        on: "never",
+        why: "coverage calculation is a pure function of review marks and git diff",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 100,
+    },
+    { scope },
+    (k) => k,
+  ),
+);
 
 /**
  * Every changed file's effective coverage in `scope` (default: all changes),
@@ -270,17 +290,14 @@ export const scopeCoverage = async (
   const revision = session.ledger.revision;
   const marksRef = session.state.marks;
   const acksRef = session.state.acks;
-  let perSession = cache.get(session);
-  if (!perSession) {
-    perSession = new Map();
-    cache.set(session, perSession);
-  }
+  const ownerScope = sessionScopeOf(session);
+  const cache = scopeCoverageCacheOf(ownerScope);
   const gen = historyGeneration(session);
   const name = marks.scopeKeyOf(scope);
   const revsKey = marks.revsKeyOf(scope, await marks.scopeRevs(session, scope));
   const key = `${revsKey}\x1f${mode}`;
   const signal = name === HEAD_SCOPE ? await changedSinceReview(session) : null;
-  const entry = perSession.get(key);
+  const entry = cache.peek(session, key)?.value;
   if (
     entry &&
     entry.revision === session.ledger.revision &&
@@ -301,9 +318,12 @@ export const scopeCoverage = async (
   );
   if (!cacheable) {
     recordReadIncomplete();
-    perSession.delete(key);
+    cache.delete(session, key);
   } else if (historyGeneration(session) === gen) {
-    perSession.set(key, { revision, marksRef, acksRef, generation: gen, signal, result });
+    cache.put(session, key, {
+      kind: "ok",
+      value: { revision, marksRef, acksRef, generation: gen, signal, result },
+    });
   }
   return result;
 };

@@ -27,6 +27,7 @@ import { createDeepener, spawnDeepenStep } from "../src/deepen.ts";
 import type { Deepener, DeepenSpawn } from "../src/deepen.ts";
 import { createStorageJanitor, savePolicy } from "../src/storage.ts";
 import { isShallowRepository } from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import type {
   BlamePayload,
   ClonePayload,
@@ -120,8 +121,13 @@ const harness = async (
   const deepen =
     options.withDeepen === false
       ? undefined
-      : createDeepener({ github: gh.github, commitsTotal: () => Promise.resolve(31), spawn: spy });
-  const storage = createStorageJanitor();
+      : createDeepener({
+          github: gh.github,
+          commitsTotal: () => Promise.resolve(31),
+          spawn: spy,
+          scope: createDisposerScope(),
+        });
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
   if (deepen) {
     storage.attachDeepen(() => deepen.activeDirs());
     storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
@@ -283,6 +289,7 @@ void test("a first open builds a shallow cache clone, serves the shallow session
   assert.deepEqual(
     {
       ...refreshed,
+      snapshotId: null,
       clone: null,
       pr: null,
       commits: refreshedCommits,
@@ -292,6 +299,7 @@ void test("a first open builds a shallow cache clone, serves the shallow session
     },
     {
       ...session,
+      snapshotId: null,
       clone: null,
       pr: null,
       commits: sessionCommits,

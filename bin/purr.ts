@@ -11,6 +11,7 @@ import { parseArgs } from "node:util";
 
 import * as review from "../src/review.ts";
 import { createGitHubContext } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
@@ -174,119 +175,133 @@ const main = async () => {
     }
   }
 
-  const context = createGitHubContext({ host: hostSelection.host });
+  const cliDisposerScope = createDisposerScope();
+  const context = createGitHubContext({ host: hostSelection.host, scope: cliDisposerScope });
   await context.account.ready;
 
-  const isWebOrGc = command === "web" || command === "gc";
-  if (!isWebOrGc && context.account.state().kind === "signed-out") {
-    console.error("Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
-    process.exit(1);
-  }
-
-  if (command === "status" || command === "sync") {
-    loadWhitespaceMode();
-  }
-
-  if (command === "list") {
-    for (const pr of await context.github.listPullRequests()) {
-      console.log(formatListLine(pr));
+  try {
+    const isWebOrGc = command === "web" || command === "gc";
+    if (!isWebOrGc && context.account.state().kind === "signed-out") {
+      console.error("Not signed in to GitHub. Open purr to sign in, or run `gh auth login`.");
+      process.exit(1);
     }
-    const sessions = listSessions(context.account.host().host);
-    console.log(`\nsaved sessions (${stateDir()}):`);
-    for (const entry of sessions) console.log(`  ${terminalSafe(entry.repo)}#${entry.pr}`);
-    if (sessions.length === 0) console.log("  none yet");
-    const inventory = scanCache();
-    console.log(
-      `\ncache (${cacheDir()}): ${inventory.repos.length} repo(s), ${formatBytes(inventory.totalBytes)}`,
-    );
-    return;
-  }
 
-  // `purr gc` is a standalone run, independent of `PURR_GC` (that env var
-  // only gates the AT-START deferred sweep below) and of any running server
-  // — it never has a SessionManager, so it protects nothing beyond the 24h
-  // grace floor (`--all` bypasses even that; §6's accepted gap: "cannot see
-  // a running server's open sessions"). Never spawns `gh`; fs-only.
-  if (command === "gc") {
-    if (options["idle-days"] !== undefined && !/^\d+$/.test(options["idle-days"])) {
-      throw new Error(`--idle-days must be a non-negative integer, got: ${options["idle-days"]}`);
+    if (command === "status" || command === "sync") {
+      loadWhitespaceMode();
     }
-    const maxBytes = options["max-size"] !== undefined ? parseSize(options["max-size"]) : undefined;
-    if (options["max-size"] !== undefined && maxBytes === null) {
-      throw new Error(`--max-size is not a recognizable size: ${options["max-size"]}`);
-    }
-    const storage = createStorageJanitor();
-    const result = await storage.gc({
-      dryRun: options["dry-run"],
-      all: options.all,
-      ...(options["idle-days"] !== undefined ? { idleDays: Number(options["idle-days"]) } : {}),
-      ...(maxBytes !== undefined && maxBytes !== null ? { maxBytes } : {}),
-    });
-    console.log(formatGcReport(result));
-    return;
-  }
 
-  // The web UI can launch from anywhere; the terminal commands still need a clone.
-  if (command !== "web" && !(await insideRepo())) {
-    throw new Error("run purr from inside a git clone of the repo");
-  }
-
-  switch (command) {
-    case "tui":
-      return runTui({ target, viewer: options.viewer, context });
-    case "status":
-      return withOwners(context.account.host().host, (owners) =>
-        review.openSession(target, owners, context).then(printStatus),
-      );
-    case "sync": {
-      const result = await withOwners(context.account.host().host, async (owners) =>
-        review.syncViewed(await review.openSession(target, owners, context), context),
-      );
-      return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
-    }
-    default: {
-      // The flag sets the env var the server already reads per request (§3.9's
-      // "`PURR_NO_MERGE=1` (or `--no-merge`)"), rather than becoming a second,
-      // parallel way to express the same thing: one predicate
-      // (`server.mergeDisabled`) decides, so the flag and the variable can never
-      // disagree, and a request-time read keeps working for a user who exports the
-      // variable in a wrapper script instead.
-      if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
-      // Same shape as --no-merge: the flag sets the env var one predicate
-      // (`storage.effectiveHistoryPolicy`) already reads, rather than becoming
-      // a second, parallel way to say the same thing.
-      if (options.history !== undefined) {
-        if (!isHistoryPolicy(options.history)) {
-          throw new Error(
-            `--history must be one of ${HISTORY_POLICIES.join(", ")}, got: ${options.history}`,
-          );
-        }
-        process.env.PURR_HISTORY = options.history;
+    if (command === "list") {
+      for (const pr of await context.github.listPullRequests()) {
+        console.log(formatListLine(pr));
       }
-      let initial: PrRef | null = null;
-      let launchTarget: string | null = null;
-      const acctState = context.account.state();
-      if (acctState.kind === "signed-in") {
-        // Signed in at startup: resolve immediately via resolveLaunchTarget.
-        // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
-        initial = await resolveLaunchTarget(context.github, target);
-      } else {
-        // Not signed in at startup (signed-out OR unverified):
-        // Keep raw target as pending launch intent; do NOT attempt resolution yet.
-        launchTarget = target !== undefined ? target : (await insideRepo()) ? "" : null;
-      }
+      const sessions = listSessions(context.account.host().host);
+      console.log(`\nsaved sessions (${stateDir()}):`);
+      for (const entry of sessions) console.log(`  ${terminalSafe(entry.repo)}#${entry.pr}`);
+      if (sessions.length === 0) console.log("  none yet");
+      const inventory = scanCache();
+      console.log(
+        `\ncache (${cacheDir()}): ${inventory.repos.length} repo(s), ${formatBytes(inventory.totalBytes)}`,
+      );
+      return;
+    }
 
-      const { server, stopBackground } = await launchWeb({
-        initial,
-        launchTarget,
-        port: options.port ? Number(options.port) : 0,
-        open: !options["no-open"],
-        github: context.github,
-        connectivity: context.connectivity,
-        account: context.account,
+    // `purr gc` is a standalone run, independent of `PURR_GC` (that env var
+    // only gates the AT-START deferred sweep below) and of any running server
+    // — it never has a SessionManager, so it protects nothing beyond the 24h
+    // grace floor (`--all` bypasses even that; §6's accepted gap: "cannot see
+    // a running server's open sessions"). Never spawns `gh`; fs-only.
+    if (command === "gc") {
+      if (options["idle-days"] !== undefined && !/^\d+$/.test(options["idle-days"])) {
+        throw new Error(`--idle-days must be a non-negative integer, got: ${options["idle-days"]}`);
+      }
+      const maxBytes =
+        options["max-size"] !== undefined ? parseSize(options["max-size"]) : undefined;
+      if (options["max-size"] !== undefined && maxBytes === null) {
+        throw new Error(`--max-size is not a recognizable size: ${options["max-size"]}`);
+      }
+      const scope = createDisposerScope();
+      const storage = createStorageJanitor({ scope });
+      const result = await storage.gc({
+        dryRun: options["dry-run"],
+        all: options.all,
+        ...(options["idle-days"] !== undefined ? { idleDays: Number(options["idle-days"]) } : {}),
+        ...(maxBytes !== undefined && maxBytes !== null ? { maxBytes } : {}),
       });
-      installShutdownHandlers(server, stopBackground);
-      return server;
+      storage.dispose();
+      scope.dispose();
+      console.log(formatGcReport(result));
+      return;
+    }
+
+    // The web UI can launch from anywhere; the terminal commands still need a clone.
+    if (command !== "web" && !(await insideRepo())) {
+      throw new Error("run purr from inside a git clone of the repo");
+    }
+
+    switch (command) {
+      case "tui":
+        return await runTui({ target, viewer: options.viewer, context });
+      case "status":
+        return await withOwners(context.account.host().host, (owners) =>
+          review.openSession(target, owners, context).then(printStatus),
+        );
+      case "sync": {
+        const result = await withOwners(context.account.host().host, async (owners) =>
+          review.syncViewed(await review.openSession(target, owners, context), context),
+        );
+        return console.log(`Pushed ${result.pushed} change(s) across ${result.total} files.`);
+      }
+      default: {
+        // The flag sets the env var the server already reads per request (§3.9's
+        // "`PURR_NO_MERGE=1` (or `--no-merge`)"), rather than becoming a second,
+        // parallel way to express the same thing: one predicate
+        // (`server.mergeDisabled`) decides, so the flag and the variable can never
+        // disagree, and a request-time read keeps working for a user who exports the
+        // variable in a wrapper script instead.
+        if (options["no-merge"]) process.env.PURR_NO_MERGE = "1";
+        // Same shape as --no-merge: the flag sets the env var one predicate
+        // (`storage.effectiveHistoryPolicy`) already reads, rather than becoming
+        // a second, parallel way to say the same thing.
+        if (options.history !== undefined) {
+          if (!isHistoryPolicy(options.history)) {
+            throw new Error(
+              `--history must be one of ${HISTORY_POLICIES.join(", ")}, got: ${options.history}`,
+            );
+          }
+          process.env.PURR_HISTORY = options.history;
+        }
+        let initial: PrRef | null = null;
+        let launchTarget: string | null = null;
+        const acctState = context.account.state();
+        if (acctState.kind === "signed-in") {
+          // Signed in at startup: resolve immediately via resolveLaunchTarget.
+          // If target was passed and resolution fails, it throws, aborting startup with non-zero exit!
+          initial = await resolveLaunchTarget(context.github, target);
+        } else {
+          // Not signed in at startup (signed-out OR unverified):
+          // Keep raw target as pending launch intent; do NOT attempt resolution yet.
+          launchTarget = target !== undefined ? target : (await insideRepo()) ? "" : null;
+        }
+
+        const { server, stopBackground } = await launchWeb({
+          initial,
+          launchTarget,
+          port: options.port ? Number(options.port) : 0,
+          open: !options["no-open"],
+          github: context.github,
+          connectivity: context.connectivity,
+          account: context.account,
+        });
+        installShutdownHandlers(server, () => {
+          stopBackground();
+          cliDisposerScope.dispose();
+        });
+        return server;
+      }
+    }
+  } finally {
+    if (command !== "web") {
+      cliDisposerScope.dispose();
     }
   }
 };

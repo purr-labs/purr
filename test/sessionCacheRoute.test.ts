@@ -361,6 +361,8 @@ void test("disk session cache restores session and review instantly on reopen, r
       (a) => a.includes(PR_STATUS_FIELDS) || a.includes("PurrPullRequestStatus"),
     );
     assert.equal(statusCalls.length, 1, "1 status check");
+    const commitCheckCalls = allDuringRun2.filter((s) => s.includes("commits(first:100)"));
+    assert.equal(commitCheckCalls.length, 1, "1 commit checks rollup");
     const reviewCalls = allDuringRun2.filter(
       (a) =>
         a.includes("reviews(states:[PENDING]") ||
@@ -375,8 +377,8 @@ void test("disk session cache restores session and review instantly on reopen, r
     assert.equal(queueTargetCalls.length, 1, "1 queue target lookup");
     assert.equal(
       reqsDuringRun2.length,
-      7,
-      "exact total 7 gh calls: 1 status + 4 review + 1 queue batch + 1 queue target lookup",
+      8,
+      "exact total 8 gh calls: 1 status + 1 commit checks + 4 review + 1 queue batch + 1 queue target lookup",
     );
     const callsAfterRun2 = fakeGh.requests().length;
 

@@ -83,6 +83,11 @@ export class SignedOutError extends Error {
   }
 }
 
+export interface AccountScoped {
+  name: string;
+  reset(generation: number): void;
+}
+
 export interface Account {
   ready: Promise<void>; // first credential load + (if needed) verification attempt done
   host(): HostProfile;
@@ -107,6 +112,7 @@ export interface Account {
       generation: number;
     }) => void,
   ): () => void;
+  registerScoped(entry: AccountScoped): () => void;
   useGh(): Promise<Principal>;
   activate(
     source: "app" | "token",
@@ -212,8 +218,12 @@ export const createAccount = (deps: {
   let bootReadFailed = false;
   let lastCredentialReadTime = 0;
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: rejected auth fingerprints
   const rejectedFingerprints = new Set<string>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: account scoped cache and controller listeners
+  const scopedEntries = new Set<AccountScoped>();
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: account transition listeners
   const listeners = new Set<
     (c: { previous: Principal | null; next: Principal | null; generation: number }) => void
   >();
@@ -288,6 +298,7 @@ export const createAccount = (deps: {
   }
 
   let inFlightVerification: InFlightVerification | null = null;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight unauthorized reporting
   const inFlightReportUnauthorizedByGen = new Map<number, Promise<boolean>>();
 
   function clearInFlightVerification(nextState?: AccountState, nextToken?: string | null): void {
@@ -396,6 +407,16 @@ export const createAccount = (deps: {
       if (next.kind === "signed-out") {
         appCredential = null;
         rejectWritableWaiters();
+      }
+    }
+
+    if (!isBoot) {
+      for (const scoped of scopedEntries) {
+        try {
+          scoped.reset(currentGeneration);
+        } catch (error) {
+          console.error(`purr: account-scoped entry ${scoped.name} threw in reset:`, error);
+        }
       }
     }
 
@@ -1146,6 +1167,12 @@ export const createAccount = (deps: {
       listeners.add(listener);
       return () => {
         listeners.delete(listener);
+      };
+    },
+    registerScoped(entry: AccountScoped): () => void {
+      scopedEntries.add(entry);
+      return () => {
+        scopedEntries.delete(entry);
       };
     },
     activate,

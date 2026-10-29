@@ -12,12 +12,20 @@ import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { postJson } from "./helpers/prServer.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import {
-  MoveService,
+  MoveService as BaseMoveService,
   StaleScopeError,
   MoveNotFoundError,
   DETECTOR_VERSION,
+  type MoveServiceOptions,
 } from "../src/moveService.ts";
+
+class MoveService extends BaseMoveService {
+  constructor(options: Partial<MoveServiceOptions> = {}) {
+    super({ scope: options.scope ?? createDisposerScope(), ...options });
+  }
+}
 import { MoveCache, defaultMoveCacheDeps, getMoveCacheFilePath } from "../src/moveCache.ts";
 import { startServer } from "../src/server.ts";
 import type {

@@ -19,6 +19,7 @@ import type { Deepener, DeepenerOptions, DeepenSpawn } from "../src/deepen.ts";
 import { createFetchQueue } from "../src/fetchQueue.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { sizeOfDir } from "../src/storage.ts";
 import {
   initShallowClone,
@@ -76,7 +77,8 @@ const defaultGh = fakeGitHub();
 
 /** `createDeepener`, tracked for the hook above. */
 const newDeepener = (options: Partial<DeepenerOptions> = {}): Deepener => {
-  const deepener = createDeepener({ github: defaultGh.github, ...options });
+  const scope = options.scope ?? createDisposerScope();
+  const deepener = createDeepener({ github: defaultGh.github, scope, ...options });
   liveDeepeners.push(deepener);
   return deepener;
 };

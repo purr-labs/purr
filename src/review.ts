@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { mapBounded } from "./mapBounded.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
@@ -13,7 +13,6 @@ import {
   resolvedScopesOf,
   type ScopeDeps,
   createScopeDeps,
-  defaultScopeDeps,
   type ResolvedScope,
 } from "./scopeResolver.ts";
 // The shared review model. Both the web UI and the TUI drive this; neither owns
@@ -25,6 +24,7 @@ import { computeChecksRollup } from "./checks.ts";
 import * as git from "./git.ts";
 import {
   AccountChangedError,
+  SignedOutError,
   isSamePrincipal,
   type Account,
   type Principal,
@@ -55,14 +55,193 @@ import { baseChangedSince, type BaseChangeDeps } from "./baseChange.ts";
 import * as viewedSync from "./viewedSync.ts";
 import type { ViewedSync as ViewedSyncType } from "./viewedSync.ts";
 import { withWriteLease } from "./writeLease.ts";
+import {
+  captureCurrency,
+  createPartitionedCache,
+  createWeakCache,
+  createWeakOwnerMemo,
+  DisposedError,
+  ownerOf,
+  registerAccountScoped,
+  type Cache,
+  type CurrencyCheck,
+  type DisposerScope,
+  type PartitionedCache,
+  type SessionOwner,
+} from "./cache.ts";
+
+export { DisposedError, ownerOf, type SessionOwner };
+
+export const sessionScopeOf = (session: Session): DisposerScope => {
+  return ownerOf(session).scope;
+};
+
+export interface ReviewCaches {
+  commitShapeCache: Cache<Session, CommitShape[]>;
+  headShapeCache: Cache<Session, HeadShapeResult>;
+  blameCache: PartitionedCache<Session, string, BlameResult>;
+  lineMapCache: PartitionedCache<Session, string, LineMapPayload>;
+  blobContentCache: PartitionedCache<Session, string, string[]>;
+  historyCache: PartitionedCache<Session, string, HistoryResult>;
+  unlistedGeneratedCache: PartitionedCache<Session, string, boolean>;
+  renameLookupCache: PartitionedCache<Session, string, ReadonlyMap<string, RenameEntry>>;
+  hiddenScopeCache: PartitionedCache<Session, string, DiffFile[]>;
+  shapeCache: PartitionedCache<Session, string, DiffShapePayload>;
+}
+
+const MAX_CACHED_BLAMES = 500;
+const MAX_CACHED_LINE_MAPS = 500;
+const MAX_CACHED_BLOB_CONTENTS = 100;
+const MAX_CACHED_HISTORIES = 100;
+
+const reviewCachesOf = createWeakOwnerMemo<DisposerScope, ReviewCaches>((scope) => ({
+  commitShapeCache: createWeakCache<Session, CommitShape[]>(
+    {
+      name: "review-commit-shapes",
+      invalidation: {
+        on: "never",
+        why: "commit shapes are immutable for session commits; invalidated by history change",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+    },
+    { scope },
+  ),
+  headShapeCache: createWeakCache<Session, HeadShapeResult>(
+    {
+      name: "review-head-shape",
+      invalidation: {
+        on: "never",
+        why: "git diff shape between immutable base and head commits",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+    },
+    { scope },
+  ),
+  blameCache: createPartitionedCache<Session, string, BlameResult>(
+    {
+      name: "review-blame",
+      invalidation: {
+        on: "never",
+        why: "git blame results on immutable commits; history state key ensures shallow invalidation",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHED_BLAMES,
+    },
+    { scope },
+    (k) => k,
+  ),
+  lineMapCache: createPartitionedCache<Session, string, LineMapPayload>(
+    {
+      name: "review-line-map",
+      invalidation: {
+        on: "never",
+        why: "git diff line correspondence between immutable commits",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHED_LINE_MAPS,
+    },
+    { scope },
+    (k) => k,
+  ),
+  blobContentCache: createPartitionedCache<Session, string, string[]>(
+    {
+      name: "review-blob-content",
+      invalidation: {
+        on: "never",
+        why: "git blob content is immutable for blob oid",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHED_BLOB_CONTENTS,
+    },
+    { scope },
+    (k) => k,
+  ),
+  historyCache: createPartitionedCache<Session, string, HistoryResult>(
+    {
+      name: "review-history",
+      invalidation: {
+        on: "never",
+        why: "git file commit history across PR commits",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: MAX_CACHED_HISTORIES,
+    },
+    { scope },
+    (k) => k,
+  ),
+  unlistedGeneratedCache: createPartitionedCache<Session, string, boolean>(
+    {
+      name: "review-unlisted-generated",
+      invalidation: {
+        on: "never",
+        why: "generated status of unlisted files",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  renameLookupCache: createPartitionedCache<Session, string, ReadonlyMap<string, RenameEntry>>(
+    {
+      name: "review-rename-lookup",
+      invalidation: {
+        on: "never",
+        why: "rename maps between immutable revisions",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  hiddenScopeCache: createPartitionedCache<Session, string, DiffFile[]>(
+    {
+      name: "review-hidden-scope",
+      invalidation: {
+        on: "never",
+        why: "diff between immutable revisions",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  shapeCache: createPartitionedCache<Session, string, DiffShapePayload>(
+    {
+      name: "review-diff-shape",
+      invalidation: {
+        on: "never",
+        why: "diff change regions between immutable revisions",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+}));
 
 export interface ReviewDeps {
   github?: GitHub;
   connectivity?: connectivity.Connectivity;
   viewedSync?: ViewedSyncType;
   baseChangeDeps?: BaseChangeDeps;
+  scopeDeps?: ScopeDeps;
   warmMergeCommits?: (session: Session, deps?: ScopeDeps) => Promise<void>;
   account?: Account;
+  scope?: DisposerScope;
 }
 import { syncChanges, viewedImports, type RemoteViewed, type Verdicts } from "./viewedPolicy.ts";
 import { applyDecidedReviewWrite, reviewKey } from "./reviewWrites.ts";
@@ -98,6 +277,7 @@ import type {
 
 /** An open review, bundling the PR, its diff range, and persisted progress. */
 export interface Session {
+  snapshotId: string;
   repo: string;
   pr: PullRequest;
   head: string;
@@ -149,6 +329,7 @@ export interface Session {
    * distinguishable here for testing.
    */
   commitChecks?: Map<string, StatusCheckRollupItem[] | null>;
+  commitChecksGeneration?: number;
   /**
    * What `dir` is: purr's own cache clone or somebody else's, and how much
    * history it holds as of this build. Optional only so a test can build a
@@ -158,6 +339,7 @@ export interface Session {
    */
   clone?: SessionClonePayload;
   deps?: ReviewDeps;
+  owner: SessionOwner;
   account: Account;
 }
 
@@ -206,11 +388,16 @@ const buildSession = async (
   const mergeBase = needsRemoteMergeBase
     ? await gh.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
     : null;
+  const ownerScope = deps?.scope ?? gh.scope;
+  const acct = deps?.account ?? gh.account;
+  if (!ownerScope) throw new Error("buildSession requires an owner scope");
+  if (!acct) throw new Error("buildSession requires an account");
   const { head, base, history } = await git.fetchPullRequest(pr, {
     dir,
     managed,
     mergeBase,
-    account: gh.account,
+    account: acct,
+    scope: ownerScope,
     // Bounded ONLY while the clone's deepen job is in its finishing
     // `--unshallow` — one fetch of all the remaining history — so a refresh or
     // a second PR queued behind THAT reports what is happening instead of
@@ -221,12 +408,15 @@ const buildSession = async (
     // No predicate (no `Deepener` on this server, or the cwd's own clone) means
     // no bound at all: the only thing that can be ahead is another foreground
     // fetch, which is exactly what FIFO is for.
+    //
     ...(laneBusyWhen === undefined
       ? {}
       : { laneTimeoutMs: LANE_WAIT_MS, laneBusyWhen: laneBusyWhen }),
   });
   const state = ledger.state;
+  const owner: SessionOwner = { scope: ownerScope, account: acct };
   const session: Session = {
+    snapshotId: randomUUID(),
     repo,
     pr,
     head,
@@ -236,8 +426,12 @@ const buildSession = async (
     dir,
     clone: { managed, history },
     deps,
-    account: gh.account,
+    owner,
+    account: owner.account,
   };
+  if (session.owner.account !== session.account) {
+    throw new Error("invariant: session.owner.account === session.account");
+  }
   // Record the clone path (so a later `purr` from anywhere can reuse it) and
   // the PR's current title — the ONLY place purr ever learns a PR's title
   // for a repo that isn't the cwd's, so it's also the only place a saved
@@ -306,8 +500,10 @@ export const openSession = async (
   // The cwd is the user's own clone by construction — never purr's cache, so
   // never a directory purr will run a fetch job in.
   const ledger = await ledgerForCli(owners, repo, pr.number, gh.account.host().host);
+  const scope = deps.scope ?? gh.scope;
   const session = await buildSession(repo, pr, dir, false, ledger, undefined, {
     ...deps,
+    scope,
     github: gh,
   });
   // `commitViews` reads every merge commit's resolved scope from the cache.
@@ -367,6 +563,8 @@ export const openSessionFor = async ({
     ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
     ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
     ...(explicitBaseChangeDeps ? { baseChangeDeps: explicitBaseChangeDeps } : {}),
+    scope: deps?.scope ?? explicitGithub?.scope,
+    account: deps?.account ?? explicitGithub?.account,
   };
   const gh = effectiveDeps.github;
   if (!gh) throw new Error("openSessionFor requires github in deps or options");
@@ -515,17 +713,36 @@ export const commitChecksFor = (
   return raw ? computeChecksRollup(raw) : null;
 };
 
-export const commitChecksPayload = async (session: Session): Promise<CommitChecksPayload> => {
+export const validCommitChecks = (
+  session: Session,
+  currentGeneration: number,
+): Map<string, StatusCheckRollupItem[] | null> | undefined => {
+  if (
+    session.commitChecks === undefined ||
+    session.commitChecksGeneration === undefined ||
+    session.commitChecksGeneration !== currentGeneration
+  ) {
+    return undefined;
+  }
+  return session.commitChecks;
+};
+
+export const commitChecksPayload = async (
+  session: Session,
+  currentGeneration?: number,
+): Promise<CommitChecksPayload> => {
+  const gen = currentGeneration !== undefined ? currentGeneration : session.account.generation();
+  const checksMap = gen !== undefined ? validCommitChecks(session, gen) : session.commitChecks;
   const shapes = await commitShapes(session);
   const checks: Record<string, ChecksRollupPayload> = {};
   for (const s of shapes) {
-    const rollup = commitChecksFor(session.commitChecks, s.oid);
+    const rollup = commitChecksFor(checksMap, s.oid);
     if (rollup) checks[s.oid] = rollup;
   }
-  if (session.commitChecks) {
-    for (const [oid] of session.commitChecks) {
+  if (checksMap) {
+    for (const [oid] of checksMap) {
       if (checks[oid]) continue;
-      const rollup = commitChecksFor(session.commitChecks, oid);
+      const rollup = commitChecksFor(checksMap, oid);
       if (rollup) checks[oid] = rollup;
     }
   }
@@ -543,13 +760,19 @@ type CommitShape = Omit<CommitView, "files" | "reviewedCount" | "checks" | "file
   files: FileShape[];
 };
 
-export const commitShapeCache = new WeakMap<Session, Promise<CommitShape[]>>();
-
-export const invalidateCommitShapes = async (session: Session): Promise<void> => {
-  await publishOn(session, () => {
-    commitShapeCache.delete(session);
-    advanceHistoryGeneration(session);
-  });
+export const invalidateCommitShapes = async (
+  session: Session,
+  options?: { stillCurrent?: () => boolean },
+): Promise<void> => {
+  await publishOn(
+    session,
+    () => {
+      const scope = session.owner.scope;
+      reviewCachesOf(scope).commitShapeCache.delete(session);
+      advanceHistoryGeneration(session);
+    },
+    options,
+  );
 };
 
 /**
@@ -557,15 +780,14 @@ export const invalidateCommitShapes = async (session: Session): Promise<void> =>
  * the build, and `invalidateCommitShapes` drops it (a build already running
  * then finishes for the callers that awaited it, without being kept).
  */
-export const commitShapes = (session: Session): Promise<CommitShape[]> => {
-  const cached = commitShapeCache.get(session);
-  if (cached) return cached;
-  const pending = buildCommitShapes(session);
-  commitShapeCache.set(session, pending);
-  pending.catch(() => {
-    if (commitShapeCache.get(session) === pending) commitShapeCache.delete(session);
+export const commitShapes = async (session: Session): Promise<CommitShape[]> => {
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).commitShapeCache;
+  const answer = await cache.get(session, async () => {
+    const shapes = await buildCommitShapes(session);
+    return { kind: "ok", value: shapes };
   });
-  return pending;
+  return answer.value;
 };
 
 /**
@@ -738,23 +960,16 @@ const viewShapeBetween = async (
  * on the review records projected onto the files this cache has on hand. The
  * `base`/`head` fields are a defensive double-check, not the real guard.
  */
-const headShapeCache = new WeakMap<
-  Session,
-  { base: string; head: string; shape: Promise<{ files: FileShape[]; churn: ChurnPayload }> }
->();
+export type HeadShapeResult = { files: FileShape[]; churn: ChurnPayload };
 
-export const headShape = (
-  session: Session,
-): Promise<{ files: FileShape[]; churn: ChurnPayload }> => {
-  const cached = headShapeCache.get(session);
-  if (cached && cached.base === session.base && cached.head === session.head) return cached.shape;
-  const shape = viewShapeBetween(session.dir, session.base, session.head);
-  const entry = { base: session.base, head: session.head, shape };
-  headShapeCache.set(session, entry);
-  shape.catch(() => {
-    if (headShapeCache.get(session) === entry) headShapeCache.delete(session);
+export const headShape = async (session: Session): Promise<HeadShapeResult> => {
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).headShapeCache;
+  const answer = await cache.get(session, async () => {
+    const shape = await viewShapeBetween(session.dir, session.base, session.head);
+    return { kind: "ok", value: shape };
   });
-  return shape;
+  return answer.value;
 };
 
 /**
@@ -904,10 +1119,18 @@ export const lastReviewPayloadFor = async (
   session: Session,
   review: ViewerReview,
   baseChanged: boolean,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
   reviewCommits?: readonly string[],
 ): Promise<LastReviewPayload> => {
-  const effectiveDeps = reviewCommits ? { ...deps, reviewCommits } : deps;
+  const scopeDeps =
+    deps ??
+    session.deps?.scopeDeps ??
+    createScopeDeps({
+      connectivity: session.deps?.connectivity,
+      account: session.account,
+      scope: sessionScopeOf(session),
+    });
+  const effectiveDeps = reviewCommits ? { ...scopeDeps, reviewCommits } : scopeDeps;
   const resolved = await ensureScope(session, { kind: "since", oid: review.oid }, effectiveDeps);
   return {
     anchor: lastReviewAnchor(resolved.reviewed!, review.submittedAt),
@@ -927,8 +1150,200 @@ export const lastReviewPayloadFor = async (
 const reviewAnchor = (r: LastReviewPayload | null | undefined): string | null =>
   r ? r.anchor : null;
 
-/** Each session's last-review re-reads, run one at a time (see `rereadLastReview`). */
-const rereads = new WeakMap<Session, Promise<unknown>>();
+export interface RereadController {
+  readonly resetEpoch: number;
+  readonly epoch?: number;
+  reread(session: Session): Promise<boolean>;
+  reset(newGen?: number): void;
+  dispose(): void;
+  isDisposed(): boolean;
+}
+
+interface ParkedWaiter {
+  resetEpoch: number;
+  accountGeneration: number;
+  currency: CurrencyCheck;
+  resolve: (value: boolean) => void;
+  reject: (reason: unknown) => void;
+}
+
+interface SessionQueue {
+  running: boolean;
+  waiters: ParkedWaiter[];
+  owningSet: Set<SessionQueue>;
+}
+
+export const createRereadController = (options: {
+  account: Account;
+  scope: DisposerScope;
+}): RereadController => {
+  let resetEpoch = 0;
+  let disposed = false;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: review reread session queues
+  let sessionQueues = new WeakMap<Session, SessionQueue>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: active review reread queues
+  let activeQueues = new Set<SessionQueue>();
+
+  const getOrCreateQueue = (session: Session): SessionQueue => {
+    let q = sessionQueues.get(session);
+    if (!q) {
+      q = { running: false, waiters: [], owningSet: activeQueues };
+      sessionQueues.set(session, q);
+    }
+    return q;
+  };
+
+  const executeReread = async (session: Session, currency: CurrencyCheck): Promise<boolean> => {
+    if (disposed) return false;
+    const canPublish = () => currency.check();
+
+    if (!canPublish()) return false;
+
+    const before = reviewAnchor(session.lastReview);
+    const scopeDeps =
+      session.deps?.scopeDeps ??
+      createScopeDeps({
+        connectivity: session.deps?.connectivity,
+        account: options.account,
+        scope: options.scope,
+      });
+
+    await attachLastReview(
+      session,
+      session.lastReview,
+      session.viewerLogin,
+      session.reviewCommits,
+      session.reviewCommitsBefore,
+      scopeDeps,
+      { lookup: true, reviewDeps: session.deps, stillCurrent: canPublish },
+    );
+
+    if (!canPublish()) return false;
+    return reviewAnchor(session.lastReview) !== before;
+  };
+
+  const runNext = async (queue: SessionQueue, session: Session): Promise<void> => {
+    while (queue.waiters.length > 0) {
+      const waiter = queue.waiters.shift()!;
+      if (disposed) {
+        waiter.reject(new DisposedError("Reread controller disposed"));
+        continue;
+      }
+      if (!waiter.currency.check()) {
+        waiter.reject(new AccountChangedError("Reread abandoned due to account change"));
+        continue;
+      }
+      try {
+        const res = await executeReread(session, waiter.currency);
+        waiter.resolve(res);
+      } catch (err) {
+        waiter.reject(err);
+      }
+    }
+    queue.running = false;
+    queue.owningSet.delete(queue);
+  };
+
+  const controller: RereadController = {
+    get resetEpoch() {
+      return resetEpoch;
+    },
+    get epoch() {
+      return resetEpoch;
+    },
+    async reread(session: Session): Promise<boolean> {
+      if (disposed) {
+        return Promise.reject(new DisposedError("Reread controller disposed"));
+      }
+      const queue = getOrCreateQueue(session);
+      const currency = captureCurrency(controller, options.account);
+
+      if (queue.running) {
+        const { promise, resolve, reject } = Promise.withResolvers<boolean>();
+        queue.waiters.push({
+          resetEpoch: currency.resetEpoch,
+          accountGeneration: currency.accountGeneration!,
+          currency,
+          resolve,
+          reject,
+        });
+        queue.owningSet.add(queue);
+        return promise;
+      }
+
+      queue.running = true;
+      queue.owningSet.add(queue);
+
+      let result: boolean;
+      try {
+        result = await executeReread(session, currency);
+      } finally {
+        void runNext(queue, session);
+      }
+      return result;
+    },
+    reset(_accountGeneration?: number): void {
+      resetEpoch += 1;
+      const oldQueues = activeQueues;
+      sessionQueues = new WeakMap<Session, SessionQueue>();
+      activeQueues = new Set<SessionQueue>();
+      for (const q of oldQueues) {
+        const waiters = q.waiters.splice(0);
+        for (const w of waiters) {
+          w.reject(new AccountChangedError("Reread abandoned due to account change"));
+        }
+      }
+    },
+    dispose(): void {
+      if (disposed) return;
+      disposed = true;
+      resetEpoch += 1;
+      unregisterScoped();
+      const oldQueues = activeQueues;
+      sessionQueues = new WeakMap<Session, SessionQueue>();
+      activeQueues = new Set<SessionQueue>();
+      for (const q of oldQueues) {
+        const waiters = q.waiters.splice(0);
+        for (const w of waiters) {
+          w.reject(new DisposedError("Reread controller disposed"));
+        }
+      }
+    },
+    isDisposed(): boolean {
+      return disposed;
+    },
+  };
+
+  const unregisterScoped = registerAccountScoped(options.account, options.scope, {
+    name: "rereads",
+    reset(accountGen) {
+      controller.reset(accountGen);
+    },
+  });
+
+  options.scope.add(() => {
+    controller.dispose();
+  });
+
+  return controller;
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: reread controllers by scope
+const rereadControllersByScope = new WeakMap<DisposerScope, Map<Account, RereadController>>();
+
+export const getRereadController = (account: Account, scope: DisposerScope): RereadController => {
+  let byAccount = rereadControllersByScope.get(scope);
+  if (!byAccount) {
+    byAccount = new Map<Account, RereadController>();
+    rereadControllersByScope.set(scope, byAccount);
+  }
+  let controller = byAccount.get(account);
+  if (!controller || controller.isDisposed()) {
+    controller = createRereadController({ account, scope });
+    byAccount.set(account, controller);
+  }
+  return controller;
+};
 
 /**
  * Re-reads the viewer's last review after purr itself published one: a
@@ -941,26 +1356,9 @@ const rereads = new WeakMap<Session, Promise<unknown>>();
  * Answers whether the last review moved (another review, or none).
  */
 export const rereadLastReview = (session: Session): Promise<boolean> => {
-  const run = async (): Promise<boolean> => {
-    const before = reviewAnchor(session.lastReview);
-    const scopeDeps = createScopeDeps({
-      connectivity: session.deps?.connectivity,
-      account: session.account,
-    });
-    await attachLastReview(
-      session,
-      session.lastReview,
-      session.viewerLogin,
-      session.reviewCommits,
-      session.reviewCommitsBefore,
-      scopeDeps,
-      { lookup: true, reviewDeps: session.deps },
-    );
-    return reviewAnchor(session.lastReview) !== before;
-  };
-  const next = (rereads.get(session) ?? Promise.resolve()).then(run, run);
-  rereads.set(session, next);
-  return next;
+  const scope = sessionScopeOf(session);
+  const controller = getRereadController(session.account, scope);
+  return controller.reread(session);
 };
 
 /** Whether last review `a` was submitted after `b` (none counts as oldest). */
@@ -990,11 +1388,15 @@ export const adoptLastReview = async (
   const reviewCommits = [
     ...new Set([...(session.reviewCommits ?? []), ...(from.reviewCommits ?? [])]),
   ];
+  const sDeps = session.deps;
+  const effectiveReviewDeps = reviewDeps ?? sDeps;
   const effectiveScopeDeps =
     deps ??
+    effectiveReviewDeps?.scopeDeps ??
     createScopeDeps({
-      connectivity: reviewDeps?.connectivity ?? session.deps?.connectivity,
+      connectivity: effectiveReviewDeps?.connectivity,
       account: session.account,
+      scope: sessionScopeOf(session),
     });
   await attachLastReview(
     session,
@@ -1003,8 +1405,187 @@ export const adoptLastReview = async (
     reviewCommits,
     session.reviewCommitsBefore,
     effectiveScopeDeps,
-    { lookup: false, reviewDeps: reviewDeps ?? session.deps },
+    { lookup: false, reviewDeps: effectiveReviewDeps },
   );
+};
+
+export type ReadLastReviewResult =
+  | {
+      kind: "found";
+      lastReview: LastReviewPayload | null;
+      reviewCommits: string[];
+      reviewCommitsBefore: string | null;
+      viewerLogin: string;
+    }
+  | {
+      kind: "none";
+      viewerLogin: string;
+    }
+  | {
+      kind: "failed";
+    };
+
+export type RemoteLastReviewPreparation =
+  | {
+      kind: "found";
+      review: ViewerReview;
+      baseChanged: boolean;
+      viewerLogin: string;
+      reviewCommits: string[];
+      reviewCommitsBefore: string | null;
+      effectiveScopeDeps: ScopeDeps;
+      accountGeneration?: number;
+      isCurrent: () => boolean;
+      buildPayload: (reviewCommits?: readonly string[]) => Promise<LastReviewPayload>;
+    }
+  | {
+      kind: "none";
+      viewerLogin: string;
+      reviewCommits: string[];
+      reviewCommitsBefore: string | null;
+      accountGeneration?: number;
+      isCurrent: () => boolean;
+    }
+  | {
+      kind: "failed";
+      accountGeneration?: number;
+      isCurrent: () => boolean;
+    };
+
+/**
+ * Shared preparation of the viewer's remote review from GitHub.
+ * Returns found (with review, baseChanged, commits, currency, and payload builder),
+ * none (with viewerLogin and commits), or failed.
+ */
+export const prepareRemoteLastReview = async (
+  session: Session,
+  deps?: ReviewDeps & { scopeDeps?: ScopeDeps; scope?: DisposerScope },
+): Promise<RemoteLastReviewPreparation> => {
+  const sDeps = session.deps;
+  const effectiveReviewDeps = deps ?? sDeps;
+  const gh = effectiveReviewDeps?.github;
+  const conn = effectiveReviewDeps?.connectivity ?? connectivity;
+  const startGen = session.account?.generation();
+  const isCurrentAccount = () =>
+    startGen === undefined || session.account?.generation() === startGen;
+
+  if (!conn.isOnline() || !gh) {
+    return { kind: "failed", accountGeneration: startGen, isCurrent: isCurrentAccount };
+  }
+
+  const effectiveScopeDeps =
+    deps?.scopeDeps ??
+    effectiveReviewDeps?.scopeDeps ??
+    createScopeDeps({
+      connectivity: conn,
+      account: session.account,
+      scope: deps?.scope ?? sessionScopeOf(session),
+    });
+  const bcDeps = effectiveReviewDeps?.baseChangeDeps;
+
+  let lookup: ViewerReviewLookup | null = null;
+  try {
+    lookup = await gh.viewerLastReview(session.repo, session.pr.number);
+  } catch (error) {
+    if (
+      error instanceof AccountChangedError ||
+      error instanceof SignedOutError ||
+      error instanceof git.RepoMissingError
+    ) {
+      throw error;
+    }
+    return { kind: "failed", accountGeneration: startGen, isCurrent: isCurrentAccount };
+  }
+
+  if (!lookup) {
+    return { kind: "failed", accountGeneration: startGen, isCurrent: isCurrentAccount };
+  }
+
+  if (!lookup.review) {
+    return {
+      kind: "none",
+      viewerLogin: lookup.login,
+      reviewCommits: lookup.reviewCommits,
+      reviewCommitsBefore: lookup.reviewCommitsBefore,
+      accountGeneration: startGen,
+      isCurrent: isCurrentAccount,
+    };
+  }
+
+  if (!bcDeps) {
+    throw new Error("prepareRemoteLastReview requires baseChangeDeps when a review is present");
+  }
+
+  const baseChangeResult = await baseChangedSince(
+    session,
+    lookup.review.oid,
+    lookup.review.submittedAt,
+    lookup.baseChanges,
+    lookup.baseTip,
+    bcDeps,
+  );
+
+  const isCurrent = () => isCurrentAccount() && baseChangeResult.isCurrent();
+
+  if (!baseChangeResult.isCurrent()) {
+    return { kind: "failed", accountGeneration: startGen, isCurrent };
+  }
+
+  const review = lookup.review;
+  const baseChanged = baseChangeResult.changed;
+
+  return {
+    kind: "found",
+    review,
+    baseChanged,
+    viewerLogin: lookup.login,
+    reviewCommits: lookup.reviewCommits,
+    reviewCommitsBefore: lookup.reviewCommitsBefore,
+    effectiveScopeDeps,
+    accountGeneration: startGen,
+    isCurrent,
+    buildPayload: (reviewCommits?: readonly string[]) =>
+      lastReviewPayloadFor(
+        session,
+        review,
+        baseChanged,
+        effectiveScopeDeps,
+        reviewCommits ?? lookup.reviewCommits,
+      ),
+  };
+};
+
+/**
+ * Prepares scope state without installing viewer fields.
+ * Returns found (with payload, commits, and viewerLogin), none (with viewerLogin), or failed.
+ */
+export const readLastReview = async (
+  session: Session,
+  deps?: ReviewDeps & { scopeDeps?: ScopeDeps; scope?: DisposerScope },
+): Promise<ReadLastReviewResult> => {
+  const prep = await prepareRemoteLastReview(session, deps);
+  if (prep.kind === "failed" || !prep.isCurrent()) {
+    return { kind: "failed" };
+  }
+  if (prep.kind === "none") {
+    return { kind: "none", viewerLogin: prep.viewerLogin };
+  }
+  try {
+    const lastReview = await prep.buildPayload();
+    if (!prep.isCurrent()) {
+      return { kind: "failed" };
+    }
+    return {
+      kind: "found",
+      lastReview,
+      reviewCommits: prep.reviewCommits,
+      reviewCommitsBefore: prep.reviewCommitsBefore,
+      viewerLogin: prep.viewerLogin,
+    };
+  } catch (error) {
+    if (error instanceof git.RepoMissingError) throw error;
+    return { kind: "failed" };
+  }
 };
 
 /**
@@ -1020,13 +1601,28 @@ export const attachLastReview = async (
   previousReviewCommits?: string[],
   previousReviewCommitsBefore?: string | null,
   deps?: ScopeDeps,
-  { lookup: ask = true, reviewDeps }: { lookup?: boolean; reviewDeps?: ReviewDeps } = {},
+  {
+    lookup: ask = true,
+    reviewDeps,
+    stillCurrent: callerStillCurrent,
+  }: {
+    lookup?: boolean;
+    reviewDeps?: ReviewDeps;
+    stillCurrent?: () => boolean;
+  } = {},
 ): Promise<void> => {
-  const gh = reviewDeps?.github ?? session.deps?.github;
-  const conn = reviewDeps?.connectivity ?? session.deps?.connectivity ?? connectivity;
+  const sDeps = session.deps;
+  const effectiveReviewDeps = reviewDeps ?? sDeps;
+  const conn = effectiveReviewDeps?.connectivity ?? connectivity;
   const effectiveScopeDeps =
-    deps ?? createScopeDeps({ connectivity: conn, account: session.account });
-  const bcDeps = reviewDeps?.baseChangeDeps ?? session.deps?.baseChangeDeps;
+    deps ??
+    effectiveReviewDeps?.scopeDeps ??
+    createScopeDeps({
+      connectivity: conn,
+      account: session.account,
+      scope: sessionScopeOf(session),
+    });
+
   // The since entry is one row of the session: a failure resolving it drops
   // the row, never the whole session build (or a review submit's reply).
   const payloadOrNull = async (
@@ -1061,58 +1657,75 @@ export const attachLastReview = async (
         )
       : previous;
 
+  const applyPagination = (
+    viewerLogin: string,
+    remoteCommits: string[],
+    remoteBefore: string | null,
+  ): { reviewCommits: string[]; reviewCommitsBefore: string | null } => {
+    const sameViewer = session.viewerLogin === undefined || session.viewerLogin === viewerLogin;
+    const known = sameViewer ? session.reviewCommits : undefined;
+    if (known === undefined || session.reviewCommitsBefore === undefined || !sameViewer) {
+      return { reviewCommits: remoteCommits, reviewCommitsBefore: remoteBefore };
+    }
+    const joined = remoteCommits.some((oid) => known.includes(oid));
+    return {
+      reviewCommits: [...new Set([...remoteCommits, ...known])],
+      reviewCommitsBefore: !joined ? remoteBefore : session.reviewCommitsBefore,
+    };
+  };
+
   let nextViewerLogin: string | undefined;
   let nextReviewCommits: string[] | undefined;
   let nextReviewCommitsBefore: string | null | undefined;
   let nextLastReview: LastReviewPayload | null | undefined;
+  let prepCurrent: (() => boolean) | null = null;
 
   const startGen = session.account?.generation();
-  let lookup: ViewerReviewLookup | null = null;
-  if (ask && conn.isOnline() && gh) {
+
+  let prep: RemoteLastReviewPreparation | null = null;
+  if (ask) {
     try {
-      lookup = await gh.viewerLastReview(session.repo, session.pr.number);
-    } catch {
-      lookup = null;
+      prep = await prepareRemoteLastReview(session, {
+        ...effectiveReviewDeps,
+        scopeDeps: effectiveScopeDeps,
+      });
+    } catch (error) {
+      if (error instanceof git.RepoMissingError) throw error;
+      prep = null;
     }
   }
 
-  if (session.account && startGen !== undefined && session.account.generation() !== startGen) {
+  if (
+    (session.account && startGen !== undefined && session.account.generation() !== startGen) ||
+    (callerStillCurrent && !callerStillCurrent())
+  ) {
     return;
   }
 
-  if (!lookup) {
+  if (!prep || prep.kind === "failed") {
     nextViewerLogin = previousViewerLogin ?? session.viewerLogin;
     nextReviewCommits = previousReviewCommits ?? session.reviewCommits;
     nextReviewCommitsBefore = previousReviewCommitsBefore ?? session.reviewCommitsBefore;
     nextLastReview = await carried(nextReviewCommits);
   } else {
-    nextViewerLogin = lookup.login;
-    const sameViewer = session.viewerLogin === undefined || session.viewerLogin === lookup.login;
-    const known = sameViewer ? session.reviewCommits : undefined;
-    if (known === undefined || session.reviewCommitsBefore === undefined || !sameViewer) {
-      nextReviewCommits = lookup.reviewCommits;
-      nextReviewCommitsBefore = lookup.reviewCommitsBefore;
-    } else {
-      const joined = lookup.reviewCommits.some((oid) => known.includes(oid));
-      nextReviewCommits = [...new Set([...lookup.reviewCommits, ...known])];
-      nextReviewCommitsBefore = !joined ? lookup.reviewCommitsBefore : session.reviewCommitsBefore;
-    }
-    const review = lookup.review;
-    let baseChanged = false;
-    if (review !== null) {
-      if (!bcDeps) {
-        throw new Error("attachLastReview requires baseChangeDeps when a review is present");
+    nextViewerLogin = prep.viewerLogin;
+    const paged = applyPagination(prep.viewerLogin, prep.reviewCommits, prep.reviewCommitsBefore);
+    nextReviewCommits = paged.reviewCommits;
+    nextReviewCommitsBefore = paged.reviewCommitsBefore;
+    prepCurrent = prep.isCurrent;
+
+    if (prep.kind === "found") {
+      if (!prep.isCurrent() || (callerStillCurrent && !callerStillCurrent())) {
+        return;
       }
-      baseChanged = await baseChangedSince(
-        session,
-        review.oid,
-        review.submittedAt,
-        lookup.baseChanges,
-        lookup.baseTip,
-        bcDeps,
-      );
+      nextLastReview = await payloadOrNull(prep.review, prep.baseChanged, nextReviewCommits);
+    } else {
+      nextLastReview = null;
     }
-    nextLastReview = review ? await payloadOrNull(review, baseChanged, nextReviewCommits) : null;
+  }
+
+  if (callerStillCurrent && !callerStillCurrent()) {
+    return;
   }
 
   if (
@@ -1124,14 +1737,23 @@ export const attachLastReview = async (
     return;
   }
 
-  await publishOn(session, () => {
-    session.viewerLogin = nextViewerLogin;
-    const curState = session.account.state();
-    session.principal = curState.kind === "signed-in" ? curState.principal : undefined;
-    session.reviewCommits = nextReviewCommits;
-    session.reviewCommitsBefore = nextReviewCommitsBefore;
-    session.lastReview = nextLastReview;
-  });
+  const stillCurrent = () =>
+    (startGen === undefined || session.account?.generation() === startGen) &&
+    (prepCurrent ? prepCurrent() : true) &&
+    (!callerStillCurrent || callerStillCurrent());
+
+  await publishOn(
+    session,
+    () => {
+      session.viewerLogin = nextViewerLogin;
+      const curState = session.account.state();
+      session.principal = curState.kind === "signed-in" ? curState.principal : undefined;
+      session.reviewCommits = nextReviewCommits;
+      session.reviewCommitsBefore = nextReviewCommitsBefore;
+      session.lastReview = nextLastReview;
+    },
+    { stillCurrent },
+  );
 };
 
 /**
@@ -1143,6 +1765,8 @@ export const dropSessionViewerState = (session: Session): void => {
   session.lastReview = undefined;
   session.reviewCommits = undefined;
   session.reviewCommitsBefore = undefined;
+  session.commitChecks = undefined;
+  session.commitChecksGeneration = undefined;
 };
 
 /**
@@ -1161,17 +1785,30 @@ export const attachCommitChecks = async (
   session: Session,
   previous?: Session["commitChecks"],
   deps?: ReviewDeps,
+  previousGeneration?: number,
 ): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github;
-  const conn = deps?.connectivity ?? session.deps?.connectivity ?? connectivity;
+  const sDeps = session.deps;
+  const effectiveDeps = deps ?? sDeps;
+  const gh = effectiveDeps?.github;
+  const conn = effectiveDeps?.connectivity ?? connectivity;
   if (!conn.isOnline() || !gh) {
     session.commitChecks = previous;
+    session.commitChecksGeneration = previousGeneration;
     return;
   }
+  const startGen = gh.account.generation();
   try {
-    session.commitChecks = await gh.commitChecksRollups(session.repo, session.pr.number);
+    const checks = await gh.commitChecksRollups(session.repo, session.pr.number);
+    if (gh.account.generation() === startGen) {
+      session.commitChecks = checks;
+      session.commitChecksGeneration = startGen;
+    } else {
+      session.commitChecks = previous;
+      session.commitChecksGeneration = previousGeneration;
+    }
   } catch {
     session.commitChecks = previous;
+    session.commitChecksGeneration = previousGeneration;
   }
 };
 
@@ -1281,38 +1918,16 @@ export interface BlameResult {
   history: git.CloneHistory;
 }
 
-/**
- * Inserts `key`/`value`, evicting the LEAST recently inserted entry first
- * once `map` would exceed `max` — bounds a per-session cache Map's size
- * against a session that never rebuilds for a long time (no refresh, no PR
- * update) while the user keeps clicking Blame on new lines: without this,
- * `blameCache`/`historyCache` below would grow one entry per distinct
- * (path, rev, range) forever, since the only other eviction is the whole
- * session (and so the whole Map) becoming unreachable on rebuild. `Map`
- * preserves insertion order, so the first key from `.keys()` is always the
- * oldest.
- */
-const capInsert = <K, V>(map: Map<K, V>, key: K, value: V, max: number): void => {
-  if (map.size >= max) {
-    const oldest = map.keys().next().value;
-    if (oldest !== undefined) map.delete(oldest);
-  }
-  map.set(key, value);
-};
-
-/** The most (path, rev, range) blame results kept per session — see `capInsert`. */
-const MAX_CACHED_BLAMES = 500;
+/** The most (path, rev, range) blame results kept per session. */
 
 /**
  * Per-session cache of blame results, keyed by (clone history, path, rev,
  * range) — the gutter affordance re-requests the same line's blame every time
  * its panel re-opens (a re-render, a re-mount after scrolling away and back),
- * and re-running `git blame` for that is pure waste. Same WeakMap-per-Session
- * pattern as `headShapeCache`: a session is rebuilt wholesale on refresh
- * (never mutated in place), so a stale entry can never survive past its
- * session's own garbage collection. Bounded to `MAX_CACHED_BLAMES` on top of
- * that (see `capInsert`): a long-lived session with no rebuild could otherwise
- * accumulate one entry per line the user has ever clicked Blame on.
+ * and re-running `git blame` for that is pure waste. Partitioned by
+ * session owner and bounded to `MAX_CACHED_BLAMES`: entries are released when
+ * the session is garbage collected, and bounded per partition so a long-lived
+ * session does not accumulate entries indefinitely.
  *
  * The clone's history state is part of the KEY, not merely part of the answer,
  * and that is the invalidation. A line attributed to a shallow boundary
@@ -1326,8 +1941,6 @@ const MAX_CACHED_BLAMES = 500;
  * something purr cannot hook: another purr process deepening the same cache
  * clone, or the user's own `git fetch --unshallow`.
  */
-const blameCache = new WeakMap<Session, Map<string, BlameResult>>();
-
 const blameKey = (
   { path, rev, from, to, ignoreRevs }: BlameOptions,
   history: git.CloneHistory,
@@ -1335,29 +1948,29 @@ const blameKey = (
   `${history}\x1f${rev}\x1f${path}\x1f${from}-${to}\x1f${ignoreRevs ? "ignore" : "plain"}`;
 
 export const blameFor = async (session: Session, options: BlameOptions): Promise<BlameResult> => {
-  const cache = blameCache.get(session) ?? new Map<string, BlameResult>();
-  blameCache.set(session, cache);
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).blameCache;
   // Read BEFORE the lookup: it is what decides whether an entry is still an
   // answer to this question. One `rev-parse --is-shallow-repository` — no object
   // access — against the `git blame` a miss costs.
   const history = await git.cloneHistoryOf(session.dir);
   const key = blameKey(options, history);
-  const cached = cache.get(key);
-  if (cached) return cached;
-  const { ignoreRevs, ...range } = options;
-  const blame = await git.standardBlame(session.dir, options.rev, options.path, range, {
-    ignoreRevs,
+  const answer = await cache.get(session, key, async () => {
+    const { ignoreRevs, ...range } = options;
+    const blame = await git.standardBlame(session.dir, options.rev, options.path, range, {
+      ignoreRevs,
+    });
+    const result: BlameResult = {
+      path: options.path,
+      rev: options.rev,
+      from: options.from,
+      to: options.to,
+      ...blame,
+      history,
+    };
+    return { kind: "ok", value: result };
   });
-  const result: BlameResult = {
-    path: options.path,
-    rev: options.rev,
-    from: options.from,
-    to: options.to,
-    ...blame,
-    history,
-  };
-  capInsert(cache, key, result, MAX_CACHED_BLAMES);
-  return result;
+  return answer.value;
 };
 
 /** Options for `lineMapFor`: the two (rev, path) blobs to relate. */
@@ -1370,12 +1983,9 @@ export interface LineMapOptions {
 
 /** The most line maps kept per session — one per (blob, blob) pair a
  * thread placement ever asked for; bounded like `blameCache`. */
-const MAX_CACHED_LINE_MAPS = 500;
 
 /** Per-session cache of `git.lineMap` results. Blobs are immutable, so a
  * (rev, path, rev, path) key never goes stale within a session. */
-const lineMapCache = new WeakMap<Session, Map<string, LineMapPayload>>();
-
 const lineMapKey = ({ fromRev, fromPath, toRev, toPath }: LineMapOptions): string =>
   `${fromRev}\x1f${fromPath}\x1f${toRev}\x1f${toPath}`;
 
@@ -1384,11 +1994,11 @@ export const lineMapFor = async (
   session: Session,
   options: LineMapOptions,
 ): Promise<LineMapPayload> => {
-  const cache = lineMapCache.get(session) ?? new Map<string, LineMapPayload>();
-  lineMapCache.set(session, cache);
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).lineMapCache;
   const key = lineMapKey(options);
-  const cached = cache.get(key);
-  if (cached) return cached;
+  const cached = cache.peek(session, key);
+  if (cached) return cached.value;
   const result = await git.lineMap(
     options.fromRev,
     options.fromPath,
@@ -1401,7 +2011,7 @@ export const lineMapFor = async (
   // never cached, so the next request — after the resolver regenerates it —
   // gets the real map.
   if (result.status !== "absent" || (await revsPresent(session, options.fromRev, options.toRev))) {
-    capInsert(cache, key, result, MAX_CACHED_LINE_MAPS);
+    cache.put(session, key, { kind: "ok", value: result });
   }
   return result;
 };
@@ -1421,15 +2031,6 @@ export interface BlobLinesOptions {
 }
 
 /** The most (rev, path) file contents kept per session for `blobLinesFor`. */
-const MAX_CACHED_BLOB_CONTENTS = 100;
-
-/**
- * Per-session cache of whole-file contents by (rev, path): the diff pane
- * asks for a handful of small ranges of the same blob (one per thread it
- * expands context around), and one `git show` per file beats one per range.
- * Blobs are immutable, so an entry never goes stale within a session.
- */
-const blobContentCache = new WeakMap<Session, Map<string, string[]>>();
 
 /**
  * The GET .../lines route: lines `from..to` of `path` at `rev`, `to` clipped
@@ -1439,16 +2040,16 @@ export const blobLinesFor = async (
   session: Session,
   options: BlobLinesOptions,
 ): Promise<BlobLinesPayload> => {
-  const cache = blobContentCache.get(session) ?? new Map<string, string[]>();
-  blobContentCache.set(session, cache);
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).blobContentCache;
   const key = `${options.rev}\x1f${options.path}`;
-  let all = cache.get(key);
+  let all = cache.peek(session, key)?.value;
   if (!all) {
     all = git.blobLineArray(await git.fileContentAt(options.rev, options.path, session.dir));
     // Empty from a revision whose object is gone (a pruned since baseline) is
     // not "absent file": left uncached, like `lineMapFor`'s absent.
     if (all.length > 0 || (await revsPresent(session, options.rev))) {
-      capInsert(cache, key, all, MAX_CACHED_BLOB_CONTENTS);
+      cache.put(session, key, { kind: "ok", value: all });
     }
   }
   const to = Math.min(options.to, all.length);
@@ -1476,8 +2077,7 @@ export interface HistoryResult {
 
 /** The most (path, rev) histories kept per session — much smaller than
  * `MAX_CACHED_BLAMES` since the cardinality is naturally lower (one entry
- * per distinct file opened, not per line clicked); see `capInsert`. */
-const MAX_CACHED_HISTORIES = 100;
+ * per distinct file opened, not per line clicked); bounded per partition. */
 
 /** Per-session cache of file history, keyed by (clone history, path, rev) —
  * same rationale, lifetime and invalidation-by-key as `blameCache`: the panel
@@ -1486,46 +2086,41 @@ const MAX_CACHED_HISTORIES = 100;
  * has finished. Note this key's history is the CLONE's, not the per-file
  * `HistoryResult.history` (which says whether THIS list ends at a root, and is
  * `full` for plenty of files on a shallow clone). */
-const historyCache = new WeakMap<Session, Map<string, HistoryResult>>();
-
 export const historyFor = async (
   session: Session,
   path: string,
   rev: string,
 ): Promise<HistoryResult> => {
-  const cache = historyCache.get(session) ?? new Map<string, HistoryResult>();
-  historyCache.set(session, cache);
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).historyCache;
   const key = `${await git.cloneHistoryOf(session.dir)}\x1f${rev}\x1f${path}`;
-  const cached = cache.get(key);
-  if (cached) return cached;
-  const { commits, truncated, history } = await git.fileHistory(rev, path, session.dir);
-  const result: HistoryResult = { path, commits, truncated, history };
-  capInsert(cache, key, result, MAX_CACHED_HISTORIES);
-  return result;
+  const answer = await cache.get(session, key, async () => {
+    const { commits, truncated, history } = await git.fileHistory(rev, path, session.dir);
+    const result: HistoryResult = { path, commits, truncated, history };
+    return { kind: "ok", value: result };
+  });
+  return answer.value;
 };
-
-const unlistedGeneratedCache = new WeakMap<Session, Map<string, boolean>>();
 
 /**
  * Whether each of `paths` is generated by head's `.gitattributes` (else the
  * built-in patterns), each path read once per session and head.
  */
-const unlistedGenerated = async (
+export const unlistedGenerated = async (
   session: Session,
   paths: string[],
 ): Promise<ReadonlyMap<string, boolean>> => {
-  let cache = unlistedGeneratedCache.get(session);
-  if (!cache) {
-    cache = new Map();
-    unlistedGeneratedCache.set(session, cache);
-  }
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).unlistedGeneratedCache;
   const key = (path: string): string => `${session.head}\0${path}`;
-  const unread = [...new Set(paths)].filter((path) => !cache.has(key(path)));
+  const unread = [...new Set(paths)].filter((path) => cache.peek(session, key(path)) === undefined);
   if (unread.length > 0) {
     const attrs = await git.checkAttrGenerated(session.head, unread, session.dir);
-    for (const path of unread) cache.set(key(path), isGeneratedFile(path, attrs[path]));
+    for (const path of unread) {
+      cache.put(session, key(path), { kind: "ok", value: isGeneratedFile(path, attrs[path]) });
+    }
   }
-  return new Map(paths.map((path) => [path, cache.get(key(path)) ?? false]));
+  return new Map(paths.map((path) => [path, cache.peek(session, key(path))?.value ?? false]));
 };
 
 /**
@@ -1659,29 +2254,24 @@ export const buildRenameLookup = (
  * throws, and a later `deepen` must be free to answer it properly rather than
  * inherit a cached miss.
  */
-const renameLookupCache = new WeakMap<Session, Map<string, ReadonlyMap<string, RenameEntry>>>();
-
 const renameLookupFor = async (
   session: Session,
   span: [string, string],
 ): Promise<ReadonlyMap<string, RenameEntry>> => {
   const isHeadSpan = span[0] === session.base && span[1] === session.head;
   const key = isHeadSpan ? "head" : `${span[0]}..${span[1]}`;
-  const cached = renameLookupCache.get(session)?.get(key);
-  if (cached) return cached;
-  const cachedHead = headShapeCache.get(session);
-  const files =
-    isHeadSpan && cachedHead && cachedHead.base === session.base && cachedHead.head === session.head
-      ? (await cachedHead.shape).files
-      : await git.filesInRange(span[0], span[1], session.dir);
-  const lookup = buildRenameLookup(files);
-  let perSession = renameLookupCache.get(session);
-  if (!perSession) {
-    perSession = new Map();
-    renameLookupCache.set(session, perSession);
-  }
-  perSession.set(key, lookup);
-  return lookup;
+  const scope = sessionScopeOf(session);
+  const caches = reviewCachesOf(scope);
+  const answer = await caches.renameLookupCache.get(session, key, async () => {
+    const cachedHead = caches.headShapeCache.peek(session)?.value;
+    const files =
+      isHeadSpan && cachedHead
+        ? cachedHead.files
+        : await git.filesInRange(span[0], span[1], session.dir);
+    const lookup = buildRenameLookup(files);
+    return { kind: "ok", value: lookup };
+  });
+  return answer.value;
 };
 
 /**
@@ -1863,8 +2453,6 @@ const spanOf = (scope: ResolvedScope): [string, string] => [scope.left, scope.ri
 
 const revsOf = ([left, right]: [string, string]): DiffResponse["revs"] => ({ left, right });
 
-const hiddenScopeCache = new WeakMap<Session, Map<string, Promise<DiffFile[] | null>>>();
-
 /**
  * The scope's whole hidden `-U1` diff: both whitespace runs and the renames
  * crossing them, exactly as `shapeFor` reads it, so a rename never splits.
@@ -1877,72 +2465,57 @@ export const hiddenScopeFiles = async (
 ): Promise<DiffFile[] | null> => {
   const span: [string, string] = [revs.base, revs.head];
   const key = `${revs.base}..${revs.head}`;
-  let perSession = hiddenScopeCache.get(session);
-  if (!perSession) {
-    perSession = new Map();
-    hiddenScopeCache.set(session, perSession);
-  }
-  const cached = perSession.get(key);
-  if (cached) return cached;
-  const load = (async (): Promise<DiffFile[] | null> => {
-    try {
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).hiddenScopeCache;
+  try {
+    const answer = await cache.get(session, key, async () => {
       const crossing = await crossingIn(session, span, true);
-      return await diffFiles(
+      const files = await diffFiles(
         { base: revs.base, head: revs.head, context: 1, dir: session.dir },
         undefined,
         true,
         crossing,
       );
-    } catch {
-      return null;
-    }
-  })();
-  perSession.set(key, load);
-  void load.then((res) => {
-    if (res === null) perSession.delete(key);
-  });
-  return load;
+      return { kind: "ok", value: files };
+    });
+    return answer.value;
+  } catch {
+    return null;
+  }
 };
-
-const shapeCache = new WeakMap<Session, Map<string, Promise<DiffShapePayload>>>();
 
 /**
  * Every file's change regions and changed-line lengths across a scope, from
  * one `git diff -U1` (see `DiffShapeFile`). Kept per session and span: the
  * span's revs are commits or trees, so the answer never changes.
  */
-export const shapeFor = (
+export const shapeFor = async (
   session: Session,
-  { scope, ignoreWhitespace }: Omit<DiffForOptions, "path" | "context">,
+  { scope: sc, ignoreWhitespace }: Omit<DiffForOptions, "path" | "context">,
 ): Promise<DiffShapePayload> => {
-  const span = spanOf(scope);
+  const span = spanOf(sc);
   const key = `${span[0]}..${span[1]}|${ignoreWhitespace ? "w" : "-"}`;
-  let perSession = shapeCache.get(session);
-  if (!perSession) {
-    perSession = new Map();
-    shapeCache.set(session, perSession);
-  }
-  const cached = perSession.get(key);
-  if (cached) return cached;
-  const shape = (
-    ignoreWhitespace
-      ? hiddenScopeFiles(session, { base: span[0], head: span[1] }).then((files) => {
-          if (files === null) throw new Error(`git diff failed for ${span[0]}..${span[1]}`);
-          return files;
-        })
-      : crossingIn(session, span, ignoreWhitespace).then((crossing) =>
-          diffFiles(
+  const scope = sessionScopeOf(session);
+  const cache = reviewCachesOf(scope).shapeCache;
+  const answer = await cache.get(session, key, async () => {
+    const files = ignoreWhitespace
+      ? await (async () => {
+          const f = await hiddenScopeFiles(session, { base: span[0], head: span[1] });
+          if (f === null) throw new Error(`git diff failed for ${span[0]}..${span[1]}`);
+          return f;
+        })()
+      : await (async () => {
+          const crossing = await crossingIn(session, span, ignoreWhitespace);
+          return await diffFiles(
             { base: span[0], head: span[1], context: 1, dir: session.dir },
             undefined,
             ignoreWhitespace,
             crossing,
-          ),
-        )
-  ).then((files) => ({ files: files.map(shapeOf) }));
-  perSession.set(key, shape);
-  // A failure is not the answer: the next request tries again.
-  shape.catch(() => perSession.delete(key));
-  return shape;
+          );
+        })();
+    return { kind: "ok", value: { files: files.map(shapeOf) } };
+  });
+  return answer.value;
 };
 
 export const shapeOf = (file: DiffFile): DiffShapeFile => {
@@ -2318,10 +2891,12 @@ export const syncViewed = async (
   session: Session,
   deps?: ReviewDeps,
 ): Promise<SyncViewedResult> => {
-  const gh = deps?.github ?? session.deps?.github;
+  const sDeps = session.deps;
+  const effectiveDeps = deps ?? sDeps;
+  const gh = effectiveDeps?.github;
   if (!gh) throw new Error("syncViewed requires a github client");
-  const vs = deps?.viewedSync ?? session.deps?.viewedSync ?? viewedSync;
-  const account = deps?.account ?? session.account ?? session.deps?.github?.account ?? gh.account;
+  const vs = effectiveDeps?.viewedSync ?? viewedSync;
+  const account = deps?.account ? deps.account : session.account;
   const mode = currentWhitespaceMode();
   const paths = (await headShape(session)).files.map((f) => f.path);
   const coverage = await scopeCoverage(session, undefined, mode);
@@ -2376,7 +2951,8 @@ const viewedToImport = async (
   remote: RemoteViewed,
   deps?: ReviewDeps,
 ): Promise<{ path: string }[]> => {
-  const vs = deps?.viewedSync ?? session.deps?.viewedSync ?? viewedSync;
+  const sDeps = session.deps;
+  const vs = deps?.viewedSync ?? sDeps?.viewedSync ?? viewedSync;
   const EMPTY: Verdicts = new Map();
   const sessionKey = reviewKey(session);
   const files = (await headShape(session)).files;
@@ -2408,11 +2984,15 @@ const viewedToImport = async (
  * The state is the one every session of the PR shares (`store.stateFor`), so the import is in the session still serving the PR at once.
  */
 export const importViewedStates = async (session: Session, deps?: ReviewDeps): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github;
-  const conn = deps?.connectivity ?? session.deps?.connectivity ?? connectivity;
+  const sDeps = session.deps;
+  const effectiveDeps = deps ?? sDeps;
+  const gh = effectiveDeps?.github;
+  const conn = effectiveDeps?.connectivity ?? connectivity;
   if (!conn.isOnline() || !gh) return;
   const mode = currentWhitespaceMode();
   try {
+    const account = deps?.account ? deps.account : session.account;
+    const captured = account?.generation();
     // What the records were when GitHub was asked: a file the reviewer
     // checked or unchecked while the answer was in flight is theirs, and an
     // answer that predates the gesture never overrides it.
@@ -2444,6 +3024,7 @@ export const importViewedStates = async (session: Session, deps?: ReviewDeps): P
         files: files.map((file) => ({ path: file.path, reviewed: true })),
         undoable: false,
         mode,
+        stillCurrent: captured !== undefined ? () => account?.generation() === captured : undefined,
       };
     });
   } catch {
@@ -2468,13 +3049,15 @@ const asThread = (draft: store.LegacyDraft): DraftReviewThreadInput => ({
  * local drafts for the next open and never fails the open itself.
  */
 export const migrateLocalDrafts = async (session: Session, deps?: ReviewDeps): Promise<void> => {
-  const gh = deps?.github ?? session.deps?.github;
+  const sDeps = session.deps;
+  const effectiveDeps = deps ?? sDeps;
+  const gh = effectiveDeps?.github;
   // Drafts can only be cleared by the PR's owner: a read-only view leaves them.
   if (session.ledger.readOnly || !gh) return;
   const legacy = store.legacyLocalDrafts(session.state);
   if (!legacy) return;
 
-  const account = deps?.account ?? session.account ?? session.deps?.github?.account ?? gh.account;
+  const account = deps?.account ? deps.account : session.account;
 
   const runWithClient = async (pinnedGh: GitHub): Promise<void> => {
     try {
@@ -2540,7 +3123,13 @@ export const warmMergeCommits = async (
   limit = 4,
 ): Promise<void> => {
   const scopeDeps =
-    deps ?? createScopeDeps({ connectivity: session.deps?.connectivity, account: session.account });
+    deps ??
+    session.deps?.scopeDeps ??
+    createScopeDeps({
+      connectivity: session.deps?.connectivity,
+      account: session.account,
+      scope: sessionScopeOf(session),
+    });
   // Merge commits, and any commit at a shallow boundary (`endpointsOf`).
   const merges: typeof session.pr.commits = [];
   for (const c of session.pr.commits) {

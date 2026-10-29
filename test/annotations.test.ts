@@ -14,8 +14,8 @@ import type {
 
 import {
   annotationRollupFor,
-  AnnotationsCache,
   computeCompletedRunsFingerprint,
+  createAnnotationsCache,
   hasPendingCheckRun,
   mapCheckSuites,
   type CommitAnnotations,
@@ -26,6 +26,9 @@ import { startServer } from "../src/server.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
+import { SignedOutError } from "../src/account/account.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 
@@ -602,8 +605,11 @@ void test("computeCompletedRunsFingerprint: computes sorted checkKey+completedAt
   );
 });
 
+const makeAnnotationsCache = (account = fakeAccount(), scope = createDisposerScope()) =>
+  createAnnotationsCache({ account, scope });
+
 void test("AnnotationsCache: returns empty without calling fetcher if no completed check runs", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
   const res = await cache.getAnnotations({
     sessionKey: "owner/repo#1",
@@ -620,7 +626,7 @@ void test("AnnotationsCache: returns empty without calling fetcher if no complet
 });
 
 void test("AnnotationsCache: reuses cached entry while fingerprint is unchanged", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
   const checks: CheckStatusPayload[] = [
     makeCheck("lint", "COMPLETED", {
@@ -664,7 +670,7 @@ void test("AnnotationsCache: reuses cached entry while fingerprint is unchanged"
 });
 
 void test("AnnotationsCache: refetches when a new check run completes", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
 
   const checksPass1: CheckStatusPayload[] = [
@@ -738,7 +744,7 @@ void test("AnnotationsCache: refetches when a new check run completes", async ()
 });
 
 void test("AnnotationsCache: failure is not cached, subsequent request retries", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
   const checks: CheckStatusPayload[] = [
     makeCheck("lint", "COMPLETED", {
@@ -785,7 +791,7 @@ void test("AnnotationsCache: failure is not cached, subsequent request retries",
 });
 
 void test("AnnotationsCache: concurrent requests for same key share one in-flight promise", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
   const deferred = Promise.withResolvers<CommitAnnotations>();
   const checks: CheckStatusPayload[] = [
@@ -833,7 +839,7 @@ void test("AnnotationsCache: concurrent requests for same key share one in-fligh
 });
 
 void test("AnnotationsCache: isolates entries by commit and session key", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   let calls = 0;
   const checks: CheckStatusPayload[] = [
     makeCheck("lint", "COMPLETED", {
@@ -1561,7 +1567,7 @@ const emptyPayload = (commit: string, runNames: string[]): CommitAnnotations => 
 });
 
 void test("AnnotationsCache: a request made after a check completed never joins a fetch started before it", async () => {
-  const cache = new AnnotationsCache();
+  const cache = makeAnnotationsCache();
   const lintOnly = [completedCheck("lint", "2026-09-23T10:00:00Z")];
   const lintAndTest = [...lintOnly, completedCheck("test", "2026-09-23T10:01:00Z")];
   const common = { sessionKey: "o/r#1", commit: "A" };
@@ -1692,4 +1698,156 @@ void test("hasPendingCheckRun: only an unfinished check RUN counts; a never-repo
   assert.equal(hasPendingCheckRun(new Map([["c1", [expected, pendingRun("IN_PROGRESS")]]])), true);
   assert.equal(hasPendingCheckRun(new Map([["c1", [pendingRun("QUEUED")]]])), true);
   assert.equal(hasPendingCheckRun(new Map([["c1", [pendingRun("COMPLETED")]]])), false);
+});
+
+void test("annotations: an ok answer under account A is not served under B", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let fetchCount = 0;
+  const cache = createAnnotationsCache({ account, scope });
+  const checks = [completedCheck("ci", "2026-09-01T00:00:00Z")];
+
+  await cache.getAnnotations({
+    sessionKey: "s1",
+    commit: "c1",
+    checks,
+    fetcher: async () => {
+      fetchCount++;
+      return { commit: "c1", annotations: [], runs: [], truncated: [] };
+    },
+  });
+  assert.equal(fetchCount, 1);
+
+  // Cached under same account
+  await cache.getAnnotations({
+    sessionKey: "s1",
+    commit: "c1",
+    checks,
+    fetcher: async () => {
+      fetchCount++;
+      return { commit: "c1", annotations: [], runs: [], truncated: [] };
+    },
+  });
+  assert.equal(fetchCount, 1);
+
+  // Switch to Bob
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  await cache.getAnnotations({
+    sessionKey: "s1",
+    commit: "c1",
+    checks,
+    fetcher: async () => {
+      fetchCount++;
+      return { commit: "c1", annotations: [], runs: [], truncated: [] };
+    },
+  });
+  assert.equal(fetchCount, 2, "annotations must not be served across account switch");
+});
+
+void test("annotations: a signed-out answer is not served after sign-in", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let fetchCount = 0;
+  const cache = createAnnotationsCache({ account, scope });
+  const checks = [completedCheck("ci", "2026-09-01T00:00:00Z")];
+
+  await account.signOut();
+  await assert.rejects(
+    cache.getAnnotations({
+      sessionKey: "s1",
+      commit: "c1",
+      checks,
+      fetcher: async () => {
+        fetchCount++;
+        throw new SignedOutError("signed out");
+      },
+    }),
+  );
+
+  await account.useGh();
+  await cache.getAnnotations({
+    sessionKey: "s1",
+    commit: "c1",
+    checks,
+    fetcher: async () => {
+      fetchCount++;
+      return { commit: "c1", annotations: [], runs: [], truncated: [] };
+    },
+  });
+  assert.equal(fetchCount, 2, "must retry after sign-in");
+});
+
+void test("annotations: old loader completing after reset does not delete current flight", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  const cache = createAnnotationsCache({ account, scope });
+  const f0 = [completedCheck("lint", "2026-09-23T10:00:00Z")];
+  const f1 = [
+    completedCheck("lint", "2026-09-23T10:00:00Z"),
+    completedCheck("test", "2026-09-23T10:01:00Z"),
+  ];
+  const common = { sessionKey: "o/r#1", commit: "A" };
+
+  let f0Fetches = 0;
+  // Seed F0 in generation 1
+  await cache.getAnnotations({
+    ...common,
+    checks: f0,
+    fetcher: async () => {
+      f0Fetches++;
+      return emptyPayload("A", ["lint"]);
+    },
+  });
+  assert.equal(f0Fetches, 1);
+
+  // Start F1 in generation 1 (gated in flight)
+  const f1Promise = Promise.withResolvers<CommitAnnotations>();
+  const oldFlight = cache.getAnnotations({
+    ...common,
+    checks: f1,
+    fetcher: () => f1Promise.promise,
+  });
+
+  // Account reset to generation 2
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  // In generation 2, fetch F0
+  await cache.getAnnotations({
+    ...common,
+    checks: f0,
+    fetcher: async () => {
+      f0Fetches++;
+      return emptyPayload("A", ["lint"]);
+    },
+  });
+  assert.equal(f0Fetches, 2);
+
+  // Old generation F1 settles now
+  f1Promise.resolve(emptyPayload("A", ["lint", "test"]));
+  await oldFlight;
+
+  // Next query for F0 in generation 2 MUST be served from cache (not deleted by old F1)
+  await cache.getAnnotations({
+    ...common,
+    checks: f0,
+    fetcher: async () => {
+      f0Fetches++;
+      return emptyPayload("A", ["lint"]);
+    },
+  });
+  assert.equal(f0Fetches, 2, "old loader completing must not delete current F0 cache entry");
 });

@@ -30,6 +30,136 @@ import type { ResolvedScopeOids } from "./scope.ts";
 import { resolvedScope, type ResolvedScope } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB, type ReviewState } from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakCache,
+  createWeakOwnerMemo,
+  type Cache,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
+import { sessionScopeOf } from "./review.ts";
+
+export interface MarksCaches {
+  blobLineMapCache: PartitionedCache<
+    Session,
+    string,
+    { result: LineMapPayload; historyGeneration: number; generation?: number }
+  >;
+  diffAttrForcesTextCache: PartitionedCache<Session, string, boolean>;
+  scopeDiffCache: PartitionedCache<Session, string, DiffFileInput[]>;
+  projectMarksCache: PartitionedCache<
+    Session,
+    string,
+    {
+      marksRef: unknown;
+      historyGeneration: number;
+      generation?: number;
+      result: Map<string, ProjectedFile>;
+    }
+  >;
+  markIndexCache: Cache<readonly RelatableRecord[], { inc: Incarnations; index: RecordIndex }>;
+  knownBlobsCache: Cache<Session, Set<string>>;
+}
+
+const marksCachesOf = createWeakOwnerMemo<DisposerScope, MarksCaches>((scope) => ({
+  blobLineMapCache: createPartitionedCache<
+    Session,
+    string,
+    { result: LineMapPayload; historyGeneration: number; generation?: number }
+  >(
+    {
+      name: "marks-blob-line-map",
+      invalidation: {
+        on: "never",
+        why: "git blob line correspondence between immutable blobs",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 5000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  diffAttrForcesTextCache: createPartitionedCache<Session, string, boolean>(
+    {
+      name: "marks-diff-attr-forces-text",
+      invalidation: {
+        on: "never",
+        why: "gitattributes diff setting in clone",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 5000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  scopeDiffCache: createPartitionedCache<Session, string, DiffFileInput[]>(
+    {
+      name: "marks-scope-diff",
+      invalidation: {
+        on: "never",
+        why: "scope diff files between immutable revisions",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  projectMarksCache: createPartitionedCache<
+    Session,
+    string,
+    {
+      marksRef: unknown;
+      historyGeneration: number;
+      generation?: number;
+      result: Map<string, ProjectedFile>;
+    }
+  >(
+    {
+      name: "marks-project",
+      invalidation: {
+        on: "never",
+        why: "mark projection memoized on immutable mark array reference",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+  markIndexCache: createWeakCache<
+    readonly RelatableRecord[],
+    { inc: Incarnations; index: RecordIndex }
+  >(
+    {
+      name: "marks-index",
+      invalidation: {
+        on: "never",
+        why: "index memoized on immutable record array",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+    },
+    { scope },
+  ),
+  knownBlobsCache: createWeakCache<Session, Set<string>>(
+    {
+      name: "marks-known-blobs",
+      invalidation: {
+        on: "never",
+        why: "set of blob OIDs known to exist in clone",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+    },
+    { scope },
+  ),
+}));
 
 /* ---------------------------------------------------------------- interval algebra */
 
@@ -226,25 +356,19 @@ export const unmappedIntervals = (
 
 /* ---------------------------------------------------------------- line map caching */
 
-const blobLineMapCache = new WeakMap<
-  Session,
-  Map<string, Map<string, Map<string, { result: LineMapPayload; generation: number }>>>
->();
 /** Line maps git is still computing, per key: concurrent readers share one call. */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: line map in-flight map
 const inFlightLineMaps = new WeakMap<Session, Map<string, Promise<LineMapPayload>>>();
-const diffAttrForcesTextCache = new WeakMap<Session, Map<string, boolean>>();
 /** `check-attr` lookups git is still answering, per path. */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: check-attr in-flight map
 const inFlightAttrs = new WeakMap<Session, Map<string, Promise<boolean>>>();
 
 /** Whether a `diff` attribute forces `path` to be diffed as text; cached per session, shared in flight. */
-const checkAttrForcesText = async (session: Session, path: string): Promise<boolean> => {
+export const checkAttrForcesText = async (session: Session, path: string): Promise<boolean> => {
   if (!session.dir) return false;
-  let cache = diffAttrForcesTextCache.get(session);
-  if (!cache) {
-    cache = new Map<string, boolean>();
-    diffAttrForcesTextCache.set(session, cache);
-  }
-  const forced = cache.get(path);
+  const scope = sessionScopeOf(session);
+  const cache = marksCachesOf(scope).diffAttrForcesTextCache;
+  const forced = cache.peek(session, path)?.value;
   if (forced !== undefined) return forced;
   let inFlight = inFlightAttrs.get(session);
   if (!inFlight) {
@@ -255,7 +379,7 @@ const checkAttrForcesText = async (session: Session, path: string): Promise<bool
   if (pending) return pending;
   const promise = (async () => {
     const value = await git.diffAttrForcesText(path, session.dir);
-    cache.set(path, value);
+    cache.put(session, path, { kind: "ok", value });
     return value;
   })().finally(() => {
     inFlight.delete(path);
@@ -280,13 +404,12 @@ export const peekBlobLineMap = (
 ): LineMapPayload | undefined => {
   if (fromBlob === ABSENT_BLOB || toBlob === ABSENT_BLOB) return { status: "absent", hunks: [] };
   if (fromBlob === toBlob) return { status: "same", hunks: [] };
-  const existing = blobLineMapCache
-    .get(session)
-    ?.get(fromBlob)
-    ?.get(toBlob)
-    ?.get(path ?? "");
+  const scope = session.owner.scope;
+  const sessionCache = marksCachesOf(scope).blobLineMapCache;
+  const existing = sessionCache.peek(session, `${fromBlob}\x1f${toBlob}\x1f${path ?? ""}`)?.value;
   if (!existing) return undefined;
-  return existing.result.status !== "absent" || existing.generation === historyGeneration(session)
+  return existing.result.status !== "absent" ||
+    (existing.historyGeneration ?? existing.generation) === historyGeneration(session)
     ? existing.result
     : undefined;
 };
@@ -308,24 +431,15 @@ export const getBlobLineMap = async (
 
   const p = path ?? "";
   const gen = historyGeneration(session);
-  let cache = blobLineMapCache.get(session);
-  if (!cache) {
-    cache = new Map();
-    blobLineMapCache.set(session, cache);
-  }
-  let fromMap = cache.get(fromBlob);
-  if (!fromMap) {
-    fromMap = new Map();
-    cache.set(fromBlob, fromMap);
-  }
-  let toMap = fromMap.get(toBlob);
-  if (!toMap) {
-    toMap = new Map();
-    fromMap.set(toBlob, toMap);
-  }
-  const existing = toMap.get(p);
+  const scope = sessionScopeOf(session);
+  const cache = marksCachesOf(scope).blobLineMapCache;
+  const key = `${fromBlob}\x1f${toBlob}\x1f${p}`;
+  const existing = cache.peek(session, key)?.value;
   if (existing) {
-    if (existing.result.status !== "absent" || existing.generation === gen) {
+    if (
+      existing.result.status !== "absent" ||
+      (existing.historyGeneration ?? existing.generation) === gen
+    ) {
       return existing.result;
     }
   }
@@ -345,7 +459,10 @@ export const getBlobLineMap = async (
     const result = await git.lineMapBlobs(fromBlob, toBlob, session.dir, forcedText);
     const currentGen = historyGeneration(session);
     if (currentGen === gen || result.status !== "absent") {
-      toMap.set(p, { result, generation: currentGen });
+      cache.put(session, key, {
+        kind: "ok",
+        value: { result, historyGeneration: currentGen, generation: currentGen },
+      });
     }
     return result;
   })().finally(() => {
@@ -917,7 +1034,7 @@ export const overlayHidden = (
   });
 };
 
-const scopeDiffCache = new WeakMap<Session, Map<string, DiffFileInput[]>>();
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: prefetch in-flight map
 const inFlightPrefetch = new WeakMap<Session, Map<string, Promise<void>>>();
 
 /**
@@ -929,13 +1046,10 @@ export const prefetchScopeDiff = async (
   revs: ResolvedScopeOids,
   mode: WhitespaceMode,
 ): Promise<void> => {
-  let cache = scopeDiffCache.get(session);
-  if (!cache) {
-    cache = new Map();
-    scopeDiffCache.set(session, cache);
-  }
+  const scope = sessionScopeOf(session);
+  const cache = marksCachesOf(scope).scopeDiffCache;
   const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
-  if (cache.has(key)) return;
+  if (cache.peek(session, key) !== undefined) return;
 
   let inFlight = inFlightPrefetch.get(session);
   if (!inFlight) {
@@ -959,7 +1073,7 @@ export const prefetchScopeDiff = async (
     });
     const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
     const cached = raw !== null && complete;
-    if (cached) cache.set(key, files);
+    if (cached) cache.put(session, key, { kind: "ok", value: files });
   })().finally(() => {
     inFlight.delete(key);
   });
@@ -983,13 +1097,10 @@ export const scopeDiffLoad = async (
   revs: ResolvedScopeOids,
   mode: WhitespaceMode,
 ): Promise<{ files: DiffFileInput[]; cached: boolean }> => {
-  let cache = scopeDiffCache.get(session);
-  if (!cache) {
-    cache = new Map();
-    scopeDiffCache.set(session, cache);
-  }
+  const scope = sessionScopeOf(session);
+  const cache = marksCachesOf(scope).scopeDiffCache;
   const key = `${revs.base}\x1f${revs.head}\x1f${mode}`;
-  const hit = cache.get(key);
+  const hit = cache.peek(session, key)?.value;
   if (hit) return { files: hit, cached: true };
 
   if (mode === "hidden") {
@@ -999,7 +1110,7 @@ export const scopeDiffLoad = async (
     ]);
     const files = hidden === null ? real.files : overlayHidden(real.files, hidden);
     const cached = real.cached && hidden !== null;
-    if (cached) cache.set(key, files);
+    if (cached) cache.put(session, key, { kind: "ok", value: files });
     return { files, cached };
   }
 
@@ -1012,7 +1123,7 @@ export const scopeDiffLoad = async (
   });
   const { files, complete } = await withBlobs(session, revs, git.parseDiff(raw ?? ""));
   const cached = raw !== null && complete;
-  if (cached) cache.set(key, files);
+  if (cached) cache.put(session, key, { kind: "ok", value: files });
   return { files, cached };
 };
 
@@ -1028,8 +1139,13 @@ export const cachedScopeDiff = (
   session: Session,
   revs: ResolvedScopeOids,
   mode: WhitespaceMode,
-): DiffFileInput[] | null =>
-  scopeDiffCache.get(session)?.get(`${revs.base}\x1f${revs.head}\x1f${mode}`) ?? null;
+): DiffFileInput[] | null => {
+  const scope = session.owner.scope;
+  return (
+    marksCachesOf(scope).scopeDiffCache.peek(session, `${revs.base}\x1f${revs.head}\x1f${mode}`)
+      ?.value ?? null
+  );
+};
 
 /** One file's projected coverage in a scope. */
 export interface ProjectedFile {
@@ -1040,17 +1156,6 @@ export interface ProjectedFile {
   /** Each covered old-side line's owners, as `newOwners`. */
   oldOwners: Map<number, Set<ViewContext>>;
 }
-
-/**
- * The projection per session and scope, valid while `session.state.marks` is
- * the same array — the only record kind projection reads. Every writer
- * replaces that array rather than mutating it, which is what makes
- * reference equality a valid key.
- */
-const projectMarksCache = new WeakMap<
-  Session,
-  Map<string, { marksRef: unknown; generation: number; result: Map<string, ProjectedFile> }>
->();
 
 /** A scope file's identity as `recordRelates` compares a record against it. */
 type ProjectionTarget = RelationTarget & {
@@ -1074,16 +1179,15 @@ const projectionTarget = (
  * session's incarnations are the same: every projection of one write (every
  * view `viewsOf` reports) shares one index.
  */
-const markIndexCache = new WeakMap<
-  readonly RelatableRecord[],
-  { inc: Incarnations; index: RecordIndex }
->();
-
-const markIndex = (inc: Incarnations, records: readonly RelatableRecord[]): RecordIndex => {
-  const hit = markIndexCache.get(records);
+export const markIndex = (
+  inc: Incarnations,
+  records: readonly RelatableRecord[],
+  cache?: Cache<readonly RelatableRecord[], { inc: Incarnations; index: RecordIndex }>,
+): RecordIndex => {
+  const hit = cache?.peek(records)?.value;
   if (hit && hit.inc === inc) return hit.index;
   const index = indexRecords(inc, records);
-  markIndexCache.set(records, { inc, index });
+  cache?.put(records, { kind: "ok", value: { inc, index } });
   return index;
 };
 
@@ -1104,10 +1208,12 @@ function* walkRelatedRecordSides(
   diffFiles: readonly DiffFileInput[],
   records: readonly Mark[],
   inc: Incarnations,
+  scope?: DisposerScope,
 ): Generator<RelatedRecordSide> {
   if (records.length === 0 || diffFiles.length === 0) return;
   const claimed = claimedPaths(diffFiles);
-  const index = markIndex(inc, records);
+  const cache = scope ? marksCachesOf(scope).markIndexCache : undefined;
+  const index = markIndex(inc, records, cache);
 
   for (const file of diffFiles) {
     const targetPath = file.path ?? file.oldPath!;
@@ -1167,7 +1273,8 @@ export const lineMapPairsFor = async (
   const inc = await sessionIncarnations(session);
   const seen = new Set<string>();
   const pairs: { from: string; to: string; path: string }[] = [];
-  for (const item of walkRelatedRecordSides(revs, diffFiles, records, inc)) {
+  const sc = session.owner.scope;
+  for (const item of walkRelatedRecordSides(revs, diffFiles, records, inc, sc)) {
     if (
       item.markBlob !== item.targetBlob &&
       item.markBlob !== ABSENT_BLOB &&
@@ -1298,14 +1405,16 @@ export const projectMarks = async (
   const scopeKey = `${revsKeyOf(commitOrRange, revs)}\x1f${mode}`;
   const gen = historyGeneration(session);
 
-  let sessionCache = projectMarksCache.get(session);
-  if (cacheable) {
-    if (!sessionCache) {
-      sessionCache = new Map();
-      projectMarksCache.set(session, sessionCache);
-    }
-    const cached = sessionCache.get(scopeKey);
-    if (cached && cached.marksRef === session.state.marks && cached.generation === gen) {
+  const scope = sessionScopeOf(session);
+  const cache = cacheable ? marksCachesOf(scope).projectMarksCache : undefined;
+
+  if (cacheable && cache) {
+    const cached = cache.peek(session, scopeKey)?.value;
+    if (
+      cached &&
+      cached.marksRef === session.state.marks &&
+      (cached.historyGeneration ?? cached.generation) === gen
+    ) {
       return cached.result;
     }
   }
@@ -1377,7 +1486,7 @@ export const projectMarks = async (
     });
   }
 
-  for (const item of walkRelatedRecordSides(revs, diffFiles, marks, inc)) {
+  for (const item of walkRelatedRecordSides(revs, diffFiles, marks, inc, scope)) {
     const projected = result.get(item.targetPath);
     if (!projected) continue;
     const lines = fileLines.get(item.file)!;
@@ -1394,8 +1503,11 @@ export const projectMarks = async (
   // cached either, so the next read retries instead of keeping its gaps. It
   // is keyed by the marks it read: a write that landed while it ran makes
   // the entry miss rather than serve a stale projection as current.
-  if (cacheable && load.cached && sessionCache && historyGeneration(session) === gen) {
-    sessionCache.set(scopeKey, { marksRef, generation: gen, result });
+  if (cacheable && load.cached && cache && historyGeneration(session) === gen) {
+    cache.put(session, scopeKey, {
+      kind: "ok",
+      value: { marksRef, historyGeneration: gen, generation: gen, result },
+    });
   }
 
   return result;
@@ -1431,8 +1543,6 @@ export const serializeCoverage = (
 
 /* -------------------------------------------------------- unplaced reviews */
 
-const knownBlobsCache = new WeakMap<Session, Set<string>>();
-
 /**
  * How many marks match no file of this PR at any revision (spec §5.9): their
  * blobs are neither at head, nor in any commit, nor at base for a file
@@ -1441,10 +1551,11 @@ const knownBlobsCache = new WeakMap<Session, Set<string>>();
 export const unplacedReviewCount = async (session: Session): Promise<number> => {
   const marks = session.state.marks;
   if (!marks || marks.length === 0) return 0;
+  const scope = sessionScopeOf(session);
+  const cache = marksCachesOf(scope).knownBlobsCache;
 
-  let knownBlobs = knownBlobsCache.get(session);
-  if (!knownBlobs) {
-    knownBlobs = new Set<string>();
+  const answer = await cache.get(session, async () => {
+    const knownBlobs = new Set<string>();
     try {
       if (session.dir) {
         const hFiles = (await review.headShape(session)).files;
@@ -1470,9 +1581,10 @@ export const unplacedReviewCount = async (session: Session): Promise<number> => 
     } catch {
       // Tests or shallow environment
     }
-    knownBlobsCache.set(session, knownBlobs);
-  }
+    return { kind: "ok", value: knownBlobs };
+  });
 
+  const knownBlobs = answer.value;
   let unplaced = 0;
   for (const mark of marks) {
     const hasNew = mark.newBlob !== ABSENT_BLOB && knownBlobs.has(mark.newBlob);

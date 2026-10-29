@@ -40,6 +40,7 @@ import type { SessionManager } from "./sessions.ts";
 import { stateDir, listAllSessions } from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import { hasLegacyData } from "./hostStorage.ts";
+import { createCache, type DisposerScope } from "./cache.ts";
 
 /** The wire shape (see `@purr/api-types`) IS the policy shape — no server-only fields to add. */
 export type { StoragePolicy };
@@ -73,6 +74,7 @@ export const HISTORY_POLICIES: readonly HistoryPolicy[] = [
   "never",
 ];
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: history policy names set
 const HISTORY_POLICY_NAMES: ReadonlySet<string> = new Set(HISTORY_POLICIES);
 
 export const isHistoryPolicy = (value: unknown): value is HistoryPolicy =>
@@ -1052,12 +1054,14 @@ export interface StorageJanitor {
   onCloneComplete: (dir: string) => Promise<void>;
   /** The full idle+cap sweep, for the deferred at-start `setTimeout` and a bare `purr gc`. */
   sweep: () => Promise<GcResult>;
+  dispose: () => void;
 }
 
 export interface StorageJanitorOptions {
   now?: () => number;
   /** How long `payload()` may serve an already-computed inventory, ms. */
   payloadTtlMs?: number;
+  scope: DisposerScope;
 }
 
 /**
@@ -1070,10 +1074,24 @@ interface CachedPayload {
   rows: { dir: string; row: StorageRepoStatus }[];
 }
 
-export const createStorageJanitor = (options: StorageJanitorOptions = {}): StorageJanitor => {
+export const createStorageJanitor = (options: StorageJanitorOptions): StorageJanitor => {
   const now = options.now ?? Date.now;
   const ttlMs = options.payloadTtlMs ?? 60_000;
-  let cached: { at: number; promise: Promise<CachedPayload> } | null = null;
+  const scope = options.scope;
+  const cache = createCache<string, CachedPayload>(
+    {
+      name: "storage-inventory",
+      invalidation: {
+        on: "never",
+        why: "disk cache inventory scan",
+      },
+      okTtlMs: ttlMs,
+      failureTtlMs: 0,
+      maxEntries: 1,
+    },
+    { scope, now },
+    (k) => k,
+  );
   let sessions: SessionManager | null = null;
   let sessionsHost: string | (() => string) | null = null;
   let activeDeepenDirs: (() => ReadonlySet<string>) | null = null;
@@ -1160,15 +1178,15 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
   };
 
   const invalidate = (): void => {
-    cached = null;
+    cache.clear();
   };
 
-  const payload = (): Promise<StoragePayload> => {
-    if (cached && now() - cached.at < ttlMs) return cached.promise.then(withCloneState);
-    const entry = { at: now(), promise: Promise.resolve().then(buildPayload) };
-    cached = entry;
-    entry.promise.catch(invalidate);
-    return entry.promise.then(withCloneState);
+  const payload = async (): Promise<StoragePayload> => {
+    const answer = await cache.get("", async () => {
+      const res = buildPayload();
+      return { kind: "ok", value: res };
+    });
+    return withCloneState(answer.value);
   };
 
   /**
@@ -1274,6 +1292,10 @@ export const createStorageJanitor = (options: StorageJanitorOptions = {}): Stora
       }
     },
     sweep,
+    dispose: () => {
+      cache.dispose();
+      scope.dispose();
+    },
   };
 };
 

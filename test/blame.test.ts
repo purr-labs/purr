@@ -23,6 +23,7 @@ import {
 import { blameFor, historyFor, isKnownPath } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import type { CommitView } from "@purr/api-types";
 import { withLedger } from "./helpers/ledger.ts";
 
@@ -345,16 +346,28 @@ void test("fileHistory: more than MAX_HISTORY_COMMITS caps the list and reports 
 
 /* --------------------------------------------------- review.ts session cache */
 
-const fakeSession = (dir: string, base: string, head: string): Session => ({
-  repo: "octo/smoke",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
-  head,
-  base,
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
-  dir,
-  account: fakeAccount(),
-});
+const fakeSession = (
+  dir: string,
+  base: string,
+  head: string,
+  scope = createDisposerScope(),
+): Session => {
+  const account = fakeAccount();
+  return {
+    repo: "octo/smoke",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_kwDO_fake", number: 1, commits: [] as { oid: string }[] } as Session["pr"],
+    head,
+    base,
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
+    dir,
+    owner: { scope, account },
+    account,
+    deps: {
+      scope,
+    },
+  };
+};
 
 void test("review.blameFor caches by (path, rev, range): a second call is memoized", async (t) => {
   const { root, head } = buildFixture(t);

@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { createInsightService, type OsvRecord } from "../src/dependencies/insight.ts";
 import { createOutbound, type FetchLike } from "../src/dependencies/fetch.ts";
 import { createTtlCache } from "../src/dependencies/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const NOW = Date.parse("2026-10-10T00:00:00Z");
 
-void test("npmScreen signals deep-equal npmInsight signals for identical facts", async () => {
+void test("npmScreen signals deep-equal npmInsight signals for identical facts", async (t) => {
   const pkgName = "coherence-pkg";
   const pkgVersion = "1.0.0";
 
@@ -91,9 +92,12 @@ void test("npmScreen signals deep-equal npmInsight signals for identical facts",
     });
   };
 
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: fakeFetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: fakeFetch, now: () => NOW, scope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope }),
     now: () => NOW,
   });
 

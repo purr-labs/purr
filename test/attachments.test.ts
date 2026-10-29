@@ -38,6 +38,7 @@ import {
 } from "../src/connectivity.ts";
 import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { createFakeGitHubEngine } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -428,6 +429,7 @@ void test("uploadUserAttachmentAsync rejects on GHES profile where uploads are n
     http: engine.httpTransport({ account }),
     account,
     connectivity: createConnectivity(),
+    scope: createDisposerScope(),
   });
   engine.respond(JSON.stringify({ id: 1 }));
 

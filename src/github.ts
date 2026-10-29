@@ -3,6 +3,7 @@ import pkg from "../package.json" with { type: "json" };
 
 import { createConnectivity, type Connectivity } from "./connectivity.ts";
 import { createGitHubBudget, type RateLimitReport } from "./githubBudget.ts";
+import { createCache, createDisposerScope, type DisposerScope } from "./cache.ts";
 import {
   createAccount,
   AccountChangedError,
@@ -1372,6 +1373,7 @@ const queueStatusOf = (pr: WireQueueStatus): QueueStatus => ({
 
 export const ASYNC_MERGE_API_VERSION = "2026-03-10";
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: async merge status strings
 export const ASYNC_MERGE_STATUSES: ReadonlySet<string> = new Set([
   "pending",
   "merged",
@@ -1467,6 +1469,7 @@ export interface CreateGitHubOptions {
   http: GitHubTransport;
   account: Account;
   connectivity: Connectivity;
+  scope: DisposerScope;
 }
 
 export type GraphqlEnvelope<T> = { data: T | null; errors?: GitHubApiError["errors"] };
@@ -1535,7 +1538,30 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   const account = clientOptions.account;
   const http = clientOptions.http;
 
-  const repositoryIds = new Map<string, Promise<number>>();
+  const repositoryIdsCache = createCache<string, number>(
+    {
+      name: "repositoryIds",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 100,
+    },
+    { account, scope: clientOptions.scope },
+    (repo) => repo,
+  );
+
+  const repoCache = createCache<string, string>(
+    {
+      name: "cachedRepo",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1,
+    },
+    { account, scope: clientOptions.scope },
+    () => "",
+  );
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight search deduplication
   const inflightSearches = new Map<string, Promise<PrSearchResult>>();
 
   const trackedHttp = async (lease: Lease, req: GitHubRequest): Promise<GitHubResponse> => {
@@ -1831,38 +1857,43 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
   };
 
   const createView = (getLease: () => Promise<Lease>) => {
-    let cachedRepo: { generation: number; value: string } | null = null;
     const currentRepo = async (): Promise<string> => {
       const lease = await getLease();
       if (!account.isCurrent(lease)) {
         throw new AccountChangedError();
       }
-      if (cachedRepo && cachedRepo.generation === lease.generation) {
-        return cachedRepo.value;
-      }
-      const resolved = await resolveBaseRepo(
-        {
-          git: defaultGitRunner,
-          env: process.env,
-          host: account.host().host,
-          sshHostOf: defaultSshHostOf,
-        },
-        process.cwd(),
-      );
-      if (!resolved) {
-        throw new Error("unable to determine current repository");
-      }
-      const res = await graphql<{ repository?: { nameWithOwner?: string } | null }>(
-        lease,
-        CANONICAL_REPO_QUERY,
-        { owner: resolved.owner, name: resolved.repo },
-      );
-      const nameWithOwner = res.data?.repository?.nameWithOwner;
-      if (!nameWithOwner) {
-        throw new Error(`Repository ${resolved.owner}/${resolved.repo} not found`);
-      }
-      cachedRepo = { generation: lease.generation, value: nameWithOwner };
-      return nameWithOwner;
+      const ans = await repoCache.get("", async () => {
+        const curLease = await getLease();
+        if (!account.isCurrent(curLease)) {
+          throw new AccountChangedError();
+        }
+        const resolved = await resolveBaseRepo(
+          {
+            git: defaultGitRunner,
+            env: process.env,
+            host: account.host().host,
+            sshHostOf: defaultSshHostOf,
+          },
+          process.cwd(),
+        );
+        if (!resolved) {
+          throw new Error("unable to determine current repository");
+        }
+        const res = await graphql<{ repository?: { nameWithOwner?: string } | null }>(
+          curLease,
+          CANONICAL_REPO_QUERY,
+          { owner: resolved.owner, name: resolved.repo },
+        );
+        if (!account.isCurrent(curLease)) {
+          throw new AccountChangedError();
+        }
+        const nameWithOwner = res.data?.repository?.nameWithOwner;
+        if (!nameWithOwner) {
+          throw new Error(`Repository ${resolved.owner}/${resolved.repo} not found`);
+        }
+        return { kind: "ok", value: nameWithOwner };
+      });
+      return ans.value;
     };
 
     /**
@@ -4705,29 +4736,18 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      * transient error isn't remembered forever.
      */
     const repositoryIdAsync = async (repo: string): Promise<number> => {
-      const lease = await getLease();
-      const key = `${lease.generation}:${repo}`;
-      const cached = repositoryIds.get(key);
-      if (cached) return cached;
-      const { owner, name } = splitRepo(repo);
-      const pending = (async () => {
+      const ans = await repositoryIdsCache.get(repo, async () => {
+        const lease = await getLease();
+        const { owner, name } = splitRepo(repo);
         const res = await rest<{ id: number }>(lease, {
           method: "GET",
           endpoint: "rest",
           path: `/repos/${owner}/${name}`,
           write: false,
         });
-        return res.json.id;
-      })();
-      repositoryIds.set(key, pending);
-      try {
-        return await pending;
-      } catch (error) {
-        if (repositoryIds.get(key) === pending) {
-          repositoryIds.delete(key);
-        }
-        throw error;
-      }
+        return { kind: "ok", value: res.json.id };
+      });
+      return ans.value;
     };
 
     /**
@@ -5309,6 +5329,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
     }
 
     return {
+      scope: clientOptions.scope,
       budget,
       account,
       lease: getLease,
@@ -5398,6 +5419,7 @@ export type GitHub = ReturnType<typeof createGitHub>;
 
 export interface CreateGitHubContextOptions {
   host?: string;
+  scope?: DisposerScope;
   readGhToken?: (host: string) => Promise<string | null>;
   fetch?: typeof fetch;
   fingerprints?: FingerprintStore;
@@ -5413,11 +5435,13 @@ export interface GitHubContext {
   connectivity: Connectivity;
   account: Account;
   http: GitHubTransport;
+  scope: DisposerScope;
 }
 
 export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHubContext => {
   const host = options?.host ?? "github.com";
   const connectivity = options?.connectivity ?? createConnectivity();
+  const scope = options?.scope ? options.scope : createDisposerScope();
   const fingerprints =
     options?.fingerprints ??
     fileFingerprintStore(join(storageRoot("state", host), "fingerprints.json"));
@@ -5461,7 +5485,8 @@ export const createGitHubContext = (options?: CreateGitHubContextOptions): GitHu
     http,
     account,
     connectivity,
+    scope,
   });
 
-  return { github, connectivity, account, http };
+  return { github, connectivity, account, http, scope };
 };

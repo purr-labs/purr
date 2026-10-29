@@ -6,6 +6,7 @@ import { fetchEolFacts, resolveEolTargets } from "./eol.ts";
 import type { EcosystemInsight, InsightDeps } from "../ecosystems.ts";
 import type { InsightQuery } from "../insight.ts";
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: docker registry allowlist
 export const ALLOWED_IMAGE_REGISTRIES = new Set([
   "docker.io",
   "ghcr.io",

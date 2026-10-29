@@ -8,7 +8,9 @@ import { tmpDir } from "./helpers/tmp.ts";
 import { buildShapes, patchLines } from "./helpers/prRelativeScenarios.ts";
 import { computePrRelativeLeft, defaultPrRelativeDeps } from "../src/prRelative.ts";
 import { endpointsOf } from "../src/scopeResolver.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import * as git from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const sh = (cwd: string, c: string): string =>
   execFileSync("/bin/sh", ["-c", c], { cwd, encoding: "utf8" }).trim();
@@ -92,9 +94,18 @@ void test("merge-tree is called with the author's side FIRST: plain, then -X our
 
 void test("a range starting at the PR's first commit, after a later merge from base, is PR-relative", async (t) => {
   const s = buildShapes(tmpDir(t, "purr-prrel-first-"));
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const account = fakeAccount();
   const { x } = await endpointsOf(
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    { dir: s.root, pr: { commits: [{ oid: s.p2.change1 }] } } as any,
+    {
+      dir: s.root,
+      base: s.p2.base,
+      head: s.p2.change3,
+      pr: { commits: [{ oid: s.p2.change1 }] },
+      owner: { scope, account },
+      account,
+    },
     {
       kind: "commit",
       oid: s.p2.change1,
@@ -340,16 +351,28 @@ void test("a criss-cross base point folds into a virtual base and replays", asyn
 
 void test("a genuine root commit's left endpoint is the empty tree, and exact", async (t) => {
   const root = tmpDir(t, "purr-prrel-root-");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
   sh(root, "git init -q -b main");
   writeFileSync(join(root, "a.txt"), "a\n");
   sh(root, `git add -A && ${G} commit -qm root`);
   const rootCommit = sh(root, "git rev-parse HEAD");
+  const rootAccount = fakeAccount();
   assert.deepEqual(
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    await endpointsOf({ dir: root, pr: { commits: [{ oid: rootCommit }] } } as any, {
-      kind: "commit",
-      oid: rootCommit,
-    }),
+    await endpointsOf(
+      {
+        dir: root,
+        base: rootCommit,
+        head: rootCommit,
+        pr: { commits: [{ oid: rootCommit }] },
+        owner: { scope, account: rootAccount },
+        account: rootAccount,
+      },
+      {
+        kind: "commit",
+        oid: rootCommit,
+      },
+    ),
     {
       x: git.EMPTY_TREE_SHA,
       y: rootCommit,
@@ -368,11 +391,23 @@ void test("a parent missing on a shallow clone is approximate/shallow, never a r
   sh(clones, `git clone -q --no-local --depth=1 --branch p2 ${origin} c`);
   const clone = join(clones, "c");
   const head = sh(clone, "git rev-parse HEAD");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const endpoint = await endpointsOf({ dir: clone, pr: { commits: [{ oid: head }] } } as any, {
-    kind: "commit",
-    oid: head,
-  });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const cloneAccount = fakeAccount();
+  const endpoint = await endpointsOf(
+    {
+      dir: clone,
+      base: s.p2.base,
+      head,
+      pr: { commits: [{ oid: head }] },
+      owner: { scope, account: cloneAccount },
+      account: cloneAccount,
+    },
+    {
+      kind: "commit",
+      oid: head,
+    },
+  );
   const r = await computePrRelativeLeft(clone, s.p2.base, endpoint.x, head);
   assert.equal(r.baseline, "approximate", "never 'exact' as a genuine root would be");
   assert.equal(r.reason, "shallow");

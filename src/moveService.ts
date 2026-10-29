@@ -16,6 +16,7 @@ import type {
 import type { MoveWorkerDetectRequest, MoveWorkerResponse } from "./moveWorker.ts";
 import { MoveCache } from "./moveCache.ts";
 import { publishMoveIndexUpdated } from "./events.ts";
+import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
 export { DETECTOR_VERSION };
 
@@ -108,6 +109,7 @@ export interface MoveServiceOptions {
   cacheDir?: string;
   maxDiskCacheBytes?: number;
   progressNotificationDelayMs?: number;
+  scope: DisposerScope;
 }
 
 interface PendingInteractiveTask {
@@ -156,11 +158,16 @@ export class MoveService {
   private progressNotificationDelayMs: number;
 
   private nextTaskId = 1;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: pending interactive move tasks
   private pendingInteractiveTasks = new Map<number, PendingInteractiveTask>();
   private activeBackgroundTask: ActiveBackgroundTask | null = null;
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight move detections
   private inFlight = new Map<string, Promise<MovesResponse>>();
-  private cache = new Map<string, MovesResponse>();
+  private cache: Cache<string, MovesResponse>;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: known move task keys
+  private knownKeys = new Set<string>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: scope sequences
   private scopeSequences = new Map<string, number>();
 
   private isTerminated = false;
@@ -193,6 +200,7 @@ export class MoveService {
   private isProcessingHistorical = false;
   private runningHistoricalKey: string | null = null;
   private historicalBudgetStart: number | null = null;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: failed historical tasks
   private failedHistorical = new Map<string, { headRev: string; generation?: number }>();
   private historicalIdleResolvers: Array<() => void> = [];
 
@@ -202,17 +210,35 @@ export class MoveService {
     publish?: MoveEventPublisher;
   };
 
-  constructor(options?: MoveServiceOptions) {
-    this.workerUrl = options?.workerUrl ?? new URL("./moveWorker.ts", import.meta.url);
-    this.defaultTimeoutMs = options?.timeoutMs ?? 15_000;
-    this.maxCacheEntries = options?.maxCacheEntries ?? 100;
-    this.publisher = options?.publish;
-    this.progressNotificationDelayMs = options?.progressNotificationDelayMs ?? 50;
+  constructor(options: MoveServiceOptions) {
+    if (!options?.scope) {
+      throw new Error("MoveService requires an owner scope");
+    }
+    this.workerUrl = options.workerUrl ?? new URL("./moveWorker.ts", import.meta.url);
+    this.defaultTimeoutMs = options.timeoutMs ?? 15_000;
+    this.maxCacheEntries = options.maxCacheEntries ?? 100;
+    this.publisher = options.publish;
+    this.progressNotificationDelayMs = options.progressNotificationDelayMs ?? 50;
     this.moveCache =
-      options?.moveCache ??
+      options.moveCache ??
       new MoveCache({
-        maxBytes: options?.maxDiskCacheBytes,
+        maxBytes: options.maxDiskCacheBytes,
       });
+    const scope = options.scope;
+    this.cache = createCache<string, MovesResponse>(
+      {
+        name: "move-service",
+        invalidation: {
+          on: "never",
+          why: "code move analysis is content-addressed by base, head, and detector version",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: this.maxCacheEntries,
+      },
+      { scope },
+      (k) => k,
+    );
   }
 
   get isWorkerSpawned(): boolean {
@@ -747,7 +773,7 @@ export class MoveService {
 
     const { options, repo, cacheKey } = this.activeBackgroundTask;
     const progress = progressData.progress;
-    const existing = this.cache.get(cacheKey);
+    const existing = this.cache.peek(cacheKey)?.value;
 
     const partialResponse: MovesResponse = {
       base: options.baseRev,
@@ -863,7 +889,7 @@ export class MoveService {
    * Move count is never compared; a newer consolidated run may legitimately have fewer moves.
    */
   private setMemoryCache(key: string, res: MovesResponse, seq?: number): boolean {
-    const existing = this.cache.get(key);
+    const existing = this.cache.peek(key)?.value;
     if (existing) {
       if (existing.complete && !res.complete) {
         return false;
@@ -881,11 +907,13 @@ export class MoveService {
         this.scopeSequences.set(key, seq);
       }
     }
-    this.cache.set(key, res);
-    while (this.cache.size > this.maxCacheEntries) {
-      const oldestKey = this.cache.keys().next().value;
-      if (oldestKey) this.cache.delete(oldestKey);
-      else break;
+    this.cache.put(key, { kind: "ok", value: res });
+    this.knownKeys.delete(key);
+    this.knownKeys.add(key);
+    while (this.knownKeys.size > this.maxCacheEntries) {
+      const oldest = this.knownKeys.values().next().value;
+      if (!oldest) break;
+      this.knownKeys.delete(oldest);
     }
     return true;
   }
@@ -910,7 +938,7 @@ export class MoveService {
     if (this.isTerminated) return;
 
     // If cache already has the final complete result, nothing to do
-    const cached = this.cache.get(cacheKey);
+    const cached = this.cache.peek(cacheKey)?.value;
     if (cached?.complete) return;
 
     const isCustom = this.hasCustomOptions(options.options);
@@ -1051,10 +1079,8 @@ export class MoveService {
     );
 
     // 1. Check in-memory bounded cache
-    const cached = this.cache.get(key);
+    const cached = this.cache.peek(key)?.value;
     if (cached) {
-      this.cache.delete(key);
-      this.cache.set(key, cached);
       if (!cached.complete) {
         this.triggerPhaseBIfNeeded(options, repo, key);
       }
@@ -1250,7 +1276,7 @@ export class MoveService {
     headRev: string;
   }): Promise<MovesResponse | null> {
     const key = this.getCacheKey(pair.repoDir, pair.baseRev, pair.headRev);
-    const mem = this.cache.get(key);
+    const mem = this.cache.peek(key)?.value;
     if (mem && mem.complete) {
       return mem;
     }
@@ -1625,12 +1651,14 @@ export class MoveService {
   clearCache(repoDir?: string): void {
     if (!repoDir) {
       this.cache.clear();
+      this.knownKeys.clear();
       this.failedHistorical.clear();
       return;
     }
-    for (const key of Array.from(this.cache.keys())) {
+    for (const key of Array.from(this.knownKeys)) {
       if (key.startsWith(`${repoDir}::`)) {
         this.cache.delete(key);
+        this.knownKeys.delete(key);
       }
     }
     for (const key of Array.from(this.failedHistorical.keys())) {
@@ -1648,7 +1676,8 @@ export class MoveService {
     this.historicalQueue = [];
     this.runningHistoricalKey = null;
     this.historicalBudgetStart = null;
-    this.cache.clear();
+    this.cache.dispose();
+    this.knownKeys.clear();
     this.inFlight.clear();
     this.scopeSequences.clear();
     this.failedHistorical.clear();
@@ -1679,5 +1708,3 @@ export class MoveService {
     await Promise.all(toTerminate);
   }
 }
-
-export const defaultMoveService = new MoveService();

@@ -7,7 +7,14 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { initRepo, blobAt, sessionFor, startPrServer } from "./helpers/prServer.ts";
-import { MoveService } from "../src/moveService.ts";
+import { createDisposerScope } from "../src/cache.ts";
+import { MoveService as BaseMoveService, type MoveServiceOptions } from "../src/moveService.ts";
+
+class MoveService extends BaseMoveService {
+  constructor(options: Partial<MoveServiceOptions> = {}) {
+    super({ scope: options.scope ?? createDisposerScope(), ...options });
+  }
+}
 import { movedSinceReview } from "../src/movedSinceReview.ts";
 import { scopeCoverage } from "../src/coverage.ts";
 import type { ReviewState } from "../src/state.ts";

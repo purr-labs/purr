@@ -445,12 +445,12 @@ void test("writes must carry a projection identity for their rows and marks", as
 void test("write answer geometry must match identities when history settles after commit", async (t) => {
   resetUndo();
   const prev = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, "purr-round2-write-geometry-state-");
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-write-geometry-state-");
   t.after(() => {
     if (prev === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = prev;
   });
-  const root = tmpDir(t, "purr-round2-write-geometry-");
+  const root = tmpDir(t, "purr-write-geometry-");
   const { p2 } = buildShapes(root);
   const shallowFile = join(root, ".git", "shallow");
   writeFileSync(shallowFile, `${p2.change1}\n`);
@@ -494,12 +494,12 @@ void test("write answer geometry must match identities when history settles afte
 void test("a head write never labels a moved commit view's earlier rows with its new identity", async (t) => {
   resetUndo();
   const previous = process.env.PURR_STATE_DIR;
-  process.env.PURR_STATE_DIR = tmpDir(t, "purr-round3-head-write-state-");
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-head-write-state-");
   t.after(() => {
     if (previous === undefined) delete process.env.PURR_STATE_DIR;
     else process.env.PURR_STATE_DIR = previous;
   });
-  const root = tmpDir(t, "purr-round3-head-write-");
+  const root = tmpDir(t, "purr-head-write-");
   const { p2 } = buildShapes(root);
   const shallow = join(root, ".git", "shallow");
   writeFileSync(shallow, `${p2.change1}\n`);

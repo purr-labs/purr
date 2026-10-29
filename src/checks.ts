@@ -13,6 +13,7 @@ import type { StatusCheckRollupItem } from "./github.ts";
 /** Conclusions that make the whole rollup read as failing. Anything else
  * settled (SUCCESS, NEUTRAL, SKIPPED, STALE) is not a failure on its own —
  * GitHub's own PR checks tab treats them the same way. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: check failure conclusions
 const FAILURE_CONCLUSIONS = new Set([
   "FAILURE",
   "TIMED_OUT",
@@ -22,6 +23,7 @@ const FAILURE_CONCLUSIONS = new Set([
 ]);
 
 /** Legacy commit-status `state` values that mean "not settled yet". */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: pending status states
 const PENDING_STATUS_STATES = new Set(["PENDING", "EXPECTED"]);
 
 const asString = (value: unknown): string | undefined =>

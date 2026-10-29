@@ -23,9 +23,15 @@ import type {
   RemoteSearchState,
 } from "@purr/api-types";
 
-import { isNetworkError } from "./connectivity.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
-import { RateLimitedError } from "./github.ts";
+import {
+  classifyRemoteError,
+  classifyReservationDenial,
+  createCache,
+  type CacheAccount,
+  type Classified,
+  type DisposerScope,
+} from "./cache.ts";
 
 export interface PrIdentityDeps {
   /** `github.pullRequestIdentities` — ONE gh call for every ref. Rejects; this
@@ -35,20 +41,13 @@ export interface PrIdentityDeps {
    * by the state file's mtime (§3.4). Never spawns anything. */
   saved: (ref: PrRefPayload) => PrIdentity | null;
   budget: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
-  /** `account.generation()`: an answer that settles after the account changed
-   * is never cached, the same fence `browse.ts` keeps. */
-  generation?: () => number;
+  account: CacheAccount;
+  scope: DisposerScope;
   ttlMs?: number;
   now?: () => number;
 }
 
-export interface PrIdentityProvider {
-  (refs: PrRefPayload[]): Promise<PrIdentitiesPayload>;
-  /** Forgets every cached answer. The server calls it when the principal
-   * changes: an answer is one account's view, and a signed-out refusal cached
-   * across sign-in would leave every tab without its identity. */
-  dropCache: () => void;
-}
+export type PrIdentityProvider = (refs: PrRefPayload[]) => Promise<PrIdentitiesPayload>;
 
 /** `owner/repo#number`, the key the route was given and the key the payload
  * answers with — `sessions.refKey`'s form, spelled out here so this module
@@ -70,11 +69,6 @@ const ERROR_TTL_MS = 10_000;
  * hour window for one would wedge this key for up to an hour. */
 const BUDGET_BACKOFF_MS = 30_000;
 
-interface CacheEntry {
-  expiresAt: number;
-  promise: Promise<PrIdentitiesPayload>;
-}
-
 /**
  * Deduplicates and sorts `refs` into the cache key AND the request order, so
  * two clients naming the same tabs in different strip order share one call.
@@ -91,11 +85,22 @@ export const createPrIdentityProvider = ({
   remote,
   saved,
   budget,
-  generation,
+  account,
+  scope,
   ttlMs = 30_000,
   now = Date.now,
 }: PrIdentityDeps): PrIdentityProvider => {
-  const cache = new Map<string, CacheEntry>();
+  const cache = createCache<string, PrIdentitiesPayload>(
+    {
+      name: "prIdentity",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope, now },
+    (k) => k,
+  );
 
   /** The shared meter's last-known GraphQL headroom, riding every outcome —
    * same free ride `browse.ts` gives it, never a `gh api rate_limit` spend. */
@@ -112,28 +117,6 @@ export const createPrIdentityProvider = ({
     return identities;
   };
 
-  const expiryFor = (outcome: PrIdentitiesPayload): number => {
-    const { status, resetAt } = outcome.remote;
-    if (status === "budget") return now() + BUDGET_BACKOFF_MS;
-    if (status === "rate-limited") {
-      const at = resetAt === undefined ? NaN : Date.parse(resetAt);
-      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
-    }
-    if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
-    return now() + ttlMs;
-  };
-
-  const sweep = (): void => {
-    for (const [key, entry] of cache) {
-      if (now() >= entry.expiresAt) cache.delete(key);
-    }
-    while (cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest: string | undefined = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-  };
-
   const failed = (
     refs: readonly PrRefPayload[],
     outcome: RemoteSearchState,
@@ -143,17 +126,27 @@ export const createPrIdentityProvider = ({
   });
 
   /** ONE budget-gated gh call for the whole list. */
-  const run = async (refs: PrRefPayload[]): Promise<PrIdentitiesPayload> => {
+  const run = async (refs: PrRefPayload[]): Promise<Classified<PrIdentitiesPayload>> => {
+    const startGen = account.generation();
     // ONE reservation regardless of N: the whole point of the batched document
     // is that a 50-tab strip costs what a 1-tab strip costs (measured live: 1
     // point for 50 aliases).
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
-      return failed(refs, {
-        status: reservation.reason,
-        ...(reservation.resetAt === undefined ? {} : { resetAt: reservation.resetAt }),
-        remaining: remaining(),
+      const denial = classifyReservationDenial(reservation, {
+        now,
+        errorTtlMs: ERROR_TTL_MS,
+        budgetBackoffMs: BUDGET_BACKOFF_MS,
       });
+      return {
+        kind: "failure",
+        value: failed(refs, {
+          status: denial.reason,
+          ...(denial.resetAt === undefined ? {} : { resetAt: denial.resetAt }),
+          remaining: remaining(),
+        }),
+        retryAt: denial.retryAt,
+      };
     }
     try {
       const answered = await remote(refs);
@@ -161,57 +154,81 @@ export const createPrIdentityProvider = ({
       // could not answer keeps whatever purr knew from the last time this PR
       // was open, and every key it did answer wins.
       return {
-        identities: { ...savedFallbacks(refs), ...answered },
-        remote: { status: "ok", remaining: remaining() },
+        kind: "ok",
+        value: {
+          identities: { ...savedFallbacks(refs), ...answered },
+          remote: { status: "ok", remaining: remaining() },
+        },
       };
     } catch (error) {
-      if (error instanceof RateLimitedError) {
-        // Tell the gate, not just this cache entry: the NEXT boot in the
-        // window must be refused without spawning at all.
-        if (error.resetAt !== undefined) budget.markExhausted("graphql", error.resetAt);
-        return failed(refs, {
-          status: "rate-limited",
-          ...(error.resetAt === undefined ? {} : { resetAt: error.resetAt }),
-          remaining: remaining(),
-        });
-      }
-      if (isNetworkError(error)) {
-        return failed(refs, { status: "offline", remaining: remaining() });
-      }
-      return failed(refs, {
-        status: "error",
-        message: error instanceof Error ? error.message : String(error),
-        remaining: remaining(),
+      const classified = classifyRemoteError(error, {
+        startGen,
+        account,
+        budget,
+        resource: "graphql",
+        now,
+        errorTtlMs: ERROR_TTL_MS,
       });
+      if (classified.kind === "rate-limited") {
+        return {
+          kind: "failure",
+          value: failed(refs, {
+            status: "rate-limited",
+            ...(classified.resetAt === undefined ? {} : { resetAt: classified.resetAt }),
+            remaining: remaining(),
+          }),
+          retryAt: classified.retryAt,
+        };
+      }
+      if (classified.kind === "account") {
+        return {
+          kind: "account",
+          value: failed(refs, {
+            status: "error",
+            message: classified.error.message,
+            remaining: remaining(),
+          }),
+        };
+      }
+      if (classified.kind === "offline") {
+        return {
+          kind: "failure",
+          value: failed(refs, { status: "offline", remaining: remaining() }),
+          retryAt: classified.retryAt,
+        };
+      }
+      return {
+        kind: "failure",
+        value: failed(refs, {
+          status: "error",
+          message:
+            classified.error instanceof Error ? classified.error.message : String(classified.error),
+          remaining: remaining(),
+        }),
+        retryAt: classified.retryAt,
+      };
     }
   };
 
-  const provider = async (refs: PrRefPayload[]): Promise<PrIdentitiesPayload> => {
+  const provider: PrIdentityProvider = async (
+    refs: PrRefPayload[],
+  ): Promise<PrIdentitiesPayload> => {
     const wanted = dedupe(refs);
     if (wanted.length === 0)
       return { identities: {}, remote: { status: "ok", remaining: remaining() } };
     const key = wanted.map(identityKey).join(",");
-    const hit = cache.get(key);
-    if (hit && now() < hit.expiresAt) return hit.promise;
-    sweep();
-    const startGen = generation?.();
-    const entry: CacheEntry = { expiresAt: now() + ttlMs, promise: run(wanted) };
-    cache.set(key, entry);
-    void entry.promise.then(
-      (outcome) => {
-        if (cache.get(key) !== entry) return;
-        if (generation && generation() !== startGen) {
-          cache.delete(key);
-          return;
-        }
-        entry.expiresAt = expiryFor(outcome);
-      },
-      () => {
-        if (cache.get(key) === entry) cache.delete(key);
-      },
-    );
-    return entry.promise;
+    const answer = await cache.get(key, () => run(wanted));
+    if (answer.kind === "failure" && answer.retryAt !== undefined) {
+      return {
+        ...answer.value,
+        remote: {
+          ...answer.value.remote,
+          nextAttemptAt: new Date(answer.retryAt).toISOString(),
+        },
+      };
+    }
+    return answer.value;
   };
 
-  return Object.assign(provider, { dropCache: () => cache.clear() });
+  return provider;
 };

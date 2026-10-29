@@ -7,6 +7,7 @@ import type {
 } from "@purr/api-types";
 import type { Outbound } from "./fetch.ts";
 import type { TtlCache } from "./cache.ts";
+import type { DisposerScope } from "../cache.ts";
 import type { DeclaredDependency, EcosystemId, LockEntry, ManifestReader } from "./types.ts";
 import type { InsightQuery } from "./insight.ts";
 import type { ChangeCaps } from "./changes.ts";
@@ -42,6 +43,7 @@ export interface ManifestContext {
   path: string;
   owner: string;
   caps: ChangeCaps;
+  ownerScope?: DisposerScope;
 }
 
 /** Whatever one ecosystem prepared for one manifest at one side (opaque to changes.ts), plus notes to surface. */

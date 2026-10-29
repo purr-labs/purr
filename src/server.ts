@@ -19,7 +19,6 @@ import {
   ensureScopeRevs,
   ensureScopes,
   validateScope,
-  defaultScopeDeps,
   type ScopeDeps,
   resolvedScope,
   resolvedHeadScope,
@@ -40,7 +39,7 @@ import { assetProxyEntry, isPlainHttps } from "@purr/github-refs";
 
 import * as git from "./git.ts";
 import { terminalSafe } from "./terminalText.ts";
-import { bodyOf, REPO_MISSING_MESSAGE, responseError, type RouteScope } from "./responseErrors.ts";
+import { bodyOf, responseError, type RouteScope } from "./responseErrors.ts";
 import { advanceHistoryGeneration } from "./historyGeneration.ts";
 import { parentEntryOf, parentMapOf, type ParentEntry } from "./parentMap.ts";
 import * as review from "./review.ts";
@@ -67,7 +66,7 @@ import {
   type ReviewWrite,
 } from "./reviewWrites.ts";
 import type { OperationRegistry } from "./operations.ts";
-import { planCarryOver, strandedRevisions } from "./carryOver.ts";
+import { planCarryOver, strandedRevisions, type CarryOverEnv } from "./carryOver.ts";
 import { computeChecksRollup } from "./checks.ts";
 import { deriveLifecycle, deriveReviewState } from "./reviewState.ts";
 import { BadRequest, requireCommit, requireRange, requireSince } from "./scope.ts";
@@ -102,6 +101,19 @@ import {
   isUnauthorized,
 } from "./githubErrors.ts";
 import { defaultConnectivity, isNetworkError, type Connectivity } from "./connectivity.ts";
+import {
+  createCache,
+  createDisposerScope,
+  createPartitionedCache,
+  createWeakCache,
+  createWeakOwnerMemo,
+  registerAccountScoped,
+  type Cache,
+  type Classified,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
+import type { BaseChangeDeps } from "./baseChange.ts";
 import * as attachments from "./attachments.ts";
 import * as outbox from "./outbox.ts";
 import { createReviewPublisher } from "./reviewPublisher.ts";
@@ -136,12 +148,15 @@ import {
   isKnownAttachmentRepo,
   isManagedCloneDir,
   isValidRepoSegment,
+  LocalCopyGoneError,
   mergeRecentPrs,
   parsePrRef,
   refKey,
   UnmanagedCloneError,
   type PrRef,
   type SessionEntry,
+  type ViewerRefreshOutcome,
+  type SessionManager,
 } from "./sessions.ts";
 import { createPrSearcher, createRecentsProvider, parseScopeParam } from "./search.ts";
 import {
@@ -169,6 +184,7 @@ import {
 import type { Deepener } from "./deepen.ts";
 import { LaneBusyError } from "./fetchQueue.ts";
 import * as sessionCache from "./sessionCache.ts";
+import type { SessionCacheDeps } from "./sessionCache.ts";
 import { MoveService, StaleScopeError, MoveNotFoundError } from "./moveService.ts";
 import { withWriteLease } from "./writeLease.ts";
 import { HighlightService } from "./highlightService.ts";
@@ -275,7 +291,7 @@ import type {
   DescriptionPatchResult,
   DescriptionPayload,
 } from "@purr/api-types";
-import { cachedDependencyChanges, dependencyChanges } from "./dependencies/changes.ts";
+import { dependencyChanges } from "./dependencies/changes.ts";
 import {
   createInsightService,
   validateInsightQuery,
@@ -321,6 +337,7 @@ const MIME: Record<string, string> = {
 };
 
 /** Media types purr serves from PR or comment bytes as themselves: passive images only. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: passive media types set
 const PASSIVE_MEDIA_TYPES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
@@ -396,6 +413,16 @@ export class OutboxConflictError extends Error {
   }
 }
 
+/** Thrown when a request carries an out-of-date snapshot id; mapped to HTTP 409 { code: "snapshot-changed", snapshotId }. */
+export class SnapshotChangedError extends Error {
+  readonly snapshotId: string;
+  constructor(snapshotId: string, message = "snapshot changed") {
+    super(message);
+    this.name = "SnapshotChangedError";
+    this.snapshotId = snapshotId;
+  }
+}
+
 /** Thrown when move comparison detection is still in flight; mapped to HTTP 409 { pending: true }. */
 export class MoveComparisonPendingError extends Error {
   constructor(message = "detection pending") {
@@ -421,6 +448,7 @@ class OfflineError extends Error {
  * GitHub's own attachment buckets. Exact names: S3 bucket names are global and
  * anyone can create `github-<anything>`, so a pattern would admit attacker buckets.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: github asset buckets set
 const GITHUB_ASSET_BUCKETS: ReadonlySet<string> = new Set([
   "github-production-user-asset-6210df.s3.amazonaws.com",
   "github-production-repository-file-5c1aeb.s3.amazonaws.com",
@@ -577,6 +605,7 @@ const fetchAsset = async (
  * merging on github.com instead, and the cost of under-triggering is exactly the
  * thing the switch exists to prevent.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: merge enabled values set
 const MERGE_ENABLED_VALUES: ReadonlySet<string> = new Set(["0", "false", "no", "off"]);
 
 /**
@@ -809,8 +838,23 @@ export const requireLineRange = (
  * blame content this PR's clone happens to have fetched but has no business
  * exposing here.
  */
-/** The PR's commits with their parents, built once per parent map (a re-read makes a new one). */
-const prCommitRefs = new WeakMap<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>();
+const prCommitRefsCacheOf = createWeakOwnerMemo<
+  DisposerScope,
+  Cache<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>
+>((scope) =>
+  createWeakCache<ReadonlyMap<string, ParentEntry>, PrCommitRef[]>(
+    {
+      name: "server-pr-commit-refs",
+      invalidation: {
+        on: "never",
+        why: "immutable commit parent relationships",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+    },
+    { scope },
+  ),
+);
 
 /** `rev` as a commit oid, else as any object oid; null when the clone can't resolve it. */
 const resolveRev = async (dir: string, rev: string): Promise<string | null> =>
@@ -818,16 +862,17 @@ const resolveRev = async (dir: string, rev: string): Promise<string | null> =>
   (await git.gitOrNull(...git.inDir(dir, ["rev-parse", "--verify", rev])))?.trim() ??
   null;
 
-const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
+export const prCommitRefsOf = async (session: Session): Promise<PrCommitRef[]> => {
   const map = await parentMapOf(session);
-  let refs = prCommitRefs.get(map);
-  if (!refs) {
-    refs = [];
-    for (const commit of session.pr.commits) {
-      refs.push({ oid: commit.oid, parents: (await parentEntryOf(session, commit.oid)).parents });
-    }
-    prCommitRefs.set(map, refs);
+  const scope = review.sessionScopeOf(session);
+  const cache = prCommitRefsCacheOf(scope);
+  const peeked = cache.peek(map);
+  if (peeked) return peeked.value;
+  const refs: PrCommitRef[] = [];
+  for (const commit of session.pr.commits) {
+    refs.push({ oid: commit.oid, parents: (await parentEntryOf(session, commit.oid)).parents });
   }
+  cache.put(map, { kind: "ok", value: refs });
   return refs;
 };
 
@@ -1684,6 +1729,7 @@ const sessionPayloadOf = async (
     const complete = !collector.incomplete;
     const top = undoTop(reviewKey(session));
     return {
+      snapshotId: session.snapshotId,
       repo: session.repo,
       base: session.base,
       head: session.head,
@@ -1754,8 +1800,8 @@ export const PENDING_DISCARD_WINDOW_MS = 30_000;
  * read past the window, and any actively-reviewed PR is read constantly.
  */
 /** Records that WE just discarded the pending review for `key` (a PR). */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: fallback pending comment discards
 const fallbackPendingDiscards = new Map<string, number>();
-const fallbackLastReviewPayloads = new Map<string, ReviewPayload>();
 
 export const recordPendingDiscard = (
   key: string,
@@ -1837,11 +1883,11 @@ const outboxFor = (session: Session): outbox.Outbox | null =>
  * PR's outbox merged in as `local` comments, flagged `offline` so the UI can
  * say so instead of presenting stale data as fresh.
  */
-const offlineReviewPayload = (
+export const offlineReviewPayload = (
   session: Session,
-  lastReviews: Map<string, ReviewPayload> = fallbackLastReviewPayloads,
+  lastReviews?: Cache<string, ReviewPayload>,
 ): ReviewPayload => {
-  const cached = lastReviews.get(prKey(session)) ?? EMPTY_REVIEW;
+  const cached = lastReviews?.peek(prKey(session))?.value ?? EMPTY_REVIEW;
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
   return { ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal), offline: true };
@@ -1853,14 +1899,16 @@ export const reviewPayload = async (
   deps?: {
     github: GitHub;
     connectivity: Connectivity;
-    lastReviewPayloads?: Map<string, ReviewPayload>;
+    lastReviewPayloads?: Cache<string, ReviewPayload>;
     pendingDiscards?: Map<string, number>;
   },
 ): Promise<ReviewPayload> => {
-  const gh = deps?.github ?? session.deps?.github;
+  const sDeps = session.deps;
+  const effectiveDeps = deps ?? sDeps;
+  const gh = effectiveDeps?.github;
   if (!gh) throw new Error("reviewPayload requires a github client");
-  const conn = deps?.connectivity ?? session.deps?.connectivity ?? defaultConnectivity;
-  const lastReviews = deps?.lastReviewPayloads ?? fallbackLastReviewPayloads;
+  const conn = effectiveDeps?.connectivity ?? defaultConnectivity;
+  const lastReviews = deps?.lastReviewPayloads;
   const discards = deps?.pendingDiscards ?? fallbackPendingDiscards;
   // Known-offline: answer from the fallback immediately rather than spending
   // three gh timeouts per read — the poller (and any other gh call) is the
@@ -1909,7 +1957,7 @@ export const reviewPayload = async (
     throw error;
   }
   if (gh.account.generation() === startGen) {
-    lastReviews.set(prKey(session), payload);
+    lastReviews?.put(prKey(session), { kind: "ok", value: payload });
   }
   const reconciled = reconcile
     ? reconcilePendingComments(payload, prKey(session), undefined, discards)
@@ -1968,7 +2016,7 @@ const mentionableFrom = (
 export const mentionParticipants = async (
   session: Session,
   fetchReviewPayload: (session: Session) => Promise<ReviewPayload> = reviewPayload,
-): Promise<MentionableUser[]> => {
+): Promise<Classified<MentionableUser[]>> => {
   // `is_bot`/`url` come from `gh pr view --json author` (normalized in
   // `github.ts#normalizeGhAuthor`) — the same real-actor-type source every
   // OTHER participant below reads, so a bot-authored PR (e.g. opened by
@@ -2008,9 +2056,12 @@ export const mentionParticipants = async (
       if (event.type === "review") record(event.actor, event.actorIsBot, event.actorUrl);
     }
     if (prAuthor) commenters.delete(prAuthor.login);
-    return [...author, ...commenters.values()];
-  } catch {
-    return author;
+    return { kind: "ok", value: [...author, ...commenters.values()] };
+  } catch (error) {
+    if (error instanceof SignedOutError || error instanceof AccountChangedError) {
+      return { kind: "account", value: author };
+    }
+    return { kind: "failure", value: author };
   }
 };
 
@@ -2220,8 +2271,10 @@ type PrRouteHandler = (
   req: IncomingMessage,
   gh?: GitHub,
   lease?: Lease,
+  opts?: { rebuilt?: boolean },
 ) => unknown;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: mutation routes set
 const MUTATION_ROUTES = new Set([
   "POST review/comments",
   "PATCH review/comments",
@@ -2249,6 +2302,39 @@ const MUTATION_ROUTES = new Set([
   "DELETE review/reviewers",
   "POST review/assignees",
   "DELETE review/assignees",
+]);
+
+/**
+ * PR-scoped routes bound to a specific session snapshot (matrix §2).
+ * Only bound when the request carries `snapshot=<id>`.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: snapshot bound routes set
+const SNAPSHOT_BOUND_ROUTES = new Set([
+  "GET session",
+  "GET commit-checks",
+  "GET diff",
+  "POST diff/bulk",
+  "GET shape",
+  "GET moves",
+  "GET moves/compare",
+  "GET moves/since-review",
+  "GET moves/since-review/compare",
+  "GET range",
+  "GET marks",
+  "GET blame",
+  "GET linemap",
+  "GET lines",
+  "GET history",
+  "GET blob",
+  "GET highlight",
+  "POST highlight/bulk",
+  "GET commit",
+  "GET commit/next",
+  "GET commit/diff",
+  "GET search",
+  "GET notes",
+  "GET annotations",
+  "GET dependencies",
 ]);
 
 interface OpenBody {
@@ -2420,17 +2506,56 @@ export const asAttachmentBody = (body: unknown): AttachmentRequest => {
  * gh calls are async — this runs on request paths, where a synchronous gh
  * exec would stall every other request for its duration.
  */
-const recentPrs = async (gh: GitHub): Promise<RecentPr[]> => {
-  const cwdRepo = await gh.currentRepoOrNull();
+const recentPrs = async (gh: GitHub): Promise<Classified<RecentPr[]>> => {
+  const curState = gh.account.state();
+  if (curState.kind !== "signed-in") {
+    return {
+      kind: "account",
+      value: mergeRecentPrs(store.listSessions(gh.account.host().host), null, []),
+    };
+  }
+  let cwdRepo: string | null = null;
+  let degraded = false;
+  try {
+    cwdRepo = await gh.currentRepo();
+  } catch (err) {
+    if (
+      err instanceof SignedOutError ||
+      err instanceof AccountChangedError ||
+      err instanceof AccountNotWritableError
+    ) {
+      return {
+        kind: "account",
+        value: mergeRecentPrs(store.listSessions(gh.account.host().host), null, []),
+      };
+    }
+    if (err instanceof Error && err.message === "unable to determine current repository") {
+      cwdRepo = null;
+    } else {
+      degraded = true;
+    }
+  }
+
   let openPrs: PullRequestListItem[] = [];
   if (cwdRepo) {
     try {
       openPrs = await gh.listPullRequests();
-    } catch {
-      // degrade to saved sessions
+    } catch (error) {
+      if (
+        error instanceof SignedOutError ||
+        error instanceof AccountChangedError ||
+        error instanceof AccountNotWritableError
+      ) {
+        return {
+          kind: "account",
+          value: mergeRecentPrs(store.listSessions(gh.account.host().host), cwdRepo, []),
+        };
+      }
+      degraded = true;
     }
   }
-  return mergeRecentPrs(store.listSessions(gh.account.host().host), cwdRepo, openPrs);
+  const prs = mergeRecentPrs(store.listSessions(gh.account.host().host), cwdRepo, openPrs);
+  return degraded ? { kind: "failure", value: prs } : { kind: "ok", value: prs };
 };
 
 /**
@@ -2688,7 +2813,8 @@ const MAX_OLDER_REVIEW_PAGES = 20;
  * settles, so the NEXT page (needed by a caller whose oid is still missing)
  * starts a fresh run rather than reusing a finished one.
  */
-const olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight older reviews paging
+let olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
 
 /**
  * Every page fetched so far, this session — shared across every request,
@@ -2696,15 +2822,43 @@ const olderReviewsInFlight = new WeakMap<Session, Promise<boolean>>();
  * budget per session rather than one per caller. Once it is spent, further
  * pages are refused with no network at all.
  */
-const olderReviewPagesFetched = new WeakMap<Session, number>();
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: older review page count index
+let olderReviewPagesFetched = new WeakMap<Session, number>();
 
-const dependenciesCache = new WeakMap<
-  Session,
-  Map<
-    string,
-    Promise<{ items: DependencyChangeItem[]; notes: { path: string | null; message: string }[] }>
-  >
+type DependenciesResult = {
+  items: DependencyChangeItem[];
+  notes: { path: string | null; message: string }[];
+};
+
+// oxlint-disable-next-line purr/no-adhoc-state -- index: dependencies caches by scope
+const dependenciesCachesByScope = new WeakMap<
+  DisposerScope,
+  PartitionedCache<Session, string, DependenciesResult>
 >();
+
+const dependenciesCacheOf = (
+  scope: DisposerScope,
+): PartitionedCache<Session, string, DependenciesResult> => {
+  let cache = dependenciesCachesByScope.get(scope);
+  if (!cache) {
+    cache = createPartitionedCache<Session, string, DependenciesResult>(
+      {
+        name: "dependencies-changes",
+        invalidation: {
+          on: "never",
+          why: "manifest diff between immutable git revisions in session",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 32,
+      },
+      { scope },
+      (k) => k,
+    );
+    dependenciesCachesByScope.set(scope, cache);
+  }
+  return cache;
+};
 
 /**
  * Fetches ONE page of older submitted reviews (`github.olderReviewCommits`)
@@ -2800,9 +2954,17 @@ export const ensureScopesForRequest = async (
   url: URL,
   body: unknown,
   params: readonly ScopeParam[],
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
   gh?: GitHub,
 ): Promise<void> => {
+  const effectiveScopeDeps =
+    deps ??
+    session.deps?.scopeDeps ??
+    createScopeDeps({
+      account: session.account,
+      scope: review.sessionScopeOf(session),
+      connectivity: session.deps?.connectivity,
+    });
   const scopes: Scope[] = [];
   for (const scope of scopesOfRequest(url, body, params)) {
     if (scope.kind === "since") {
@@ -2816,21 +2978,22 @@ export const ensureScopesForRequest = async (
         );
       while (!known()) {
         const before = session.reviewCommitsBefore;
-        const client = gh ?? session.deps?.github;
-        if (typeof before !== "string" || !deps.isOnline() || !client) break;
+        const sDeps = session.deps;
+        const client = gh ?? sDeps?.github;
+        if (typeof before !== "string" || !effectiveScopeDeps.isOnline() || !client) break;
         if (!(await pageOlderReviews(session, before, client))) break;
       }
       if (!known()) continue;
     } else {
       try {
-        validateScope(session, scope);
+        validateScope(session, scope, effectiveScopeDeps);
       } catch {
         continue;
       }
     }
     scopes.push(scope);
   }
-  await ensureScopes(session, scopes, deps);
+  await ensureScopes(session, scopes, effectiveScopeDeps);
 };
 
 /** Splits `owner/name` on its first `/`. Local git only; never a validation gate. */
@@ -2864,8 +3027,16 @@ const scopeChangedEvent = (
  * chained, not shared, so a reconcile that started before history completed
  * can't stand in for one that needs to re-resolve.
  */
-const reconciles = new WeakMap<Session, Promise<boolean>>();
-const historyCompletedSessions = new WeakSet<Session>();
+let reconcileEpoch = 0;
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight session reconciliations
+let reconciles = new WeakMap<Session, Promise<boolean>>();
+let historyCompletedSessions = new WeakSet<Session>();
+
+export const resetReconciles = (newEpoch = reconcileEpoch + 1): void => {
+  reconcileEpoch = newEpoch;
+  reconciles = new WeakMap();
+  historyCompletedSessions = new WeakSet();
+};
 
 /** Resolves true when a scope's baseline moved, so the caller drops the
  * session's served views (the commit rows carry merge-commit baselines). */
@@ -2873,12 +3044,21 @@ export const reconcileScopes = (
   session: Session,
   historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: ScopeBaselineChangedEvent) => void,
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<boolean> => {
+  const effectiveScopeDeps =
+    deps ??
+    session.deps?.scopeDeps ??
+    createScopeDeps({
+      account: session.account,
+      scope: review.sessionScopeOf(session),
+      connectivity: session.deps?.connectivity,
+    });
+  const epoch = reconcileEpoch;
   const previous = reconciles.get(session) ?? Promise.resolve(false);
   const next = previous
     .catch(() => false)
-    .then(() => reconcileOnce(session, historyComplete, publish, deps));
+    .then(() => reconcileOnce(session, historyComplete, publish, effectiveScopeDeps, epoch));
   reconciles.set(session, next);
   const clear = (): void => {
     if (reconciles.get(session) === next) reconciles.delete(session);
@@ -2892,17 +3072,33 @@ const reconcileOnce = async (
   historyComplete: (dir: string) => boolean | Promise<boolean>,
   publish: (event: ScopeBaselineChangedEvent) => void,
   deps: ScopeDeps,
+  epoch: number,
 ): Promise<boolean> => {
+  const gen = deps.account?.generation();
+  const stillCurrent = () =>
+    epoch === reconcileEpoch && (gen === undefined || deps.account?.generation() === gen);
+
+  if (!stillCurrent()) return false;
+
   if (
     session.dir &&
     !historyCompletedSessions.has(session) &&
     (await historyComplete(session.dir))
   ) {
-    historyCompletedSessions.add(session);
-    await publishOn(session, () => {
-      advanceHistoryGeneration(session);
-    });
+    if (stillCurrent()) {
+      historyCompletedSessions.add(session);
+      await publishOn(
+        session,
+        () => {
+          advanceHistoryGeneration(session);
+        },
+        { stillCurrent },
+      );
+    }
   }
+
+  if (!stillCurrent()) return false;
+
   let moved: ResolvedScope[] = [];
   if (hasProvisionalScopes(session) && (await historyComplete(session.dir))) {
     try {
@@ -2914,19 +3110,26 @@ const reconcileOnce = async (
       );
       moved = await settleProvisionalAs(session, "git", deps);
     }
-    if (moved.length > 0) await review.invalidateCommitShapes(session);
-    for (const resolved of moved) publish(scopeChangedEvent(session, resolved));
+    if (moved.length > 0) await review.invalidateCommitShapes(session, { stillCurrent });
+    if (stillCurrent()) {
+      for (const resolved of moved) publish(scopeChangedEvent(session, resolved));
+    }
   }
-  // A since R that couldn't load and is due again (back online, or past the
-  // fetch cooldown), whoever's review it is: retried, and the client told.
+
+  if (!stillCurrent()) return false;
+
   for (const scope of dueScopes(session, deps)) {
+    if (!stillCurrent()) break;
     const before = await resolvedScope(session, scope);
     const after = await ensureScope(session, scope, deps);
     if (resolutionOf(after) !== resolutionOf(before)) {
       moved.push(after);
-      publish(scopeChangedEvent(session, after));
+      if (stillCurrent()) publish(scopeChangedEvent(session, after));
     }
   }
+
+  if (!stillCurrent()) return false;
+
   const last = session.lastReview;
   if (!last) return moved.length > 0;
   const since: Scope = { kind: "since", oid: last.reviewedOid };
@@ -2939,15 +3142,23 @@ const reconcileOnce = async (
     last.baseChanged,
     deps,
   );
-  if (!isDeepStrictEqual(rebuilt, session.lastReview)) {
-    await publishOn(session, () => {
-      session.lastReview = rebuilt;
-    });
+  if (!isDeepStrictEqual(rebuilt, session.lastReview) && stillCurrent()) {
+    await publishOn(
+      session,
+      () => {
+        session.lastReview = rebuilt;
+      },
+      { stillCurrent },
+    );
   }
   const changed =
     rebuilt.baseline !== last.baseline || rebuilt.baselineReason !== last.baselineReason;
-  if (changed && !refreshed)
-    publish(scopeChangedEvent(session, await resolvedScope(session, since)));
+  if (changed && !refreshed && stillCurrent()) {
+    const resolved = await resolvedScope(session, since, deps);
+    if (stillCurrent()) {
+      publish(scopeChangedEvent(session, resolved));
+    }
+  }
   return moved.length > 0;
 };
 
@@ -2956,7 +3167,7 @@ export const resolveShallowScopes = async (
   dir: string,
   publish: (event: ScopeBaselineChangedEvent) => void,
   onMoved: (session: Session) => void = () => {},
-  deps: ScopeDeps = defaultScopeDeps,
+  deps?: ScopeDeps,
 ): Promise<void> => {
   for (const session of sessions) {
     if (session.dir !== dir) continue;
@@ -2972,7 +3183,9 @@ const revParamsOf = (url: URL): string[] =>
   });
 
 /** Module-level registry exposing session managers for test use without mutating Server objects. */
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server session test inspection registry
 const serverSessions = new WeakMap<Server, import("./sessions.ts").SessionManager>();
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: server poller test inspection registry
 const serverPollers = new WeakMap<Server, import("./poller.ts").Poller>();
 
 /** Returns the SessionManager instance for a running server (for test use only). */
@@ -3134,6 +3347,174 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
   };
 };
 
+export type { ViewerRefreshOutcome };
+
+export interface RefreshViewerStateDeps {
+  account: Account;
+  connectivity: Connectivity;
+  github: GitHub;
+  baseChangeDeps?: BaseChangeDeps;
+  scopeDeps?: ScopeDeps;
+  serverDisposerScope?: DisposerScope;
+  useSessionCache?: boolean;
+  sessionCacheDeps?: SessionCacheDeps;
+  sessions: SessionManager;
+  getReviewPayload: (s: Session, reconcile?: boolean) => Promise<ReviewPayload>;
+}
+
+export const refreshViewerState = async (
+  ref: PrRef,
+  entry: SessionEntry,
+  deps: RefreshViewerStateDeps,
+): Promise<ViewerRefreshOutcome> => {
+  const gen = deps.account.generation();
+  const session = entry.session;
+
+  const isStale = () => deps.account.generation() !== gen || deps.sessions.peekEntry(ref) !== entry;
+  const failureOutcome = (err?: unknown): ViewerRefreshOutcome =>
+    err instanceof AccountChangedError || err instanceof SignedOutError || isStale()
+      ? "stale"
+      : "failed";
+
+  try {
+    // 2. Prepares scope state without installing viewer fields
+    const lastReviewResult = await review.readLastReview(session, {
+      github: deps.github,
+      connectivity: deps.connectivity,
+      baseChangeDeps: deps.baseChangeDeps,
+      scopeDeps: deps.scopeDeps,
+      scope: deps.serverDisposerScope,
+    });
+    if (lastReviewResult.kind === "failed") {
+      return failureOutcome();
+    }
+
+    const payload = await deps.getReviewPayload(session, true);
+    if (payload.offline) {
+      return failureOutcome();
+    }
+
+    if (isStale()) {
+      return "stale";
+    }
+
+    // 3. Publish in one step
+    let installed = false;
+    const curState = deps.account.state();
+    const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+    const viewerLogin =
+      lastReviewResult.viewerLogin ?? (curPrincipal ? curPrincipal.login : undefined);
+    const lastReview = lastReviewResult.kind === "found" ? lastReviewResult.lastReview : null;
+    const reviewCommits =
+      lastReviewResult.kind === "found" ? lastReviewResult.reviewCommits : undefined;
+    const reviewCommitsBefore =
+      lastReviewResult.kind === "found" ? lastReviewResult.reviewCommitsBefore : undefined;
+
+    const pub = await session.ledger.publish({
+      expectCurrent: session,
+      stillCurrent: () => !isStale(),
+      install: () => {
+        session.principal = curPrincipal ?? undefined;
+        session.viewerLogin = viewerLogin;
+        session.lastReview = lastReview;
+        session.reviewCommits = reviewCommits;
+        session.reviewCommitsBefore = reviewCommitsBefore;
+        entry.reviewPayload = payload;
+        entry.reviewPayloadStale = false;
+        entry.viewerStale = false;
+        installed = true;
+      },
+    });
+
+    if (!installed || pub.abandoned) {
+      return "stale";
+    }
+
+    // 4. Persist through writer context
+    if (deps.useSessionCache !== false) {
+      const host =
+        session.account?.host().host ?? session.principal?.host ?? deps.account.host().host;
+      const writeRes = sessionCache.saveSession(
+        ref,
+        session,
+        payload,
+        host,
+        {
+          ...(deps.sessionCacheDeps ?? sessionCache.defaultSessionCacheDeps),
+          account: deps.account,
+        },
+        {
+          principal: curPrincipal,
+          generation: gen,
+          viewerStale: false,
+        },
+      );
+      if (writeRes.outcome === "disk-failed") {
+        console.error(`purr: failed to save session cache for ${refKey(ref)}:`, writeRes.error);
+      }
+    }
+
+    // 5. Viewed import with untouched-file check and guarded publication
+    try {
+      await review.importViewedStates(session, {
+        github: deps.github,
+        connectivity: deps.connectivity,
+        baseChangeDeps: deps.baseChangeDeps,
+        scopeDeps: deps.scopeDeps,
+        account: deps.account,
+        scope: deps.serverDisposerScope,
+      });
+    } catch {
+      // Best effort
+    }
+
+    return "published";
+  } catch (error) {
+    return failureOutcome(error);
+  }
+};
+
+export const triggerViewerRefresh = (
+  ref: PrRef,
+  entry: SessionEntry,
+  account: Pick<Account, "generation">,
+  refreshFn: (ref: PrRef, entry: SessionEntry) => Promise<ViewerRefreshOutcome>,
+  now: () => number = () => Date.now(),
+): void => {
+  if (!entry.viewerStale) return;
+  const curGen = account.generation();
+  const existingFlight = entry.viewerRefresh;
+  const isSameGenFlight = existingFlight && existingFlight.generation === curGen;
+  const recentAttemptSameGen =
+    entry.lastViewerRefreshGeneration === curGen &&
+    entry.lastViewerRefreshAttemptAt !== undefined &&
+    now() - entry.lastViewerRefreshAttemptAt < 60_000;
+
+  if (isSameGenFlight || recentAttemptSameGen) return;
+
+  const flightGen = curGen;
+  entry.lastViewerRefreshGeneration = flightGen;
+  entry.lastViewerRefreshAttemptAt = now();
+  const flightPromise = refreshFn(ref, entry);
+  const flightRecord = {
+    generation: flightGen,
+    entry,
+    promise: flightPromise,
+  };
+  entry.viewerRefresh = flightRecord;
+
+  const cleanup = () => {
+    if (entry.viewerRefresh === flightRecord) {
+      entry.viewerRefresh = undefined;
+    }
+  };
+
+  void flightPromise.then(
+    () => cleanup(),
+    () => cleanup(),
+  );
+};
+
 export const startServer = async ({
   initial,
   launchTarget,
@@ -3160,6 +3541,10 @@ export const startServer = async ({
   account: explicitAccount,
   deviceFlow: explicitDeviceFlow,
 }: StartServerOptions): Promise<PurrServer> => {
+  const serverDisposerScope = createDisposerScope();
+  if (unadmittedRootGithub.scope) {
+    serverDisposerScope.add(() => unadmittedRootGithub.scope?.dispose());
+  }
   mkdirSync(store.stateDir(), { recursive: true });
   loadWhitespaceMode();
   let mergeService: MergeService;
@@ -3169,13 +3554,16 @@ export const startServer = async ({
   // createGitHubContext): requests must not race the initial verification
   // and observe a transient unverified state.
   await account.ready;
-  const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity);
+  const dispatch = getOrCreateAppDispatch(unadmittedRootGithub, connectivity, {
+    account,
+    scope: serverDisposerScope,
+  });
   const pendingDiscards = dispatch.pendingDiscards;
   const mergesInFlight = dispatch.mergesInFlight;
   const lastReviewPayloads = dispatch.lastReviewPayloads;
   const viewedSyncInstance = dispatch.viewedSync;
   const baseChangeDeps = dispatch.baseChangeDeps;
-  const scopeDeps = createScopeDeps({ connectivity, account });
+  const scopeDeps = createScopeDeps({ connectivity, account, scope: serverDisposerScope });
   const requireOnline = (): void => {
     if (!connectivity.isOnline()) throw new OfflineError();
   };
@@ -3193,20 +3581,35 @@ export const startServer = async ({
   const dependencyInsight =
     explicitDependencyInsight ??
     createInsightService({
-      outbound: createOutbound({ fetch: globalThis.fetch, now: () => Date.now() }),
-      cache: createTtlCache({ now: () => Date.now(), dir: join(getCacheDir(), "dependencies") }),
+      outbound: createOutbound({
+        fetch: globalThis.fetch,
+        now: () => Date.now(),
+        scope: serverDisposerScope,
+      }),
+      cache: createTtlCache({
+        now: () => Date.now(),
+        dir: join(getCacheDir(), "dependencies"),
+        scope: serverDisposerScope,
+      }),
       now: () => Date.now(),
     });
-  const annotationsCache = explicitAnnotationsCache ?? createAnnotationsCache();
+  const annotationsCache =
+    explicitAnnotationsCache ?? createAnnotationsCache({ account, scope: serverDisposerScope });
   const eventBroker = explicitEventBroker ?? new EventBroker();
   // Publish through THIS server's broker rather than the module-level fan-out, so an
   // event never reaches a different server's clients. Several servers share one process
   // in the test suite, and cross-server bleed there is a debugging tax we have already paid.
   const moveService =
     explicitMoveService ??
-    new MoveService({ publish: (event) => eventBroker.publishMoveIndexUpdated(event) });
-  const highlightService = explicitHighlightService ?? new HighlightService();
-  const highlightSides = createHighlightSides(highlightService);
+    new MoveService({
+      publish: (event) => eventBroker.publishMoveIndexUpdated(event),
+      scope: serverDisposerScope,
+    });
+  const highlightService =
+    explicitHighlightService ?? new HighlightService({ scope: serverDisposerScope });
+  const highlightSides = createHighlightSides(highlightService, undefined, {
+    scope: serverDisposerScope,
+  });
   const useSessionCache = sessionCacheOption ?? storage !== undefined;
   // The cap-only post-clone sweep (design §3) only exists to wire up when a
   // janitor was actually handed in — `createOpenFn()` with no argument (the
@@ -3220,14 +3623,30 @@ export const startServer = async ({
         ...(cloneRemoteUrl ? { cloneRemoteUrl } : {}),
         github: unadmittedRootGithub,
         account,
+        scope: serverDisposerScope,
         connectivity,
         viewedSync: viewedSyncInstance,
         baseChangeDeps,
+        scopeDeps,
       }),
     useSessionCache
       ? {
-          load: (ref, ledger, acct) => sessionCache.loadSession(ref, ledger, acct ?? account),
-          save: (ref, s) => sessionCache.saveSession(ref, s, undefined, account.host().host),
+          load: (ref, ledger, acct) => {
+            const effectiveAccount = acct ?? account;
+            return sessionCache.loadSession(ref, ledger, effectiveAccount, {
+              ...sessionCache.defaultSessionCacheDeps,
+              owner: { scope: serverDisposerScope, account: effectiveAccount },
+            });
+          },
+          save: (ref, s, ctx) =>
+            sessionCache.saveSession(
+              ref,
+              s,
+              undefined,
+              account.host().host,
+              { ...sessionCache.defaultSessionCacheDeps, account },
+              ctx,
+            ),
           delete: (ref) => sessionCache.deleteSession(ref, account.host().host),
         }
       : undefined,
@@ -3237,8 +3656,23 @@ export const startServer = async ({
       connectivity,
       viewedSync: viewedSyncInstance,
       baseChangeDeps,
+      scopeDeps,
+      account,
+      scope: serverDisposerScope,
     },
   );
+  const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) =>
+    refreshViewerState(ref, entry, {
+      account,
+      connectivity,
+      github: unadmittedRootGithub,
+      baseChangeDeps,
+      scopeDeps,
+      serverDisposerScope,
+      useSessionCache,
+      sessions,
+      getReviewPayload,
+    });
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
   const stopOwnerReleases = owners.onRelease((ledger) => {
@@ -3359,15 +3793,30 @@ export const startServer = async ({
   };
 
   /** Sessions a carry-over was considered for: each session object is scanned once. */
-  const carryOverSeen = new WeakSet<Session>();
+  let carryOverSeen = new WeakSet<Session>();
   /** Per clone, the carry-over queued or running there: one at a time per clone. */
   const carryOverLanes = new Map<string, Promise<void>>();
+  /** Per head and ref, tracks whether retryFetch was started in the current account generation. */
+  const fetchRetried = new Map<string, number>();
+
+  registerAccountScoped(account, serverDisposerScope, {
+    name: "carry-over",
+    reset(_generation: number): void {
+      carryOverSeen = new WeakSet<Session>();
+    },
+  });
+
   /** Whether `session` is still the one `ref` serves: a rebuild replaces it. */
   const isLiveSession = (ref: PrRef, session: Session): boolean =>
     sessions.peek ? sessions.peek(ref) === session : true;
 
   /** Plans and writes one carry-over, then tells the client (rebase carry-over spec §2). */
-  const runCarryOver = async (ref: PrRef, session: Session): Promise<void> => {
+  const runCarryOver = async (
+    ref: PrRef,
+    session: Session,
+    env: CarryOverEnv,
+    gen: number,
+  ): Promise<void> => {
     if (!session.dir || !isLiveSession(ref, session)) return;
     // The PR is in use while its carry-over runs, so it is not released
     // for room meanwhile; one already being released is the next owner's.
@@ -3379,20 +3828,23 @@ export const startServer = async ({
       throw error;
     }
     try {
-      await carryOverOn(ref, session);
+      await carryOverOn(ref, session, env, gen);
     } finally {
       end();
     }
   };
 
-  const carryOverOn = async (ref: PrRef, session: Session): Promise<void> => {
-    const env = {
-      online: connectivity.isOnline(),
-      shallow: await git.isShallowRepository(session.dir),
-    };
+  const carryOverOn = async (
+    ref: PrRef,
+    session: Session,
+    env: CarryOverEnv,
+    gen: number,
+  ): Promise<void> => {
     const plan = await planCarryOver(session, env);
     if (plan === null || !isLiveSession(ref, session)) return;
-    const result = await applyCarryOver(session, plan);
+    const result = await applyCarryOver(session, plan, {
+      stillCurrent: () => account.generation() === gen,
+    });
     if (!result.changed) return;
     pushImplicitViewed(session, ref, result.headChanges);
     eventBroker.publishReviewRecordsUpdated({
@@ -3413,12 +3865,24 @@ export const startServer = async ({
     carryOverSeen.add(session);
     const dir = session.dir;
     if (!dir) return;
+    const key = `${refKey(ref)}\u0000${session.head}`;
+    const online = connectivity.isOnline();
+    const retryFetch = online && fetchRetried.get(key) !== account.generation();
+    if (retryFetch) {
+      fetchRetried.set(key, account.generation());
+    }
+    const gen = account.generation();
     const lane = (carryOverLanes.get(dir) ?? Promise.resolve())
       .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
       .then(async () => {
         // Nothing stranded (the common case): no carry-over to plan.
         if ((await strandedRevisions(session)).length === 0) return;
-        await runCarryOver(ref, session);
+        const env: CarryOverEnv = {
+          online: connectivity.isOnline(),
+          shallow: await git.isShallowRepository(dir),
+          retryFetch,
+        };
+        await runCarryOver(ref, session, env, gen);
       })
       .catch((error: unknown) => {
         console.error(`purr: carrying review across the rewrite of ${refKey(ref)} failed`, error);
@@ -3480,24 +3944,35 @@ export const startServer = async ({
       // run still going then (a previous head's CI, right after a push) would
       // never be seen. Re-read — one call — only while such a run exists.
       const session = sessions.peek?.(ref);
-      if (!session?.commitChecks || !hasPendingCheckRun(session.commitChecks)) return;
+      if (!session) return;
+      const currentChecks = review.validCommitChecks(session, account.generation());
+      const needsRefill = currentChecks === undefined || hasPendingCheckRun(currentChecks);
+      if (!needsRefill) return;
+      const startGen = account.generation();
       try {
-        const oldMap = session.commitChecks;
+        const oldMap = currentChecks;
         const freshMap = await unadmittedRootGithub.commitChecksRollups(
           session.repo,
           session.pr.number,
         );
+        if (account.generation() !== startGen) {
+          return;
+        }
         session.commitChecks = freshMap;
+        session.commitChecksGeneration = startGen;
         sessions.invalidateViews(ref);
         for (const [commit, items] of freshMap) {
           publishIfChanged(
             commit,
             computeChecksRollup(items ?? []).checks,
-            computeCompletedRunsFingerprint(computeChecksRollup(oldMap.get(commit) ?? []).checks),
+            computeCompletedRunsFingerprint(computeChecksRollup(oldMap?.get(commit) ?? []).checks),
           );
         }
         rollupRefreshFailing.delete(refKey(ref));
       } catch (error) {
+        if (account.generation() !== startGen) {
+          return;
+        }
         // Retried on the next tick. Logged once per failure streak: a
         // persistent error must not silently freeze per-commit annotations.
         if (!rollupRefreshFailing.has(refKey(ref))) {
@@ -3547,8 +4022,11 @@ export const startServer = async ({
           view.opId,
           view.result?.mergeCommitOid ?? null,
         );
+        browsePrs.clear?.();
       }
     },
+    account,
+    scope: serverDisposerScope,
     now,
     pollTickMs: defaultIntervalMs(),
   });
@@ -3557,7 +4035,21 @@ export const startServer = async ({
   const adoptDescription = (session: Session, ref: PrRef, body: string): void => {
     session.pr.body = body;
     if (useSessionCache) {
-      sessionCache.saveSession(ref, session, undefined, account.host().host);
+      const curState = account.state();
+      const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+      const entry = sessions.peekEntry(ref);
+      sessionCache.saveSession(
+        ref,
+        session,
+        undefined,
+        account.host().host,
+        { ...sessionCache.defaultSessionCacheDeps, account },
+        {
+          principal: curPrincipal,
+          generation: account.generation(),
+          viewerStale: Boolean(entry?.viewerStale),
+        },
+      );
     }
   };
 
@@ -3607,10 +4099,11 @@ export const startServer = async ({
    * owned by the helper) and never applied to the poller, so a later resolve
    * cannot rewind the poller or duplicate activity events.
    */
-  const boundedAckTokens = new Map<string, number>();
+  let nextAckSeq = 0;
+  const boundedAckTokens = new Map<string, string>();
   const acknowledgeOwnUpdateBounded = async (ref: PrRef): Promise<void> => {
     const key = `${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase();
-    const token = (boundedAckTokens.get(key) ?? 0) + 1;
+    const token = `${account.generation()}:${++nextAckSeq}`;
     boundedAckTokens.set(key, token);
     let timedOut = false;
     const timeout = realDelay(mergeAckTimeoutMs).then(() => {
@@ -3692,51 +4185,49 @@ export const startServer = async ({
   // Per-login 10-minute cache — a hovercard hover fires this fetch on
   // intent-delay, and the same author's card can be re-opened many times in
   // one review session.
-  const userProfile = createUserProfileProvider({ fetch: unadmittedRootGithub.getUserProfile });
+  const userProfile = createUserProfileProvider({
+    fetch: unadmittedRootGithub.getUserProfile,
+    account,
+    scope: serverDisposerScope,
+  });
 
   // The authenticated login, resolved at most once per process: `courtOf`
   // needs it, `BootPayload.viewer` hands it to the client for free. Cached
   // only on a NON-null answer — an unauthenticated/offline `null` is not
   // memoized, so re-authenticating (or reconnecting) mid-run is noticed by
   // the next boot/browse request rather than wedged until a restart.
-  let viewerLoginPromise: Promise<string | null> | null = null;
-  // When a null result may be retried (ms epoch), or null while no backoff is
-  // active. Without this, every request that finds no cached promise — every
-  // one, once a lookup has failed once, since a null result resets the
-  // promise below — re-spawns the `gh` call, into a window that may still be
-  // closed (F1: probed at 3 requests -> 3 viewer spawns). Prefers the shared
-  // budget's own `resetAt` when THIS failure closed the bucket (a rate
-  // limit); a fixed short backoff otherwise (unauthenticated/offline, which
-  // the budget knows nothing about and reports no `resetAt` for).
-  let viewerLoginRetryAt: number | null = null;
   const VIEWER_LOGIN_BACKOFF_MS = 60_000;
-  const viewerLogin = (): Promise<string | null> => {
-    if (viewerLoginPromise !== null) {
-      return viewerLoginPromise;
-    }
-    if (viewerLoginRetryAt !== null && Date.now() < viewerLoginRetryAt) {
-      return Promise.resolve(null);
-    }
-    const startGen = account.generation();
-    const p = unadmittedRootGithub.getViewerLogin().then((login) => {
-      if (account.generation() !== startGen) {
-        if (viewerLoginPromise === p) viewerLoginPromise = null;
-        return login;
+  const viewerLoginCache = createCache<string, string | null>(
+    {
+      name: "viewerLogin",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: VIEWER_LOGIN_BACKOFF_MS,
+      maxEntries: 1,
+    },
+    { account, scope: serverDisposerScope, now },
+    () => "viewer",
+  );
+
+  const viewerLogin = async (): Promise<string | null> => {
+    const ans = await viewerLoginCache.get("viewer", async () => {
+      const curState = account.state();
+      if (curState.kind !== "signed-in") {
+        return { kind: "account", value: null };
+      }
+      const login = await unadmittedRootGithub.getViewerLogin();
+      if (account.state().kind !== "signed-in") {
+        return { kind: "account", value: null };
       }
       if (login === null) {
-        if (viewerLoginPromise === p) viewerLoginPromise = null;
         const budgetResetAt = unadmittedRootGithub.budget.snapshot("graphql").resetAt;
         const resetAtMs = budgetResetAt === null ? NaN : Date.parse(budgetResetAt);
-        viewerLoginRetryAt = Number.isNaN(resetAtMs)
-          ? Date.now() + VIEWER_LOGIN_BACKOFF_MS
-          : resetAtMs;
-      } else {
-        viewerLoginRetryAt = null;
+        const retryAt = Number.isNaN(resetAtMs) ? Date.now() + VIEWER_LOGIN_BACKOFF_MS : resetAtMs;
+        return { kind: "failure", value: null, retryAt };
       }
-      return login;
+      return { kind: "ok", value: login };
     });
-    viewerLoginPromise = p;
-    return viewerLoginPromise;
+    return ans.value;
   };
   // Deliberately LAZY — resolved only when a request that actually needs it
   // (`/api/boot`, `/api/prs/browse`) calls `viewerLogin()`, never kicked off
@@ -3758,11 +4249,15 @@ export const startServer = async ({
    * `recentPrs` again — the finder opens by firing both endpoints at once, so an
    * uncached route doubled every open's `gh repo view` + `gh pr list`.
    */
-  const cachedRecents = createRecentsProvider(() => recentPrs(unadmittedRootGithub));
+  const cachedRecents = createRecentsProvider(() => recentPrs(unadmittedRootGithub), {
+    account,
+    scope: serverDisposerScope,
+  });
 
   const searchPrs = createPrSearcher({
     github: unadmittedRootGithub,
     account,
+    scope: serverDisposerScope,
     recents: cachedRecents,
     // The `yours` tier's cache key gains this so a `gh auth switch` mid-run
     // cannot serve one account's open PRs to another (search.ts's own doc).
@@ -3792,6 +4287,7 @@ export const startServer = async ({
   const browsePrs = createPrBrowser({
     github: unadmittedRootGithub,
     account,
+    scope: serverDisposerScope,
     remote: (request) => unadmittedRootGithub.searchPrs(request),
     budget: unadmittedRootGithub.budget,
   });
@@ -3803,7 +4299,8 @@ export const startServer = async ({
     remote: (refs) => unadmittedRootGithub.pullRequestIdentities(refs),
     saved: (ref) => store.savedIdentity(`${ref.owner}/${ref.repo}`, ref.number),
     budget: unadmittedRootGithub.budget,
-    generation: () => account.generation(),
+    account,
+    scope: serverDisposerScope,
   });
 
   // Per-(PR,query) 5-minute cache: the @-autocomplete popup fires on every
@@ -3819,6 +4316,8 @@ export const startServer = async ({
     // `mentionableUsers` connection resolves `User` nodes only, never `Bot`)
     // can ever surface one that hasn't. See `src/wellKnownBots.ts`.
     alwaysAvailable: loadWellKnownBots,
+    account,
+    scope: serverDisposerScope,
   });
   // Pre-opening before listen keeps today's behavior: a broken PR ref fails
   // the launch rather than a later request. A PR another window owns (or no
@@ -3826,7 +4325,11 @@ export const startServer = async ({
   const refused: { message?: string } = {};
   const initialEntry = initial
     ? await sessions.open(initial).catch((error: unknown) => {
-        if (error instanceof OwnedElsewhereError || error instanceof OwnerBudgetError) {
+        if (
+          error instanceof OwnedElsewhereError ||
+          error instanceof OwnerBudgetError ||
+          error instanceof LocalCopyGoneError
+        ) {
           refused.message = error.message;
           return null;
         }
@@ -3841,19 +4344,22 @@ export const startServer = async ({
   let currentInitialPr: PrRef | null = initial ?? null;
   let pendingLaunchTarget: string | null = launchTarget ?? null;
   let launchError: { target: string; message: string } | null = null;
-  let pendingResolution: Promise<PrRef | null> | null = null;
+  let pendingResolution: { generation: number; promise: Promise<PrRef | null> } | null = null;
 
   const startPendingResolution = (): Promise<PrRef | null> | null => {
-    if (pendingResolution !== null) return pendingResolution;
+    const curGen = account.generation();
+    if (pendingResolution !== null && pendingResolution.generation === curGen) {
+      return pendingResolution.promise;
+    }
     if (pendingLaunchTarget === null || account.state().kind !== "signed-in") {
       return null;
     }
     const targetToResolve = pendingLaunchTarget;
-    pendingResolution = (async () => {
+    let promise!: Promise<PrRef | null>;
+    promise = (async () => {
       try {
         const resolved = await resolveLaunchTarget(unadmittedRootGithub, targetToResolve);
-        if (account.state().kind !== "signed-in") {
-          pendingResolution = null;
+        if (account.generation() !== curGen || account.state().kind !== "signed-in") {
           return null;
         }
         if (resolved) {
@@ -3872,18 +4378,23 @@ export const startServer = async ({
         if (
           err instanceof AccountChangedError ||
           err instanceof SignedOutError ||
+          account.generation() !== curGen ||
           account.state().kind !== "signed-in"
         ) {
-          pendingResolution = null;
           return null;
         }
         pendingLaunchTarget = null;
         const message = err instanceof Error ? err.message : String(err);
         launchError = { target: targetToResolve, message };
         return null;
+      } finally {
+        if (pendingResolution?.promise === promise) {
+          pendingResolution = null;
+        }
       }
     })();
-    return pendingResolution;
+    pendingResolution = { generation: curGen, promise };
+    return promise;
   };
 
   account.onChange(() => {
@@ -3902,15 +4413,52 @@ export const startServer = async ({
    * to create one (GitHub 422s the loser). Only `getOrCreatePendingReview`
    * takes it.
    */
+  interface ParkedLockWaiter {
+    reject: (err: unknown) => void;
+  }
+  const pendingReviewWaiters = new Map<string, Set<ParkedLockWaiter>>();
   const pendingReviewLocks = new Map<string, Promise<unknown>>();
+  let reviewLockEpoch = 0;
+
   const withPendingReviewLock = <T>(key: string, run: () => Promise<T>): Promise<T> => {
+    const epochAtStart = reviewLockEpoch;
     const previous = pendingReviewLocks.get(key) ?? Promise.resolve();
-    const next = previous.catch(() => undefined).then(run);
+
+    let waiter: ParkedLockWaiter | undefined;
+    const gatePromise = new Promise<void>((resolve, reject) => {
+      waiter = { reject };
+      let waiters = pendingReviewWaiters.get(key);
+      if (!waiters) {
+        waiters = new Set();
+        pendingReviewWaiters.set(key, waiters);
+      }
+      waiters.add(waiter);
+      void previous
+        .catch(() => undefined)
+        .then(() => {
+          if (waiters?.has(waiter!)) {
+            waiters.delete(waiter!);
+            if (waiters.size === 0) pendingReviewWaiters.delete(key);
+            resolve();
+          }
+        });
+    });
+
+    const next = gatePromise.then(() => {
+      if (reviewLockEpoch !== epochAtStart) {
+        throw new AccountChangedError("Account changed while parked on pending review lock");
+      }
+      return run();
+    });
+
     const settled = next.catch(() => undefined);
     pendingReviewLocks.set(key, settled);
     void settled.then(() => {
-      if (pendingReviewLocks.get(key) === settled) pendingReviewLocks.delete(key);
+      if (pendingReviewLocks.get(key) === settled) {
+        pendingReviewLocks.delete(key);
+      }
     });
+
     return next;
   };
 
@@ -4144,7 +4692,19 @@ export const startServer = async ({
       entry.reviewAdoptedSeq = readSeq;
       entry.reviewPayload = payload;
       if (useSessionCache) {
-        sessionCache.saveReviewPayload(ref, payload, account.host().host);
+        const curState = account.state();
+        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        sessionCache.saveReviewPayload(
+          ref,
+          payload,
+          account.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account },
+          {
+            principal: curPrincipal,
+            generation: account.generation(),
+            viewerStale: Boolean(entry.viewerStale),
+          },
+        );
       }
       if (entry.reviewStaleGen === genAtStart) {
         entry.reviewPayloadStale = false;
@@ -4159,10 +4719,15 @@ export const startServer = async ({
     if (!connectivity.isOnline()) return;
     const key = refKey(ref);
     if (inFlightReviewRefreshes.has(key)) return;
+    const genAtStart = account.generation();
 
-    const promise = (async () => {
+    let promise!: Promise<void>;
+    promise = (async () => {
       try {
         await updateReviewPayload(entry, ref, true);
+        if (account.generation() !== genAtStart) {
+          return;
+        }
         reviewRefreshFailing.delete(key);
         eventBroker.publishReviewChanged({
           owner: ref.owner,
@@ -4170,6 +4735,9 @@ export const startServer = async ({
           number: ref.number,
         });
       } catch (error) {
+        if (account.generation() !== genAtStart) {
+          return;
+        }
         entry.reviewPayloadStale = true;
         if (!reviewRefreshFailing.has(key)) {
           reviewRefreshFailing.add(key);
@@ -4178,12 +4746,44 @@ export const startServer = async ({
           );
         }
       } finally {
-        inFlightReviewRefreshes.delete(key);
+        if (inFlightReviewRefreshes.get(key) === promise) {
+          inFlightReviewRefreshes.delete(key);
+        }
       }
     })();
 
     inFlightReviewRefreshes.set(key, promise);
   };
+
+  registerAccountScoped(account, serverDisposerScope, {
+    name: "serverControllers",
+    reset(gen) {
+      reviewLockEpoch = gen;
+      for (const waiters of pendingReviewWaiters.values()) {
+        for (const w of waiters) {
+          w.reject(new AccountChangedError("Account changed while parked on pending review lock"));
+        }
+      }
+      pendingReviewWaiters.clear();
+      pendingReviewLocks.clear();
+      pendingResolution = null;
+      olderReviewsInFlight = new WeakMap();
+      olderReviewPagesFetched = new WeakMap();
+      inFlightReviewRefreshes.clear();
+      lastCompletedFingerprints.clear();
+      rollupRefreshFailing.clear();
+      reviewRefreshFailing.clear();
+      boundedAckTokens.clear();
+      resetReconciles(gen);
+      for (const openRef of sessions.openRefs()) {
+        const entry = sessions.peekEntry(openRef);
+        if (entry) {
+          entry.session.commitChecks = undefined;
+          entry.session.commitChecksGeneration = undefined;
+        }
+      }
+    },
+  });
 
   const initialAccountState = account.state();
   let lastKnownPrincipal: Principal | null =
@@ -4218,18 +4818,7 @@ export const startServer = async ({
     lastKnownPrincipal = effectiveNext;
 
     // Principal changed (different {host, userId}, or signed out)
-    // 1. Drop viewer-login memo
-    viewerLoginPromise = null;
-    viewerLoginRetryAt = null;
-
-    // 2. Drop search viewer keys
-    searchPrs.dropViewerKeys?.();
-
-    // 3. Drop browse and tab identity caches
-    browsePrs.dropCache?.();
-    prIdentities.dropCache();
-
-    // 4. Per open session: drop viewerLogin, lastReview, reviewCommits, reviewPayload, pending review
+    // 1. Per open session: drop viewerLogin, lastReview, reviewCommits, reviewPayload, pending review
     const openRefs = sessions.openRefs();
     for (const ref of openRefs) {
       const entry = sessions.peekEntry(ref);
@@ -4240,7 +4829,17 @@ export const startServer = async ({
       entry.viewerStale = true;
       lastReviewPayloads.delete(refKey(ref));
       if (useSessionCache) {
-        sessionCache.invalidateReviewPayload(ref, account.host().host);
+        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        sessionCache.invalidateReviewPayload(
+          ref,
+          account.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account },
+          {
+            principal: curPrincipal,
+            generation: account.generation(),
+            viewerStale: true,
+          },
+        );
       }
     }
 
@@ -4284,39 +4883,23 @@ export const startServer = async ({
       mode: batch.mode,
     });
 
+  const rebuildForRefresh = async (ref: PrRef): Promise<SessionEntry> => {
+    requireOnline();
+    try {
+      return await sessions.rebuild(ref);
+    } catch (error) {
+      if (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr)) {
+        connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
+      } else {
+        connectivity.reportGitHubFailure(error);
+      }
+      throw error;
+    }
+  };
+
   const prRoutes: Record<string, PrRouteHandler> = {
     "GET session": async (entry): Promise<SessionPayload> => {
       const mode = currentWhitespaceMode();
-      if (entry.viewerStale && connectivity.isOnline() && account.state().kind === "signed-in") {
-        entry.viewerStale = false;
-        try {
-          const effectiveScopeDeps = createScopeDeps({
-            connectivity,
-            account: entry.session.account,
-          });
-          await review.attachLastReview(
-            entry.session,
-            undefined,
-            undefined,
-            undefined,
-            undefined,
-            effectiveScopeDeps,
-            {
-              lookup: true,
-              reviewDeps: { github: unadmittedRootGithub, connectivity, baseChangeDeps },
-            },
-          );
-        } catch {
-          // Best effort
-        }
-        // Outside the try: a failed review lookup must not skip the new
-        // account's Viewed import (importViewedStates catches its own errors).
-        await review.importViewedStates(entry.session, {
-          github: unadmittedRootGithub,
-          connectivity,
-          baseChangeDeps,
-        });
-      }
       const shapes = await review.commitShapes(entry.session);
       await marks.prepareUntilStable(entry.session, () =>
         marks.prefetchLineMaps(
@@ -4337,7 +4920,7 @@ export const startServer = async ({
     },
 
     "GET commit-checks": async (entry): Promise<CommitChecksPayload> =>
-      review.commitChecksPayload(entry.session),
+      review.commitChecksPayload(entry.session, account.generation()),
 
     "GET diff": ({ session }, ref, url, body, scopes) =>
       review.diffFor(session, {
@@ -4711,6 +5294,7 @@ export const startServer = async ({
         });
         const file = response.files[0];
         return {
+          snapshotId: response.snapshotId,
           path: file?.path ?? path,
           reviewed: file?.reviewed ?? false,
           headChanged: file?.headChanged ?? false,
@@ -4747,6 +5331,7 @@ export const startServer = async ({
           mode,
         });
         return {
+          snapshotId: response.snapshotId,
           summary: response.summary,
           syncPaths: response.files.filter((f) => f.headChanged).map((f) => f.path),
           views: response.views,
@@ -5291,39 +5876,30 @@ export const startServer = async ({
       return { ok: true, body: text };
     },
 
-    "POST refresh": async (entry, ref) => {
+    "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
       const mode = currentWhitespaceMode();
-      // A refresh rebuilds the session from `gh pr view` + git fetch — pure
-      // GitHub round-trips; failing fast beats a rebuild that can't succeed.
-      requireOnline();
-      // Rebuild-then-swap, never invalidate-then-open: `requireOnline` can
-      // pass on a STALE-online tracker (the poller probes at most every 60s),
-      // and an invalidated session whose rebuild then fails on the network
-      // would strand the PR — every later route (outboxed comments included)
-      // dead-ends in sessions.open. `rebuild` builds off to the side and only
-      // swaps in on success; a failure keeps the old session serving.
-      let refreshed: SessionEntry;
-      try {
-        refreshed = await sessions.rebuild(ref);
-        seedFingerprints(ref, refreshed.session);
-        startCarryOver(ref, refreshed.session);
-      } catch (error) {
-        // A rebuild can also fail on the GIT half (fetch of the PR head),
-        // which doesn't ride gh's connectivity-reporting seam — classify and
-        // report here so a network failure flips the tracker (and the UI's
-        // indicator) immediately instead of a poll interval later. API-
-        // classified errors pass through unflipped, exactly like the seam.
-        if (error instanceof git.GitError && git.isGitNetworkErrorText(error.stderr)) {
-          connectivity.reportGitHubFailure(new GitHubNetworkError(error.message, { cause: error }));
-        } else {
-          connectivity.reportGitHubFailure(error);
-        }
-        // The catch-all maps network-shaped failures to the offline 503 —
-        // the client keeps the old session and toasts "You're offline".
-        throw error;
-      }
+      const refreshed = opts?.rebuilt ? entry : await rebuildForRefresh(ref);
+      eventBroker.publishSnapshotChanged({
+        owner: ref.owner,
+        repo: ref.repo,
+        number: ref.number,
+        snapshotId: refreshed.session.snapshotId,
+      });
+      seedFingerprints(ref, refreshed.session);
+      startCarryOver(ref, refreshed.session);
       if (useSessionCache) {
-        sessionCache.invalidateReviewPayload(ref, account.host().host);
+        const curState = account.state();
+        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        sessionCache.invalidateReviewPayload(
+          ref,
+          account.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account },
+          {
+            principal: curPrincipal,
+            generation: account.generation(),
+            viewerStale: Boolean(refreshed.viewerStale),
+          },
+        );
       }
       moveService.clearCache(refreshed.session.dir);
       // Rebuilding the session is the explicit "I've seen the changes" signal
@@ -5402,7 +5978,7 @@ export const startServer = async ({
           checks: annotationRollupFor(commit, {
             polled: poller.checks(ref),
             isHead: commit === session.head,
-            ownRollup: session.commitChecks?.get(commit),
+            ownRollup: review.validCommitChecks(session, account.generation())?.get(commit),
             sessionHeadRollup: session.pr.statusCheckRollup,
           }),
           fetcher: async () => {
@@ -5446,14 +6022,10 @@ export const startServer = async ({
       const r = scopeFor(session, scopes, "query.scope");
       const pairKey = `${r.left}..${r.right}`;
 
-      let sessionMap = dependenciesCache.get(session);
-      if (!sessionMap) {
-        sessionMap = new Map();
-        dependenciesCache.set(session, sessionMap);
-      }
-
-      const { items, notes } = await cachedDependencyChanges(sessionMap, pairKey, () =>
-        dependencyChanges({
+      const ownerScope = review.sessionScopeOf(session);
+      const cache = dependenciesCacheOf(ownerScope);
+      const answer = await cache.get(session, pairKey, async () => {
+        const payload = await dependencyChanges({
           dir: session.dir,
           left: r.left,
           right: r.right,
@@ -5461,8 +6033,11 @@ export const startServer = async ({
           scope,
           view: resolutionOf(r),
           owner: splitOwnerRepo(session.repo).owner,
-        }).then((payload) => ({ items: payload.items, notes: payload.notes })),
-      );
+          ownerScope,
+        });
+        return { kind: "ok", value: { items: payload.items, notes: payload.notes } };
+      });
+      const { items, notes } = answer.value;
       return {
         scope,
         view: resolutionOf(r),
@@ -5863,6 +6438,7 @@ export const startServer = async ({
 
     "GET notes": async (entry): Promise<NotesPayload> => ({
       // Pure path lookup reads no coverage
+      snapshotId: entry.session.snapshotId,
       notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
     }),
 
@@ -5870,7 +6446,10 @@ export const startServer = async ({
       store.addNote(entry.session.state, asNoteCreateBody(body));
       review.persist(entry.session);
       // Pure path lookup reads no coverage
-      return { notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")) };
+      return {
+        snapshotId: entry.session.snapshotId,
+        notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
+      };
     },
 
     "GET marks": async (entry, ref, url, body, scopes): Promise<MarksPayload> => {
@@ -5968,7 +6547,10 @@ export const startServer = async ({
     if (!found) throw new BadRequest(`no note with id ${id}`);
     review.persist(entry.session);
     // Pure path lookup reads no coverage
-    return { notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")) };
+    return {
+      snapshotId: entry.session.snapshotId,
+      notes: await review.resolveNotes(entry.session, await entry.commitViews("shown")),
+    };
   };
 
   const routes: Record<string, RouteHandler> = {
@@ -6372,17 +6954,6 @@ export const startServer = async ({
       if (!res.writableEnded) abandoned.abort();
     });
     const scoped = parsePrPath(url.pathname);
-    const invalidateRepoSessions = (owner: string, repo: string): void => {
-      for (const openRef of sessions.openRefs()) {
-        if (openRef.owner === owner && openRef.repo === repo) {
-          sessions.invalidate(openRef);
-          lastReviewPayloads.delete(refKey(openRef));
-          if (useSessionCache) {
-            sessionCache.deleteSession(openRef, account.host().host);
-          }
-        }
-      }
-    };
     /**
      * The clone a LIVE session's `dir` points at can vanish out from under
      * it — evicted by this process's own janitor (past the grace floor,
@@ -6404,18 +6975,20 @@ export const startServer = async ({
       ownerRepo?: { owner: string; repo: string },
     ): void => {
       if (ref) {
-        sessions.invalidate(ref);
+        sessions.markGone(ref);
         lastReviewPayloads.delete(refKey(ref));
-        if (useSessionCache) {
-          sessionCache.deleteSession(ref, account.host().host);
-        }
       } else if (ownerRepo) {
-        invalidateRepoSessions(ownerRepo.owner, ownerRepo.repo);
+        for (const openRef of sessions.openRefs()) {
+          if (openRef.owner === ownerRepo.owner && openRef.repo === ownerRepo.repo) {
+            sessions.markGone(openRef);
+            lastReviewPayloads.delete(refKey(openRef));
+          }
+        }
       }
       moveService.clearCache();
       sendJson(res, 503, {
-        error: REPO_MISSING_MESSAGE,
-        code: "repo_missing",
+        error: "purr's local copy of this PR is gone",
+        code: "local-copy-gone",
       });
     };
 
@@ -6843,6 +7416,7 @@ export const startServer = async ({
         seedFingerprints(ref, entry.session);
         startCarryOver(ref, entry.session);
         poller.touch(ref, statusBaseline(entry.session));
+        triggerViewerRefresh(ref, entry, account, (r, e) => refreshViewerStateForEntry(r, e));
         return entry;
       };
       const noteIdMatch = scoped && NOTE_ID_TAIL.exec(scoped.tail);
@@ -6853,6 +7427,10 @@ export const startServer = async ({
       }
       if (scoped && scoped.tail === "line-history" && req.method === "GET") {
         const entry = await openTracked(scoped.ref);
+        const reqSnapshotId = url.searchParams.get("snapshot");
+        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
+          throw new SnapshotChangedError(entry.session.snapshotId);
+        }
         try {
           await prepareScopes(scoped.ref, entry.session, url, body, "GET line-history");
           const known = await requireKnownRev(entry.session, url.searchParams.get("rev"));
@@ -6881,22 +7459,42 @@ export const startServer = async ({
       }
       if (scoped && scoped.tail === "raw" && req.method === "GET") {
         const entry = await openTracked(scoped.ref);
-        const path = requireRepoPath(url.searchParams.get("path"));
-        await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
-        const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
-        const buf = await git.rawBlob(rev, path, entry.session.dir);
-        if (buf === null) {
-          return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+        const reqSnapshotId = url.searchParams.get("snapshot");
+        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
+          throw new SnapshotChangedError(entry.session.snapshotId);
         }
-        const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
-        sendUntrustedBytes(
-          res,
-          buf,
-          contentType,
-          "private, immutable, max-age=31536000",
-          posix.basename(path),
-        );
-        return;
+        try {
+          const path = requireRepoPath(url.searchParams.get("path"));
+          await prepareScopes(scoped.ref, entry.session, url, body, "GET raw");
+          const rev = await requireKnownRev(entry.session, url.searchParams.get("rev"));
+          const buf = await git.rawBlob(rev, path, entry.session.dir);
+          if (reqSnapshotId !== null) {
+            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
+            if (currentSnapshotId !== reqSnapshotId) {
+              throw new SnapshotChangedError(currentSnapshotId ?? "");
+            }
+          }
+          if (buf === null) {
+            return sendJson(res, 404, { error: `file not found at ${rev}: ${path}` });
+          }
+          const contentType = MIME[extname(path).toLowerCase()] ?? "application/octet-stream";
+          sendUntrustedBytes(
+            res,
+            buf,
+            contentType,
+            "private, immutable, max-age=31536000",
+            posix.basename(path),
+          );
+          return;
+        } catch (error) {
+          if (reqSnapshotId !== null) {
+            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
+            if (currentSnapshotId !== reqSnapshotId) {
+              throw new SnapshotChangedError(currentSnapshotId ?? "");
+            }
+          }
+          throw error;
+        }
       }
       // The merge read and its acknowledgement need no session or clone: a
       // persisted merge must reach the box even when GitHub (and so a session
@@ -6918,7 +7516,27 @@ export const startServer = async ({
         const admission = MUTATION_ROUTES.has(routeKey)
           ? await admitMutation(account, unadmittedRootGithub, req)
           : undefined;
-        const entry = await openTracked(scoped.ref);
+        let entry: SessionEntry;
+        let rebuiltEntry = false;
+        try {
+          entry = await openTracked(scoped.ref);
+        } catch (error) {
+          if (routeKey === "POST refresh" && error instanceof LocalCopyGoneError) {
+            entry = await rebuildForRefresh(scoped.ref);
+            const end = entry.session.ledger.admit();
+            if (res.closed || res.destroyed) end();
+            else res.on("close", end);
+            rebuiltEntry = true;
+          } else {
+            throw error;
+          }
+        }
+        const reqSnapshotId = SNAPSHOT_BOUND_ROUTES.has(routeKey)
+          ? url.searchParams.get("snapshot")
+          : null;
+        if (reqSnapshotId !== null && entry.session.snapshotId !== reqSnapshotId) {
+          throw new SnapshotChangedError(entry.session.snapshotId);
+        }
         if (writeOpContext && entry.session.ledger !== writeOpContext.ledger) {
           writeOpContext.ops.refuse(writeOpContext.id);
           return sendJson(res, 409, {
@@ -6927,11 +7545,27 @@ export const startServer = async ({
             epoch: entry.session.ledger.epoch,
           });
         }
-        const scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
-        return sendJson(
-          res,
-          200,
-          (await prRoute(
+        try {
+          let scopes: RequestScopes;
+          try {
+            scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
+          } catch (error) {
+            if (
+              routeKey === "POST refresh" &&
+              !rebuiltEntry &&
+              error instanceof LocalCopyGoneError
+            ) {
+              entry = await rebuildForRefresh(scoped.ref);
+              const end = entry.session.ledger.admit();
+              if (res.closed || res.destroyed) end();
+              else res.on("close", end);
+              rebuiltEntry = true;
+              scopes = await prepareScopes(scoped.ref, entry.session, url, body, routeKey);
+            } else {
+              throw error;
+            }
+          }
+          const result = (await prRoute(
             entry,
             scoped.ref,
             url,
@@ -6941,10 +7575,26 @@ export const startServer = async ({
             req,
             admission?.github,
             admission?.lease,
+            rebuiltEntry ? { rebuilt: true } : undefined,
           )) ?? {
             ok: true,
-          },
-        );
+          };
+          if (reqSnapshotId !== null) {
+            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
+            if (currentSnapshotId !== reqSnapshotId) {
+              throw new SnapshotChangedError(currentSnapshotId ?? "");
+            }
+          }
+          return sendJson(res, 200, result);
+        } catch (error) {
+          if (reqSnapshotId !== null) {
+            const currentSnapshotId = sessions.peekEntry(scoped.ref)?.session?.snapshotId;
+            if (currentSnapshotId !== reqSnapshotId) {
+              throw new SnapshotChangedError(currentSnapshotId ?? "");
+            }
+          }
+          throw error;
+        }
       }
       return await serveStatic(res, url.pathname, shell);
     } catch (error) {
@@ -6981,6 +7631,22 @@ export const startServer = async ({
         oauthClientId: PURR_OAUTH_CLIENT_ID,
       });
       const { message, detail } = resp;
+      if (error instanceof SnapshotChangedError) {
+        return sendJson(res, 409, {
+          error: message,
+          code: "snapshot-changed",
+          snapshotId: error.snapshotId,
+        });
+      }
+      if (error instanceof LocalCopyGoneError || resp.code === "local-copy-gone") {
+        return sendJson(res, 503, {
+          error:
+            error instanceof LocalCopyGoneError
+              ? error.message || "purr's local copy of this PR is gone"
+              : resp.message,
+          code: "local-copy-gone",
+        });
+      }
       if (error instanceof BusyError) {
         return sendJson(res, 409, { error: message, code: "busy" });
       }
@@ -7180,13 +7846,13 @@ export const startServer = async ({
   // Never leak debounced viewed-sync timers or stale cache maps past the server
   // they were started for (tests close and discard many servers over a run).
   server.on("close", () => {
+    serverDisposerScope.dispose();
     deviceFlow.dispose();
     unsubscribeReplay();
     lastCompletedFingerprints.clear();
     rollupRefreshFailing.clear();
     reviewRefreshFailing.clear();
     dispatch.stop();
-    annotationsCache.clear();
   });
   // Never leave a git child writing into a cache dir the NEXT purr instance's
   // at-start sweep might rename out from under it (design §3.4.6). NOT the whole
@@ -7195,6 +7861,7 @@ export const startServer = async ({
   // see `installShutdownHandlers`. This hook still covers every OTHER way a
   // server is stopped (a test's own close, an embedder's).
   if (deepen) server.on("close", () => deepen.stopAll());
+  if (storage) server.on("close", () => storage.dispose());
   if (unsubscribeShallowRefresh) server.on("close", unsubscribeShallowRefresh);
   server.on("close", unsubscribeReplay);
   server.on("close", () => void moveService.terminate());

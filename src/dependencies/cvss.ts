@@ -38,6 +38,7 @@ const IMPACT_METRIC: Record<string, number> = {
   H: 0.56,
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: known metric keys set
 const KNOWN_METRIC_KEYS = new Set([
   "AV",
   "AC",

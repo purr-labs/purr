@@ -6,6 +6,7 @@
 import { basename } from "node:path";
 
 import { describeGitFailure, GitError, RepoMissingError } from "./git.ts";
+import { LocalCopyGoneError } from "./sessions.ts";
 import { AccountChangedError, AuthAccountChangedError, SignedOutError } from "./account/account.ts";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { AccountNotWritableError } from "./githubTransport.ts";
@@ -136,6 +137,13 @@ export const responseError = (error: unknown, options?: ResponseErrorOptions): R
   }
   if (error instanceof RepositoryMovedError) {
     return { message: "repository moved", code: "repository-moved", status: 409 };
+  }
+  if (error instanceof LocalCopyGoneError) {
+    return {
+      status: 503,
+      code: "local-copy-gone",
+      message: error.message || "purr's local copy of this PR is gone",
+    };
   }
   if (error instanceof RepoMissingError) {
     const raw = error.message;

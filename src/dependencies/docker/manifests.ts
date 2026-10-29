@@ -7,6 +7,7 @@ const getBasename = (p: string): string => {
   return parts[parts.length - 1] ?? "";
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: dockerfile excluded file extensions
 const DOCKERFILE_EXCLUDED_EXTS = new Set([".md", ".txt", ".bak", ".orig"]);
 
 const matchesDockerfile = (path: string): boolean => {
@@ -20,6 +21,7 @@ const matchesDockerfile = (path: string): boolean => {
   return false;
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: compose excluded file extensions
 const COMPOSE_EXCLUDED_EXTS = new Set([".bak", ".orig", ".txt", ".md"]);
 
 const matchesCompose = (path: string): boolean => {

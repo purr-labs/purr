@@ -41,6 +41,7 @@ import { mergeActionPin, pinInputFor } from "./mergePin.ts";
  * stays enabled there. `HAS_HOOKS` means the repo has pre-receive hooks, which
  * GitHub does not surface differently from `CLEAN`.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: mergeable gates
 const MERGEABLE_GATES: ReadonlySet<MergeGate> = new Set<MergeGate>([
   "clean",
   "unstable",
@@ -48,6 +49,7 @@ const MERGEABLE_GATES: ReadonlySet<MergeGate> = new Set<MergeGate>([
 ]);
 
 /** `viewerPermission` values that may merge — GitHub's own set for the box. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: write permissions
 const WRITE_PERMISSIONS: ReadonlySet<string> = new Set(["ADMIN", "MAINTAIN", "WRITE"]);
 
 /** GitHub's `MergeStateStatus` → purr's gate name. */
@@ -61,9 +63,13 @@ const GATE_BY_STATUS: Readonly<Record<MergeStateStatus, MergeGate>> = {
   UNKNOWN: "unknown",
 };
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: merge state statuses
 const MERGE_STATE_STATUSES = new Set<string>(Object.keys(GATE_BY_STATUS));
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: mergeable states
 const MERGEABLE_STATES = new Set<string>(["MERGEABLE", "CONFLICTING", "UNKNOWN"]);
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: merge methods
 const MERGE_METHODS = new Set<string>(["MERGE", "SQUASH", "REBASE"]);
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: PR states
 const PR_STATES = new Set<string>(["OPEN", "MERGED", "CLOSED"]);
 
 /**

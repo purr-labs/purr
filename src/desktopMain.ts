@@ -22,6 +22,7 @@ import { createGitHubContext } from "./github.ts";
 import { selectHost } from "./account/hostSelection.ts";
 import { createShutdown, type LaunchedWeb, launchWeb } from "./launch.ts";
 import { probeShell, resolveGhPath, shellCandidates } from "./shellPath.ts";
+import { createDisposerScope, type DisposerScope } from "./cache.ts";
 
 // The shell starts us in the bundle's `server/` folder only so Bun reads the
 // bundle's own bunfig.toml; that has happened by now. The desktop app has no
@@ -95,6 +96,7 @@ if (resolution.path !== process.env.PATH) process.env.PATH = resolution.path;
  * native dialog, then exit 1.
  */
 let launched: LaunchedWeb;
+let desktopScope: DisposerScope;
 try {
   const hostSelection = selectHost({
     env: process.env,
@@ -102,7 +104,8 @@ try {
   if ("error" in hostSelection) {
     throw await fatal(hostSelection.error);
   }
-  const context = createGitHubContext({ host: hostSelection.host });
+  desktopScope = createDisposerScope();
+  const context = createGitHubContext({ host: hostSelection.host, scope: desktopScope });
   await context.account.ready;
   // The shell runs this in the bundle's own directory, never the launch
   // directory: no branch to infer a PR from, so land sessionless.
@@ -124,7 +127,10 @@ try {
 }
 const { server, stopBackground } = launched;
 
-const shutdown = createShutdown(server, stopBackground);
+const shutdown = createShutdown(server, () => {
+  stopBackground();
+  desktopScope.dispose();
+});
 
 for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"] as const) process.on(signal, shutdown);
 process.stdin.on("end", shutdown);

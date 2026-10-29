@@ -16,39 +16,96 @@ import { urlHostOf } from "@purr/github-refs";
 import type { GitRunner } from "./git.ts";
 import { inDir } from "./git.ts";
 import type { GitHub } from "./github.ts";
+import { createCache, type DisposerScope } from "./cache.ts";
 
 const execFileAsync = promisify(execFile);
 
-const sshHostCache = new Map<string, Promise<string>>();
+export type SshRunner = (
+  file: string,
+  args: string[],
+  options?: { maxBuffer?: number },
+) => Promise<{ stdout: string; stderr: string }>;
+
+export interface RepoResolver {
+  sshHostOf: (alias: string) => Promise<string>;
+}
+
+export const resolveSshAlias = async (
+  alias: string,
+  runner: SshRunner = execFileAsync,
+): Promise<string> => {
+  const { stdout } = await runner("ssh", ["-G", alias], {
+    maxBuffer: 1024 * 1024,
+  });
+  for (const line of stdout.split("\n")) {
+    const parts = line.trim().split(/\s+/);
+    if (parts[0] === "hostname" && parts[1]) {
+      const resolved = parts[1].toLowerCase();
+      // cli/go-gh/v2/pkg/ssh/ssh.go:41: ssh.github.com normalizes to github.com
+      return resolved === "ssh.github.com" ? "github.com" : resolved;
+    }
+  }
+  return alias;
+};
 
 /**
- * Resolves local SSH hostname aliases by running `ssh -G <alias>`, matching
- * cli/go-gh/v2/pkg/ssh/ssh.go:50-95. Caches per lowercase alias.
+ * Creates a scoped SSH host alias resolver.
+ * With no scope supplied, resolution is uncached (Contract 6).
+ */
+export const createRepoResolver = (deps?: {
+  scope?: DisposerScope;
+  runner?: SshRunner;
+}): RepoResolver => {
+  const runner = deps?.runner ?? execFileAsync;
+  if (!deps?.scope) {
+    return {
+      sshHostOf: async (alias: string): Promise<string> => {
+        try {
+          return await resolveSshAlias(alias, runner);
+        } catch {
+          return alias;
+        }
+      },
+    };
+  }
+
+  const cache = createCache<string, string>(
+    {
+      name: "ssh-host",
+      invalidation: { on: "never", why: "local SSH host alias configuration" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 100,
+    },
+    { scope: deps.scope },
+    (k) => k,
+  );
+
+  return {
+    sshHostOf: async (alias: string): Promise<string> => {
+      const key = alias.toLowerCase();
+      try {
+        const answer = await cache.get(key, async () => {
+          const resolved = await resolveSshAlias(alias, runner);
+          return { kind: "ok", value: resolved };
+        });
+        return answer.value;
+      } catch {
+        return alias;
+      }
+    },
+  };
+};
+
+/**
+ * Default SSH host resolver without a scope: uncached per Contract 6.
  */
 export const defaultSshHostOf = async (alias: string): Promise<string> => {
-  const key = alias.toLowerCase();
-  const cached = sshHostCache.get(key);
-  if (cached) return cached;
-  const promise = (async () => {
-    try {
-      const { stdout } = await execFileAsync("ssh", ["-G", alias], {
-        maxBuffer: 1024 * 1024,
-      });
-      for (const line of stdout.split("\n")) {
-        const parts = line.trim().split(/\s+/);
-        if (parts[0] === "hostname" && parts[1]) {
-          const resolved = parts[1].toLowerCase();
-          // cli/go-gh/v2/pkg/ssh/ssh.go:41: ssh.github.com normalizes to github.com
-          return resolved === "ssh.github.com" ? "github.com" : resolved;
-        }
-      }
-      return alias;
-    } catch {
-      return alias;
-    }
-  })();
-  sshHostCache.set(key, promise);
-  return promise;
+  try {
+    return await resolveSshAlias(alias, execFileAsync);
+  } catch {
+    return alias;
+  }
 };
 
 /**

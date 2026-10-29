@@ -9,9 +9,11 @@ import { ECOSYSTEMS } from "../src/dependencies/ecosystems.ts";
 import type { FetchLike } from "../src/dependencies/fetch.ts";
 import { createOutbound } from "../src/dependencies/fetch.ts";
 import { createTtlCache } from "../src/dependencies/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const NOW = Date.parse("2026-10-10T00:00:00Z");
 type Routes = Record<string, unknown>;
+const testScope = createDisposerScope();
 const fakeFetch = (routes: Routes, seen: string[] = []): FetchLike => {
   /* oxlint-disable no-unsafe-type-assertion */
   const knownVulns = new Map<string, unknown>();
@@ -123,8 +125,8 @@ const fakeFetch = (routes: Routes, seen: string[] = []): FetchLike => {
 };
 const service = (routes: Routes, seen?: string[]) =>
   createInsightService({
-    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 const DD = "https://api.deps.dev/v3";
@@ -300,8 +302,8 @@ void test("partial failure names the unavailable source", async () => {
       ? new Response("", { status: 503 })
       : fakeFetch(routes)(url, init);
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: failing, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: failing, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
   const got = await svc.insight({ ecosystem: "npm", name: "x", version: "1.0.0", range: "^1.0.0" });
@@ -524,8 +526,8 @@ void test("an unpublished version is an answer, not an outage", async () => {
   };
 
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: countedFetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: countedFetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 
@@ -577,8 +579,8 @@ void test("deps.dev 404 while registry is 200 means not indexed yet: not version
   };
 
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: countedFetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: countedFetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 
@@ -628,8 +630,8 @@ void test("registry 503 results in installScripts null", async () => {
     return new Response("{}", { status: 404 });
   };
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: fetchLike, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: fetchLike, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
   const got = await svc.insight({
@@ -713,8 +715,8 @@ void test("query with a version requests deps.dev package URL and OSV URL in par
   };
 
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: timedFetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: timedFetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 

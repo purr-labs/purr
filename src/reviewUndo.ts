@@ -31,6 +31,7 @@ interface Entry extends TransactionMeta {
 /** The deepest a PR's stack grows; the oldest entry falls off past it. */
 export const UNDO_LIMIT = 200;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: review undo stacks
 const stacks = new Map<string, Entry[]>();
 
 const diff = <T extends { id: string }>(

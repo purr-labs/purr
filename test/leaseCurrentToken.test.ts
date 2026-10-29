@@ -1,3 +1,4 @@
+import { createDisposerScope } from "../src/cache.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -292,6 +293,7 @@ void test("a stale 401 retries without a second refresh", async () => {
     account,
     connectivity: createConnectivity(),
     http,
+    scope: createDisposerScope(),
   });
 
   const lease1 = await account.lease();

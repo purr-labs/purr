@@ -17,6 +17,7 @@ import { commitViews, resolveNotes } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 /* --------------------------------------------------------------- state CRUD */
 
@@ -216,21 +217,27 @@ const fakeSession = (
   first: string,
   head: string,
   state: ReviewState,
-): Session => ({
-  repo: "o/r",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: {
-    id: "PR_kwDO_fake",
-    number: 1,
-    commits: [{ oid: first }, { oid: head }],
-  } as Session["pr"],
-  head,
-  base,
-  state,
-  ledger: testLedger(state, { repo: "o/r", number: 1 }),
-  dir: root,
-  account: fakeAccount(),
-});
+): Session => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
+  return {
+    snapshotId: "snapshot-test",
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: {
+      id: "PR_kwDO_fake",
+      number: 1,
+      commits: [{ oid: first }, { oid: head }],
+    } as Session["pr"],
+    head,
+    base,
+    state,
+    ledger: testLedger(state, { repo: "o/r", number: 1 }),
+    dir: root,
+    owner: { scope, account },
+    account,
+  };
+};
 
 const blobAt = (root: string, rev: string, path: string): string =>
   shell(root, `git rev-parse ${rev}:${path}`).trim();

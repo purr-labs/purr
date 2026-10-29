@@ -69,6 +69,7 @@ const NEIGHBOURS = 3;
  * Keywords of JS/TS, Python, Go, Java, C, C++, C#, Rust, Ruby, PHP, Kotlin and
  * Swift: they say what kind of line it is, not which line it is.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: programming language keywords
 export const KEYWORDS: ReadonlySet<string> = new Set(
   `abstract and as assert async await auto base begin bool boolean break byte case catch char chan
 class const constexpr continue debugger decltype def default defer del delete do double dyn elif

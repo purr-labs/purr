@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { BootPayload, NotesPayload } from "@purr/api-types";
 import { App } from "./App.tsx";
 import { PrBrowser } from "./components/PrBrowser.tsx";
-import { emptyReview, onlineConnectivity, resetUi, unchangedStatus } from "./test/fixtures.tsx";
+import {
+  emptyReview,
+  makeSession,
+  onlineConnectivity,
+  resetUi,
+  unchangedStatus,
+} from "./test/fixtures.tsx";
 import { connectivityKey, notesKey, reviewKey, statusKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
@@ -685,5 +691,103 @@ describe("Error rendering on web error surfaces", () => {
 
     // Toast must NOT be shown
     expect(screen.queryByText("Could not open bad-branch: no pull requests found")).toBeNull();
+  });
+
+  it("PR open renders local-copy-gone with 'purr\\'s local copy of this PR is gone' and a Refresh button, and keeps tab; clicking Refresh recovers", async () => {
+    let failWithGone = true;
+    let refreshCalls = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = toUrlString(input);
+        if (url.includes("/api/boot")) {
+          return Promise.resolve(
+            jsonResponse(200, {
+              initialPr: null,
+              currentRepo: "octo/sec",
+              viewer: "testuser",
+              historyPolicy: "eager",
+            }),
+          );
+        }
+        if (url.includes("/api/recent-prs")) {
+          return Promise.resolve(jsonResponse(200, { prs: [] }));
+        }
+        if (url.includes("/api/connectivity")) {
+          return Promise.resolve(jsonResponse(200, { online: true }));
+        }
+        if (url.includes("/api/pr/octo/sec/1/refresh")) {
+          refreshCalls++;
+          failWithGone = false;
+          return Promise.resolve(
+            jsonResponse(200, {
+              ...makeSession(),
+              stamp: 1,
+            }),
+          );
+        }
+        if (url.includes("/api/pr/octo/sec/1/session") || url.includes("/session")) {
+          if (failWithGone) {
+            return Promise.resolve(
+              jsonResponse(503, {
+                code: "local-copy-gone",
+                error: "purr's local copy of this PR is gone",
+              }),
+            );
+          }
+          return Promise.resolve(
+            jsonResponse(200, {
+              ...makeSession(),
+              stamp: 1,
+            }),
+          );
+        }
+        return Promise.resolve(jsonResponse(200, { rows: [], total: 0, remote: { status: "ok" } }));
+      }),
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(["boot"], {
+      initialPr: null,
+      currentRepo: "octo/sec",
+      viewer: "testuser",
+      historyPolicy: "eager",
+    } satisfies BootPayload);
+    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(connectivityKey, onlineConnectivity);
+    client.setQueryData(reviewKey(prRef), emptyReview);
+    client.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(statusKey(prRef), unchangedStatus);
+
+    resetUi({ pr: prRef, tabs: [prRef], booted: true });
+
+    render(
+      <QueryClientProvider client={client}>
+        <App />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      const alert = screen.getByRole("alert");
+      expect(alert.textContent).toContain("Could not open octo/sec#1");
+      expect(alert.textContent).toContain("purr's local copy of this PR is gone");
+      expect(within(alert).getByRole("button", { name: "Refresh" })).toBeDefined();
+      expect(within(alert).queryByRole("button", { name: "Try again" })).toBeNull();
+      // Tab stays: useSessionErrorEscape treats local-copy-gone as temporary
+      expect(useUi.getState().tabs).toEqual([prRef]);
+      expect(useUi.getState().pr).toEqual(prRef);
+    });
+
+    const alert = screen.getByRole("alert");
+    const refreshBtn = within(alert).getByRole("button", { name: "Refresh" });
+    await act(async () => {
+      refreshBtn.click();
+    });
+
+    await waitFor(() => {
+      expect(refreshCalls).toBe(1);
+    });
   });
 });

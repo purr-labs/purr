@@ -12,6 +12,8 @@ import type { Session } from "../../src/review.ts";
 import { withLedger } from "./ledger.ts";
 import { fakeAccount } from "./fakeGitHubEngine.ts";
 
+import { createDisposerScope } from "../../src/cache.ts";
+
 export interface SinceScenario {
   name: string;
   /** The reviewed commit R. */
@@ -169,14 +171,22 @@ export const sessionFor = (
   root: string,
   s: { base: string; head: string },
   reviewCommits: string[],
-): Session => ({
-  repo: "o/r",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double: only commits/number/id are read
-  pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
-  head: s.head,
-  base: s.base,
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-  dir: root,
-  reviewCommits,
-  account: fakeAccount(),
-});
+  scope = createDisposerScope(),
+): Session => {
+  const account = fakeAccount();
+  return {
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double: only commits/number/id are read
+    pr: { id: "PR_x", number: 1, commits: [{ oid: s.head }] } as Session["pr"],
+    head: s.head,
+    base: s.base,
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
+    dir: root,
+    reviewCommits,
+    owner: { scope, account },
+    account,
+    deps: {
+      scope,
+    },
+  };
+};

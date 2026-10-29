@@ -14,6 +14,7 @@ import type {
 
 import { checkKeyOf, computeChecksRollup, normalizeCheck, sanitizeCheckUrl } from "./checks.ts";
 import type { CheckRunAnnotationsWire, CheckSuiteWire, StatusCheckRollupItem } from "./github.ts";
+import { createCache, type Cache, type CacheAccount, type DisposerScope } from "./cache.ts";
 
 const isAnnotationLevel = (level: string): level is CheckAnnotationLevel =>
   level === "NOTICE" || level === "WARNING" || level === "FAILURE";
@@ -235,13 +236,35 @@ export interface AnnotationsCacheOptions {
  * Concurrent requests for the same key share one in-flight promise.
  * Failures do not poison the cache and allow subsequent requests to retry.
  */
+export interface AnnotationsCacheDeps {
+  account: CacheAccount;
+  scope: DisposerScope;
+}
+
+/**
+ * Server-owned per-commit cache for check annotations.
+ * Entry is valid while the fingerprint of COMPLETED check runs in the commit's
+ * rollup (checkKey + completedAt, sorted) is unchanged.
+ * If the rollup has no completed CheckRun, returns empty payload without calling fetcher.
+ * Concurrent requests for the same key share one in-flight promise.
+ * Failures do not poison the cache and allow subsequent requests to retry.
+ */
 export class AnnotationsCache {
-  private readonly cache = new Map<string, { fingerprint: string; payload: CommitAnnotations }>();
-  /** Keyed by commit AND fingerprint: a request made after a check completed must not join a fetch started before. */
-  private readonly inFlight = new Map<string, Promise<CommitAnnotations>>();
-  /** Per commit, the sequence of the fetch whose result is cached — an older fetch finishing later never overwrites it. */
-  private readonly cachedSeq = new Map<string, number>();
-  private nextSeq = 0;
+  private readonly cache: Cache<string, CommitAnnotations>;
+
+  constructor(deps: AnnotationsCacheDeps) {
+    this.cache = createCache<string, CommitAnnotations>(
+      {
+        name: "annotations",
+        invalidation: { on: "generation" },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 200,
+      },
+      deps,
+      (k) => k,
+    );
+  }
 
   async getAnnotations({
     sessionKey,
@@ -254,44 +277,21 @@ export class AnnotationsCache {
       return { commit, annotations: [], runs: [], truncated: [] };
     }
 
-    const key = `${sessionKey}@${commit}`;
-    const cached = this.cache.get(key);
-    if (cached && cached.fingerprint === fingerprint) {
-      return cached.payload;
-    }
-
-    const flightKey = `${key}#${fingerprint}`;
-    const existing = this.inFlight.get(flightKey);
-    if (existing) {
-      return await existing;
-    }
-
-    const seq = ++this.nextSeq;
-    const fetchPromise = (async () => {
-      try {
-        const payload = await fetcher();
-        if (seq > (this.cachedSeq.get(key) ?? 0)) {
-          this.cache.set(key, { fingerprint, payload });
-          this.cachedSeq.set(key, seq);
-        }
-        return payload;
-      } finally {
-        this.inFlight.delete(flightKey);
-      }
-    })();
-
-    this.inFlight.set(flightKey, fetchPromise);
-    return await fetchPromise;
+    const key = `${sessionKey}@${commit}#${fingerprint}`;
+    const answer = await this.cache.get(key, async () => {
+      const payload = await fetcher();
+      return { kind: "ok", value: payload };
+    });
+    return answer.value;
   }
 
   clear(): void {
     this.cache.clear();
-    this.inFlight.clear();
-    this.cachedSeq.clear();
   }
 }
 
-export const createAnnotationsCache = (): AnnotationsCache => new AnnotationsCache();
+export const createAnnotationsCache = (deps: AnnotationsCacheDeps): AnnotationsCache =>
+  new AnnotationsCache(deps);
 
 /**
  * Which check run is the evidence for a view whose right side is revision `r`

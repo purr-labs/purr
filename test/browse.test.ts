@@ -19,8 +19,27 @@ import {
   parseFilterParam,
   parseSortParam,
   parseStateParam,
+  type PrBrowserDeps,
   type PrBrowseRemoteRequest,
 } from "../src/browse.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
+import type { Account } from "../src/account/account.ts";
+
+const makeBrowse = (
+  overrides: Omit<PrBrowserDeps, "account" | "scope"> & {
+    account?: Account;
+    scope?: DisposerScope;
+  },
+) => {
+  const account = overrides.account ?? fakeAccount();
+  const scope = overrides.scope ?? createDisposerScope();
+  return createPrBrowser({
+    account,
+    scope,
+    ...overrides,
+  });
+};
 
 const GLOBAL: FinderScope = { kind: "global" };
 const PURR: FinderScope = { kind: "repo", owner: "faux-org", repo: "demo" };
@@ -92,7 +111,7 @@ void test("parseStateParam and parseSortParam degrade to their defaults", () => 
 
 void test("a repo scope asks for a bigger page than global/owner", async () => {
   const asked: PrBrowseRemoteRequest[] = [];
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async (request) => {
       asked.push(request);
@@ -107,7 +126,7 @@ void test("a repo scope asks for a bigger page than global/owner", async () => {
 
 void test("filter maps to involvement 1:1", async () => {
   const asked: PrBrowseRemoteRequest[] = [];
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async (request) => {
       asked.push(request);
@@ -120,7 +139,7 @@ void test("filter maps to involvement 1:1", async () => {
 
 void test("recentlyClosed adds an updated:>= qualifier only with state closed", async () => {
   const asked: PrBrowseRemoteRequest[] = [];
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     now: FIXED_CLOCK,
     budget: openBudget(FIXED_CLOCK),
     remote: async (request) => {
@@ -147,7 +166,7 @@ void test("recentlyClosed adds an updated:>= qualifier only with state closed", 
 
 void test("unresolvedThreads only rides the request when explicitly asked", async () => {
   const asked: PrBrowseRemoteRequest[] = [];
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async (request) => {
       asked.push(request);
@@ -164,7 +183,7 @@ void test("unresolvedThreads only rides the request when explicitly asked", asyn
 
 void test("the first page is single-flight cached per (scope, filter, state, sort)", async () => {
   let calls = 0;
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async () => {
       calls++;
@@ -181,7 +200,7 @@ void test("the first page is single-flight cached per (scope, filter, state, sor
 
 void test("load more (after set) always spends a call, never cached", async () => {
   let calls = 0;
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async () => {
       calls++;
@@ -198,7 +217,7 @@ void test("the reserve gate refuses before spawning, and says why", async () => 
   const budget = openBudget();
   budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
   let calls = 0;
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget,
     remote: async () => {
       calls++;
@@ -206,6 +225,8 @@ void test("the reserve gate refuses before spawning, and says why", async () => 
     },
   });
   const outcome = await browse({ ...REQUEST_BASE, scope: GLOBAL });
+  assert.ok(outcome.remote.nextAttemptAt);
+  delete outcome.remote.nextAttemptAt;
   assert.deepEqual(outcome, {
     rows: [],
     total: 0,
@@ -226,7 +247,7 @@ void test("a budget refusal backs off briefly and re-checks the meter, not the f
   // bug this test pins is caching against THAT, up to 60 minutes away.
   budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
   let calls = 0;
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     now: () => clock,
     budget,
     remote: async () => {
@@ -260,7 +281,7 @@ void test("a rate limit is cached until resetAt — no retry inside the closed w
   const resetAt = "2026-09-02T00:01:00.000Z";
   let calls = 0;
   const budget = createGitHubBudget({ now: () => clock });
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     now: () => clock,
     budget,
     remote: async () => {
@@ -290,7 +311,7 @@ void test("a rate limit is cached until resetAt — no retry inside the closed w
 void test("an ordinary gh failure surfaces its message and retries after a grace period", async () => {
   let clock = 0;
   let calls = 0;
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     now: () => clock,
     budget: openBudget(() => clock),
     remote: async () => {
@@ -302,6 +323,7 @@ void test("an ordinary gh failure surfaces its message and retries after a grace
   assert.deepEqual(failed.remote, {
     status: "error",
     message: "HTTP 422: Validation Failed",
+    nextAttemptAt: "1970-01-01T00:00:10.000Z",
     remaining: null,
   });
 
@@ -313,7 +335,7 @@ void test("an ordinary gh failure surfaces its message and retries after a grace
 });
 
 void test("an offline failure is reported as offline, not as a broken fetch", async () => {
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: () =>
       Promise.reject(
@@ -327,7 +349,7 @@ void test("an offline failure is reported as offline, not as a broken fetch", as
 });
 
 void test("a successful fetch returns the rows, total and cursor verbatim", async () => {
-  const browse = createPrBrowser({
+  const browse = makeBrowse({
     budget: openBudget(),
     remote: async () => ({ rows: [row({ number: 9 })], total: 42, cursor: "NEXT" }),
   });

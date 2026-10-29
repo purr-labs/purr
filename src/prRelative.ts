@@ -8,6 +8,14 @@ import type { ScopeBaselineReason } from "@purr/api-types";
 
 import * as git from "./git.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakOwnerMemo,
+  ownerOf,
+  type DisposerScope,
+  type PartitionedCache,
+  type SessionOwner,
+} from "./cache.ts";
 
 export type PrRelativeBaseline = "exact" | "replayed" | "approximate";
 
@@ -224,6 +232,7 @@ export interface PrRelativeSession {
   dir: string;
   base: string;
   pr?: { commits: readonly { oid: string }[] };
+  owner: SessionOwner;
 }
 
 const leftCommitsFor = async (
@@ -284,56 +293,97 @@ export const computePrRelativeResolution = async (
   };
 };
 
-interface Slot {
-  promise: Promise<PrRelativeResolution>;
-  value?: PrRelativeResolution;
-}
+export const prRelativeScopeOf = (session: PrRelativeSession): DisposerScope =>
+  ownerOf(session).scope;
 
-const cache = new WeakMap<PrRelativeSession, Map<string, Slot>>();
+const prRelativeCacheOf = createWeakOwnerMemo<
+  DisposerScope,
+  PartitionedCache<PrRelativeSession, string, PrRelativeResolution>
+>((scope) =>
+  createPartitionedCache<PrRelativeSession, string, PrRelativeResolution>(
+    {
+      name: "pr-relative-resolution",
+      invalidation: {
+        on: "never",
+        why: "deterministic git operations on immutable local commit objects",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1000,
+    },
+    { scope },
+    (k) => k,
+  ),
+);
 
-const slotsOf = (session: PrRelativeSession): Map<string, Slot> => {
-  let slots = cache.get(session);
-  if (!slots) {
-    slots = new Map();
-    cache.set(session, slots);
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: session keys for pr relative
+const sessionKeys = new WeakMap<PrRelativeSession, Set<string>>();
+const keysOf = (session: PrRelativeSession): Set<string> => {
+  let keys = sessionKeys.get(session);
+  if (!keys) {
+    keys = new Set();
+    sessionKeys.set(session, keys);
   }
-  return slots;
+  return keys;
 };
 
-export const ensurePrRelative = (
+export const ensurePrRelative = async (
   session: PrRelativeSession,
   x: string,
   y: string,
   deps: PrRelativeDeps = defaultPrRelativeDeps,
 ): Promise<PrRelativeResolution> => {
-  const slots = slotsOf(session);
+  const scope = prRelativeScopeOf(session);
   const key = `${x}\u0000${y}`;
-  const existing = slots.get(key);
-  if (existing) return existing.promise;
-  const slot: Slot = { promise: computePrRelativeResolution(session, x, y, deps) };
-  slot.promise = slot.promise.then(
-    (value) => {
-      slot.value = value;
-      return value;
-    },
-    (error: unknown) => {
-      if (slots.get(key) === slot) slots.delete(key);
-      throw error;
-    },
-  );
-  slots.set(key, slot);
-  return slot.promise;
+  const answer = await prRelativeCacheOf(scope).get(session, key, async () => {
+    const value = await computePrRelativeResolution(session, x, y, deps);
+    return { kind: "ok", value };
+  });
+  const keys = keysOf(session);
+  keys.delete(key);
+  keys.add(key);
+  while (keys.size > 10_000) {
+    const oldest = keys.values().next().value;
+    if (!oldest) break;
+    keys.delete(oldest);
+  }
+  return answer.value;
 };
 
-/** Installs an already-computed resolution (the synchronous swap, Task 6). */
+/** Installs an already-computed resolution (the synchronous swap). */
 export const putPrRelative = (session: PrRelativeSession, value: PrRelativeResolution): void => {
-  slotsOf(session).set(`${value.x}\u0000${value.y}`, { promise: Promise.resolve(value), value });
+  const scope = prRelativeScopeOf(session);
+  const key = `${value.x}\u0000${value.y}`;
+  prRelativeCacheOf(scope).put(session, key, { kind: "ok", value });
+  const keys = keysOf(session);
+  keys.delete(key);
+  keys.add(key);
+  while (keys.size > 10_000) {
+    const oldest = keys.values().next().value;
+    if (!oldest) break;
+    keys.delete(oldest);
+  }
 };
 
 /** Forgets one pair so the next ensure recomputes it (a pruned replayed tree). */
 export const dropPrRelative = (session: PrRelativeSession, x: string, y: string): void => {
-  cache.get(session)?.delete(`${x}\u0000${y}`);
+  const scope = prRelativeScopeOf(session);
+  const key = `${x}\u0000${y}`;
+  prRelativeCacheOf(scope).delete(session, key);
+  keysOf(session).delete(key);
 };
 
-export const prRelativeResolutionsOf = (session: PrRelativeSession): PrRelativeResolution[] =>
-  [...(cache.get(session)?.values() ?? [])].flatMap((slot) => (slot.value ? [slot.value] : []));
+export const prRelativeResolutionsOf = (session: PrRelativeSession): PrRelativeResolution[] => {
+  const scope = session.owner.scope;
+  const cache = prRelativeCacheOf(scope);
+  const result: PrRelativeResolution[] = [];
+  const keys = sessionKeys.get(session);
+  if (keys) {
+    for (const key of keys) {
+      const peeked = cache.peek(session, key);
+      if (peeked) result.push(peeked.value);
+      else keys.delete(key);
+    }
+  }
+  return result;
+};

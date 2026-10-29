@@ -16,6 +16,8 @@ import { createCorrespondenceService } from "../src/correspondenceService.ts";
 import { serveLineHistory } from "../src/lineHistoryRoute.ts";
 import { historyRepo } from "./helpers/historyFixtures.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const read = async (response: Response): Promise<LineHistoryRecord[]> => {
   const text = await response.text();
@@ -298,9 +300,11 @@ void test("a first page in a partial clone ends retryable, not as an error", asy
   const response = fakeResponse();
   const correspond = createCorrespondenceService();
   t.after(() => correspond.terminate());
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
   await serveLineHistory(
     response.asResponse(),
-    { dir: clone, pr: { commits: [] } },
+    { dir: clone, pr: { commits: [] }, owner: { scope, account: fakeAccount() } },
     firstPage(rev, 1),
     { correspond },
   );
@@ -321,9 +325,11 @@ void test("a client leaving while the top is worked out cancels it and gets noth
   const seen: { calls: number; signal: AbortSignal | undefined } = { calls: 0, signal: undefined };
   const correspond = createCorrespondenceService();
   t.after(() => correspond.terminate());
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
   await serveLineHistory(
     response.asResponse(),
-    { dir: repo.root, pr: { commits: [] } },
+    { dir: repo.root, pr: { commits: [] }, owner: { scope, account: fakeAccount() } },
     {
       start: { rev: head, path: "f.ts", line: 2, side: "RIGHT" },
       deep: false,
@@ -375,10 +381,12 @@ void test("a mid-stream repo-missing error produces a path-free end record and l
 
   const correspond = createCorrespondenceService();
   t.after(() => correspond.terminate());
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   await serveLineHistory(
     response.asResponse(),
-    { dir: repo.root, pr: { commits: [] } },
+    { dir: repo.root, pr: { commits: [] }, owner: { scope, account: fakeAccount() } },
     {
       start: { rev: head, path: "f.ts", line: 2, side: "RIGHT" },
       deep: false,
@@ -436,6 +444,8 @@ void test("a mid-stream system error produces a path-free end record and logs se
 
   const correspond = createCorrespondenceService();
   t.after(() => correspond.terminate());
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   const systemError = Object.assign(
     new Error("ENOENT: no such file or directory, open '/secret/system/path'"),
@@ -444,7 +454,7 @@ void test("a mid-stream system error produces a path-free end record and logs se
 
   await serveLineHistory(
     response.asResponse(),
-    { dir: repo.root, pr: { commits: [] } },
+    { dir: repo.root, pr: { commits: [] }, owner: { scope, account: fakeAccount() } },
     {
       start: { rev: head, path: "f.ts", line: 2, side: "RIGHT" },
       deep: false,

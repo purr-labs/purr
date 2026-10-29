@@ -363,6 +363,7 @@ const isLayers = (v: unknown): v is MergeOpLayers =>
     v.error === "transport");
 const isAck = (v: unknown): v is { ackedAt: string } => isObject(v) && isTime(v.ackedAt);
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: terminal merge op states
 const TERMINAL = new Set(["merged", "enqueued", "failed"]);
 type StatusObservation = Extract<MergeOpObservation, { kind: "status" }>;
 const at = (o: { observedAt: string }) => Date.parse(o.observedAt);

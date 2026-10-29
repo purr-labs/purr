@@ -191,6 +191,7 @@ export function createGitHubBudget({
   now = Date.now,
   lookupResetAt = async () => null,
 }: GitHubBudgetDeps = {}): GitHubBudget {
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: rate limit bucket accounting
   const buckets = new Map<string, BucketState>();
   let secondaryUntil: number | null = null;
   let highestGeneration = 0;

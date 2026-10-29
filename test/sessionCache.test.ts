@@ -19,10 +19,12 @@ import type {
 
 import type { PullRequest, StatusCheckRollupItem } from "../src/github.ts";
 import type { Session } from "../src/review.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import * as sessionCache from "../src/sessionCache.ts";
 import type { SessionCacheDeps } from "../src/sessionCache.ts";
 import type { PrRef } from "../src/sessions.ts";
 import * as store from "../src/state.ts";
+import type { Account } from "../src/account/account.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import type { ReviewState } from "../src/state.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -91,24 +93,50 @@ const fakeLastReview: LastReviewPayload = {
 
 const defaultAccount = fakeAccount();
 
+const writerDeps = (
+  deps: sessionCache.SessionCacheDeps,
+  account: Account = defaultAccount,
+): sessionCache.SessionWriterDeps => ({ ...deps, account });
+
+const testWriterContext = (
+  session: Session,
+  viewerStale = false,
+): sessionCache.SessionWriteContext => {
+  const curState = session.account?.state();
+  const curPrincipal = curState && curState.kind === "signed-in" ? curState.principal : null;
+  return {
+    principal: curPrincipal,
+    generation: session.account?.generation() ?? 0,
+    viewerStale,
+  };
+};
+
 const makeFakeSession = (
   repo: string,
   number: number,
   dir: string,
   extra?: Partial<Session>,
-): Session => ({
-  repo,
-  pr: fakePullRequest(repo, number),
-  head: "1111111111111111111111111111111111111111",
-  base: "0000000000000000000000000000000000000000",
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
-  dir,
-  clone: { managed: true, history: "full" },
-  viewerLogin: "viewer",
-  lastReview: fakeLastReview,
-  account: defaultAccount,
-  ...extra,
-});
+): Session => {
+  const owner = extra?.owner ?? {
+    scope: createDisposerScope(),
+    account: extra?.account ?? defaultAccount,
+  };
+  return {
+    repo,
+    pr: fakePullRequest(repo, number),
+    head: "1111111111111111111111111111111111111111",
+    base: "0000000000000000000000000000000000000000",
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
+    dir,
+    clone: { managed: true, history: "full" },
+    viewerLogin: "viewer",
+    lastReview: fakeLastReview,
+    owner,
+    account: owner.account,
+    ...extra,
+    snapshotId: extra?.snapshotId ?? "snapshot-test",
+  };
+};
 
 const makeThread = (id: string, isResolved = false): ReviewThreadPayload => ({
   id,
@@ -145,7 +173,7 @@ const makeConversationComment = (id: string, body: string): ConversationCommentP
 void test("sessionCacheFile canonicalizes owner and repo to lowercase", (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const ref: PrRef = { owner: "OctoCat", repo: "MyRepo", number: 42 };
-  const deps: SessionCacheDeps = {
+  const deps: sessionCache.SessionFileOps = {
     cacheDir: () => cache,
     existsSync,
     readFileSync: (p) => readFileSync(p, "utf8"),
@@ -203,9 +231,17 @@ void test("saveSession and loadSession round-trip session data and review payloa
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
-  sessionCache.saveSession(ref, session, fakeReview, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
 
   const restored = await sessionCache.loadSession(
     ref,
@@ -213,7 +249,8 @@ void test("saveSession and loadSession round-trip session data and review payloa
     session.account,
     deps,
   );
-  assert.ok(restored);
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.session.head, session.head);
   assert.equal(restored.session.base, session.base);
@@ -242,15 +279,26 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
   const session = makeFakeSession("octo/widget", 7, cloneDir, { reviewCommitsBefore: null });
-  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
-  assert.equal(
-    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps))
-      ?.session.reviewCommitsBefore,
-    null,
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
   );
+  const r1 = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
+  );
+  assert.equal(r1.outcome, "restored");
+  assert.equal(r1.session.reviewCommitsBefore, null);
 
   // Simulate a cache file written before `reviewCommitsBefore` existed: the
   // key is simply absent from the JSON, not present-and-null.
@@ -258,14 +306,17 @@ void test("loadSession reads a `null` reviewCommitsBefore as done paging, and a 
   const raw: Record<string, unknown> = JSON.parse(readFileSync(file, "utf8"));
   delete raw.reviewCommitsBefore;
   writeFileSync(file, JSON.stringify(raw));
-  assert.equal(
-    (await sessionCache.loadSession(ref, testLedger(emptyReviewState()), session.account, deps))
-      ?.session.reviewCommitsBefore,
-    undefined,
+  const r2 = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    session.account,
+    deps,
   );
+  assert.equal(r2.outcome, "restored");
+  assert.equal(r2.session.reviewCommitsBefore, undefined);
 });
 
-void test("loadSession returns null when clone directory does not exist", async (t) => {
+void test("loadSession returns unrestorable when clone directory does not exist", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
   const session = makeFakeSession("octo/widget", 7, "/nonexistent/repo/dir");
@@ -280,19 +331,27 @@ void test("loadSession returns null when clone directory does not exist", async 
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
-  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
   const restored = await sessionCache.loadSession(
     ref,
     testLedger(emptyReviewState()),
     session.account,
     deps,
   );
-  assert.equal(restored, null);
+  assert.deepEqual(restored, { outcome: "unrestorable", reason: "clone" });
 });
 
-void test("loadSession returns null when local git repository is missing head or base commits", async (t) => {
+void test("loadSession returns unrestorable when local git repository is missing head or base commits", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const cloneDir = tmpDir(t, "purr-repo-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
@@ -309,19 +368,27 @@ void test("loadSession returns null when local git repository is missing head or
     remoteRepoOf: () => "octo/widget",
     // Simulate commit missing locally (e.g. after branch rebase or prune)
     hasCommit: (oid) => oid !== session.head,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
-  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
   const restored = await sessionCache.loadSession(
     ref,
     testLedger(emptyReviewState()),
     session.account,
     deps,
   );
-  assert.equal(restored, null);
+  assert.deepEqual(restored, { outcome: "unrestorable", reason: "head" });
 });
 
-void test("loadSession returns null for corrupt JSON or mismatched version", async (t) => {
+void test("loadSession returns unrestorable for corrupt JSON or mismatched version, and no-file for missing file", async (t) => {
   const cache = tmpDir(t, "purr-cache-");
   const ref: PrRef = { owner: "octo", repo: "widget", number: 7 };
   const deps: SessionCacheDeps = {
@@ -334,38 +401,51 @@ void test("loadSession returns null for corrupt JSON or mismatched version", asy
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
   const file = sessionCache.sessionCacheFile(ref, deps);
 
-  // 1. Missing file returns null
-  assert.equal(
+  // 1. Missing file returns no-file
+  assert.deepEqual(
     await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
-    null,
+    { outcome: "no-file" },
   );
 
-  // 2. Corrupt JSON returns null
+  // 2. Corrupt JSON returns unrestorable malformed
   mkdirSync(sessionCache.sessionCacheDir(deps), { recursive: true });
   writeFileSync(file, "{ bad json");
-  assert.equal(
-    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
-    null,
+  const r2 = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    defaultAccount,
+    deps,
   );
+  assert.equal(r2.outcome, "unrestorable");
+  assert.equal(r2.reason, "malformed");
 
-  // 3. Version mismatch returns null
+  // 3. Version mismatch returns unrestorable malformed
   writeFileSync(file, JSON.stringify({ version: 999, repo: "octo/widget" }));
-  assert.equal(
-    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
-    null,
+  const r3 = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    defaultAccount,
+    deps,
   );
+  assert.equal(r3.outcome, "unrestorable");
+  assert.equal(r3.reason, "malformed");
 
   // 4. A cache written by the previous format (version 1, old lastReview shape) is discarded
   assert.equal(sessionCache.CACHE_VERSION, 2);
   writeFileSync(file, JSON.stringify({ version: 1, repo: "octo/widget" }));
-  assert.equal(
-    await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
-    null,
+  const r4 = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    defaultAccount,
+    deps,
   );
+  assert.equal(r4.outcome, "unrestorable");
+  assert.equal(r4.reason, "malformed");
 });
 
 void test("saveReviewPayload and invalidateReviewPayload manage review payload in cache", async (t) => {
@@ -384,10 +464,18 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
   // Initially save session with no review payload
-  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Save review payload
@@ -397,11 +485,22 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     conversation: [],
     timeline: [],
   };
-  sessionCache.saveReviewPayload(ref, review, deps);
+  sessionCache.saveReviewPayload(
+    ref,
+    review,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
   assert.deepEqual(sessionCache.loadReviewPayload(ref, deps), review);
 
   // Invalidate review payload clears it while keeping session data
-  sessionCache.invalidateReviewPayload(ref, deps);
+  sessionCache.invalidateReviewPayload(
+    ref,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
   assert.equal(sessionCache.loadReviewPayload(ref, deps), null);
 
   // Session itself still loads
@@ -411,15 +510,16 @@ void test("saveReviewPayload and invalidateReviewPayload manage review payload i
     defaultAccount,
     deps,
   );
-  assert.ok(restored);
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.reviewPayload, undefined);
 
   // Delete session removes file completely
   sessionCache.deleteSession(ref, deps);
-  assert.equal(
+  assert.deepEqual(
     await sessionCache.loadSession(ref, testLedger(emptyReviewState()), defaultAccount, deps),
-    null,
+    { outcome: "no-file" },
   );
 });
 
@@ -451,19 +551,27 @@ void test("loadSession restores review state saved before or after disk cache cr
     mkdirSync,
     remoteRepoOf: () => "octo/widget",
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: defaultAccount },
   };
 
   // Case A: No cache file exists yet (PR opened for the first time in new version)
-  assert.equal(
+  assert.deepEqual(
     await sessionCache.loadSession(ref, testLedger(store.load(ref, 7)), defaultAccount, deps),
-    null,
+    { outcome: "no-file" },
   );
   // store.load directly loads the pre-existing state
   assert.deepEqual(store.load(ref, 7), preDiskCacheState);
 
   // Case B: Session was cached by a build after disk caching landed
   const session = makeFakeSession("octo/widget", 7, cloneDir);
-  sessionCache.saveSession(ref, session, undefined, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    writerDeps(deps, session.account),
+    testWriterContext(session),
+  );
 
   const restored = await sessionCache.loadSession(
     ref,
@@ -471,7 +579,8 @@ void test("loadSession restores review state saved before or after disk cache cr
     session.account,
     deps,
   );
-  assert.ok(restored);
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
   assert.deepEqual(restored.session.state, preDiskCacheState);
   assert.deepEqual(restored.session.state.collapsed, ["legacy.ts"]);
 });

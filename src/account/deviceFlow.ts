@@ -38,6 +38,7 @@ export interface DeviceFlowDeps {
 
 const USER_CODE_PATTERN = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: permanent OAuth errors
 const PERMANENT_ERRORS = new Set([
   "incorrect_client_credentials",
   "incorrect_device_code",

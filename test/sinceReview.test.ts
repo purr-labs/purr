@@ -13,6 +13,7 @@ import { execFileSync } from "node:child_process";
 
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -26,6 +27,7 @@ import { GitHubNetworkError } from "../src/githubErrors.ts";
 import { parseSinceScope, resolveSince, sinceScope } from "../src/range.ts";
 import {
   attachLastReview,
+  prepareRemoteLastReview,
   rereadLastReview,
   diffFor,
   diffsFor,
@@ -37,15 +39,16 @@ import { applyReviewWrite } from "../src/reviewWrites.ts";
 import type { Session } from "../src/review.ts";
 import { requireCommit, requireSince } from "../src/scope.ts";
 import {
-  defaultScopeDeps,
+  createScopeDeps,
   ensureScope,
   validateScope,
   resolvedScope,
+  type ScopeDeps,
 } from "../src/scopeResolver.ts";
 import { withLedger, testOwners } from "./helpers/ledger.ts";
 
 /** The manager under test, on its own owner registry (a temp state directory, no file locks). */
-const createSessionManager: typeof createManager = (openFn, cache, owners) =>
+const createSessionManager: typeof createManager = (openFn, cache, owners, reviewDeps) =>
   createManager(
     async (ref, ledger, previous) => {
       // These doubles build their sessions up front: move each onto the
@@ -60,6 +63,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     },
     cache,
     owners ?? testOwners(),
+    { scope: createDisposerScope(), ...reviewDeps },
   );
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
@@ -128,17 +132,23 @@ const fakeSession = (
   base: string,
   head: string,
   commits: { oid: string }[],
-): Session => ({
-  repo: "o/r",
-  // Only `.commits` and `.id` are read off the PR here.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
-  head,
-  base,
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-  dir: root,
-  account: fakeAccount(),
-});
+): Session => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
+  return {
+    repo: "o/r",
+    // Only `.commits` and `.id` are read off the PR here.
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+    head,
+    base,
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
+    dir: root,
+    owner: { scope, account },
+    account,
+    deps: { scope },
+  };
+};
 
 const sessionDeps = (gh: FakeGitHub) => ({
   github: gh.github,
@@ -147,6 +157,7 @@ const sessionDeps = (gh: FakeGitHub) => ({
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
+    scope: gh.scope,
   }),
 });
 
@@ -465,8 +476,8 @@ void test("a since scope that throws while resolving never fails the session bui
   session.deps = sessionDeps(gh);
   gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([reviewNode({ commit: { oid: gone } })]));
   const errors = t.mock.method(console, "error", () => {});
-  const throwing = {
-    ...defaultScopeDeps,
+  const throwing: ScopeDeps = {
+    ...createScopeDeps({ account: gh.account, scope: gh.scope, connectivity: gh.connectivity }),
     fetchOid: () => Promise.reject(new Error("git exploded")),
   };
 
@@ -1035,4 +1046,44 @@ void test("since-scope blobs resolve at head, so files reviewed there stay revie
   assert.equal(view.files.find((file) => file.path === "c.ts")?.reviewed, false);
   assert.equal(view.to, c3);
   assert.equal(view.from, c1);
+});
+
+void test("prepareRemoteLastReview: returns found with currency and payload builder, none without review, failed offline", async (t) => {
+  resetConnectivity();
+  t.after(resetConnectivity);
+  const { root, base, c1, c3 } = buildFixture(t);
+  const session = fakeSession(root, base, c3, [{ oid: c1 }, { oid: c3 }]);
+  const gh = fakeGitHub(t);
+  session.deps = sessionDeps(gh);
+
+  // 1. Found case:
+  gh.respondWhen(
+    "reviews(last:100",
+    REVIEWS_RESPONSE([reviewNode({ state: "CHANGES_REQUESTED", commit: { oid: c1 } })]),
+  );
+  const found = await prepareRemoteLastReview(session);
+  assert.equal(found.kind, "found");
+  if (found.kind === "found") {
+    assert.equal(found.viewerLogin, "octocat");
+    assert.equal(found.review.oid, c1);
+    assert.equal(found.baseChanged, false);
+    assert.equal(found.isCurrent(), true);
+    const payload = await found.buildPayload();
+    assert.equal(payload.reviewedOid, c1);
+    assert.equal(payload.status, "changes");
+  }
+
+  // 2. None case:
+  gh.respondWhen("reviews(last:100", REVIEWS_RESPONSE([]));
+  const none = await prepareRemoteLastReview(session);
+  assert.equal(none.kind, "none");
+  if (none.kind === "none") {
+    assert.equal(none.viewerLogin, "octocat");
+    assert.equal(none.isCurrent(), true);
+  }
+
+  // 3. Failed case (offline):
+  reportGitHubFailure(new GitHubNetworkError("offline for test"));
+  const failed = await prepareRemoteLastReview(session);
+  assert.equal(failed.kind, "failed");
 });

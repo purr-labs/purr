@@ -14,7 +14,24 @@ import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { warmMergeCommits, commitViews, diffFor } from "../src/review.ts";
 import { defaultPrRelativeDeps, prRelativeResolutionsOf } from "../src/prRelative.ts";
-import { resolvedScope, defaultScopeDeps } from "../src/scopeResolver.ts";
+import { resolvedScope, createScopeResolver, type ScopeDeps } from "../src/scopeResolver.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
+
+const testScopeDeps = (extra?: Partial<ScopeDeps>): ScopeDeps => {
+  const account = extra?.account ?? fakeAccount();
+  const scope = extra?.scope ?? createDisposerScope();
+  const resolver = extra?.resolver ?? createScopeResolver({ account, scope });
+  return {
+    mergeTree: defaultPrRelativeDeps.mergeTree,
+    fetchOid: () => Promise.resolve(false),
+    isOnline: () => true,
+    account,
+    scope,
+    resolver,
+    ...extra,
+  };
+};
 import {
   ensureScopesForRequest,
   startServer,
@@ -81,13 +98,15 @@ void test("non-merge commits never call the resolver (fast path)", async (t) => 
   ];
 
   let merged = 0;
-  await warmMergeCommits(session, {
-    ...defaultScopeDeps,
-    mergeTree: async (...a) => {
-      merged += 1;
-      return defaultPrRelativeDeps.mergeTree(...a);
-    },
-  });
+  await warmMergeCommits(
+    session,
+    testScopeDeps({
+      mergeTree: async (...a) => {
+        merged += 1;
+        return defaultPrRelativeDeps.mergeTree(...a);
+      },
+    }),
+  );
   assert.equal(merged, 1, "only the one merge commit replays");
   assert.equal(prRelativeResolutionsOf(session).length, 1, "only the merge commit was resolved");
 });
@@ -135,19 +154,21 @@ void test("at most 4 merge-commit replays run at once", async (t) => {
 
   let running = 0,
     peak = 0;
-  await warmMergeCommits(session10, {
-    ...defaultScopeDeps,
-    mergeTree: async (...a) => {
-      running += 1;
-      peak = Math.max(peak, running);
-      await new Promise((r) => setTimeout(r, 20));
-      try {
-        return await defaultPrRelativeDeps.mergeTree(...a);
-      } finally {
-        running -= 1;
-      }
-    },
-  });
+  await warmMergeCommits(
+    session10,
+    testScopeDeps({
+      mergeTree: async (...a) => {
+        running += 1;
+        peak = Math.max(peak, running);
+        await new Promise((r) => setTimeout(r, 20));
+        try {
+          return await defaultPrRelativeDeps.mergeTree(...a);
+        } finally {
+          running -= 1;
+        }
+      },
+    }),
+  );
   assert.ok(peak <= 4, `peak ${peak}`);
   assert.ok(peak >= 2, "replays do run concurrently");
 });
@@ -166,14 +187,16 @@ void test("merge-commit replays leave the event loop turns while they run", asyn
   const replays = new Map<string, Awaited<ReturnType<typeof defaultPrRelativeDeps.mergeTree>>>();
   const ahead = sessionFor(root, { base: session.base, head: session.head }, []);
   ahead.pr.commits = session.pr.commits;
-  await warmMergeCommits(ahead, {
-    ...defaultScopeDeps,
-    mergeTree: async (...args) => {
-      const result = await defaultPrRelativeDeps.mergeTree(...args);
-      replays.set(replayKey(...args), result);
-      return result;
-    },
-  });
+  await warmMergeCommits(
+    ahead,
+    testScopeDeps({
+      mergeTree: async (...args) => {
+        const result = await defaultPrRelativeDeps.mergeTree(...args);
+        replays.set(replayKey(...args), result);
+        return result;
+      },
+    }),
+  );
   // The first merge from main fast-forwards; every later one replays.
   assert.equal(replays.size, 7);
 
@@ -185,15 +208,17 @@ void test("merge-commit replays leave the event loop turns while they run", asyn
   };
   setImmediate(tick);
   const seen: number[] = [];
-  await warmMergeCommits(session, {
-    ...defaultScopeDeps,
-    mergeTree: (...args) => {
-      seen.push(turns);
-      const result = replays.get(replayKey(...args));
-      assert.ok(result, "a replay computed ahead");
-      return Promise.resolve(result);
-    },
-  });
+  await warmMergeCommits(
+    session,
+    testScopeDeps({
+      mergeTree: (...args) => {
+        seen.push(turns);
+        const result = replays.get(replayKey(...args));
+        assert.ok(result, "a replay computed ahead");
+        return Promise.resolve(result);
+      },
+    }),
+  );
   warming = false;
   assert.equal(seen.length, replays.size);
   // Other requests ran while the replays did: at least a turn per replay. Up

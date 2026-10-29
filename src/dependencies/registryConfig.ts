@@ -14,6 +14,7 @@ export const REGISTRY_CONFIG_NAMES: readonly string[] = [
   "pnpm-workspace.yaml",
 ];
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: public registry hosts allowlist
 export const PUBLIC_REGISTRY_HOSTS: ReadonlySet<string> = new Set([
   "registry.npmjs.org",
   "registry.yarnpkg.com",

@@ -6,8 +6,14 @@
 import type { FileStatus } from "@purr/api-types";
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
-import type { Session } from "./review.ts";
+import { sessionScopeOf, type Session } from "./review.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakOwnerMemo,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
 
 export interface Incarnations {
   /** The incarnation id of `path` as it exists at revision `rev`, or null (deleted / rev unknown). */
@@ -347,7 +353,25 @@ const outsideSnapshots = async (
   return maps;
 };
 
-const cache = new WeakMap<Session, { generation: number; inc: Promise<Incarnations> }>();
+const incarnationsCacheOf = createWeakOwnerMemo<
+  DisposerScope,
+  PartitionedCache<Session, number, Incarnations>
+>((scope) =>
+  createPartitionedCache<Session, number, Incarnations>(
+    {
+      name: "incarnations",
+      invalidation: {
+        on: "never",
+        why: "commit chain file deltas and ancestry in PR session are immutable",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { scope },
+    (gen) => String(gen),
+  ),
+);
 
 const build = async (session: Session, dir: string): Promise<Incarnations> => {
   const oids = (session.pr.commits ?? []).map((c) => c.oid);
@@ -395,17 +419,19 @@ const build = async (session: Session, dir: string): Promise<Incarnations> => {
  * hand-built session without a clone gets an (uncached) empty chain. A build
  * that finishes after the history generation moved is not kept.
  */
-export const sessionIncarnations = (session: Session): Promise<Incarnations> => {
+export const sessionIncarnations = async (session: Session): Promise<Incarnations> => {
+  if (!session.dir) return buildIncarnations(session.base, []);
+  const scope = sessionScopeOf(session);
   const gen = historyGeneration(session);
-  const hit = cache.get(session);
-  if (hit && hit.generation === gen) return hit.inc;
-  if (!session.dir) return Promise.resolve(buildIncarnations(session.base, []));
-  const pending = build(session, session.dir);
-  cache.set(session, { generation: gen, inc: pending });
-  pending.catch(() => {
-    if (cache.get(session)?.inc === pending) cache.delete(session);
+  const cache = incarnationsCacheOf(scope);
+  const answer = await cache.get(session, gen, async () => {
+    const inc = await build(session, session.dir);
+    if (historyGeneration(session) !== gen) {
+      return { kind: "failure", value: inc };
+    }
+    return { kind: "ok", value: inc };
   });
-  return pending;
+  return answer.value;
 };
 
 /** The revision a view's file's identity is read at: its left for a removal, else its right. */

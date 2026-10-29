@@ -11,6 +11,13 @@ import type { MergeLayerOutcome, MergeOperationView } from "@purr/api-types";
 import { RepositoryMovedError, type AsyncMergeResponse, type PrTarget } from "./github.ts";
 import { terminalSafe } from "./terminalText.ts";
 import {
+  captureCurrency,
+  registerAccountScoped,
+  type CacheAccount,
+  type CurrencyCheck,
+  type DisposerScope,
+} from "./cache.ts";
+import {
   deriveMergeOp,
   isReadable,
   MergeOpStoreError,
@@ -28,6 +35,8 @@ export interface MergeOpReconcilerDeps {
   getResult: (target: PrTarget, uuid: string, timeoutMs: number) => Promise<AsyncMergeResponse>;
   refreshLayers: (nodeIds: string[], timeoutMs: number) => Promise<MergeLayerOutcome[]>;
   publish: (view: MergeOperationView) => void;
+  account: CacheAccount;
+  scope: DisposerScope;
   now?: () => number;
   /** The poller's own tick, the slowest cadence (async-merge spec §3.6). */
   pollTickMs: number;
@@ -57,6 +66,7 @@ const FAST_CADENCE_MS = 1000;
 const SLOW_WINDOW_MS = 10 * 60 * 1000;
 const SLOW_CADENCE_MS = 15_000;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: definitive merge op states
 const DEFINITIVE: ReadonlySet<string> = new Set(["merged", "enqueued", "failed"]);
 
 const byObservedAt = (a: MergeOpObservation, b: MergeOpObservation): number =>
@@ -74,12 +84,44 @@ const sameObservation = (a: MergeOpObservation | undefined, b: MergeOpObservatio
 export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpReconciler => {
   const now = deps.now ?? Date.now;
   const log = deps.log ?? ((message: string) => console.error(terminalSafe(message)));
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight merge op reconciliations
   const inflight = new Map<string, Promise<void>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: last emitted merge op states
   const lastEmitted = new Map<string, string>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: last polled timestamps for merge ops
   const lastPolledAt = new Map<string, number>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: logged unreadable merge ops set
   const loggedUnreadable = new Set<string>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
+  let resetEpoch = 0;
+  let disposed = false;
+
+  const controller = {
+    get resetEpoch() {
+      return resetEpoch;
+    },
+    isDisposed() {
+      return disposed;
+    },
+  };
+
+  const unregisterScoped = registerAccountScoped(deps.account, deps.scope, {
+    name: "mergeOps",
+    reset(_accountGeneration) {
+      resetEpoch += 1;
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      inflight.clear();
+      lastEmitted.clear();
+      lastPolledAt.clear();
+      if (running) {
+        schedule(0);
+      }
+    },
+  });
 
   const findOp = async (prKey: string, opId: string): Promise<MergeOpFiles | undefined> =>
     (await deps.store.list(prKey)).find((op) => op.opId === opId);
@@ -92,10 +134,15 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
     return deps.pollTickMs;
   };
 
-  const observeOnce = async (prKey: string, opId: string, timeoutMs: number): Promise<void> => {
+  const observeOnce = async (
+    prKey: string,
+    opId: string,
+    timeoutMs: number,
+    currency: CurrencyCheck,
+  ): Promise<void> => {
     const files = await findOp(prKey, opId);
     const uuid = files?.submitted?.uuid;
-    if (files === undefined || uuid === undefined) return;
+    if (files === undefined || uuid === undefined || !currency.check()) return;
     const { owner, repo, number } = refOfPrKey(prKey);
     const observedAt = new Date(now()).toISOString();
     let candidate: MergeOpObservation;
@@ -104,7 +151,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       candidate = { kind: "error", error: "transport", observedAt };
       lastPolledAt.set(opId, now());
       const latest = files.observations.toSorted(byObservedAt).at(-1);
-      if (!sameObservation(latest, candidate)) {
+      if (!sameObservation(latest, candidate) && currency.check()) {
         await deps.store.writeObservation(prKey, opId, candidate);
       }
       return;
@@ -140,11 +187,12 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         candidate = { kind: "error", error: "transport", observedAt };
       }
     }
+    if (!currency.check()) return;
     lastPolledAt.set(opId, now());
     // Compared with the latest observation of ANY kind, so a pending answer after
     // a transport error is written, and the op stops reading as unavailable.
     const latest = files.observations.toSorted(byObservedAt).at(-1);
-    if (!sameObservation(latest, candidate)) {
+    if (!sameObservation(latest, candidate) && currency.check()) {
       await deps.store.writeObservation(prKey, opId, candidate);
     }
   };
@@ -152,14 +200,25 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
   const observe = (prKey: string, opId: string, timeoutMs: number): Promise<void> => {
     const existing = inflight.get(opId);
     if (existing !== undefined) return existing;
-    const pending = observeOnce(prKey, opId, timeoutMs).finally(() => inflight.delete(opId));
+    const currency = captureCurrency(controller, deps.account);
+    const pending = observeOnce(prKey, opId, timeoutMs, currency).finally(() => {
+      if (inflight.get(opId) === pending) {
+        inflight.delete(opId);
+      }
+    });
     inflight.set(opId, pending);
     return pending;
   };
 
-  const enrich = async (prKey: string, opId: string, timeoutMs: number): Promise<void> => {
+  const enrich = async (
+    prKey: string,
+    opId: string,
+    timeoutMs: number,
+    currency = captureCurrency(controller, deps.account),
+  ): Promise<void> => {
+    if (!currency.check()) return;
     const files = await findOp(prKey, opId);
-    if (files === undefined || !files.claim.stacked) return;
+    if (files === undefined || !files.claim.stacked || !currency.check()) return;
     const view = deriveMergeOp(files, now());
     // Only a definitive outcome is enriched: layer reads taken while the
     // outcome is unknown must never stick to it.
@@ -170,6 +229,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         files.claim.mergeSet.map((layer) => layer.nodeId),
         timeoutMs,
       );
+      if (!currency.check()) return;
       // Every layer of the merge set or nothing: a layer GitHub no longer shows
       // must not shrink the report into a complete-looking one. Recorded as
       // unavailable, so the next run asks again.
@@ -180,6 +240,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       }
       await deps.store.writeLayers(prKey, opId, { layers, refreshedAt });
     } catch {
+      if (!currency.check()) return;
       await deps.store.writeLayers(prKey, opId, { error: "transport", refreshedAt });
     }
   };
@@ -191,8 +252,12 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       .map((files) => deriveMergeOp(files, at));
   };
 
-  const publishChanged = async (prKey: string): Promise<void> => {
+  const publishChanged = async (
+    prKey: string,
+    currency = captureCurrency(controller, deps.account),
+  ): Promise<void> => {
     for (const view of await viewsFor(prKey)) {
+      if (!currency.check()) return;
       if (lastEmitted.get(view.opId) === view.revision) continue;
       lastEmitted.set(view.opId, view.revision);
       deps.publish(view);
@@ -200,7 +265,10 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
   };
 
   /** One PR's reconciliation; returns the delay its ops want before the next run. */
-  const reconcilePr = async (prKey: string): Promise<number> => {
+  const reconcilePr = async (
+    prKey: string,
+    currency = captureCurrency(controller, deps.account),
+  ): Promise<number> => {
     let files: MergeOpFiles[];
     try {
       files = await deps.store.list(prKey);
@@ -212,6 +280,7 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       }
       return deps.pollTickMs;
     }
+    if (!currency.check()) return deps.pollTickMs;
     loggedUnreadable.delete(prKey);
     let delay = deps.pollTickMs;
     for (const op of files) {
@@ -225,22 +294,25 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
         await observe(prKey, op.opId, OBSERVE_TIMEOUT_MS);
       }
     }
+    if (!currency.check()) return delay;
     // The definitive fact first, enrichment after (async-merge spec §3.6).
-    await publishChanged(prKey);
+    await publishChanged(prKey, currency);
     for (const op of files) {
       // oxlint-disable-next-line no-await-in-loop -- see above
-      if (op.claim.stacked) await enrich(prKey, op.opId, OBSERVE_TIMEOUT_MS);
+      if (op.claim.stacked) await enrich(prKey, op.opId, OBSERVE_TIMEOUT_MS, currency);
     }
-    await publishChanged(prKey);
+    if (!currency.check()) return delay;
+    await publishChanged(prKey, currency);
     await deps.store.cleanup(prKey, now());
     return delay;
   };
 
-  const runOnce = async (): Promise<number> => {
+  const runOnce = async (currency = captureCurrency(controller, deps.account)): Promise<number> => {
     let delay = deps.pollTickMs;
     for (const ref of deps.watched()) {
+      if (!currency.check()) return delay;
       // oxlint-disable-next-line no-await-in-loop -- a handful of watched PRs; sequential keeps GETs bounded
-      delay = Math.min(delay, await reconcilePr(prKeyOf(ref)));
+      delay = Math.min(delay, await reconcilePr(prKeyOf(ref), currency));
     }
     return delay;
   };
@@ -254,15 +326,27 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
 
   const tick = async (): Promise<void> => {
     if (!running) return;
+    const tickCurrency = captureCurrency(controller, deps.account);
     let delay = deps.pollTickMs;
     try {
-      delay = await runOnce();
+      delay = await runOnce(tickCurrency);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       log(`purr: merge-operation reconcile failed: ${message}`);
     }
-    if (running) schedule(delay);
+    if (running && tickCurrency.check()) schedule(delay);
   };
+
+  const stop = (): void => {
+    disposed = true;
+    running = false;
+    resetEpoch += 1;
+    unregisterScoped();
+    if (timer !== null) clearTimeout(timer);
+    timer = null;
+  };
+
+  deps.scope.add(stop);
 
   return {
     start: () => {
@@ -271,17 +355,13 @@ export const createMergeOpReconciler = (deps: MergeOpReconcilerDeps): MergeOpRec
       // Startup recovery: ops left by an earlier or crashed process are found now.
       void tick();
     },
-    stop: () => {
-      running = false;
-      if (timer !== null) clearTimeout(timer);
-      timer = null;
-    },
+    stop,
     runOnce: async () => {
       await runOnce();
     },
     observe,
-    enrich,
+    enrich: (prKey, opId, timeoutMs) => enrich(prKey, opId, timeoutMs),
     viewsFor,
-    publishChanged,
+    publishChanged: (prKey) => publishChanged(prKey),
   };
 };

@@ -45,6 +45,14 @@ import * as review from "./review.ts";
 import { createScopeDeps, ensureScope, type ScopeDeps } from "./scopeResolver.ts";
 import type { Session } from "./review.ts";
 import { ABSENT_BLOB } from "./state.ts";
+import {
+  createPartitionedCache,
+  createWeakCache,
+  createWeakOwnerMemo,
+  type Cache,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
 
 export interface ChangedSinceReview {
   /** One entry per file with items standing out, by head path (else last reviewed path). */
@@ -88,32 +96,82 @@ interface Rewrite {
   reviewedPath: string | null;
 }
 
-const resultCache = new WeakMap<
-  Session,
-  {
-    revision: number;
-    marks: readonly Mark[];
-    acks: readonly FileAck[];
-    names: readonly NameObservation[];
-    base: string;
-    head: string;
-    generation: number;
-    result: ChangedSinceReview;
-  }
->();
-const mergeBaseCache = new WeakMap<Session, Map<string, string>>();
-const blobCache = new WeakMap<Session, Map<string, string>>();
-/** Blob lines by oid. A blob's content never changes, so only a failed read asks again. */
-const blobLinesCache = new WeakMap<Session, Map<string, string[]>>();
+export interface ChangedSinceReviewResultEntry {
+  revision: number;
+  marks: readonly Mark[];
+  acks: readonly FileAck[];
+  names: readonly NameObservation[];
+  base: string;
+  head: string;
+  generation: number;
+  result: ChangedSinceReview;
+}
 
-const cacheOf = <V>(caches: WeakMap<Session, Map<string, V>>, session: Session): Map<string, V> => {
-  let cache = caches.get(session);
-  if (!cache) {
-    cache = new Map();
-    caches.set(session, cache);
-  }
-  return cache;
-};
+interface ChangedSinceReviewCaches {
+  resultCache: Cache<Session, ChangedSinceReviewResultEntry>;
+  mergeBaseCache: PartitionedCache<Session, string, string>;
+  blobCache: PartitionedCache<Session, string, string>;
+  blobLinesCache: PartitionedCache<Session, string, string[]>;
+}
+
+const changedSinceReviewCachesOf = createWeakOwnerMemo<DisposerScope, ChangedSinceReviewCaches>(
+  (scope) => ({
+    resultCache: createWeakCache<Session, ChangedSinceReviewResultEntry>(
+      {
+        name: "changed-since-review-result",
+        invalidation: {
+          on: "never",
+          why: "pure diff of review marks against git diff at head",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+      },
+      { scope },
+    ),
+    mergeBaseCache: createPartitionedCache<Session, string, string>(
+      {
+        name: "changed-since-review-merge-base",
+        invalidation: {
+          on: "never",
+          why: "git commit merge bases and blob contents are immutable",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 1000,
+      },
+      { scope },
+      (k) => k,
+    ),
+    blobCache: createPartitionedCache<Session, string, string>(
+      {
+        name: "changed-since-review-blobs",
+        invalidation: {
+          on: "never",
+          why: "git commit merge bases and blob contents are immutable",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 5000,
+      },
+      { scope },
+      (k) => k,
+    ),
+    blobLinesCache: createPartitionedCache<Session, string, string[]>(
+      {
+        name: "changed-since-review-blob-lines",
+        invalidation: {
+          on: "never",
+          why: "git commit merge bases and blob contents are immutable",
+        },
+        okTtlMs: Infinity,
+        failureTtlMs: 0,
+        maxEntries: 1000,
+      },
+      { scope },
+      (k) => k,
+    ),
+  }),
+);
 
 /**
  * `load` memoized per key. `now` reads a settled answer without a promise:
@@ -161,12 +219,13 @@ const twinsIn = (lines: string[], n: number): number[] => {
 };
 
 const mergeBaseFor = async (session: Session, rev: string): Promise<string | null> => {
-  const cache = cacheOf(mergeBaseCache, session);
+  const scope = review.sessionScopeOf(session);
+  const cache = changedSinceReviewCachesOf(scope).mergeBaseCache;
   const key = `${rev}\0${session.base}`;
-  const hit = cache.get(key);
-  if (hit !== undefined) return hit;
+  const hit = cache.peek(session, key);
+  if (hit !== undefined) return hit.value;
   const found = await git.mergeBaseOf(rev, session.base, session.dir);
-  if (found !== null) cache.set(key, found);
+  if (found !== null) cache.put(session, key, { kind: "ok", value: found });
   return found;
 };
 
@@ -176,15 +235,20 @@ const blobsFor = async (
   rev: string,
   paths: Iterable<string>,
 ): Promise<ReadonlyMap<string, string> | null> => {
-  const cache = cacheOf(blobCache, session);
+  const scope = review.sessionScopeOf(session);
+  const cache = changedSinceReviewCachesOf(scope).blobCache;
   const wanted = [...new Set(paths)];
-  const unread = wanted.filter((path) => !cache.has(`${rev}\0${path}`));
+  const unread = wanted.filter((path) => cache.peek(session, `${rev}\0${path}`) === undefined);
   if (unread.length > 0) {
     const read = await git.blobsAtChecked(rev, unread, session.dir);
     if (!read) return null;
-    for (const path of unread) cache.set(`${rev}\0${path}`, read[path] ?? ABSENT_BLOB);
+    for (const path of unread) {
+      cache.put(session, `${rev}\0${path}`, { kind: "ok", value: read[path] ?? ABSENT_BLOB });
+    }
   }
-  return new Map(wanted.map((path) => [path, cache.get(`${rev}\0${path}`) ?? ABSENT_BLOB]));
+  return new Map(
+    wanted.map((path) => [path, cache.peek(session, `${rev}\0${path}`)?.value ?? ABSENT_BLOB]),
+  );
 };
 
 const pathOf = (file: { path?: string | null; oldPath?: string | null }): string =>
@@ -286,9 +350,11 @@ export const ensureSignalScopes = async (session: Session, deps?: ScopeDeps): Pr
   );
   const scopeDeps =
     deps ??
+    session.deps?.scopeDeps ??
     createScopeDeps({
       connectivity: session.deps?.connectivity,
       account: session.account,
+      scope: review.sessionScopeOf(session),
     });
   await Promise.all(
     [...reviewed].map(async (oid) => {
@@ -313,7 +379,9 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
   const { marks, acks } = session.state;
   const names = session.state.names ?? NO_NAMES;
   const gen = historyGeneration(session);
-  const hit = resultCache.get(session);
+  const scope = review.sessionScopeOf(session);
+  const caches = changedSinceReviewCachesOf(scope);
+  const hit = caches.resultCache.peek(session)?.value;
   if (
     hit &&
     hit.revision === session.ledger.revision &&
@@ -328,15 +396,18 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
   }
 
   if (marks.length === 0 && acks.length === 0) {
-    resultCache.set(session, {
-      revision,
-      marks,
-      acks,
-      names,
-      base: session.base,
-      head: session.head,
-      generation: gen,
-      result: NONE,
+    caches.resultCache.put(session, {
+      kind: "ok",
+      value: {
+        revision,
+        marks,
+        acks,
+        names,
+        base: session.base,
+        head: session.head,
+        generation: gen,
+        result: NONE,
+      },
     });
     return NONE;
   }
@@ -409,15 +480,18 @@ export const changedSinceReview = async (session: Session): Promise<ChangedSince
   // Kept only for the inputs it was computed from: the arrays read at the
   // start (a write replaces them) and an unmoved history generation.
   if (complete && historyGeneration(session) === gen) {
-    resultCache.set(session, {
-      revision,
-      marks,
-      acks,
-      names,
-      base: session.base,
-      head: session.head,
-      generation: gen,
-      result: signal,
+    caches.resultCache.put(session, {
+      kind: "ok",
+      value: {
+        revision,
+        marks,
+        acks,
+        names,
+        base: session.base,
+        head: session.head,
+        generation: gen,
+        result: signal,
+      },
     });
   }
   return signal;
@@ -583,12 +657,12 @@ const compute = async (
     return { now, get };
   };
 
-  const lineCache = cacheOf(blobLinesCache, session);
+  const lineCache = changedSinceReviewCachesOf(review.sessionScopeOf(session)).blobLinesCache;
   const failed = new Set<string>();
   /** A blob's lines, or null when git cannot read it. */
   const linesOf = async (blob: string): Promise<string[] | null> => {
-    const hit = lineCache.get(blob);
-    if (hit) return hit;
+    const hit = lineCache.peek(session, blob);
+    if (hit) return hit.value;
     if (failed.has(blob)) return null;
     const content = await git.blobContentOrNull(blob, dir);
     if (content === null) {
@@ -597,7 +671,7 @@ const compute = async (
       return null;
     }
     const lines = git.blobLineArray(content);
-    lineCache.set(blob, lines);
+    lineCache.put(session, blob, { kind: "ok", value: lines });
     return lines;
   };
   /**
@@ -605,7 +679,7 @@ const compute = async (
    * diff may pick any of them. Null when git cannot read the blob.
    */
   const twinsOf = async (blob: string, n: number): Promise<number[] | null> => {
-    const lines = lineCache.get(blob) ?? (await linesOf(blob));
+    const lines = lineCache.peek(session, blob)?.value ?? (await linesOf(blob));
     return lines === null ? null : twinsIn(lines, n);
   };
 
@@ -853,7 +927,7 @@ const compute = async (
       const known = coveredAt.get(n);
       if (known !== undefined) return known;
       let hit = false;
-      const headLines = lineCache.get(H);
+      const headLines = lineCache.peek(session, H)?.value;
       const twins = headLines ? twinsIn(headLines, n) : await twinsOf(H, n);
       search: for (const x of [n, ...(twins ?? [])]) {
         for (const r of relatedNew) {
@@ -899,7 +973,7 @@ const compute = async (
         else standing.push(it);
         continue;
       }
-      const hitLines = lineCache.get(it.mark.newBlob);
+      const hitLines = lineCache.peek(session, it.mark.newBlob)?.value;
       const twins = hitLines ? twinsIn(hitLines, it.line) : await twinsOf(it.mark.newBlob, it.line);
       if (twins === null) continue;
       // A rewrite is one change: reviewing what replaced the line clears it.

@@ -1,4 +1,5 @@
 import pkg from "../../package.json" with { type: "json" };
+import { createCache, type Cache, type DisposerScope } from "../cache.ts";
 
 export type FetchLike = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -70,6 +71,7 @@ export const createOutbound = (deps: {
   now: () => number;
   timeoutMs?: number;
   maxInFlight?: number;
+  scope: DisposerScope;
 }): Outbound => {
   const timeoutMs = deps.timeoutMs ?? 8000;
   const maxInFlight = deps.maxInFlight ?? 6;
@@ -77,7 +79,20 @@ export const createOutbound = (deps: {
   const fetchFn = deps.fetch;
 
   const queue = new ConcurrencyQueue(maxInFlight);
-  const negativeCache = new Map<string, number>();
+  const negativeCache: Cache<string, null> = createCache<string, null>(
+    {
+      name: "dependencies-negative-cache",
+      invalidation: {
+        on: "never",
+        why: "transient negative cache for outbound HTTP requests",
+      },
+      okTtlMs: 0,
+      failureTtlMs: 60_000,
+      maxEntries: 5000,
+    },
+    { scope: deps.scope, now: deps.now },
+    (k) => k,
+  );
 
   return {
     async request<T>(
@@ -95,12 +110,9 @@ export const createOutbound = (deps: {
           : `${options?.method ?? "GET"} ${url}`;
 
       if (!options?.fresh) {
-        const expiresAt = negativeCache.get(cacheKey);
-        if (expiresAt !== undefined) {
-          if (expiresAt > now()) {
-            return { kind: "unavailable" };
-          }
-          negativeCache.delete(cacheKey);
+        const cached = negativeCache.peek(cacheKey);
+        if (cached !== undefined) {
+          return { kind: "unavailable" };
         }
       }
 
@@ -135,7 +147,11 @@ export const createOutbound = (deps: {
               signal: controller.signal,
             });
           } catch {
-            negativeCache.set(cacheKey, now() + 60_000);
+            negativeCache.put(cacheKey, {
+              kind: "failure",
+              value: null,
+              retryAt: now() + 60_000,
+            });
             return { kind: "unavailable" };
           }
 
@@ -160,7 +176,11 @@ export const createOutbound = (deps: {
                 }
               }
             }
-            negativeCache.set(cacheKey, now() + retryAfterMs);
+            negativeCache.put(cacheKey, {
+              kind: "failure",
+              value: null,
+              retryAt: now() + retryAfterMs,
+            });
             return { kind: "unavailable" };
           }
 
@@ -195,7 +215,11 @@ export const createOutbound = (deps: {
           options?.body !== undefined
             ? `POST ${url}\0${JSON.stringify(options.body)}`
             : `GET ${url}`;
-        negativeCache.set(cacheKey, now() + 60_000);
+        negativeCache.put(cacheKey, {
+          kind: "failure",
+          value: null,
+          retryAt: now() + 60_000,
+        });
         return { kind: "unavailable" };
       }
 
@@ -204,7 +228,11 @@ export const createOutbound = (deps: {
           options?.body !== undefined
             ? `POST ${url}\0${JSON.stringify(options.body)}`
             : `GET ${url}`;
-        negativeCache.set(cacheKey, now() + 60_000);
+        negativeCache.put(cacheKey, {
+          kind: "failure",
+          value: null,
+          retryAt: now() + 60_000,
+        });
         return { kind: "unavailable" };
       }
 

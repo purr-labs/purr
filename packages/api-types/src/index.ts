@@ -1198,6 +1198,7 @@ export interface Stamp {
 
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
+  snapshotId?: string;
   repo: string;
   base: string;
   head: string;
@@ -1574,6 +1575,7 @@ export interface FileViewUpdate {
  * summary, every affected view, and the transaction Undo can revert.
  */
 export interface ReviewedResult extends FileReviewResult {
+  snapshotId?: string;
   summary: ReviewSummary;
   views: FileViewUpdate[];
   transactionId: string;
@@ -1595,6 +1597,7 @@ export interface ReviewedResult extends FileReviewResult {
  * affected view, and the one transaction the whole bulk write made.
  */
 export interface ReviewedBulkResult {
+  snapshotId?: string;
   summary: ReviewSummary;
   syncPaths: string[];
   views: FileViewUpdate[];
@@ -1633,6 +1636,7 @@ export interface UndoLocation {
  * cleared). `remaining` is the stack's depth after the call.
  */
 export interface UndoResult {
+  snapshotId?: string;
   undone: boolean;
   reason?: "empty" | "notTop" | "unsafe";
   summary: ReviewSummary;
@@ -1807,6 +1811,8 @@ export interface RemoteSearchState {
   status: RemoteSearchStatus;
   /** ISO 8601, for `rate-limited`/`budget` — drives the live retry countdown. */
   resetAt?: string;
+  /** ISO 8601 timestamp for when the next attempt will be made or can be made. */
+  nextAttemptAt?: string;
   /** gh's stderr, for `error`. */
   message?: string;
   /** True when the scope's complete open-PR set answered locally. */
@@ -2169,6 +2175,7 @@ export interface NotePayload {
 
 /** The GET/POST/PATCH/DELETE .../notes response: every note, resolved fresh. */
 export interface NotesPayload {
+  snapshotId?: string;
   notes: NotePayload[];
 }
 
@@ -3164,7 +3171,8 @@ export type PurrEventName =
   | "last-review-changed"
   | "review-published"
   | "review-changed"
-  | "whitespace-mode";
+  | "whitespace-mode"
+  | "snapshot-changed";
 
 /** Payload of `move-index-updated`: which scope's move index changed. */
 export interface MoveIndexUpdatedEvent {
@@ -3386,6 +3394,29 @@ type _CheckReviewPublishedEvent = _AssertEqual<
   z.infer<typeof reviewPublishedEventSchema>
 >;
 
+/** Payload of `snapshot-changed`: the PR session snapshot has been rebuilt. */
+export interface SnapshotChangedEvent {
+  owner: string;
+  repo: string;
+  number: number;
+  snapshotId: string;
+}
+
+export const snapshotChangedEventSchema: z.ZodType<SnapshotChangedEvent> = z.object({
+  owner: z.string(),
+  repo: z.string(),
+  number: z.number(),
+  snapshotId: z.string(),
+});
+
+export const SnapshotChangedEventSchema = snapshotChangedEventSchema;
+
+// oxlint-disable-next-line @typescript-eslint/no-unused-vars
+type _CheckSnapshotChangedEvent = _AssertEqual<
+  SnapshotChangedEvent,
+  z.infer<typeof snapshotChangedEventSchema>
+>;
+
 /** The GET /api/pr/:owner/:repo/:number/moves response. */
 export interface MovesResponse {
   base: string;
@@ -3594,6 +3625,7 @@ export interface FileRollupResult {
 
 /** The POST .../marks/batch and POST .../marks response payload. */
 export interface MarkBatchResponse {
+  snapshotId?: string;
   base: string;
   head: string;
   coverage: Record<string, FileCoveragePayload>;

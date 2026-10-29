@@ -656,6 +656,7 @@ let lastSync: OutboxSyncResult | null = null;
 export const lastSyncResult = (): OutboxSyncResult | null => lastSync;
 
 /** Set of stores (canonical realpath paths) with an in-flight `replayAllOutboxes` run — the store-keyed single-flight guard. */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: active outbox replay stores guard
 const replayingStores = new Set<string>();
 
 const canonicalStore = (dir: string): string => {

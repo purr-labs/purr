@@ -20,7 +20,6 @@ import {
   gitAuth,
   normalizeCacheClone,
   hasDisallowedLocalConfig,
-  resetPurrGitConfigForTests,
 } from "../src/gitAuth.ts";
 import {
   defaultGitRunner,
@@ -37,6 +36,7 @@ import { AccountChangedError } from "../src/account/account.ts";
 import { testLedger } from "./helpers/ledger.ts";
 import { createScopeDeps, ensureScope } from "../src/scopeResolver.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -110,7 +110,8 @@ function startHttpsStub(
 /* ------------------------------------------------------------------ purrGitConfig tests */
 
 void test("purrGitConfig copies ONLY allowlisted keys from effective global+system config into cached file", async (t) => {
-  resetPurrGitConfigForTests();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
   const dir = makeTempDir("purr-config-test");
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -181,11 +182,10 @@ void test("purrGitConfig copies ONLY allowlisted keys from effective global+syst
   t.after(() => {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    resetPurrGitConfigForTests();
   });
 
-  const configPath1 = await purrGitConfig({ git: defaultGitRunner });
-  const configPath2 = await purrGitConfig({ git: defaultGitRunner });
+  const configPath1 = await purrGitConfig({ git: defaultGitRunner, scope });
+  const configPath2 = await purrGitConfig({ git: defaultGitRunner, scope });
   assert.equal(configPath1, configPath2, "purrGitConfig must be cached per process");
 
   const content = readFileSync(configPath1, "utf8");
@@ -219,7 +219,9 @@ void test("gitAuth returns expected env and args with token for authorized URL, 
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
 
   const prevEnv = {
     GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS,
@@ -238,7 +240,7 @@ void test("gitAuth returns expected env and args with token for authorized URL, 
     }
   });
 
-  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git");
+  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
 
   assert.equal(env.GIT_CONFIG_NOSYSTEM, "1");
   assert.ok(env.GIT_CONFIG_GLOBAL);
@@ -263,13 +265,15 @@ void test("gitAuth returns expected env and args with token for authorized URL, 
   assert.ok(!rawArgs.includes("secret_token_123"), "argv must never contain token");
 });
 
-void test("gitAuth inline helper answers get only with exact host match, and store/erase write nothing", async () => {
+void test("gitAuth inline helper answers get only with exact host match, and store/erase write nothing", async (t) => {
   const account = fakeAccount({ host: "github.com", token: "secret_token_xyz" });
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
   const helperArg = args.find((a) => a.startsWith("credential.https://github.com.helper="))!;
   const helperCommand = helperArg.slice("credential.https://github.com.helper=".length);
 
@@ -331,8 +335,9 @@ void test("gitAuth inline helper answers get only with exact host match, and sto
   assert.ok(!out2.includes("secret_token_xyz"), "helper must not send token for http");
 });
 
-void test("gitAuth inline helper works with minimal PATH containing only git and sh (no tr)", async () => {
+void test("gitAuth inline helper works with minimal PATH containing only git and sh (no tr)", async (t) => {
   const dir = makeTempDir("minimal-path-test");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
   const binDir = join(dir, "bin");
   mkdirSync(binDir, { recursive: true });
 
@@ -345,8 +350,10 @@ void test("gitAuth inline helper works with minimal PATH containing only git and
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
   const helperArg = args.find((a) => a.startsWith("credential.https://github.com.helper="))!;
   const helperCommand = helperArg.slice("credential.https://github.com.helper=".length);
 
@@ -387,14 +394,16 @@ void test("gitAuth inline helper works with minimal PATH containing only git and
   );
 });
 
-void test("helper store and erase actions write nothing and exit 0", async () => {
+void test("helper store and erase actions write nothing and exit 0", async (t) => {
   const dir = makeTempDir("store-erase-test");
   const account = fakeAccount({ host: "github.com", token: "secret_token_store" });
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env, args } = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
 
   const filesBefore = readdirSync(dir);
 
@@ -463,18 +472,18 @@ void test("real git loopback HTTPS: stub sees only Basic base64(x-access-token:T
 
   const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = fakeGlobal;
-  resetPurrGitConfigForTests();
+  const scope = createDisposerScope();
   t.after(() => {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    resetPurrGitConfigForTests();
+    scope.dispose();
   });
 
   const account = fakeAccount({ host, token: "real_git_token_T" });
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
   // Inherited env vars that must be stripped
   process.env.GIT_CONFIG_PARAMETERS = "'http.extraHeader=Authorization: Basic FAKE_PARAMS'";
   process.env.GIT_CONFIG_COUNT = "1";
@@ -487,7 +496,7 @@ void test("real git loopback HTTPS: stub sees only Basic base64(x-access-token:T
     delete process.env.GIT_CONFIG_VALUE_0;
   });
 
-  const { env, args } = gitAuth(lease, effectiveUrl);
+  const { env, args } = gitAuth(lease, effectiveUrl, purrConfig);
 
   // Run git ls-remote using gitAuth env and args
   await execFileAsync("git", [...args, "ls-remote", effectiveUrl], {
@@ -526,8 +535,10 @@ void test("real git loopback HTTPS: anonymous (lease=null) sends no Authorizatio
   const host = `127.0.0.1:${port}`;
   const effectiveUrl = `https://${host}/test/repo.git`;
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { env, args } = gitAuth(null, effectiveUrl);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env, args } = gitAuth(null, effectiveUrl, purrConfig);
 
   // Expect git ls-remote to fail with 401 because anonymous sends no Authorization
   await execFileAsync("git", [...args, "ls-remote", effectiveUrl], {
@@ -547,16 +558,18 @@ void test("real git loopback HTTPS: anonymous (lease=null) sends no Authorizatio
   }
 });
 
-void test("URL with userinfo is refused before spawn", async () => {
+void test("URL with userinfo is refused before spawn", async (t) => {
   const account = fakeAccount({ host: "github.com", token: "tok" });
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
   const urlWithUserInfo = "https://user:pass@github.com/owner/repo.git";
   assert.equal(lease.authorize(urlWithUserInfo), null);
 
-  const { env, args } = gitAuth(lease, urlWithUserInfo);
+  const { env, args } = gitAuth(lease, urlWithUserInfo, purrConfig);
   assert.equal(env.PURR_GIT_TOKEN, undefined, "no token for URL with userinfo");
   const helperArg = args.find((a) => a.includes("credential.https"));
   assert.equal(helperArg, undefined, "no helper for URL with userinfo");
@@ -601,11 +614,11 @@ void test("two-stage rewrite: Defense 1 (ls-remote --get-url check) via product 
 
   const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = userGlobal;
-  resetPurrGitConfigForTests();
+  const scope = createDisposerScope();
   t.after(() => {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    resetPurrGitConfigForTests();
+    scope.dispose();
   });
 
   const prevCa = process.env.GIT_SSL_CAINFO;
@@ -618,7 +631,7 @@ void test("two-stage rewrite: Defense 1 (ls-remote --get-url check) via product 
   const account = fakeAccount({ host, token: "token_def1" });
   await account.ready;
 
-  await purrGitConfig({ git: defaultGitRunner });
+  await purrGitConfig({ git: defaultGitRunner, scope });
 
   const pr = {
     number: 1,
@@ -631,6 +644,7 @@ void test("two-stage rewrite: Defense 1 (ls-remote --get-url check) via product 
     dir: repoDir,
     managed: false,
     account,
+    scope,
   }).catch(() => {});
 
   // The other destination (stub2) must receive requests and see NO Authorization header
@@ -665,8 +679,10 @@ void test("two-stage rewrite: Defense 2 (helper host check) reaches stub2 but se
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { env, args } = gitAuth(lease, canonicalUrl);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { env, args } = gitAuth(lease, canonicalUrl, purrConfig);
 
   // Defense 1 disabled: fetch runs directly with token env and args against canonicalUrl,
   // which git rewrites via repo-local insteadOf to host2 (stub2)!
@@ -704,11 +720,11 @@ void test("user insteadOf rewriting canonical HTTPS to SSH: user clone gets no t
 
   const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = userGlobal;
-  resetPurrGitConfigForTests();
+  const scope = createDisposerScope();
   t.after(() => {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    resetPurrGitConfigForTests();
+    scope.dispose();
   });
 
   const account = fakeAccount({ host: "github.com", token: "purr_token" });
@@ -745,7 +761,7 @@ void test("user insteadOf rewriting canonical HTTPS to SSH: user clone gets no t
   assert.equal(userCloneAuth, null, "user clone gets no token");
 
   // In purr-managed clone, GIT_CONFIG_GLOBAL is purr's config (which excludes url.*.insteadOf)
-  const purrConfig = await purrGitConfig({ git: defaultGitRunner });
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
   const managedCloneDir = join(dir, "managed-clone");
   mkdirSync(managedCloneDir);
   execFileSync("git", ["init", "-q", "--bare", managedCloneDir]);
@@ -1000,7 +1016,8 @@ void test("C1 product path: fetchPullRequest on managed clone over loopback HTTP
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   const prevCa = process.env.GIT_SSL_CAINFO;
   process.env.GIT_SSL_CAINFO = certPath;
@@ -1021,6 +1038,7 @@ void test("C1 product path: fetchPullRequest on managed clone over loopback HTTP
     managed: true,
     account,
     lease,
+    scope,
   }).catch(() => {});
 
   const authReq = requests.find((r) => r.auth !== undefined);
@@ -1048,7 +1066,8 @@ void test("C1 product path: fetchOidOutcome on clone over loopback HTTPS stub se
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   const prevCa = process.env.GIT_SSL_CAINFO;
   process.env.GIT_SSL_CAINFO = certPath;
@@ -1060,6 +1079,7 @@ void test("C1 product path: fetchOidOutcome on clone over loopback HTTPS stub se
   await fetchOidOutcome("b".repeat(40), repoDir, {
     account,
     lease,
+    scope,
   });
 
   const authReq = requests.find((r) => r.auth !== undefined);
@@ -1087,8 +1107,6 @@ void test("C1 product path: createDeepener step over loopback HTTPS stub sends l
   const account = fakeAccount({ host, token: "token_deepen" });
   await account.ready;
 
-  await purrGitConfig({ git: defaultGitRunner });
-
   const prevCa = process.env.GIT_SSL_CAINFO;
   process.env.GIT_SSL_CAINFO = certPath;
   t.after(() => {
@@ -1096,7 +1114,10 @@ void test("C1 product path: createDeepener step over loopback HTTPS stub sends l
     else process.env.GIT_SSL_CAINFO = prevCa;
   });
 
+  const deepenerScope = createDisposerScope();
+  t.after(() => deepenerScope.dispose());
   const deepener = createDeepener({
+    scope: deepenerScope,
     // oxlint-disable-next-line no-unsafe-type-assertion
     github: {
       account,
@@ -1129,8 +1150,6 @@ void test("C1 product path: createOpenFn eager clone over loopback HTTPS stub se
   const account = fakeAccount({ host, token: "token_eager_clone" });
   await account.ready;
 
-  await purrGitConfig({ git: defaultGitRunner });
-
   const prevCa = process.env.GIT_SSL_CAINFO;
   process.env.GIT_SSL_CAINFO = certPath;
   t.after(() => {
@@ -1147,6 +1166,8 @@ void test("C1 product path: createOpenFn eager clone over loopback HTTPS stub se
     else process.env.PURR_CACHE_DIR = prevCache;
   });
 
+  const openScope = createDisposerScope();
+  t.after(() => openScope.dispose());
   const openFn = createOpenFn({
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     github: {
@@ -1160,6 +1181,7 @@ void test("C1 product path: createOpenFn eager clone over loopback HTTPS stub se
       }),
     } as unknown as import("../src/github.ts").GitHub,
     historyPolicy: () => "eager",
+    scope: openScope,
   });
 
   const ledger = testLedger({ collapsed: [], notes: [], marks: [], acks: [] });
@@ -1198,11 +1220,11 @@ void test("H2 product path: managed clone ignores user global insteadOf https->s
 
   const prevGlobal = process.env.GIT_CONFIG_GLOBAL;
   process.env.GIT_CONFIG_GLOBAL = userGlobal;
-  resetPurrGitConfigForTests();
+  const scope = createDisposerScope();
   t.after(() => {
     if (prevGlobal === undefined) delete process.env.GIT_CONFIG_GLOBAL;
     else process.env.GIT_CONFIG_GLOBAL = prevGlobal;
-    resetPurrGitConfigForTests();
+    scope.dispose();
   });
 
   const prevCa = process.env.GIT_SSL_CAINFO;
@@ -1216,7 +1238,7 @@ void test("H2 product path: managed clone ignores user global insteadOf https->s
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
+  await purrGitConfig({ git: defaultGitRunner, scope });
 
   const pr = {
     number: 1,
@@ -1230,6 +1252,7 @@ void test("H2 product path: managed clone ignores user global insteadOf https->s
     managed: true,
     account,
     lease,
+    scope,
   }).catch(() => {});
 
   // The stub must receive the request, proving it was NOT rewritten to git@...
@@ -1239,7 +1262,7 @@ void test("H2 product path: managed clone ignores user global insteadOf https->s
   assert.equal(authReq.auth, `Basic ${expectedToken}`);
 });
 
-void test("M1: hostile host string is refused before spawn and never interpolated into shell text", async () => {
+void test("M1: hostile host string is refused before spawn and never interpolated into shell text", async (t) => {
   const account = fakeAccount({ host: "github.com", token: "tok" });
   await account.ready;
   const lease = await account.lease();
@@ -1253,10 +1276,12 @@ void test("M1: hostile host string is refused before spawn and never interpolate
     "https://user:pass@github.com/repo.git",
   ];
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
 
   for (const hostileUrl of hostileUrls) {
-    const { env, args } = gitAuth(lease, hostileUrl);
+    const { env, args } = gitAuth(lease, hostileUrl, purrConfig);
     assert.equal(env.PURR_GIT_TOKEN, undefined, `must refuse token for ${hostileUrl}`);
     assert.equal(env.PURR_GIT_HOST, undefined, `must refuse host for ${hostileUrl}`);
     const helperArg = args.find((a) => a.includes("credential.https"));
@@ -1272,8 +1297,10 @@ void test("M2: checkCurrency immediately before EACH spawn rejects with AccountC
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const auth = gitAuth(lease, "https://github.com/owner/repo.git");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const auth = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
 
   const runner = createAuthGitRunner({
     account,
@@ -1313,8 +1340,10 @@ void test("M3: gitAuth args include followRedirects and extraHeader resets, and 
   await account.ready;
   const lease = await account.lease();
 
-  await purrGitConfig({ git: defaultGitRunner });
-  const { args } = gitAuth(lease, "https://github.com/owner/repo.git");
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const purrConfig = await purrGitConfig({ git: defaultGitRunner, scope });
+  const { args } = gitAuth(lease, "https://github.com/owner/repo.git", purrConfig);
 
   assert.ok(args.includes("http.followRedirects=initial"));
   assert.ok(args.includes("http.extraHeader="));
@@ -1427,9 +1456,10 @@ void test("Item 1: fetchOidOutcome with inherited config parameters and helper s
   const account = fakeAccount({ host, token: "token_clean_auth" });
   await account.ready;
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
-  await fetchOidOutcome("c".repeat(40), repoDir, { account });
+  await fetchOidOutcome("c".repeat(40), repoDir, { account, scope });
 
   assert.ok(requests.length > 0, "stub must receive request");
   for (const req of requests) {
@@ -1473,7 +1503,8 @@ void test("Item 2: managed clone with GHES host and no GH_HOST fetches canonical
   const account = fakeAccount({ host, token: "token_ghes" });
   await account.ready;
 
-  await purrGitConfig({ git: defaultGitRunner });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   const pr = {
     number: 1,
@@ -1485,6 +1516,7 @@ void test("Item 2: managed clone with GHES host and no GH_HOST fetches canonical
     dir: managedDir,
     managed: true,
     account,
+    scope,
   }).catch(() => {});
 
   const authReq = requests.find((r) => r.auth !== undefined);
@@ -1503,6 +1535,7 @@ void test("Item 2: managed clone with GHES host and no GH_HOST fetches canonical
       dir: unresolvableDir,
       managed: true,
       account,
+      scope,
     });
   }, /cannot determine repository name for managed clone/);
 });
@@ -1531,10 +1564,12 @@ void test("Item 3: scope-resolution fetch and base-change fetch through server r
 
   const account = fakeAccount({ host, token: "token_scope_route" });
   await account.ready;
-  await purrGitConfig({ git: defaultGitRunner });
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
 
   // 1. Scope resolution fetch (createScopeDeps)
-  const scopeDeps = createScopeDeps({ account });
+  const scopeDeps = createScopeDeps({ account, scope: testScope });
   await scopeDeps.fetchOid("1".repeat(40), repoDir);
 
   const authReq1 = requests.find((r) => r.auth !== undefined);
@@ -1555,6 +1590,7 @@ void test("Item 3: scope-resolution fetch and base-change fetch through server r
       isOnline: () => true,
     } as unknown as import("../src/connectivity.ts").Connectivity,
     account,
+    scope: testScope,
   });
   await baseChangeDeps.fetchOid("2".repeat(40), repoDir);
 
@@ -1591,7 +1627,6 @@ void test("Item 3: restored-from-disk session warmMergeCommits fetch observes to
 
   const account = fakeAccount({ host, token: "token_warm_commits" });
   await account.ready;
-  await purrGitConfig({ git: defaultGitRunner });
 
   const missingOid = "a".repeat(40);
   const session = {
@@ -1606,7 +1641,9 @@ void test("Item 3: restored-from-disk session warmMergeCommits fetch observes to
     account,
   };
 
-  const scopeDeps = createScopeDeps({ account });
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const scopeDeps = createScopeDeps({ account, scope });
   await ensureScope(
     // oxlint-disable-next-line typescript/no-unsafe-type-assertion
     session as unknown as import("../src/scopeResolver.ts").ScopeSession,
@@ -1644,7 +1681,9 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
 
   const account = fakeAccount({ host, token: "token_account_one", login: "alice" });
   await account.ready;
-  await purrGitConfig({ git: defaultGitRunner });
+
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   const pr = {
     number: 1,
@@ -1658,6 +1697,7 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
     dir: repoDir,
     managed: true,
     account,
+    scope,
   }).catch(() => {});
 
   const req1 = requests.find((r) => r.auth !== undefined);
@@ -1677,6 +1717,7 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
     dir: repoDir,
     managed: true,
     account,
+    scope,
   }).catch(() => {});
 
   const req2 = requests.find((r) => r.auth !== undefined);
@@ -1706,6 +1747,7 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
     queue,
     account,
     lease: staleLease,
+    scope,
   });
 
   // Switch account while in flight
@@ -1726,4 +1768,154 @@ void test("R13: account switch updates next fetch token and in-flight fetch with
     },
   );
   assert.equal(requests.length, 0, "no request reached the stub for stale in-flight fetch");
+});
+
+void test("purrGitConfig: dispose the owner, change config source, next runtime reads the new config", async (t) => {
+  let proxyValue = "http://proxy1:8080";
+  const runner: GitRunner = {
+    run: async (args) => {
+      if (args.includes("--add")) {
+        const filePath = args[args.indexOf("-f") + 1]!;
+        const key = args[args.indexOf("--add") + 1]!;
+        const val = args[args.indexOf("--add") + 2]!;
+        writeFileSync(filePath, `${key}=${val}\n`, { flag: "a" });
+      }
+      return "";
+    },
+    tryRun: async (args) => {
+      if (args.includes("--list")) {
+        return `global\0http.proxy\n${proxyValue}\0`;
+      }
+      return "";
+    },
+    runWithInput: async () => "",
+  };
+
+  const scope1 = createDisposerScope();
+  const path1 = await purrGitConfig({ git: runner, scope: scope1 });
+  const content1 = readFileSync(path1, "utf8");
+  assert.ok(content1.includes("proxy1"));
+
+  // Dispose scope1: resets resolvedPurrGitConfigPath and releases config cache
+  scope1.dispose();
+
+  // Change the config source
+  proxyValue = "http://proxy2:8080";
+
+  // Next runtime reads the new config
+  const scope2 = createDisposerScope();
+  t.after(() => scope2.dispose());
+  const path2 = await purrGitConfig({ git: runner, scope: scope2 });
+  const content2 = readFileSync(path2, "utf8");
+  assert.ok(content2.includes("proxy2"));
+  assert.notEqual(path1, path2);
+});
+
+void test("concurrent runtime config calls use their own returned path", async (t) => {
+  const runner: GitRunner = {
+    run: async () => "",
+    tryRun: async () => "",
+    runWithInput: async () => "",
+  };
+  const a = createDisposerScope();
+  const b = createDisposerScope();
+  t.after(() => {
+    a.dispose();
+    b.dispose();
+  });
+  const invoke = async (scope: typeof a) => {
+    const own = await purrGitConfig({ git: runner, scope });
+    const used = gitAuth(null, "https://github.com/o/r.git", own).env.GIT_CONFIG_GLOBAL;
+    return { own, used };
+  };
+  const both = await Promise.all([invoke(a), invoke(b)]);
+  assert.notEqual(both[0].own, both[1].own);
+  for (const result of both) {
+    assert.equal(result.used, result.own);
+  }
+  // gitAuth without an explicit config path must fail closed
+  assert.throws(
+    () => gitAuth(null, "https://github.com/o/r.git"),
+    /purrGitConfig path must be passed explicitly to gitAuth/,
+  );
+});
+
+void test("production fetch paths reuse their runtime's cached config (one config file per runtime, not per fetch)", async (t) => {
+  const dir = makeTempDir("config-reuse-test");
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const { certPath, keyPath } = generateCert(dir);
+  const { server, port } = await startHttpsStub(t, certPath, keyPath);
+  t.after(() => server.close());
+
+  const host = `127.0.0.1:${port}`;
+  const canonicalUrl = `https://${host}/owner/repo.git`;
+  const repoDir = join(dir, "repo");
+  mkdirSync(repoDir);
+  execFileSync("git", ["init", "-q", "--bare", repoDir]);
+  execFileSync("git", ["-C", repoDir, "config", "remote.origin.url", canonicalUrl]);
+
+  const prevCa = process.env.GIT_SSL_CAINFO;
+  process.env.GIT_SSL_CAINFO = certPath;
+  t.after(() => {
+    if (prevCa === undefined) delete process.env.GIT_SSL_CAINFO;
+    else process.env.GIT_SSL_CAINFO = prevCa;
+  });
+
+  const account = fakeAccount({ host, token: "token_reuse" });
+  await account.ready;
+  const lease = await account.lease();
+
+  const runtimeScope = createDisposerScope();
+  t.after(() => runtimeScope.dispose());
+
+  // First fetch: fetchPullRequest under runtimeScope
+  const pr = {
+    number: 1,
+    baseRefName: "main",
+    commits: [{ oid: "a".repeat(40) }],
+    repo: "owner/repo",
+  };
+  await fetchPullRequest(pr, {
+    dir: repoDir,
+    managed: true,
+    account,
+    lease,
+    scope: runtimeScope,
+  }).catch(() => {});
+
+  // Second fetch: fetchOidOutcome under same runtimeScope
+  await fetchOidOutcome("b".repeat(40), repoDir, {
+    account,
+    lease,
+    scope: runtimeScope,
+  });
+
+  // Third fetch: scopeDeps.fetchOid under same runtimeScope
+  const scopeDeps = createScopeDeps({ account, scope: runtimeScope });
+  await scopeDeps.fetchOid("c".repeat(40), repoDir);
+
+  // Directly check purrGitConfig for runtimeScope
+  const configPath = await purrGitConfig({ git: defaultGitRunner, scope: runtimeScope });
+  const configPathAgain = await purrGitConfig({ git: defaultGitRunner, scope: runtimeScope });
+  assert.equal(configPath, configPathAgain, "runtime must reuse its cached git config");
+
+  // A different runtime scope gets a different config file
+  const otherScope = createDisposerScope();
+  t.after(() => otherScope.dispose());
+  const otherPath = await purrGitConfig({ git: defaultGitRunner, scope: otherScope });
+
+  assert.notEqual(configPath, otherPath, "different runtimes must have distinct configs");
+
+  // Omitting scope fails closed on network paths (cannot silently create anonymous scopes)
+  await assert.rejects(async () => {
+    await fetchPullRequest(pr, {
+      dir: repoDir,
+      managed: true,
+      account,
+    });
+  }, /fetchPullRequest requires a runtime scope/);
+  await assert.rejects(async () => {
+    await fetchOidOutcome("d".repeat(40), repoDir, { account });
+  }, /fetchOid requires a runtime scope/);
 });

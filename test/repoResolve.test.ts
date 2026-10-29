@@ -4,7 +4,8 @@ import { execFileSync } from "node:child_process";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { defaultGitRunner } from "../src/git.ts";
-import { resolveBaseRepo, findPullRequest } from "../src/repoResolve.ts";
+import { resolveBaseRepo, findPullRequest, createRepoResolver } from "../src/repoResolve.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
 import { mapGhPullRequestListItem } from "../src/prQueries.ts";
 import { SubjectNotFoundError } from "../src/githubErrors.ts";
@@ -913,4 +914,31 @@ void test("resolveBaseRepo: https origin with port matches GH_HOST with port", a
     root,
   );
   assert.deepEqual(res, { owner: "origin-owner", repo: "origin-repo" });
+});
+
+void test("repoResolve: a failed ssh -G is not remembered", async (t) => {
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  let calls = 0;
+  const runner = async () => {
+    calls++;
+    if (calls === 1) {
+      throw new Error("ssh connection failed");
+    }
+    return {
+      stdout: "hostname github.com\nuser git\n",
+      stderr: "",
+    };
+  };
+  const resolver = createRepoResolver({ scope, runner });
+
+  // First call: ssh -G fails, returns alias fallback, but must NOT be remembered
+  const first = await resolver.sshHostOf("failed-alias");
+  assert.equal(first, "failed-alias");
+  assert.equal(calls, 1);
+
+  // Second call: runner succeeds, returns resolved hostname because failed call was not remembered
+  const second = await resolver.sshHostOf("failed-alias");
+  assert.equal(second, "github.com");
+  assert.equal(calls, 2);
 });

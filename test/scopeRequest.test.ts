@@ -12,9 +12,11 @@ import {
   scopeFor,
   scopesOfRequest,
 } from "../src/server.ts";
-import { entryStateOf, resolvedScope } from "../src/scopeResolver.ts";
+import { entryStateOf, resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import * as review from "../src/review.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const url = (query: string) => new URL(`http://x/api/pr/o/r/1/diff?${query}`);
 
@@ -42,6 +44,9 @@ void test("scopesOfRequest reads every place a request names a scope", () => {
 const p2Session = (t: import("node:test").TestContext) => {
   const dir = tmpDir(t, "scopeRequest-");
   const { p2, root: repo } = buildShapes(dir);
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  const scopeDeps = createScopeDeps({ account, scope });
   const session = {
     dir,
     repo: "owner/repo",
@@ -52,6 +57,13 @@ const p2Session = (t: import("node:test").TestContext) => {
     base: p2.base,
     head: p2.change3,
     pr: { commits: p2.commits.map((oid) => ({ oid })) },
+    owner: { scope, account },
+    account,
+    deps: {
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   const sess = session as any as import("../src/review.ts").Session;

@@ -21,6 +21,8 @@ import { openFixture, mergeBody, boxJson } from "./helpers/mergeRouteFixture.ts"
 import { initRepo, commitFile } from "./helpers/prServer.ts";
 import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
 import { createMergeOpStore } from "../src/mergeOps.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 
 const gitExec = (dir: string, ...args: string[]) =>
@@ -596,6 +598,8 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
     },
     refreshLayers: async () => [],
     publish: () => {},
+    account: fakeAccount(),
+    scope: createDisposerScope(),
     pollTickMs: 1000,
   });
 
@@ -648,6 +652,8 @@ void test("mergeOpReconciler: resolve failure records not_found observation, mis
     },
     refreshLayers: async () => [],
     publish: () => {},
+    account: fakeAccount(),
+    scope: createDisposerScope(),
     pollTickMs: 1000,
   });
 

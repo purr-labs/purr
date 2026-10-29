@@ -6,8 +6,29 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { createUserProfileProvider, isValidLogin } from "../src/userProfile.ts";
+import {
+  createUserProfileProvider,
+  isValidLogin,
+  type UserProfileDeps,
+} from "../src/userProfile.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope, type CacheAccount, type DisposerScope } from "../src/cache.ts";
+
+const makeProfileProvider = (
+  overrides: Omit<UserProfileDeps, "account" | "scope"> & {
+    account?: CacheAccount;
+    scope?: DisposerScope;
+  },
+) => {
+  const account = overrides.account ?? fakeAccount();
+  const scope = overrides.scope ?? createDisposerScope();
+  return createUserProfileProvider({
+    account,
+    scope,
+    ...overrides,
+  });
+};
 
 /* --------------------------------------------------------------- isValidLogin */
 
@@ -55,7 +76,7 @@ void test("isValidLogin still rejects a bracket anywhere other than a literal tr
 void test("createUserProfileProvider caches a resolved profile per login within the TTL", async () => {
   let calls = 0;
   let clock = 0;
-  const provider = createUserProfileProvider({
+  const provider = makeProfileProvider({
     fetch: async (login) => {
       calls++;
       return { login, avatarUrl: "https://x/a.png" };
@@ -78,7 +99,7 @@ void test("createUserProfileProvider caches a resolved profile per login within 
 
 void test("createUserProfileProvider caches case-insensitively, like GitHub logins", async () => {
   let calls = 0;
-  const provider = createUserProfileProvider({
+  const provider = makeProfileProvider({
     fetch: async (login) => {
       calls++;
       return { login, avatarUrl: "https://x/a.png" };
@@ -92,7 +113,7 @@ void test("createUserProfileProvider caches case-insensitively, like GitHub logi
 
 void test("createUserProfileProvider caches a resolved null (no such user) too", async () => {
   let calls = 0;
-  const provider = createUserProfileProvider({
+  const provider = makeProfileProvider({
     fetch: async () => {
       calls++;
       return null;
@@ -105,7 +126,7 @@ void test("createUserProfileProvider caches a resolved null (no such user) too",
 
 void test("createUserProfileProvider does not cache a rejected fetch — the next call retries", async () => {
   let calls = 0;
-  const provider = createUserProfileProvider({
+  const provider = makeProfileProvider({
     fetch: async (login) => {
       calls++;
       if (calls === 1) throw new Error("gh down");
@@ -121,7 +142,7 @@ void test("createUserProfileProvider does not cache a rejected fetch — the nex
 void test("createUserProfileProvider shares one in-flight fetch for concurrent identical logins", async () => {
   let calls = 0;
   let release!: (value: { login: string; avatarUrl: string } | null) => void;
-  const provider = createUserProfileProvider({
+  const provider = makeProfileProvider({
     fetch: () => {
       calls++;
       return new Promise((resolve) => {

@@ -104,6 +104,8 @@ export interface ReviewWrite {
   undoable?: boolean;
   /** Whitespace mode pinned for this write. */
   mode: WhitespaceMode;
+  /** Guard evaluated before write publication; false abandons publication without writing. */
+  stillCurrent?: () => boolean;
 }
 
 export interface ReviewWriteResult {
@@ -498,8 +500,10 @@ export const prefetchWriteDiffs = async (session: Session, write: ReviewWrite): 
  * interleaving would lose one's update. Keyed by the PR (`reviewKey`), whose
  * state every session of it shares. A writer's failure does not stop the next.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: review write serialization chains
 const writeChains = new Map<string, Promise<unknown>>();
 /** Writers waiting or running, per PR. */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: review write chain depth counters
 const writeDepth = new Map<string, number>();
 const serialized = <T>(session: Session, run: () => Promise<T>): Promise<T> => {
   const key = reviewKey(session);
@@ -1130,10 +1134,16 @@ const applyReviewWriteNow = async (
       interaction: write.undoable !== false,
       expectRevision: attemptRevision,
       expectCurrent: session,
+      ...(write.stillCurrent !== undefined ? { stillCurrent: write.stillCurrent } : {}),
       ...(prepared.transaction && Object.keys(prepared.fields).length > 0
         ? { undo: { kind: "push" as const, entry: prepared.transaction } }
         : {}),
     });
+    if (outcome.abandoned) {
+      return answerReviewWrite(session, write, prepared, outcome.revision, false, {
+        abandoned: true,
+      });
+    }
     if (outcome.moved) {
       if (attempt < 9) continue;
       throw new BusyError("the review kept changing while this was saved; try again");
@@ -1148,6 +1158,7 @@ const answerReviewWrite = async (
   prepared: PreparedWrite,
   committed: number,
   published: boolean,
+  options?: { abandoned?: boolean },
 ): Promise<ReviewWriteResult> => {
   try {
     const mode = write.mode;
@@ -1172,7 +1183,9 @@ const answerReviewWrite = async (
       for (const headPath of prepared.headBefore.keys()) {
         headAfter.set(headPath, await fileReviewedAt(s, undefined, headPath, mode));
       }
-      const headChanges = verdictChanges(asVerdicts(prepared.headBefore), asVerdicts(headAfter));
+      const headChanges = options?.abandoned
+        ? []
+        : verdictChanges(asVerdicts(prepared.headBefore), asVerdicts(headAfter));
       const files: FileRollupResult[] = [];
       for (const [path, { file, headPaths }] of prepared.affected) {
         // The rollup's head fields follow the written path when it is one of
@@ -1206,8 +1219,9 @@ const answerReviewWrite = async (
         (write.changes?.length ?? 0) === 0 &&
         pushedId === "";
       const key = reviewKey(s);
-      const transactionId =
-        write.undoable === false
+      const transactionId = options?.abandoned
+        ? ""
+        : write.undoable === false
           ? (topTransactionId(key) ?? "")
           : pushedId !== ""
             ? pushedId
@@ -1273,6 +1287,7 @@ const answerReviewWrite = async (
 
       return {
         response: {
+          snapshotId: s.snapshotId,
           base: readScopeResolution.left,
           head: readScopeResolution.right,
           coverage: marks.serializeCoverage(projected),
@@ -1308,6 +1323,7 @@ const answerReviewWrite = async (
 };
 
 export interface UndoOutcome {
+  snapshotId?: string;
   undone: boolean;
   reason?: "empty" | "notTop" | "unsafe";
   label?: string;
@@ -1405,9 +1421,19 @@ const undoReviewWriteNow = async (
           if (parsed) identities[v.scope] = await identityOf(s, parsed);
         }
       }
-      return { headChanges, location, remaining, undoTop: top, views, summary, identities };
+      return {
+        snapshotId: s.snapshotId,
+        headChanges,
+        location,
+        remaining,
+        undoTop: top,
+        views,
+        summary,
+        identities,
+      };
     });
     return {
+      snapshotId: value.snapshotId,
       undone: prepared.kind === "ok",
       ...(prepared.kind !== "ok" ? { reason: prepared.kind } : {}),
       ...(prepared.kind === "ok" ? { label: prepared.meta.label } : {}),
@@ -1458,12 +1484,16 @@ const CARRY_OVER_LOG_LIMIT = 10;
  * owner's record. The write replaces records the Undo stack's entries may
  * name, so it clears the stack; it is not an interaction.
  */
-export const applyCarryOver = (session: Session, plan: CarryOverPlan): Promise<CarryOverResult> =>
-  serialized(session, () => applyCarryOverNow(session, plan));
+export const applyCarryOver = (
+  session: Session,
+  plan: CarryOverPlan,
+  options?: { stillCurrent?: () => boolean },
+): Promise<CarryOverResult> => serialized(session, () => applyCarryOverNow(session, plan, options));
 
 const applyCarryOverNow = async (
   requested: Session,
   plan: CarryOverPlan,
+  options?: { stillCurrent?: () => boolean },
 ): Promise<CarryOverResult> => {
   const mode = currentWhitespaceMode();
   const session = currentSession(requested);
@@ -1637,11 +1667,17 @@ const applyCarryOverNow = async (
       : {}),
   };
 
-  await session.ledger.publish({
+  const stillCurrent = options?.stillCurrent ?? plan.stillCurrent;
+  const outcome = await session.ledger.publish({
     fields,
     interaction: false,
+    ...(stillCurrent !== undefined ? { stillCurrent } : {}),
     ...(recordsChanged ? { undo: { kind: "clear" as const } } : {}),
   });
+
+  if (outcome.abandoned) {
+    return { applied: false, changed: false, headChanges: [] };
+  }
 
   if (before === null) return { applied: true, changed: false, entry, headChanges: [] };
   return {

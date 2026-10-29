@@ -32,6 +32,7 @@ import { createDeepener, spawnDeepenStep } from "../src/deepen.ts";
 import type { Deepener, DeepenSpawn } from "../src/deepen.ts";
 import { createStorageJanitor, savePolicy } from "../src/storage.ts";
 import { fetchPullRequest, isShallowRepository } from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import type { BlamePayload, ClonePayload, HistoryPolicy, SessionPayload } from "@purr/api-types";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
@@ -119,8 +120,13 @@ const harness = async (
   const deepen =
     options.withDeepen === false
       ? undefined
-      : createDeepener({ github: gh.github, commitsTotal: () => Promise.resolve(31), spawn: spy });
-  const storage = createStorageJanitor();
+      : createDeepener({
+          github: gh.github,
+          commitsTotal: () => Promise.resolve(31),
+          spawn: spy,
+          scope: createDisposerScope(),
+        });
+  const storage = createStorageJanitor({ scope: createDisposerScope() });
   if (deepen) {
     storage.attachDeepen(() => deepen.activeDirs());
     storage.attachCloneState((dir, repo) => deepen.state(dir, repo));

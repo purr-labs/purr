@@ -6,6 +6,7 @@ import { createPoller } from "../src/poller.ts";
 import { createViewedSync } from "../src/viewedSync.ts";
 import { createDeepener, type DeepenSpawn } from "../src/deepen.ts";
 import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { addEntry, loadOutbox, resetReplayForTests } from "../src/outbox.ts";
 import { createConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
@@ -136,9 +137,11 @@ void test("unverified → reads run, writes wait", async (t) => {
     }),
     account,
     connectivity: createConnectivity(),
+    scope: createDisposerScope(),
   });
   const deepener = createDeepener({
     github: ghClient,
+    scope: createDisposerScope(),
     spawn: fakeSpawn,
     isShallow: () => true,
     commitsLocal: () => 1,
@@ -340,10 +343,11 @@ void test("deepen waits while signed out (no anonymous fetch); resumes on sign-i
     }),
     account,
     connectivity: createConnectivity(),
+    scope: createDisposerScope(),
   });
-
   const deepener = createDeepener({
     github: ghClient,
+    scope: createDisposerScope(),
     spawn: fakeSpawn,
     isShallow: () => true,
     commitsLocal: () => 1,

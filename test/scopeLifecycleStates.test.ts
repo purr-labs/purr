@@ -14,8 +14,11 @@ import { sessionFor } from "./helpers/sinceScenarios.ts";
 import { shallowP2 } from "./helpers/shallowP2.ts";
 import * as git from "../src/git.ts";
 import { parentMapOf } from "../src/parentMap.ts";
+import { defaultPrRelativeDeps } from "../src/prRelative.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import {
-  defaultScopeDeps,
+  createScopeResolver,
   ensureScope,
   ensureScopes,
   entryStateOf,
@@ -23,7 +26,36 @@ import {
   knownScopeRevs,
   resolvedScope,
   ScopeNotResolvedError,
+  type ScopeDeps,
+  type ScopeSession,
 } from "../src/scopeResolver.ts";
+
+const isSession = (s: unknown): s is ScopeSession =>
+  typeof s === "object" && s !== null && "head" in s;
+
+const testScopeDeps = (
+  sessionOrExtra?: ScopeSession | Partial<ScopeDeps>,
+  maybeExtra?: Partial<ScopeDeps>,
+): ScopeDeps => {
+  const session = isSession(sessionOrExtra) ? sessionOrExtra : undefined;
+  const extra = isSession(sessionOrExtra) ? maybeExtra : sessionOrExtra;
+  const account = session?.account ?? extra?.account ?? fakeAccount();
+  const scope = session?.owner.scope ?? extra?.scope ?? createDisposerScope();
+  const resolver =
+    extra?.resolver ?? (account && scope ? createScopeResolver({ account, scope }) : undefined);
+  const result: ScopeDeps = {
+    mergeTree: defaultPrRelativeDeps.mergeTree,
+    fetchOid: () => Promise.resolve(false),
+    isOnline: () => true,
+    account,
+    scope,
+    ...(resolver ? { resolver } : {}),
+  };
+  if (extra) {
+    Object.defineProperties(result, Object.getOwnPropertyDescriptors(extra));
+  }
+  return result;
+};
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -79,7 +111,7 @@ void test("pending settles, or stays provisional while history is shallow", asyn
 void test("a computation that throws leaves no entry behind", async (t) => {
   const { p2, session } = p2Session(t);
   const range = { kind: "range", from: p2.merge, to: p2.change3 } as const;
-  const failing = { ...defaultScopeDeps, mergeTree: () => Promise.reject(new Error("boom")) };
+  const failing = testScopeDeps(session, { mergeTree: () => Promise.reject(new Error("boom")) });
   await assert.rejects(ensureScope(session, range, failing));
   assert.equal(entryStateOf(session, range), undefined);
 });
@@ -91,14 +123,13 @@ void test("an unavailable result retries once due, serving the old answer meanwh
   const since = { kind: "since", oid } as const;
   let online = false;
   const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-  const deps = {
-    ...defaultScopeDeps,
+  const deps = testScopeDeps(session, {
     isOnline: () => online,
     fetchOid: async (want: string, into: string) => {
       await gate;
       return fetchOid(want, into);
     },
-  };
+  });
   await ensureScope(session, since, deps);
   assert.equal(entryStateOf(session, since), "settled");
   online = true;
@@ -123,15 +154,14 @@ void test("a retry that throws goes back to its old answer, with a fresh settle 
   const since = { kind: "since", oid } as const;
   let clock = 0;
   let throwing = false;
-  const deps = {
-    ...defaultScopeDeps,
+  const deps = testScopeDeps(session, {
     isOnline: () => true,
     now: () => clock,
     fetchOid: async () => {
       if (throwing) throw new Error("network exploded");
       return false;
     },
-  };
+  });
   assert.equal((await ensureScope(session, since, deps)).reason, "fetch");
   clock += FETCH_RETRY_MS;
   throwing = true;
@@ -148,6 +178,29 @@ void test("a retry that throws goes back to its old answer, with a fresh settle 
     },
   });
   assert.equal(fetched, false, "the failed retry restarted the cooldown");
+});
+
+void test("a since R the old account could not fetch is fetched again once the account changes", async (t) => {
+  const { dir, session } = p2Session(t);
+  const { oid, fetchOid } = elsewhere(t, dir);
+  session.reviewCommits = [oid];
+  const since = { kind: "since", oid } as const;
+  let reachable = false;
+  const deps = testScopeDeps(session, {
+    isOnline: () => true,
+    now: () => 0,
+    fetchOid: async (want, into) => (reachable ? fetchOid(want, into) : false),
+  });
+  assert.equal((await ensureScope(session, since, deps)).reason, "fetch");
+  reachable = true;
+  assert.equal((await ensureScope(session, since, deps)).reason, "fetch", "same account: cooldown");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- the test session's account is a fake
+  const account = session.account as unknown as ReturnType<typeof fakeAccount>;
+  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  account.advance(60000);
+  await account.lease();
+  await ensureScope(session, since, deps);
+  assert.notEqual((await resolvedScope(session, `since:${oid}`)).baseline, "unavailable");
 });
 
 void test("a missing replayed tree makes readers wait for the rebuild, never read the gone tree", async (t) => {
@@ -176,9 +229,11 @@ void test("a missing R under a readable left degrades once, and R stops being a 
   // A since R whose replay onto the base is needed, so its left is tree T.
   session.reviewCommits = [p2.change1];
   const since = { kind: "since", oid: p2.change1 } as const;
-  const resolved = await ensureScope(session, since);
+  let online = true;
+  const deps = testScopeDeps({ isOnline: () => online, fetchOid: async () => false });
+  const resolved = await ensureScope(session, since, deps);
   assert.equal(resolved.baseline, "replayed");
-  assert.ok(knownScopeRevs(session).has(p2.change1));
+  assert.ok(knownScopeRevs(session, deps).has(p2.change1));
   // R vanishes while T stays readable; the one re-fetch fails.
   const object = looseObject(dir, p2.change1);
   const hidden = `${object}.hidden`;
@@ -186,21 +241,20 @@ void test("a missing R under a readable left degrades once, and R stops being a 
   t.after(() => {
     if (existsSync(hidden)) renameSync(hidden, object);
   });
-  let online = false;
-  const deps = { ...defaultScopeDeps, isOnline: () => online, fetchOid: async () => false };
+  online = false;
   await ensureScopes(session, [since], deps);
-  assert.equal(entryStateOf(session, since), "degraded");
+  assert.equal(entryStateOf(session, since, deps), "degraded");
   assert.equal(
-    (await resolvedScope(session, `since:${p2.change1}`)).baseline,
+    (await resolvedScope(session, `since:${p2.change1}`, deps)).baseline,
     "replayed",
     "the baseline stands",
   );
-  assert.equal(knownScopeRevs(session).has(p2.change1), false);
+  assert.equal(knownScopeRevs(session, deps).has(p2.change1), false);
 
   // Degraded while offline: due again once back online.
   online = true;
   renameSync(hidden, object);
   await ensureScope(session, since, deps);
-  assert.equal(entryStateOf(session, since), "settled");
-  assert.ok(knownScopeRevs(session).has(p2.change1));
+  assert.equal(entryStateOf(session, since, deps), "settled");
+  assert.ok(knownScopeRevs(session, deps).has(p2.change1));
 });

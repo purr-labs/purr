@@ -14,23 +14,35 @@ import type { PullRequest } from "../src/github.ts";
 import * as review from "../src/review.ts";
 import type { Session } from "../src/review.ts";
 import * as sessionCache from "../src/sessionCache.ts";
-import type { SessionCacheDeps } from "../src/sessionCache.ts";
+import type {
+  SessionCacheDeps,
+  SessionWriterDeps,
+  SessionWriteContext,
+} from "../src/sessionCache.ts";
+import { createBaseChangeDeps } from "../src/baseChange.ts";
+import { createScopeDeps } from "../src/scopeResolver.ts";
 import { createPrBrowser, type PrBrowseRemoteOutcome } from "../src/browse.ts";
 import { createPrIdentityProvider } from "../src/prIdentity.ts";
-import { createSessionManager } from "../src/sessions.ts";
+import { createCache, createDisposerScope, type DisposerScope } from "../src/cache.ts";
+import { createSessionManager, type SessionEntry, type PrRef } from "../src/sessions.ts";
+import { AccountChangedError, type Account } from "../src/account/account.ts";
 import {
   ALL_SCOPE_PARAMS,
   ensureScopesForRequest,
+  offlineReviewPayload,
+  refreshViewerState,
   reviewPayload,
   sessionsOf,
   startServer,
+  triggerViewerRefresh,
+  type ViewerRefreshOutcome,
 } from "../src/server.ts";
 import { defaultConnectivity, resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { buildSinceScenarios, sessionFor as sinceSessionFor } from "./helpers/sinceScenarios.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
-import { withLedger, emptyReviewState, testLedger } from "./helpers/ledger.ts";
+import { withLedger, emptyReviewState, testLedger, testOwners } from "./helpers/ledger.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
 
 const fakePullRequest = (repo: string, number: number): PullRequest => ({
@@ -79,30 +91,54 @@ const fakeLastReview: LastReviewPayload = {
   baseChanged: false,
 };
 
+const makeLastReviewPayloads = (account: Account, s: DisposerScope) =>
+  createCache<string, ReviewPayload>(
+    {
+      name: "lastReviewPayloads",
+      invalidation: { on: "generation" },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 100,
+    },
+    { account, scope: s },
+    (k) => k,
+  );
+
 const makeFakeSession = (
   repo: string,
   number: number,
   dir: string,
   account: ReturnType<typeof fakeAccount>,
   extra?: Partial<Session>,
-): Session => ({
-  repo,
-  pr: fakePullRequest(repo, number),
-  head: "1111111111111111111111111111111111111111",
-  base: "0000000000000000000000000000000000000000",
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
-  dir,
-  clone: { managed: true, history: "full" },
-  viewerLogin: "viewer",
-  principal: { host: "github.com", userId: "U_viewer", login: "viewer" },
-  lastReview: fakeLastReview,
-  account,
-  ...extra,
-});
+): Session => {
+  const scope = extra?.owner?.scope ?? createDisposerScope();
+  const owner = extra?.owner ?? { scope, account };
+  return {
+    repo,
+    pr: fakePullRequest(repo, number),
+    head: "1111111111111111111111111111111111111111",
+    base: "0000000000000000000000000000000000000000",
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }),
+    dir,
+    clone: { managed: true, history: "full" },
+    viewerLogin: "viewer",
+    principal: { host: "github.com", userId: "U_viewer", login: "viewer" },
+    lastReview: fakeLastReview,
+    owner,
+    account,
+    ...extra,
+    snapshotId: extra?.snapshotId ?? "snapshot-test",
+  };
+};
+
+const mockSessionManager = (entry: SessionEntry): import("../src/sessions.ts").SessionManager => {
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return { peekEntry: () => entry } as unknown as import("../src/sessions.ts").SessionManager;
+};
 
 /* ------------------------------------------------------------- Session Cache Tests */
 
-void test("a cache file of user 1 is ignored for user 2 and used for user 1", async (t) => {
+void test("restore under another principal keeps the commit list and files, drops every viewer field (session principal, viewer login, last review, review commits, review payload, pending review), and marks viewerStale", async (t) => {
   const cache = tmpDir(t, "purr-id-cache-");
   const cloneDir = tmpDir(t, "purr-id-repo-");
   const ref = { owner: "octo", repo: "widget", number: 7 };
@@ -117,6 +153,7 @@ void test("a cache file of user 1 is ignored for user 2 and used for user 1", as
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
   };
 
   const accountUser1 = fakeAccount({ login: "user1", userId: "U_user1" });
@@ -131,22 +168,47 @@ void test("a cache file of user 1 is ignored for user 2 and used for user 1", as
   });
 
   const fakeReview: ReviewPayload = {
-    pending: null,
+    pending: {
+      id: "pending-1",
+      body: "pending body",
+    },
     threads: [],
     conversation: [],
     timeline: [],
   };
 
-  sessionCache.saveSession(ref, session, fakeReview, "github.com", deps);
+  sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    { ...deps, account: accountUser1 },
+    {
+      principal: { host: "github.com", userId: "U_user1" },
+      generation: accountUser1.generation(),
+      viewerStale: false,
+    },
+  );
 
-  // User 2 tries to load cache file written by User 1: ignored (returns null)
+  // User 2 loads cache file written by User 1: restored with viewerStale: true, all viewer fields dropped
   const restoredUser2 = await sessionCache.loadSession(
     ref,
     testLedger(emptyReviewState()),
     accountUser2,
     deps,
   );
-  assert.equal(restoredUser2, null, "cache file of user 1 must be ignored for user 2");
+  assert.equal(restoredUser2.outcome, "restored");
+  if (restoredUser2.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restoredUser2.viewerStale, true);
+  assert.equal(restoredUser2.session.principal, undefined);
+  assert.equal(restoredUser2.session.viewerLogin, undefined);
+  assert.equal(restoredUser2.session.lastReview, undefined);
+  assert.equal(restoredUser2.session.reviewCommits, undefined);
+  assert.equal(restoredUser2.session.reviewCommitsBefore, undefined);
+  assert.equal(restoredUser2.reviewPayload, undefined);
+  assert.equal(restoredUser2.session.head, session.head);
+  assert.equal(restoredUser2.session.base, session.base);
+  assert.equal(restoredUser2.session.repo, session.repo);
 
   // User 1 loads cache file written by User 1: accepted with viewer fields
   const restoredUser1 = await sessionCache.loadSession(
@@ -155,7 +217,7 @@ void test("a cache file of user 1 is ignored for user 2 and used for user 1", as
     accountUser1,
     deps,
   );
-  assert.ok(restoredUser1, "cache file of user 1 must load for user 1");
+  assert.equal(restoredUser1.outcome, "restored", "cache file of user 1 must load for user 1");
   assert.equal(restoredUser1.session.viewerLogin, "viewer");
   assert.deepEqual(restoredUser1.session.lastReview, fakeLastReview);
   assert.deepEqual(restoredUser1.session.reviewCommits, [
@@ -163,6 +225,1111 @@ void test("a cache file of user 1 is ignored for user 2 and used for user 1", as
   ]);
   assert.equal(restoredUser1.session.account, accountUser1);
   assert.ok(restoredUser1.reviewPayload);
+  assert.equal(restoredUser1.viewerStale, false);
+});
+
+void test("while viewerStale, every writer in Contract 3 leaves the previous file unchanged", async (t) => {
+  const cache = tmpDir(t, "purr-id-cache-");
+  const cloneDir = tmpDir(t, "purr-id-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
+  };
+
+  const accountUser1 = fakeAccount({ login: "user1", userId: "U_user1" });
+  await accountUser1.ready;
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, accountUser1);
+  const fakeReview: ReviewPayload = {
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+  };
+
+  sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    { ...deps, account: accountUser1 },
+    {
+      principal: { host: "github.com", userId: "U_user1" },
+      generation: accountUser1.generation(),
+      viewerStale: false,
+    },
+  );
+
+  const filePath = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  const initialContent = readFileSync(filePath, "utf8");
+
+  const accountUser2 = fakeAccount({ login: "user2", userId: "U_user2" });
+  await accountUser2.ready;
+
+  const writerDeps: SessionWriterDeps = { ...deps, account: accountUser2 };
+  const staleContext: SessionWriteContext = {
+    principal: { host: "github.com", userId: "U_user2" },
+    generation: accountUser2.generation(),
+    viewerStale: true,
+  };
+
+  // 1. saveSession refuses while viewerStale
+  const res1 = sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    writerDeps,
+    staleContext,
+  );
+  assert.equal(res1.outcome, "stale-aborted");
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    initialContent,
+    "saveSession must leave file unchanged",
+  );
+
+  // 2. saveReviewPayload refuses while viewerStale
+  const res2 = sessionCache.saveReviewPayload(
+    ref,
+    fakeReview,
+    "github.com",
+    writerDeps,
+    staleContext,
+  );
+  assert.equal(res2.outcome, "stale-aborted");
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    initialContent,
+    "saveReviewPayload must leave file unchanged",
+  );
+
+  // 3. invalidateReviewPayload refuses while viewerStale
+  const res3 = sessionCache.invalidateReviewPayload(ref, "github.com", writerDeps, staleContext);
+  assert.equal(res3.outcome, "stale-aborted");
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    initialContent,
+    "invalidateReviewPayload must leave file unchanged",
+  );
+});
+
+void test("identity: remaining call sites pass viewerStale and preserve file after mismatched restore", async (t) => {
+  const cache = tmpDir(t, "purr-ident-cache-");
+  const cloneDir = tmpDir(t, "purr-ident-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
+  };
+
+  const accountUser1 = fakeAccount({ login: "user1", userId: "U_user1" });
+  await accountUser1.ready;
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, accountUser1);
+  sessionCache.saveSession(
+    ref,
+    session,
+    undefined,
+    "github.com",
+    { ...deps, account: accountUser1 },
+    {
+      principal: { host: "github.com", userId: "U_user1" },
+      generation: accountUser1.generation(),
+      viewerStale: false,
+    },
+  );
+
+  const filePath = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  const initialContent = readFileSync(filePath, "utf8");
+
+  const accountUser2 = fakeAccount({ login: "user2", userId: "U_user2" });
+  await accountUser2.ready;
+
+  // Restore under user2: restored with viewerStale: true
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    accountUser2,
+    deps,
+  );
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.viewerStale, true);
+
+  // Calling saveSession on the restored session with viewerStale: true aborts and preserves the old file
+  const curState = accountUser2.state();
+  const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+  const res = sessionCache.saveSession(
+    ref,
+    restored.session,
+    undefined,
+    "github.com",
+    { ...deps, account: accountUser2 },
+    {
+      principal: curPrincipal,
+      generation: accountUser2.generation(),
+      viewerStale: restored.viewerStale,
+    },
+  );
+  assert.equal(res.outcome, "stale-aborted");
+  assert.equal(
+    readFileSync(filePath, "utf8"),
+    initialContent,
+    "saveSession with viewerStale must preserve existing file on disk",
+  );
+});
+
+void test("the file is rewritten under the new principal only after refreshViewerState returns 'published'", async (t) => {
+  const cache = tmpDir(t, "purr-id-cache-");
+  const cloneDir = tmpDir(t, "purr-id-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
+  };
+
+  const accountUser1 = fakeAccount({ login: "user1", userId: "U_user1" });
+  await accountUser1.ready;
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, accountUser1);
+  const fakeReview: ReviewPayload = {
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+  };
+
+  sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    { ...deps, account: accountUser1 },
+    {
+      principal: { host: "github.com", userId: "U_user1" },
+      generation: accountUser1.generation(),
+      viewerStale: false,
+    },
+  );
+
+  const accountUser2 = fakeAccount({ login: "user2", userId: "U_user2" });
+  await accountUser2.ready;
+
+  // Restore under user2
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    accountUser2,
+    deps,
+  );
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.viewerStale, true);
+
+  const filePath = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const fileBefore = JSON.parse(
+    readFileSync(filePath, "utf8"),
+  ) as sessionCache.CachedSessionPayload;
+  assert.equal(
+    fileBefore.principal?.userId,
+    "U_user1",
+    "file before refresh must still belong to user1",
+  );
+
+  restored.session.ledger.attach(restored.session);
+  const entry: SessionEntry = {
+    session: restored.session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
+
+  const gh = fakeGitHub(t);
+  gh.account = accountUser2;
+  gh.github.viewerLastReview = async () => ({
+    login: "user2",
+    review: null,
+    reviewCommits: [],
+    reviewCommitsBefore: null,
+    baseChanges: [],
+    baseTip: null,
+  });
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  const outcome = await refreshViewerState(ref, entry, {
+    account: accountUser2,
+    connectivity: defaultConnectivity,
+    github: gh.github,
+    sessions: mockSessionManager(entry),
+    serverDisposerScope: testScope,
+    useSessionCache: true,
+    sessionCacheDeps: deps,
+    getReviewPayload: async () => fakeReview,
+  });
+
+  assert.equal(outcome, "published");
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const fileAfter = JSON.parse(readFileSync(filePath, "utf8")) as sessionCache.CachedSessionPayload;
+  assert.equal(
+    fileAfter.principal?.userId,
+    "U_user2",
+    "file after refresh must be written under user2",
+  );
+  assert.equal(fileAfter.viewerLogin, "user2");
+  assert.equal(entry.viewerStale, false);
+});
+
+void test("refreshViewerState: the review-payload read failing after the last-review read succeeded publishes nothing, keeps viewerStale, returns 'failed'; a 'none' last review is a success; an offline fallback payload is a failure", async (t) => {
+  const cloneDir = tmpDir(t, "purr-ref-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  // Part A: review-payload read failing after last-review succeeded publishes nothing, keeps viewerStale, returns "failed"
+  {
+    const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+      viewerLogin: undefined,
+      principal: undefined,
+    });
+    session.ledger.attach(session);
+    const entry: SessionEntry = {
+      session,
+      commitViews: async () => [],
+      viewerStale: true,
+      reviewStaleGen: 0,
+      reviewReadSeq: 0,
+      reviewAdoptedSeq: 0,
+    };
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => ({
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    });
+
+    const outcome = await refreshViewerState(ref, entry, {
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: false,
+      getReviewPayload: async () => {
+        throw new Error("network error fetching payload");
+      },
+    });
+    assert.equal(outcome, "failed");
+    assert.equal(entry.viewerStale, true);
+    assert.equal(session.viewerLogin, undefined);
+  }
+
+  // Part B: a "none" last review is a success
+  {
+    const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+      viewerLogin: undefined,
+      principal: undefined,
+    });
+    session.ledger.attach(session);
+    const entry: SessionEntry = {
+      session,
+      commitViews: async () => [],
+      viewerStale: true,
+      reviewStaleGen: 0,
+      reviewReadSeq: 0,
+      reviewAdoptedSeq: 0,
+    };
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => ({
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    });
+    const fakeReview: ReviewPayload = {
+      pending: null,
+      threads: [],
+      conversation: [],
+      timeline: [],
+    };
+    const outcome = await refreshViewerState(ref, entry, {
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: false,
+      getReviewPayload: async () => fakeReview,
+    });
+    assert.equal(outcome, "published");
+    assert.equal(entry.viewerStale, false);
+    assert.equal(session.viewerLogin, "bob");
+    assert.equal(session.lastReview, null);
+  }
+
+  // Part C: an offline fallback payload is a failure
+  {
+    const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+      viewerLogin: undefined,
+      principal: undefined,
+    });
+    session.ledger.attach(session);
+    const entry: SessionEntry = {
+      session,
+      commitViews: async () => [],
+      viewerStale: true,
+      reviewStaleGen: 0,
+      reviewReadSeq: 0,
+      reviewAdoptedSeq: 0,
+    };
+    const gh = fakeGitHub(t);
+    gh.account = account;
+    gh.github.viewerLastReview = async () => ({
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    });
+    const offlinePayload: ReviewPayload = {
+      offline: true,
+      pending: null,
+      threads: [],
+      conversation: [],
+      timeline: [],
+    };
+    const outcome = await refreshViewerState(ref, entry, {
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: false,
+      getReviewPayload: async () => offlinePayload,
+    });
+    assert.equal(outcome, "failed");
+    assert.equal(entry.viewerStale, true);
+    assert.equal(session.viewerLogin, undefined);
+  }
+});
+
+void test("found last review + failing payload read -> outcome 'failed', viewerStale still true, no viewer field changed, ledger revision advances from scope preparation", async (t) => {
+  const repoDir = initRepo(t, "purr-lr-found-fail-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: revOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "review commit");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\nline3\n", "head commit");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  const gh = fakeGitHub(t);
+  gh.account = account;
+
+  const baseChangeDeps = createBaseChangeDeps({
+    account,
+    github: gh.github,
+    connectivity: defaultConnectivity,
+    scope: testScope,
+  });
+  const scopeDeps = createScopeDeps({ account, scope: testScope });
+
+  const session = makeFakeSession("octo/widget", 7, repoDir, account, {
+    base: baseOid,
+    head: headOid,
+    viewerLogin: undefined,
+    principal: undefined,
+    lastReview: undefined,
+    reviewCommits: undefined,
+    reviewCommitsBefore: undefined,
+    owner: { scope: testScope, account },
+  });
+  session.pr.commits = [
+    { oid: revOid, messageHeadline: "review commit", authoredDate: "2026-09-01T00:00:00Z" },
+    { oid: headOid, messageHeadline: "head commit", authoredDate: "2026-09-01T00:01:00Z" },
+  ];
+  session.ledger.attach(session);
+  const revBefore = session.ledger.revision;
+
+  const entry: SessionEntry = {
+    session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
+
+  gh.github.viewerLastReview = async () => ({
+    login: "bob",
+    review: {
+      oid: revOid,
+      submittedAt: "2026-09-02T00:00:00Z",
+      state: "APPROVED",
+    },
+    reviewCommits: [revOid],
+    reviewCommitsBefore: null,
+    baseChanges: [],
+    baseTip: baseOid,
+  });
+
+  let payloadRead = false;
+  const outcome = await refreshViewerState(ref, entry, {
+    account,
+    connectivity: defaultConnectivity,
+    github: gh.github,
+    baseChangeDeps,
+    scopeDeps,
+    sessions: mockSessionManager(entry),
+    serverDisposerScope: testScope,
+    useSessionCache: false,
+    getReviewPayload: async () => {
+      payloadRead = true;
+      throw new Error("network error fetching review payload");
+    },
+  });
+
+  assert.equal(payloadRead, true, "payload failure branch must be reached");
+  assert.equal(outcome, "failed");
+  assert.equal(entry.viewerStale, true, "viewerStale must remain true on failure");
+
+  // No viewer fields changed on session or entry
+  assert.equal(session.viewerLogin, undefined, "viewerLogin must not be assigned");
+  assert.equal(session.principal, undefined, "principal must not be assigned");
+  assert.equal(session.lastReview, undefined, "lastReview must not be assigned");
+  assert.equal(session.reviewCommits, undefined, "reviewCommits must not be assigned");
+  assert.equal(session.reviewCommitsBefore, undefined, "reviewCommitsBefore must not be assigned");
+  assert.equal(entry.reviewPayload, undefined, "reviewPayload must not be assigned");
+
+  // The ledger revision may advance from content-addressed scope preparation
+  assert.ok(
+    session.ledger.revision > revBefore,
+    "ledger revision must advance from scope preparation",
+  );
+});
+
+void test("refreshViewerState: a generation change between the reads and the publication returns 'stale' and assigns nothing", async (t) => {
+  const cloneDir = tmpDir(t, "purr-ref-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+    viewerLogin: undefined,
+    principal: undefined,
+  });
+  session.ledger.attach(session);
+  const entry: SessionEntry = {
+    session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
+
+  const gh = fakeGitHub(t);
+  gh.account = account;
+  gh.github.viewerLastReview = async () => ({
+    login: "bob",
+    review: null,
+    reviewCommits: [],
+    reviewCommitsBefore: null,
+    baseChanges: [],
+    baseTip: null,
+  });
+
+  const fakeReview: ReviewPayload = {
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+  };
+
+  // Hold the ledger gate with a reader
+  const entered = Promise.withResolvers<void>();
+  const releaseGate = Promise.withResolvers<void>();
+  let starts = 0;
+  const reader = session.ledger.read(async () => {
+    if (++starts <= 3) await session.ledger.publish({ install: () => {} });
+    else {
+      entered.resolve();
+      await releaseGate.promise;
+    }
+  });
+  await entered.promise;
+
+  // Intercept ledger.publish to detect when refreshViewerState enters the waiting queue
+  const origPublish = session.ledger.publish.bind(session.ledger);
+  const publishWaiting = Promise.withResolvers<void>();
+  session.ledger.publish = (change) => {
+    publishWaiting.resolve();
+    return origPublish(change);
+  };
+
+  const refreshPromise = refreshViewerState(ref, entry, {
+    account,
+    connectivity: defaultConnectivity,
+    github: gh.github,
+    sessions: mockSessionManager(entry),
+    serverDisposerScope: testScope,
+    useSessionCache: false,
+    getReviewPayload: async () => fakeReview,
+  });
+
+  const raced = await Promise.race([
+    publishWaiting.promise.then(() => "waiting"),
+    refreshPromise.then((res) => res),
+  ]);
+  if (raced !== "waiting") {
+    releaseGate.resolve();
+    assert.equal(raced, "stale", "expected refreshViewerState to publish and become stale");
+    return;
+  }
+
+  // Switch account / advance generation while publication is waiting behind the reader gate
+  account.switchTo("token_next", { id: "U_next", login: "next" });
+  account.advance(60_000);
+  await account.lease();
+
+  // Release the reader gate
+  releaseGate.resolve();
+  await reader;
+
+  const outcome = await refreshPromise;
+  assert.equal(outcome, "stale");
+  assert.equal(entry.viewerStale, true, "viewerStale must remain true on stale publication");
+  assert.equal(session.viewerLogin, undefined, "viewerLogin must not be assigned");
+  assert.equal(session.principal, undefined, "principal must not be assigned");
+});
+
+void test("switch during the viewer read -> 'stale', no unhandled rejection", async (t) => {
+  const cloneDir = tmpDir(t, "purr-switch-read-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, account, {
+    viewerLogin: undefined,
+    principal: undefined,
+  });
+  session.ledger.attach(session);
+  const entry: SessionEntry = {
+    session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
+
+  const gh = fakeGitHub(t);
+  gh.account = account;
+
+  const readStarted = Promise.withResolvers<void>();
+  const allowReadToThrow = Promise.withResolvers<void>();
+
+  gh.github.viewerLastReview = async () => {
+    readStarted.resolve();
+    await allowReadToThrow.promise;
+    throw new AccountChangedError("account changed during read");
+  };
+
+  let unhandledRejection: unknown = null;
+  const onUnhandled = (err: unknown) => {
+    unhandledRejection = err;
+  };
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => {
+    process.off("unhandledRejection", onUnhandled);
+  });
+
+  // Start refresh through triggerViewerRefresh (background flight)
+  triggerViewerRefresh(ref, entry, account, (r, e) =>
+    refreshViewerState(r, e, {
+      account,
+      connectivity: defaultConnectivity,
+      github: gh.github,
+      sessions: mockSessionManager(entry),
+      serverDisposerScope: testScope,
+      useSessionCache: false,
+      getReviewPayload: async () => {
+        throw new Error("unreachable");
+      },
+    }),
+  );
+
+  await readStarted.promise;
+
+  // Switch account while viewer read is waiting
+  account.switchTo("token_charlie", { id: "U_charlie", login: "charlie" });
+  account.advance(60_000);
+  await account.lease();
+
+  // Release the read error
+  allowReadToThrow.resolve();
+
+  // Await the flight promise on entry.viewerRefresh
+  const flight = entry.viewerRefresh;
+  const outcome = await flight?.promise;
+
+  assert.equal(outcome, "stale", "switch during read must settle as 'stale'");
+  assert.equal(entry.viewerStale, true, "viewerStale must remain true");
+  assert.equal(session.viewerLogin, undefined, "viewerLogin must remain undefined");
+  assert.equal(unhandledRejection, null, "no unhandled rejection must escape");
+});
+
+void test("Viewed import: positive control imports eligible file; generation switch during read abandons publication and imports nothing", async (t) => {
+  const repoDir = initRepo(t, "purr-vi-ctrl-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const account = fakeAccount({ login: "bob", userId: "U_bob" });
+  await account.ready;
+
+  // 1. Positive control: without an account switch, file.txt IS imported
+  {
+    const sessionControl = makeFakeSession("octo/smoke", 1, repoDir, account, {
+      base: baseOid,
+      head: headOid,
+    });
+    sessionControl.pr.commits = [
+      { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
+    ];
+    sessionControl.ledger.attach(sessionControl);
+    const ghControl = fakeGitHub(t);
+    ghControl.account = account;
+    ghControl.github.viewedStates = async () => ({ "file.txt": "VIEWED" });
+
+    await review.importViewedStates(sessionControl, {
+      github: ghControl.github,
+      connectivity: defaultConnectivity,
+      account,
+    });
+
+    assert.ok(
+      sessionControl.state.marks.length > 0 || sessionControl.state.acks.length > 0,
+      "positive control must import eligible VIEWED file",
+    );
+  }
+
+  // 2. Guarded run: gate the read, switch generation to G2, verify nothing is imported
+  {
+    const sessionGuarded = makeFakeSession("octo/smoke", 1, repoDir, account, {
+      base: baseOid,
+      head: headOid,
+    });
+    sessionGuarded.pr.commits = [
+      { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
+    ];
+    sessionGuarded.ledger.attach(sessionGuarded);
+    const ghGuarded = fakeGitHub(t);
+    ghGuarded.account = account;
+
+    const readBlocked = Promise.withResolvers<void>();
+    const allowRead = Promise.withResolvers<void>();
+
+    ghGuarded.github.viewedStates = async () => {
+      readBlocked.resolve();
+      await allowRead.promise;
+      return { "file.txt": "VIEWED" };
+    };
+
+    const importPromise = review.importViewedStates(sessionGuarded, {
+      github: ghGuarded.github,
+      connectivity: defaultConnectivity,
+      account,
+    });
+
+    await readBlocked.promise;
+
+    // Switch account to G2 before read completes
+    account.switchTo("token_g2", { id: "U_g2", login: "g2" });
+    account.advance(60_000);
+    await account.lease();
+
+    allowRead.resolve();
+    await importPromise;
+
+    assert.equal(
+      sessionGuarded.state.marks.length,
+      0,
+      "marks must not be imported across account generation change",
+    );
+    assert.equal(
+      sessionGuarded.state.acks.length,
+      0,
+      "acks must not be imported across account generation change",
+    );
+  }
+});
+
+void test("openTracked retry: a viewerStale entry starts one refresh per generation, at most once per 60s; a new generation starts a fresh flight instead of joining the old one; an old completion does not clear a newer flight", async () => {
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  let currentGen = 1;
+  const mockAccount = {
+    generation: () => currentGen,
+  };
+
+  const entry: SessionEntry = {
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    session: {} as Session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewReadSeq: 0,
+    reviewAdoptedSeq: 0,
+  };
+
+  let nowMs = 1000;
+  let refreshCount = 0;
+  const flightResolvers: Array<PromiseWithResolvers<ViewerRefreshOutcome>> = [];
+
+  const refreshFn = async (): Promise<ViewerRefreshOutcome> => {
+    refreshCount++;
+    const res = Promise.withResolvers<ViewerRefreshOutcome>();
+    flightResolvers.push(res);
+    return res.promise;
+  };
+
+  // 1. Initial call under G1 starts flight 1
+  triggerViewerRefresh(ref, entry, mockAccount, refreshFn, () => nowMs);
+  assert.equal(refreshCount, 1, "first call must start a refresh");
+  assert.ok(entry.viewerRefresh, "viewerRefresh flight record must be stored");
+  assert.equal(entry.viewerRefresh.generation, 1);
+  const flight1 = entry.viewerRefresh;
+
+  // 2. Second call under G1 while flight 1 is running: does nothing (joins/leaves flight 1 running)
+  triggerViewerRefresh(ref, entry, mockAccount, refreshFn, () => nowMs + 5000);
+  assert.equal(
+    refreshCount,
+    1,
+    "concurrent call in same generation must not start a second flight",
+  );
+  assert.equal(entry.viewerRefresh, flight1);
+
+  // 3. New generation G2 arrives while flight 1 is still running:
+  // Starts a fresh flight for G2 instead of joining flight 1
+  currentGen = 2;
+  triggerViewerRefresh(ref, entry, mockAccount, refreshFn, () => nowMs + 10_000);
+  assert.equal(refreshCount, 2, "new generation must start a fresh flight");
+  assert.notEqual(entry.viewerRefresh, flight1, "must not keep flight 1");
+  assert.equal(entry.viewerRefresh?.generation, 2, "new flight must have generation 2");
+  const flight2 = entry.viewerRefresh;
+
+  // 4. Flight 1 now completes: must NOT clear flight 2
+  flightResolvers[0]!.resolve("stale");
+  await Promise.resolve(); // tick microtasks
+  assert.equal(entry.viewerRefresh, flight2, "completion of old flight 1 must not clear flight 2");
+
+  // 5. Flight 2 completes: clears entry.viewerRefresh
+  flightResolvers[1]!.resolve("failed");
+  await Promise.resolve(); // tick microtasks
+  await Promise.resolve();
+  assert.equal(
+    Boolean(entry.viewerRefresh),
+    false,
+    "completion of current flight 2 must clear viewerRefresh",
+  );
+
+  // 6. Another call in G2 within 60s (at 10s + 20s = 30s): does nothing (at most once per 60s)
+  triggerViewerRefresh(ref, entry, mockAccount, refreshFn, () => nowMs + 30_000);
+  assert.equal(refreshCount, 2, "call within 60s under same generation must be throttled");
+
+  // 7. Another call in G2 after 60s (at 10s + 61s = 71s): starts flight 3
+  triggerViewerRefresh(ref, entry, mockAccount, refreshFn, () => nowMs + 71_000);
+  assert.equal(refreshCount, 3, "call after 60s under same generation must start a new flight");
+  const flight3 = entry.viewerRefresh;
+  assert.equal(flight3?.generation, 2);
+});
+
+void test("the existing GET session viewer-refresh path no longer clears viewerStale itself; only refreshViewerState does", async (t) => {
+  const repoDir = initRepo(t, "purr-get-stale-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const commits = [{ oid: headOid, headline: "edit" }];
+  const gh = fakeGitHub(t);
+
+  const cacheDir = tmpDir(t, "purr-serv-cache-");
+  const ref: PrRef = { owner: "octo", repo: "smoke", number: 1 };
+
+  // Save session file under Alice
+  const accountAlice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await accountAlice.ready;
+  const aliceSession = makeFakeSession("octo/smoke", 1, repoDir, accountAlice, {
+    head: headOid,
+    base: baseOid,
+    viewerLogin: "alice",
+    principal: { host: "github.com", userId: "U_alice", login: "alice" },
+  });
+  aliceSession.pr.commits = [
+    { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
+  ];
+
+  const fileDeps: sessionCache.SessionFileOps = {
+    cacheDir: () => cacheDir,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/smoke",
+    hasCommit: () => true,
+  };
+
+  sessionCache.saveSession(
+    ref,
+    aliceSession,
+    undefined,
+    "github.com",
+    { ...fileDeps, account: accountAlice },
+    {
+      principal: { host: "github.com", userId: "U_alice" },
+      generation: accountAlice.generation(),
+      viewerStale: false,
+    },
+  );
+
+  // Start PR server with Bob
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.lease();
+
+  // Hold viewerLastReview so refreshViewerState doesn't publish before we inspect GET session
+  const holdReview = Promise.withResolvers<void>();
+  gh.github.viewerLastReview = async () => {
+    await holdReview.promise;
+    return {
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    };
+  };
+  gh.github.getPendingReview = async () => null;
+  gh.github.listReviewThreads = async () => [];
+  gh.github.listConversationComments = async () => [];
+  gh.github.listTimeline = async () => [];
+
+  const { server, answerOpen, pr } = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits,
+    files: [{ path: "file.txt", additions: 1, deletions: 0 }],
+    changedFiles: 1,
+    gh,
+    cacheDirectory: cacheDir,
+    sessionCache: true,
+  });
+  t.after(() => void server.close());
+  answerOpen();
+
+  const sessions = sessionsOf(server);
+  assert.ok(sessions);
+
+  // Perform GET /session immediately after restore (must not hang on background review)
+  const resSession = await Promise.race([
+    fetch(`${pr}/session`),
+    new Promise<Response>((_, reject) =>
+      setTimeout(() => reject(new Error("GET session hung synchronously on viewer refresh")), 2000),
+    ),
+  ]);
+  assert.equal(resSession.status, 200);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const data = (await resSession.json()) as SessionPayload;
+
+  // GET session must show NO viewer data and must NOT have cleared viewerStale
+  assert.equal(
+    data.viewerLogin,
+    null,
+    "GET session right after mismatched restore must have no viewer login",
+  );
+  const entry = sessions.peekEntry(ref);
+  assert.ok(entry);
+  assert.equal(entry.viewerStale, true, "GET session must not clear viewerStale itself");
+
+  // Verify file on disk still belongs to Alice (not labeled for Bob yet)
+  const filePath = sessionCache.sessionCacheFile(ref, "github.com", fileDeps);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const fileRaw = JSON.parse(readFileSync(filePath, "utf8")) as sessionCache.CachedSessionPayload;
+  assert.equal(
+    fileRaw.principal?.userId,
+    "U_alice",
+    "file on disk must not be labeled for Bob until refreshViewerState publishes",
+  );
+
+  // Release the background review and verify it settles
+  holdReview.resolve();
+  await entry.viewerRefresh?.promise;
+  assert.equal(entry.viewerStale, false);
+  assert.equal(entry.session.viewerLogin, "bob");
+});
+
+void test("a description save (and every other writer) right after a mismatched restore, before refreshViewerState publishes, leaves the old file unchanged", async (t) => {
+  const repoDir = initRepo(t, "purr-desc-stale-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const commits = [{ oid: headOid, headline: "edit" }];
+  const gh = fakeGitHub(t);
+
+  const cacheDir = tmpDir(t, "purr-desc-cache-");
+  const ref: PrRef = { owner: "octo", repo: "smoke", number: 1 };
+
+  // Save session file under Alice with initial description
+  const accountAlice = fakeAccount({ login: "alice", userId: "U_alice" });
+  await accountAlice.ready;
+  const aliceSession = makeFakeSession("octo/smoke", 1, repoDir, accountAlice, {
+    head: headOid,
+    base: baseOid,
+    viewerLogin: "alice",
+    principal: { host: "github.com", userId: "U_alice", login: "alice" },
+  });
+  aliceSession.pr.body = "Original PR description";
+  aliceSession.pr.commits = [
+    { oid: headOid, messageHeadline: "edit", authoredDate: "2026-09-01T00:00:00Z" },
+  ];
+
+  const fileDeps: sessionCache.SessionFileOps = {
+    cacheDir: () => cacheDir,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: () => "octo/smoke",
+    hasCommit: () => true,
+  };
+
+  sessionCache.saveSession(
+    ref,
+    aliceSession,
+    undefined,
+    "github.com",
+    { ...fileDeps, account: accountAlice },
+    {
+      principal: { host: "github.com", userId: "U_alice" },
+      generation: accountAlice.generation(),
+      viewerStale: false,
+    },
+  );
+
+  const sessionFile = sessionCache.sessionCacheFile(ref, "github.com", fileDeps);
+  const rawBefore = readFileSync(sessionFile, "utf8");
+
+  // Start PR server with Bob
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  await gh.account.lease();
+
+  // Block viewerLastReview so refreshViewerState does not publish
+  const holdReview = Promise.withResolvers<void>();
+  gh.github.viewerLastReview = async () => {
+    await holdReview.promise;
+    return {
+      login: "bob",
+      review: null,
+      reviewCommits: [],
+      reviewCommitsBefore: null,
+      baseChanges: [],
+      baseTip: null,
+    };
+  };
+  gh.github.getPendingReview = async () => null;
+  gh.github.listReviewThreads = async () => [];
+  gh.github.listConversationComments = async () => [];
+  gh.github.listTimeline = async () => [];
+  gh.github.updatePullRequestBody = async () => {};
+
+  const { server, answerOpen, pr } = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits,
+    files: [{ path: "file.txt", additions: 1, deletions: 0 }],
+    changedFiles: 1,
+    gh,
+    cacheDirectory: cacheDir,
+    sessionCache: true,
+  });
+  t.after(() => void server.close());
+  answerOpen();
+
+  const sessions = sessionsOf(server);
+  assert.ok(sessions);
+
+  gh.respondAlways("PullRequestBody", JSON.stringify({ data: { node: { body: "Test PR body" } } }));
+
+  // Send PATCH review/description before refreshViewerState publishes
+  const resPatch = await fetch(`${pr}/review/description`, {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      "X-Purr-Account": gh.account.revision(),
+    },
+    body: JSON.stringify({ body: "Mutated PR description" }),
+  });
+  assert.equal(resPatch.status, 200);
+
+  // File on disk must remain completely unchanged (still Alice, original description)
+  const rawAfter = readFileSync(sessionFile, "utf8");
+  assert.equal(rawAfter, rawBefore, "disk file must remain unchanged while viewerStale");
+
+  holdReview.resolve();
 });
 
 void test("legacy session cache file without principal drops viewer-dependent fields for mismatched viewerLogin", async (t) => {
@@ -180,6 +1347,7 @@ void test("legacy session cache file without principal drops viewer-dependent fi
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
   };
 
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
@@ -215,7 +1383,11 @@ void test("legacy session cache file without principal drops viewer-dependent fi
     account,
     deps,
   );
-  assert.ok(restored, "legacy session cache file should restore non-viewer fields");
+  assert.equal(
+    restored.outcome,
+    "restored",
+    "legacy session cache file should restore non-viewer fields",
+  );
   assert.equal(restored.session.repo, "octo/widget");
   assert.equal(restored.session.head, "1111111111111111111111111111111111111111");
   assert.equal(restored.session.dir, cloneDir);
@@ -243,6 +1415,7 @@ void test("legacy session cache file without principal keeps viewer-dependent fi
     mkdirSync,
     remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
     hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
   };
 
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
@@ -277,7 +1450,7 @@ void test("legacy session cache file without principal keeps viewer-dependent fi
     account,
     deps,
   );
-  assert.ok(restored);
+  assert.equal(restored.outcome, "restored");
   assert.equal(restored.session.viewerLogin, "user1");
   assert.deepEqual(restored.session.lastReview, fakeLastReview);
   assert.deepEqual(restored.session.reviewCommits, ["1111111111111111111111111111111111111111"]);
@@ -289,6 +1462,7 @@ void test("legacy session cache file without principal keeps viewer-dependent fi
 void test("a late old-generation response does not repopulate browse", async (_t) => {
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
   await account.ready;
+  const scope = createDisposerScope();
 
   let resolveRemote!: (value: PrBrowseRemoteOutcome) => void;
   let remoteCalls = 0;
@@ -301,6 +1475,7 @@ void test("a late old-generation response does not repopulate browse", async (_t
       });
     },
     account,
+    scope,
     budget: {
       reserveFor: () => ({ ok: true as const }),
       markExhausted: () => {},
@@ -337,9 +1512,11 @@ void test("a late old-generation response does not repopulate browse", async (_t
   assert.equal(remoteCalls, 2, "late old-generation answer must not repopulate browse cache");
 });
 
-void test("a late old-generation response does not repopulate tab identities", async (_t) => {
+void test("a late old-generation response does not repopulate tab identities", async (t) => {
   const account = fakeAccount({ login: "user1", userId: "U_user1" });
   await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
 
   let resolveRemote!: (value: Record<string, never>) => void;
   let remoteCalls = 0;
@@ -352,7 +1529,8 @@ void test("a late old-generation response does not repopulate tab identities", a
       });
     },
     saved: () => null,
-    generation: () => account.generation(),
+    account,
+    scope,
     budget: {
       reserveFor: () => ({ ok: true as const }),
       markExhausted: () => {},
@@ -523,8 +1701,10 @@ void test("M1: an open blocked in warmMergeCommits drops viewer state and sets v
     (_r, l) => adopt(makeFakeSession("octo/widget", 7, cloneDir, account), l),
     {
       load: (_r, l) => ({
+        outcome: "restored",
         session: adopt(cachedSession, l),
         reviewPayload: { pending: null, threads: [], conversation: [], timeline: [] },
+        viewerStale: false,
       }),
     },
     undefined,
@@ -674,6 +1854,49 @@ void test("M3: different-user switch through real server subscriber drops browse
             baseRef: null,
             reviews: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
             timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+
+  gh.respondAlways(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviews: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "reviewThreads(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "comments(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
           },
         },
       },
@@ -831,13 +2054,13 @@ void test("rotation keeps caches and session viewer state", async (t) => {
   const lease = await gh.account.lease();
   assert.ok(lease.generation > 1);
 
-  // Browse request under rotated token hits browse cache (no new search requests to gh)
+  // Browse request under rotated token re-queries under new generation (spec §4.1: every account-bound cache invalidates on generation)
   const browseRes2 = await fetch(
     `http://127.0.0.1:${addr.port}/api/prs/browse?scope=repo:octo/smoke`,
   );
   assert.equal(browseRes2.status, 200);
 
-  // Search yours request under rotated token hits yoursCache (no new search requests to gh)
+  // Search yours request under rotated token re-queries under new generation
   const searchRes2 = await fetch(`http://127.0.0.1:${addr.port}/api/prs/search?q=&scope=global`);
   assert.equal(searchRes2.status, 200);
 
@@ -846,8 +2069,8 @@ void test("rotation keeps caches and session viewer state", async (t) => {
     .filter((r) => JSON.stringify(r.body ?? "").includes("search(query:")).length;
   assert.equal(
     requestsAfterRotation,
-    requestsBeforeRotation,
-    "browse and search yours caches must be preserved across rotation",
+    requestsBeforeRotation + 2,
+    "browse and search yours invalidate on rotation",
   );
 
   // Session viewer state is preserved across rotation
@@ -966,6 +2189,49 @@ void test("after a different-user change the next payload's review commits come 
     }),
   );
 
+  gh.respondAlways(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviews: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "reviewThreads(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "comments(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+
   const { server, answerOpen, pr, ref } = await startPrServer(t, {
     repoDir,
     baseOid,
@@ -1025,15 +2291,13 @@ void test("after a different-user change the next payload's review commits come 
   assert.equal(bobState.kind, "signed-in");
   assert.equal(bobState.principal.login, "bob");
 
-  // The next session request refetches fresh
+  // The next session request triggers background refresh via openTracked
   const resSession2 = await fetch(`${pr}/session`);
   assert.equal(resSession2.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const data2 = (await resSession2.json()) as SessionPayload;
-  assert.equal(data2.viewerLogin, "bob");
 
   const entry2 = sessions.peekEntry(ref);
   assert.ok(entry2);
+  await entry2.viewerRefresh?.promise;
   assert.equal(entry2.session.viewerLogin, "bob");
   assert.deepEqual(entry2.session.reviewCommits, [baseOid]);
   assert.equal(
@@ -1051,15 +2315,15 @@ void test("M3: unverified -> signed-in as someone else drops viewer state throug
   const commits = [{ oid: headOid, headline: "edit" }];
 
   gh.respondAlways(
-    "reviews(last:100",
+    "comments(last:",
     JSON.stringify({
       data: {
-        viewer: { login: "octocat" },
         repository: {
           pullRequest: {
-            baseRef: null,
-            reviews: { pageInfo: { hasPreviousPage: false, startCursor: null }, nodes: [] },
-            timelineItems: { nodes: [] },
+            comments: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
           },
         },
       },
@@ -1110,7 +2374,9 @@ void test("lastReviewPayloads: generation fence discards payload if account gene
     base: baseOid,
   });
 
-  const lastReviewPayloads = new Map<string, ReviewPayload>();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const lastReviewPayloads = makeLastReviewPayloads(gh.account, scope);
 
   // While getPendingReview is in flight, switch user to bob
   gh.github.getPendingReview = async () => {
@@ -1130,9 +2396,133 @@ void test("lastReviewPayloads: generation fence discards payload if account gene
   });
 
   assert.equal(
-    lastReviewPayloads.size,
-    0,
+    lastReviewPayloads.peek("octo/smoke#1")?.value,
+    undefined,
     "lastReviewPayloads must not cache payload when account generation changed",
+  );
+});
+
+void test("lastReviewPayloads: two successive successful reads then offline fallback returns second", async (t) => {
+  const gh = fakeGitHub(t);
+  const repoDir = initRepo(t, "purr-lrp-tworeads-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const session = makeFakeSession("octo/smoke", 1, repoDir, gh.account, {
+    head: headOid,
+    base: baseOid,
+  });
+
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const lastReviewPayloads = makeLastReviewPayloads(gh.account, scope);
+
+  gh.github.getPendingReview = async () => null;
+  gh.github.listReviewThreads = async () => [];
+  gh.github.listTimeline = async () => [];
+
+  let comments: unknown[] = [];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-explicit-any
+  gh.github.listConversationComments = async () => comments as any;
+
+  // First read: empty comments
+  await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    lastReviewPayloads,
+  });
+  assert.deepEqual(lastReviewPayloads.peek("octo/smoke#1")?.value?.conversation, []);
+
+  // Second read: contains a new comment (must overwrite!)
+  comments = [{ id: 123, body: "new comment" }];
+  await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    lastReviewPayloads,
+  });
+  assert.deepEqual(lastReviewPayloads.peek("octo/smoke#1")?.value?.conversation, comments);
+
+  // Now offline fallback returns the second read's payload
+  const offline = offlineReviewPayload(session, lastReviewPayloads);
+  assert.equal(offline.offline, true);
+  assert.deepEqual(
+    offline.conversation,
+    comments,
+    "offline fallback must return the latest successful read",
+  );
+});
+
+void test("lastReviewPayloads: generation reset clears stored payloads", async (t) => {
+  const gh = fakeGitHub(t);
+  const repoDir = initRepo(t, "purr-lrp-reset-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const session = makeFakeSession("octo/smoke", 1, repoDir, gh.account, {
+    head: headOid,
+    base: baseOid,
+  });
+
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const lastReviewPayloads = makeLastReviewPayloads(gh.account, scope);
+
+  gh.github.getPendingReview = async () => null;
+  gh.github.listReviewThreads = async () => [];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-explicit-any
+  gh.github.listConversationComments = async () => [{ id: 1, body: "hello" } as any];
+  gh.github.listTimeline = async () => [];
+
+  await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    lastReviewPayloads,
+  });
+  assert.ok(lastReviewPayloads.peek("octo/smoke#1")?.value);
+
+  // Account switch / reset
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  assert.equal(
+    lastReviewPayloads.peek("octo/smoke#1")?.value,
+    undefined,
+    "generation reset must clear stored payload",
+  );
+});
+
+void test("lastReviewPayloads: close during an outstanding read does not store or throw", async (t) => {
+  const gh = fakeGitHub(t);
+  const repoDir = initRepo(t, "purr-lrp-close-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "line1\n", "initial");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "line1\nline2\n", "edit");
+  const session = makeFakeSession("octo/smoke", 1, repoDir, gh.account, {
+    head: headOid,
+    base: baseOid,
+  });
+
+  const scope = createDisposerScope();
+  const lastReviewPayloads = makeLastReviewPayloads(gh.account, scope);
+
+  gh.github.getPendingReview = async () => {
+    // Close / dispose during read
+    scope.dispose();
+    return null;
+  };
+  gh.github.listReviewThreads = async () => [];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion, typescript/no-explicit-any
+  gh.github.listConversationComments = async () => [{ id: 1, body: "hello" } as any];
+  gh.github.listTimeline = async () => [];
+
+  await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    lastReviewPayloads,
+  });
+
+  assert.equal(
+    lastReviewPayloads.peek("octo/smoke#1")?.value,
+    undefined,
+    "disposed store must not accept write",
   );
 });
 
@@ -1292,6 +2682,49 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
     }),
   );
 
+  gh.respondAlways(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviews: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "reviewThreads(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            reviewThreads: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+  gh.respondAlways(
+    "comments(last:",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            comments: {
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+              nodes: [],
+            },
+          },
+        },
+      },
+    }),
+  );
+
   // Hook pullRequestFor (which runs during openFn in the build path) to switch account to bob
   const origPullRequestFor = gh.github.pullRequestFor.bind(gh.github);
   gh.github.pullRequestFor = async (repo, number, opts) => {
@@ -1334,16 +2767,197 @@ void test("openOn build path: principal change drops viewer state, and GET sessi
     "openOn must skip importViewedStates when principal changed",
   );
 
-  // Next, GET session handles viewerStale
+  // Next, GET session requests session and triggers background refresh via openTracked
   const resSession = await fetch(`${pr}/session`);
   assert.equal(resSession.status, 200);
-  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
-  const data = (await resSession.json()) as SessionPayload;
-  assert.equal(data.viewerLogin, "bob");
-  assert.equal(entry.viewerStale, false, "GET session must clear viewerStale");
+
+  await entry.viewerRefresh?.promise;
+  assert.equal(entry.viewerStale, false, "refreshViewerState must clear viewerStale");
+  assert.equal(entry.session.viewerLogin, "bob");
   assert.ok(
     entry.session.state.marks.length > 0 &&
       entry.session.state.marks.some((m) => m.path === "file.txt"),
-    "GET session must run importViewedStates when handling viewerStale",
+    "refreshViewerState must run importViewedStates when handling viewerStale",
   );
+});
+
+void test("review: last-review publisher rechecks account after ledger gate", async (t) => {
+  const gh = fakeGitHub(t);
+  const session = sinceSessionFor(
+    tmpDir(t, "purr-lr-gate-"),
+    { base: "0".repeat(40), head: "1".repeat(40) },
+    [],
+  );
+  session.account = gh.account;
+  session.ledger.attach(session);
+  gh.github.viewerLastReview = async () => ({
+    login: "alice",
+    review: null,
+    reviewCommits: [],
+    reviewCommitsBefore: null,
+    baseChanges: [],
+    baseTip: null,
+  });
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let starts = 0;
+  const reader = session.ledger.read(async () => {
+    if (++starts <= 3) await session.ledger.publish({ install: () => {} });
+    else {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  await entered.promise;
+  const orig = session.ledger.publish.bind(session.ledger);
+  const waiting = Promise.withResolvers<void>();
+  session.ledger.publish = (change) => {
+    waiting.resolve();
+    return orig(change);
+  };
+  const work = review.attachLastReview(
+    session,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    { lookup: true, reviewDeps: { github: gh.github, connectivity: gh.connectivity } },
+  );
+  await waiting.promise;
+  gh.account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  release.resolve();
+  await Promise.all([reader, work]);
+  assert.notEqual(session.viewerLogin, "alice", "old viewer answer installed after switch");
+});
+
+void test("Refresh provenance: switch while merge warming is pending drops viewer fields and saves with viewerStale", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  gh.respondAlways("viewerViewedState", "!error");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const entered = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  let building = false;
+  const saved: { login: string | undefined; context: SessionWriteContext }[] = [];
+  const manager = createSessionManager(
+    async (_ref, ledger) => {
+      const session = makeFakeSession("octo/widget", 7, "/tmp/fake-refresh", gh.account, {
+        viewerLogin: "octocat",
+        principal: { host: "github.com", userId: "U_octocat", login: "octocat" },
+        reviewCommits: ["1111111111111111111111111111111111111111"],
+      });
+      session.ledger = ledger;
+      session.state = ledger.state;
+      if (building) {
+        entered.resolve();
+        await released.promise;
+      }
+      return session;
+    },
+    {
+      save: (_ref, session, context) => {
+        saved.push({ login: session.viewerLogin, context });
+      },
+    },
+    testOwners(),
+    { github: gh.github, connectivity: gh.connectivity },
+  );
+  await manager.open(ref);
+  building = true;
+  const flight = manager.rebuild(ref);
+  await entered.promise;
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  review.dropSessionViewerState(manager.peekEntry(ref)!.session);
+  manager.peekEntry(ref)!.viewerStale = true;
+  released.resolve();
+  const rebuilt = await flight;
+  assert.equal(rebuilt.session.viewerLogin, undefined);
+  assert.equal(rebuilt.viewerStale, true);
+  const lastSave = saved.at(-1);
+  assert.ok(lastSave);
+  assert.equal(lastSave.login, undefined);
+  assert.equal(lastSave.context.viewerStale, true);
+});
+
+void test("Refresh provenance: switch while swap waits at ledger gate drops viewer fields and sets viewerStale", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.ready;
+  gh.respondAlways("viewerViewedState", "!error");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+  const saved: { login: string | undefined; context: SessionWriteContext }[] = [];
+
+  const manager = createSessionManager(
+    async (_ref, ledger) => {
+      const session = makeFakeSession("octo/widget", 7, "/tmp/fake-refresh-gate", gh.account, {
+        viewerLogin: "octocat",
+        principal: { host: "github.com", userId: "U_octocat", login: "octocat" },
+        reviewCommits: ["1111111111111111111111111111111111111111"],
+      });
+      session.ledger = ledger;
+      session.state = ledger.state;
+      return session;
+    },
+    {
+      save: (_ref, session, context) => {
+        saved.push({ login: session.viewerLogin, context });
+      },
+    },
+    testOwners(),
+    { github: gh.github, connectivity: gh.connectivity },
+  );
+
+  const initialEntry = await manager.open(ref);
+  const ledger = initialEntry.session.ledger;
+
+  // Hold the ledger gate with a reader before calling rebuild
+  const enteredGate = Promise.withResolvers<void>();
+  const releaseGate = Promise.withResolvers<void>();
+  let starts = 0;
+  const reader = ledger.read(async () => {
+    if (++starts <= 3) await ledger.publish({ install: () => {} });
+    else {
+      enteredGate.resolve();
+      await releaseGate.promise;
+    }
+  });
+  await enteredGate.promise;
+
+  // Intercept ledger.publish to know when rebuildOn's swap enters the gate queue
+  const origPublish = ledger.publish.bind(ledger);
+  const swapWaiting = Promise.withResolvers<void>();
+  ledger.publish = (change) => {
+    swapWaiting.resolve();
+    return origPublish(change);
+  };
+
+  const flight = manager.rebuild(ref);
+  await swapWaiting.promise;
+
+  // While swap waits behind the reader gate, switch account to Bob
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+  review.dropSessionViewerState(manager.peekEntry(ref)!.session);
+  manager.peekEntry(ref)!.viewerStale = true;
+
+  // Release the reader gate
+  releaseGate.resolve();
+  await reader;
+
+  const rebuilt = await flight;
+  assert.equal(
+    rebuilt.session.viewerLogin,
+    undefined,
+    "viewerLogin must be dropped on currency check",
+  );
+  assert.equal(rebuilt.viewerStale, true, "viewerStale must be true");
+  const lastSave = saved.at(-1);
+  assert.ok(lastSave);
+  assert.equal(lastSave.login, undefined);
+  assert.equal(lastSave.context.viewerStale, true);
 });

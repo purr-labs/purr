@@ -21,6 +21,7 @@ import {
   moveFile,
   openPr,
   pruneScopeMemory,
+  refresh,
   switchScope,
   toggleFolderView,
   toggleReviewed,
@@ -236,7 +237,8 @@ const useSessionErrorEscape = (): void => {
       (session.error.code === "sso-required" ||
         session.error.code === "org-restricted" ||
         session.error.code === "not-found-or-inaccessible" ||
-        session.error.code === "forbidden"));
+        session.error.code === "forbidden" ||
+        session.error.code === "local-copy-gone"));
   const message = session.error?.message ?? "unknown error";
   const escaped = useRef(new Set<string>());
   const closedInPass = useRef(false);
@@ -1264,7 +1266,9 @@ export const App = (): ReactNode => {
         Could not open {pr.owner}/{pr.repo}#{pr.number}
       </p>
       <p className="pr-loading-hint">
-        {isCloneBusyError(session.error) ? (
+        {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
+          "purr's local copy of this PR is gone"
+        ) : isCloneBusyError(session.error) ? (
           // Not a failure and not an offline: this repo's history download is
           // in its final fetch and holds the clone. `useCloneBusyRetry`
           // above is already watching for that to end, so this line explains
@@ -1307,9 +1311,15 @@ export const App = (): ReactNode => {
         typeof session.error.payload.hint === "string" && (
           <p className="pr-loading-hint">{patHintMessage(session.error.payload.hint)}</p>
         )}
-      <button type="button" className="btn" onClick={() => void session.refetch()}>
-        Try again
-      </button>
+      {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
+        <button type="button" className="btn" onClick={() => void refresh()}>
+          Refresh
+        </button>
+      ) : (
+        <button type="button" className="btn" onClick={() => void session.refetch()}>
+          Try again
+        </button>
+      )}
       <MergeOperationsWithoutSession />
     </main>
   ) : session.data === undefined ? (

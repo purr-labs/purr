@@ -13,6 +13,7 @@ import type { Server } from "node:http";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { buildSinceScenarios, sessionFor } from "./helpers/sinceScenarios.ts";
@@ -55,6 +56,8 @@ void test("requireLineRange: rejects exponential-notation garbage before it reac
 });
 
 void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects", async () => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -63,7 +66,8 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
-    account: fakeAccount(),
+    owner: { scope, account },
+    account,
   };
   assert.equal(await requireKnownRev(session, null), "head-oid");
   assert.equal(await requireKnownRev(session, "head"), "head-oid");
@@ -76,6 +80,8 @@ void test("requireKnownRev: head/base/PR-commit oids pass; anything else rejects
 });
 
 void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blame's parent rev)", async () => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -84,7 +90,8 @@ void test("requireKnownRev: accepts <oid>^ for a known PR commit (LEFT-side blam
     head: "head-oid",
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
-    account: fakeAccount(),
+    owner: { scope, account },
+    account,
   };
   assert.equal(await requireKnownRev(session, "commit-oid^"), "commit-oid^");
   await assert.rejects(
@@ -132,6 +139,8 @@ void test("isKnownPath accepts a path that exists only in a since view", async (
 
 void test("requireKnownPath: rejects a path this PR never touched", async () => {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+  const scope = createDisposerScope();
+  const account = fakeAccount();
   const session: Session = {
     repo: "o/r",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
@@ -140,7 +149,8 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
     head,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: process.cwd(),
-    account: fakeAccount(),
+    owner: { scope, account },
+    account,
   };
   const entry: SessionEntry = {
     session,

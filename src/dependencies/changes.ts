@@ -4,6 +4,7 @@ import type { DependencyChangeItem, DependencyChangesPayload } from "@purr/api-t
 import { blobAt, blobContent, filesInRange, gitText, inDir } from "../git.ts";
 import { underConflict } from "../scopeResolver.ts";
 import { ABSENT_BLOB } from "../state.ts";
+import type { DisposerScope } from "../cache.ts";
 import type { DeclaredDependency, LockEntry } from "./types.ts";
 import { ECOSYSTEMS, type ManifestScope, type PreviousSide } from "./ecosystems.ts";
 
@@ -15,6 +16,7 @@ export interface ChangesInput {
   scope: string; // echoed
   view: string; // resolutionOf(resolved)
   owner?: string; // PR repository's owner for image privacy checks
+  ownerScope?: DisposerScope;
 }
 
 /** Caps for manifest and lockfile reads. */
@@ -231,6 +233,7 @@ export const dependencyChanges = async (
         path: change.path,
         owner: input.owner ?? "",
         caps,
+        ownerScope: input.ownerScope,
       });
 
       for (const note of rightScope.notes) {
@@ -359,6 +362,7 @@ export const dependencyChanges = async (
       path: change.path,
       owner: input.owner ?? "",
       caps,
+      ownerScope: input.ownerScope,
     });
 
     for (const note of rightScope.notes) {
@@ -382,6 +386,7 @@ export const dependencyChanges = async (
           path: change.oldPath,
           owner: input.owner ?? "",
           caps,
+          ownerScope: input.ownerScope,
         });
       }
       return leftScope;

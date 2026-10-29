@@ -5,6 +5,7 @@ import { AccountChangedError, type Lease } from "../src/account/account.ts";
 import type { HostProfile } from "../src/account/hostProfile.ts";
 import { GitHubAbortError, GitHubNetworkError, GitHubTimeoutError } from "../src/githubErrors.ts";
 import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import { createFakeGitHubEngine, fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 
@@ -707,6 +708,7 @@ void test("mergeBaseFor drives real fetchGitHubTransport with query params and c
     http: transport,
     account,
     connectivity: createConnectivity(),
+    scope: createDisposerScope(),
   });
 
   const sha = await client.mergeBaseFor(

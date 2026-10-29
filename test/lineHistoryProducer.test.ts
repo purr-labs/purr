@@ -8,6 +8,8 @@ import { createCorrespondenceService } from "../src/correspondenceService.ts";
 import type { StepContext, StepEntry, StepResult, WalkState } from "../src/lineHistory.ts";
 import { producerFor, type ProducerDeps } from "../src/lineHistoryProducer.ts";
 import { historyRepo } from "./helpers/historyFixtures.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const entry = (n: number): StepEntry => ({
   commit: {
@@ -33,7 +35,15 @@ const entry = (n: number): StepEntry => ({
 const start = { rev: "r", path: "f.ts", line: 1, side: "RIGHT" as const };
 
 /** A session over a real (empty-history) repo: the producer reads its ignore list. */
-const sessionOf = (root: string) => ({ dir: root, pr: { commits: [] } });
+const sessionOf = (root: string, scope = createDisposerScope()) => {
+  const account = fakeAccount();
+  return {
+    dir: root,
+    pr: { commits: [] },
+    owner: { scope, account },
+    scope,
+  };
+};
 
 /** A scripted step: each call takes the next result, or waits on a gate. */
 const scripted = (results: (StepResult | (() => Promise<StepResult>))[]) => {
@@ -255,4 +265,35 @@ void test("a step error goes through responseErrorText and hides local paths", a
   assert.equal(outcome.kind, "error");
   assert.equal(outcome.message, "internal error");
   assert.ok(!outcome.message.includes("/"));
+});
+
+const turn = () => new Promise<void>((r) => setImmediate(r));
+
+void test("line-history owner scope does not retain collected producer session", async (t) => {
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const correspond = createCorrespondenceService();
+  t.after(() => correspond.terminate());
+  let ref!: WeakRef<object>;
+  await (async () => {
+    const session = {
+      dir: "/unused",
+      pr: { commits: [] },
+      scope,
+      owner: { scope, account: fakeAccount() },
+    };
+    await producerFor(
+      session,
+      { start: { rev: "HEAD", path: "f.ts", line: 1, side: "RIGHT" }, deep: false },
+      { correspond, historyStateOf: async () => "full" },
+    );
+    ref = new WeakRef(session);
+  })();
+  await turn();
+  // @ts-expect-error Bun test runner
+  Bun.gc(true);
+  await turn();
+  // @ts-expect-error Bun test runner
+  Bun.gc(true);
+  assert.equal(ref.deref(), undefined, "scope disposer strongly retains producer session");
 });

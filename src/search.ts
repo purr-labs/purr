@@ -39,13 +39,24 @@ import type {
   SearchResultPr,
 } from "@purr/api-types";
 
-import type { Account } from "./account/account.ts";
-import { isNetworkError, isOnline as defaultIsOnline } from "./connectivity.ts";
+import { AccountChangedError, type Account } from "./account/account.ts";
+import { isOnline as defaultIsOnline } from "./connectivity.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
-import { RateLimitedError, type GitHub } from "./github.ts";
+import type { GitHub } from "./github.ts";
 import { responseError } from "./responseErrors.ts";
 import { isValidRepoSegment } from "@purr/github-refs";
 import { refKey } from "./sessions.ts";
+import {
+  captureCurrency,
+  classifyRemoteError,
+  classifyReservationDenial,
+  createCache,
+  DisposedError,
+  registerAccountScoped,
+  type Classified,
+  type CurrencyCheck,
+  type DisposerScope,
+} from "./cache.ts";
 
 /**
  * Recents first, then remote hits, deduplicated by canonical ref. A duplicate
@@ -121,10 +132,11 @@ export interface PrSearcherDeps {
   remote: (request: RemoteSearchRequest) => Promise<RemoteSearchOutcome>;
   /** Recents load asynchronously — gh calls must never block the event loop. */
   recents: () => SearchResultPr[] | Promise<SearchResultPr[]>;
+  account: Account;
+  scope: DisposerScope;
   /** The shared rate budget. Defaults to the process-wide meter. */
   budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted">;
   github?: GitHub;
-  account?: Account;
   /** Online predicate. Defaults to the shared connectivity tracker. */
   isOnline?: () => boolean;
   connectivity?: { isOnline: () => boolean };
@@ -159,7 +171,6 @@ export interface PrSearchInput {
 
 export interface PrSearcher {
   (input: PrSearchInput): Promise<SearchPrsPayload>;
-  dropViewerKeys?: () => void;
 }
 
 /** Typing produces few distinct queries; anything past this is churn to drop. */
@@ -202,6 +213,7 @@ const ERROR_TTL_MS = 10_000;
 const RECOVERY_STAGGER_MS = 5_000;
 
 /** Statuses that mean "the remote tier did not answer", worth surfacing. */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: search failure status strings
 const FAILED: ReadonlySet<RemoteSearchStatus> = new Set([
   "rate-limited",
   "budget",
@@ -224,11 +236,6 @@ interface TierOutcome {
  */
 const SUPERSEDED: TierOutcome = { prs: [], total: 0, state: { status: "superseded" } };
 
-interface CacheEntry {
-  expiresAt: number;
-  promise: Promise<TierOutcome>;
-}
-
 /**
  * The one parked slot per scope. `waiters` is a LIST because two requests for
  * the same query must share one eventual answer instead of displacing each
@@ -237,12 +244,14 @@ interface CacheEntry {
  */
 interface ParkedSlot {
   cacheKey: string;
-  run: () => Promise<TierOutcome>;
-  waiters: ((outcome: TierOutcome | PromiseLike<TierOutcome>) => void)[];
+  run: () => Promise<Classified<TierOutcome>>;
+  waiters: ((outcome: TierOutcome) => void)[];
+  rejecters: ((err: unknown) => void)[];
 }
 
 interface ScopeQueue {
   busy: boolean;
+  runningKey: string | null;
   pending: ParkedSlot | null;
 }
 
@@ -256,7 +265,8 @@ export const createPrSearcher = ({
   recents,
   budget: explicitBudget,
   github,
-  account: explicitAccount,
+  account,
+  scope: disposerScope,
   isOnline,
   connectivity,
   viewerKey = () => "@me",
@@ -267,101 +277,96 @@ export const createPrSearcher = ({
 }: PrSearcherDeps): PrSearcher => {
   const budget = explicitBudget ?? github?.budget;
   if (!budget) throw new Error("createPrSearcher requires budget or github");
-  const account = explicitAccount ?? github?.account;
+  if (!account) throw new Error("createPrSearcher requires account");
+  if (!disposerScope) throw new Error("createPrSearcher requires scope");
+
   const onlineCheck = isOnline ?? connectivity?.isOnline ?? defaultIsOnline;
-  const textCache = new Map<string, CacheEntry>();
-  const scopeCache = new Map<string, CacheEntry>();
-  const yoursCache = new Map<string, CacheEntry>();
-  const queues = new Map<string, ScopeQueue>();
 
-  /**
-   * How long an outcome may be reused. A rate limit is cached until GitHub's
-   * own `resetAt` — the eviction rule that stops the retry storm, since
-   * "evict on failure so the next keystroke retries" is exactly what extended
-   * the closed window. A superseded parking slot is never cached; other
-   * failures get a short grace period instead of an instant retry.
-   */
-  const expiryFor = (outcome: TierOutcome, ttl: number, stagger = 0): number | null => {
-    const { status, resetAt } = outcome.state;
-    if (status === "superseded") return null;
-    if (status === "rate-limited" || status === "budget") {
-      const at = resetAt === undefined ? NaN : Date.parse(resetAt);
-      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at + stagger;
-    }
-    if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
-    return now() + ttl;
+  const textCache = createCache<string, TierOutcome>(
+    {
+      name: "search-text",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope: disposerScope, now },
+    (k) => k,
+  );
+
+  const scopeCache = createCache<string, TierOutcome>(
+    {
+      name: "search-scope",
+      invalidation: { on: "generation" },
+      okTtlMs: scopeTtlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope: disposerScope, now },
+    (k) => k,
+  );
+
+  const yoursCache = createCache<string, TierOutcome>(
+    {
+      name: "search-yours",
+      invalidation: { on: "generation" },
+      okTtlMs: yoursTtlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope: disposerScope, now },
+    (k) => k,
+  );
+
+  let resetEpoch = 0;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: search scope request queues
+  let queues = new Map<string, ScopeQueue>();
+  let disposed = false;
+
+  const controller = {
+    get resetEpoch() {
+      return resetEpoch;
+    },
+    isDisposed() {
+      return disposed;
+    },
   };
 
-  const sweep = (cache: Map<string, CacheEntry>): void => {
-    for (const [key, entry] of cache) {
-      if (now() >= entry.expiresAt) cache.delete(key);
-    }
-    while (cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest: string | undefined = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-  };
-
-  /**
-   * Starts `run` and publishes it as the cache entry for `key`. The in-flight
-   * promise IS the entry, so concurrent identical requests share one call, and
-   * the expiry is rewritten once the outcome is known (see `expiryFor`).
-   *
-   * Only ever called for a call that is ACTUALLY STARTING. A parked slot must
-   * never be published here: it may still be displaced, and a displacement
-   * resolves `superseded` — which a later same-key request sharing the entry
-   * would then receive as its answer, silently losing its remote tier for a
-   * query that is still on screen (and having the client cache that for 60s).
-   */
-  const startCached = (
-    cache: Map<string, CacheEntry>,
-    key: string,
-    ttl: number,
-    run: () => Promise<TierOutcome>,
-    stagger = 0,
-  ): Promise<TierOutcome> => {
-    sweep(cache);
-    const startGen = account?.generation();
-    const entry: CacheEntry = { expiresAt: now() + ttl, promise: Promise.resolve().then(run) };
-    cache.set(key, entry);
-    void entry.promise.then(
-      (outcome) => {
-        if (cache.get(key) !== entry) return;
-        if (account && account.generation() !== startGen) {
-          cache.delete(key);
-          return;
+  const abandonQueues = (err: Error): void => {
+    resetEpoch += 1;
+    const oldQueues = queues;
+    queues = new Map<string, ScopeQueue>();
+    for (const queue of oldQueues.values()) {
+      if (queue.pending) {
+        for (const reject of queue.pending.rejecters) {
+          reject(err);
         }
-        const until = expiryFor(outcome, ttl, stagger);
-        if (until === null) cache.delete(key);
-        else entry.expiresAt = until;
-      },
-      () => {
-        if (cache.get(key) === entry) cache.delete(key);
-      },
-    );
-    return entry.promise;
+        queue.pending.waiters.length = 0;
+        queue.pending.rejecters.length = 0;
+        queue.pending = null;
+      }
+    }
   };
 
-  /** A fresh cache entry's promise, or null when nothing usable is cached. */
-  const cacheHit = (cache: Map<string, CacheEntry>, key: string): Promise<TierOutcome> | null => {
-    const hit = cache.get(key);
-    return hit && now() < hit.expiresAt ? hit.promise : null;
-  };
+  const unregisterScoped = registerAccountScoped(account, disposerScope, {
+    name: "search-queues",
+    reset(_accountGeneration: number) {
+      abandonQueues(new AccountChangedError("search cancelled: account changed"));
+    },
+  });
 
-  /** Cached-or-start, for the tiers that never park (prefetch, `yours`). */
-  const cached = (
-    cache: Map<string, CacheEntry>,
-    key: string,
-    ttl: number,
-    run: () => Promise<TierOutcome>,
-    stagger = 0,
-  ): Promise<TierOutcome> => cacheHit(cache, key) ?? startCached(cache, key, ttl, run, stagger);
+  disposerScope.add(() => {
+    if (disposed) return;
+    disposed = true;
+    unregisterScoped();
+    abandonQueues(new DisposedError("search disposed"));
+  });
 
   /** Hands every waiter on a displaced/abandoned slot the same non-answer. */
   const supersede = (slot: ParkedSlot): void => {
     for (const waiter of slot.waiters) waiter(SUPERSEDED);
     slot.waiters.length = 0;
+    slot.rejecters.length = 0;
   };
 
   /**
@@ -369,24 +374,30 @@ export const createPrSearcher = ({
    * displaces the parked one, whose waiters get `SUPERSEDED` — the whole point
    * being that abandoned keystrokes never reach gh.
    */
-  const drain = (key: string): void => {
-    const queue = queues.get(key);
-    if (!queue) return;
-    const next = queue.pending;
-    queue.pending = null;
+  const drain = (scopeKey: string, queueInstance: ScopeQueue, currency: CurrencyCheck): void => {
+    if (!currency.check() || queues.get(scopeKey) !== queueInstance) return;
+    const next = queueInstance.pending;
+    queueInstance.pending = null;
     if (!next || next.waiters.length === 0) {
       // A slot whose only waiter went away (an unmounted selector) is dropped
       // rather than run — spending a call on a query nobody is waiting for is
       // exactly the waste latest-wins exists to prevent.
-      queue.busy = false;
+      queueInstance.busy = false;
+      queueInstance.runningKey = null;
       return;
     }
     // Publishing happens HERE, not at park time: the call is starting now.
-    const promise = startCached(textCache, next.cacheKey, ttlMs, next.run);
-    for (const waiter of next.waiters) waiter(promise);
+    queueInstance.runningKey = next.cacheKey;
+    const nextCurrency = captureCurrency(controller, account);
+    const promise = textCache.get(next.cacheKey, next.run);
+    for (let i = 0; i < next.waiters.length; i++) {
+      const resolve = next.waiters[i]!;
+      const reject = next.rejecters[i]!;
+      promise.then((ans) => resolve(ans.value), reject);
+    }
     void promise.then(
-      () => drain(key),
-      () => drain(key),
+      () => drain(scopeKey, queueInstance, nextCurrency),
+      () => drain(scopeKey, queueInstance, nextCurrency),
     );
   };
 
@@ -399,40 +410,63 @@ export const createPrSearcher = ({
   const coalesced = (
     scopeKey: string,
     cacheKey: string,
-    run: () => Promise<TierOutcome>,
+    run: () => Promise<Classified<TierOutcome>>,
     signal?: AbortSignal,
   ): Promise<TierOutcome> => {
-    const queue = queues.get(scopeKey) ?? { busy: false, pending: null };
+    if (disposed) return Promise.reject(new DisposedError("search disposed"));
+    const queue = queues.get(scopeKey) ?? { busy: false, runningKey: null, pending: null };
     queues.set(scopeKey, queue);
     if (!queue.busy) {
+      const currency = captureCurrency(controller, account);
+      const curQueue = queue;
       queue.busy = true;
-      const promise = startCached(textCache, cacheKey, ttlMs, run);
+      queue.runningKey = cacheKey;
+      const promise = textCache.get(cacheKey, run);
       void promise.then(
-        () => drain(scopeKey),
-        () => drain(scopeKey),
+        () => drain(scopeKey, curQueue, currency),
+        () => drain(scopeKey, curQueue, currency),
       );
-      return promise;
+      return promise.then((ans) => ans.value);
     }
     // Already gone before it even parked — a request aborted during the await
     // that got us here. `addEventListener` would never fire for it, so the slot
     // must not be taken out on its behalf at all.
     if (signal?.aborted === true) return Promise.resolve(SUPERSEDED);
+    // Same query as the currently running one: join it.
+    if (queue.runningKey === cacheKey) {
+      return textCache.get(cacheKey, run).then((ans) => ans.value);
+    }
     // Same query as the parked one: join it instead of displacing it.
     if (queue.pending?.cacheKey !== cacheKey) {
       if (queue.pending) supersede(queue.pending);
-      queue.pending = { cacheKey, run, waiters: [] };
+      queue.pending = { cacheKey, run, waiters: [], rejecters: [] };
     }
     const slot = queue.pending;
-    return new Promise<TierOutcome>((resolve) => {
+    return new Promise<TierOutcome>((resolve, reject) => {
       slot.waiters.push(resolve);
+      slot.rejecters.push(reject);
       // An abandoned request (the selector unmounted, the client aborted)
       // releases its place. When it was the slot's last waiter, `drain` drops
       // the slot entirely and no call is ever made for it.
       signal?.addEventListener("abort", () => {
         const at = slot.waiters.indexOf(resolve);
-        if (at !== -1) slot.waiters.splice(at, 1);
+        if (at !== -1) {
+          slot.waiters.splice(at, 1);
+          slot.rejecters.splice(at, 1);
+        }
         resolve(SUPERSEDED);
       });
+    });
+  };
+
+  const toResponseErrorPayload = (err: unknown) => {
+    const st = account.state();
+    return responseError(err, {
+      accountHost: account.host().host,
+      accountSource: st.kind === "signed-in" ? st.source : undefined,
+      scope: "read:prs",
+      login:
+        st.kind === "signed-in" ? st.principal.login : (account.lastKnownPrincipal()?.login ?? ""),
     });
   };
 
@@ -444,69 +478,116 @@ export const createPrSearcher = ({
   const attempt = async (
     request: RemoteSearchRequest,
     source: SearchResultPr["source"],
-  ): Promise<TierOutcome> => {
+    stagger = 0,
+  ): Promise<Classified<TierOutcome>> => {
+    const startGen = account.generation();
     // Offline is known BEFORE spending anything: purr already tracks whether
     // gh can reach GitHub (every gh call reports in), so the three tiers of a
     // single keystroke used to spawn three doomed processes and wait out their
     // DNS timeouts to rediscover it. The connectivity poller owns the retry.
-    if (!onlineCheck()) return { prs: [], total: 0, state: { status: "offline" } };
+    if (!onlineCheck()) {
+      return {
+        kind: "failure",
+        value: { prs: [], total: 0, state: { status: "offline" } },
+        retryAt: now() + ERROR_TTL_MS,
+      };
+    }
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
+      const denial = classifyReservationDenial(reservation, {
+        now,
+        errorTtlMs: ERROR_TTL_MS,
+        stagger,
+        treatBudgetAsRateLimit: true,
+      });
       return {
-        prs: [],
-        total: 0,
-        state: {
-          status: reservation.reason,
-          ...(reservation.resetAt === undefined ? {} : { resetAt: reservation.resetAt }),
+        kind: "failure",
+        value: {
+          prs: [],
+          total: 0,
+          state: {
+            status: denial.reason,
+            ...(denial.resetAt === undefined ? {} : { resetAt: denial.resetAt }),
+          },
         },
+        retryAt: denial.retryAt,
       };
     }
     try {
       const { prs, total } = await remote(request);
       return {
-        prs: source === "search" ? prs : prs.map((pr) => ({ ...pr, source })),
-        total,
-        state: { status: "ok" },
+        kind: "ok",
+        value: {
+          prs: source === "search" ? prs : prs.map((pr) => ({ ...pr, source })),
+          total,
+          state: { status: "ok" },
+        },
       };
     } catch (error) {
-      if (error instanceof RateLimitedError) {
-        // The gate, not just this cache entry, has to learn: the next
-        // keystroke is a DIFFERENT cache key, and it must be refused without
-        // spawning. (github.ts already told the process-wide meter; saying it
-        // here too is what makes the injected budget authoritative, and is
-        // idempotent when they are the same object.)
-        if (error.resetAt !== undefined) budget.markExhausted("graphql", error.resetAt);
+      const classified = classifyRemoteError(error, {
+        startGen,
+        account,
+        budget,
+        resource: "graphql",
+        now,
+        errorTtlMs: ERROR_TTL_MS,
+        stagger,
+      });
+      if (classified.kind === "rate-limited") {
         return {
-          prs: [],
-          total: 0,
-          state: {
-            status: "rate-limited",
-            ...(error.resetAt === undefined ? {} : { resetAt: error.resetAt }),
+          kind: "failure",
+          value: {
+            prs: [],
+            total: 0,
+            state: {
+              status: "rate-limited",
+              ...(classified.resetAt === undefined ? {} : { resetAt: classified.resetAt }),
+            },
+          },
+          retryAt: classified.retryAt,
+        };
+      }
+      if (classified.kind === "account") {
+        const respErr = toResponseErrorPayload(classified.error);
+        return {
+          kind: "account",
+          value: {
+            prs: [],
+            total: 0,
+            state: {
+              status: "error",
+              message: respErr.message,
+              ...(respErr.code ? { code: respErr.code } : {}),
+              ...(respErr.url ? { url: respErr.url } : {}),
+              ...(respErr.org ? { org: respErr.org } : {}),
+              ...(respErr.hint ? { hint: respErr.hint } : {}),
+            },
           },
         };
       }
-      if (isNetworkError(error)) return { prs: [], total: 0, state: { status: "offline" } };
-      const st = account?.state();
-      const classified = responseError(error, {
-        accountHost: account?.host().host,
-        accountSource: st?.kind === "signed-in" ? st.source : undefined,
-        scope: "read:prs",
-        login:
-          st?.kind === "signed-in"
-            ? st.principal.login
-            : (account?.lastKnownPrincipal()?.login ?? ""),
-      });
+      if (classified.kind === "offline") {
+        return {
+          kind: "failure",
+          value: { prs: [], total: 0, state: { status: "offline" } },
+          retryAt: classified.retryAt,
+        };
+      }
+      const respErr = toResponseErrorPayload(classified.error);
       return {
-        prs: [],
-        total: 0,
-        state: {
-          status: "error",
-          message: classified.message,
-          ...(classified.code ? { code: classified.code } : {}),
-          ...(classified.url ? { url: classified.url } : {}),
-          ...(classified.org ? { org: classified.org } : {}),
-          ...(classified.hint ? { hint: classified.hint } : {}),
+        kind: "failure",
+        value: {
+          prs: [],
+          total: 0,
+          state: {
+            status: "error",
+            message: respErr.message,
+            ...(respErr.code ? { code: respErr.code } : {}),
+            ...(respErr.url ? { url: respErr.url } : {}),
+            ...(respErr.org ? { org: respErr.org } : {}),
+            ...(respErr.hint ? { hint: respErr.hint } : {}),
+          },
         },
+        retryAt: classified.retryAt,
       };
     }
   };
@@ -520,25 +601,26 @@ export const createPrSearcher = ({
   const scopePrefetch = (scope: FinderScope): Promise<TierOutcome> | null =>
     scope.kind === "global"
       ? null
-      : cached(
-          scopeCache,
-          formatScopeParam(scope),
-          scopeTtlMs,
-          () => attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search"),
-          RECOVERY_STAGGER_MS,
-        );
+      : scopeCache
+          .get(formatScopeParam(scope), () =>
+            attempt({ scope, first: SCOPE_PREFETCH_FIRST }, "search", RECOVERY_STAGGER_MS),
+          )
+          .then((ans) => ans.value);
 
   /** The viewer's own open PRs in this scope — query-independent, so cached long. */
   const yoursTier = (scope: FinderScope): Promise<TierOutcome> =>
-    cached(
-      yoursCache,
-      `${viewerKey()} ${formatScopeParam(scope)}`,
-      yoursTtlMs,
-      () => attempt({ scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST }, "yours"),
-      RECOVERY_STAGGER_MS,
-    );
+    yoursCache
+      .get(`${viewerKey()} ${formatScopeParam(scope)}`, () =>
+        attempt(
+          { scope, involvement: "involves", first: SCOPE_PREFETCH_FIRST },
+          "yours",
+          RECOVERY_STAGGER_MS,
+        ),
+      )
+      .then((ans) => ans.value);
 
   const searcher: PrSearcher = async ({ query, scope, signal }) => {
+    if (disposed) throw new Error("search disposed");
     const key = formatScopeParam(scope);
     const trimmed = query.trim();
 
@@ -558,14 +640,15 @@ export const createPrSearcher = ({
       }
       if (complete) return { prs: [], total: 0, state: { status: "local-complete" } };
       const cacheKey = `${key} ${trimmed.toLowerCase()}`;
-      return (
-        cacheHit(textCache, cacheKey) ??
-        coalesced(
-          key,
-          cacheKey,
-          () => attempt({ scope, text: trimmed, first: TEXT_SEARCH_FIRST }, "search"),
-          signal,
-        )
+      const hit = textCache.peek(cacheKey);
+      if (hit !== undefined) {
+        return hit.value;
+      }
+      return coalesced(
+        key,
+        cacheKey,
+        () => attempt({ scope, text: trimmed, first: TEXT_SEARCH_FIRST }, "search"),
+        signal,
       );
     })();
 
@@ -594,12 +677,16 @@ export const createPrSearcher = ({
       : { prs, remote: remoteState };
   };
 
-  searcher.dropViewerKeys = () => {
-    yoursCache.clear();
-  };
-
   return searcher;
 };
+
+export interface RecentsProviderDeps {
+  account: Account;
+  scope: DisposerScope;
+  ttlMs?: number;
+  failureTtlMs?: number;
+  now?: () => number;
+}
 
 /**
  * A single-flight TTL cache around the recents loader, so the search hot path
@@ -607,21 +694,29 @@ export const createPrSearcher = ({
  * time. Failures are not cached — the next request retries.
  */
 export const createRecentsProvider = <T extends SearchResultPr>(
-  load: () => Promise<T[]>,
-  { ttlMs = 30_000, now = Date.now }: { ttlMs?: number; now?: () => number } = {},
+  load: () => Promise<Classified<T[]>>,
+  deps: RecentsProviderDeps,
 ): (() => Promise<T[]>) => {
-  // Generic in the element type so the ONE provider can serve both consumers
-  // without either losing precision: the searcher widens its rows to
-  // `SearchResultPr`, while `GET /api/prs/recent` still promises `RecentPr[]`
-  // (whose `source` cannot be `"search"`).
-  let cachedEntry: { at: number; promise: Promise<T[]> } | null = null;
-  return () => {
-    if (cachedEntry && now() - cachedEntry.at < ttlMs) return cachedEntry.promise;
-    const entry = { at: now(), promise: Promise.resolve().then(load) };
-    cachedEntry = entry;
-    entry.promise.catch(() => {
-      if (cachedEntry === entry) cachedEntry = null;
-    });
-    return entry.promise;
+  const ttlMs = deps.ttlMs ?? 30_000;
+  const failureTtlMs = deps.failureTtlMs ?? 10_000;
+  const account = deps.account;
+  const scope = deps.scope;
+  const now = deps.now ?? Date.now;
+
+  const cache = createCache<string, T[]>(
+    {
+      name: "recents",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs,
+      maxEntries: 1,
+    },
+    { account, scope, now },
+    () => "",
+  );
+
+  return async (): Promise<T[]> => {
+    const answer = await cache.get("", load);
+    return answer.value;
   };
 };

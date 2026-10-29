@@ -33,6 +33,7 @@ export type GitHubResponse = {
 
 export type GitHubTransport = (lease: Lease, request: GitHubRequest) => Promise<GitHubResponse>;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: allowed request headers
 const ALLOWED_HEADERS = new Set(["accept", "content-type", "x-github-api-version"]);
 
 export const validateDispatch = (

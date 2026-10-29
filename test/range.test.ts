@@ -21,6 +21,7 @@ import { resolvedScope, ensureScope } from "../src/scopeResolver.ts";
 import { blobAt } from "../src/git.ts";
 import { withLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const withEnv = (t: TestContext, values: Record<string, string | undefined>): void => {
   const previous = Object.fromEntries(Object.keys(values).map((key) => [key, process.env[key]]));
@@ -83,17 +84,25 @@ const fakeSession = (
   base: string,
   head: string,
   commits: { oid: string }[],
-): Session => ({
-  repo: "o/r",
-  // Only `.commits` (range resolution) and `.id` are read off the PR here.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
-  head,
-  base,
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-  dir: root,
-  account: fakeAccount(),
-});
+  scope = createDisposerScope(),
+): Session => {
+  const account = fakeAccount();
+  return {
+    repo: "o/r",
+    // Only `.commits` (range resolution) and `.id` are read off the PR here.
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "PR_kwDO_fake", number: 1, commits } as Session["pr"],
+    head,
+    base,
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
+    dir: root,
+    owner: { scope, account },
+    account,
+    deps: {
+      scope,
+    },
+  };
+};
 
 void test("parseRangeScope accepts from..to of full oids and nothing else", () => {
   const from = "a".repeat(40);

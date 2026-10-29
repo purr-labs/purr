@@ -12,17 +12,23 @@ import { createMergeOpStore, MergeOpStoreError } from "../src/mergeOps.ts";
 import { createMergeOpReconciler } from "../src/mergeOpReconciler.ts";
 import type { AsyncMergeResponse } from "../src/github.ts";
 import { GitHubTimeoutError } from "../src/githubErrors.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const watched = () => [{ owner: "o", repo: "r", number: 1 }];
 const make = (root: string, over: Partial<Parameters<typeof createMergeOpReconciler>[0]> = {}) => {
   const published: MergeOperationView[] = [];
   let now = T0;
+  const account = over.account ?? fakeAccount();
+  const scope = over.scope ?? createDisposerScope();
   const recon = createMergeOpReconciler({
     store: createMergeOpStore(root),
     watched,
     getResult: async () => ({ httpStatus: 200, status: "pending" }),
     refreshLayers: async () => [],
     publish: (v) => published.push(v),
+    account,
+    scope,
     now: () => now,
     pollTickMs: 60_000,
     ...over,
@@ -285,4 +291,59 @@ void test("reconciler sanitizes unreadable records log text with terminalSafe", 
   assert.equal(logs.length, 1);
   assert.equal(logs[0]?.includes("\x1b"), false, "must not contain escape sequences");
   assert.ok(logs[0]?.includes("evil"), "must contain message content");
+});
+
+void test("merge reconciler re-arms periodic scheduling across account reset", async (t) => {
+  const root = tmpDir(t, "purr-merge-rearm-");
+  const account = fakeAccount();
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let tickCount = 0;
+  const recon = createMergeOpReconciler({
+    store: createMergeOpStore(root),
+    watched: () => [{ owner: "o", repo: "r", number: 1 }],
+    getResult: async () => {
+      tickCount++;
+      return { httpStatus: 200, status: "pending" };
+    },
+    refreshLayers: async () => [],
+    publish: () => {},
+    account,
+    scope,
+    pollTickMs: 10,
+  });
+
+  const writer = createMergeOpStore(root);
+  const opId = writer.newOpId();
+  const nowMs = Date.now();
+  await writer.writeClaim(
+    "o/r#1",
+    opId,
+    claim({
+      startedAt: new Date(nowMs).toISOString(),
+      submitDeadline: new Date(nowMs + 150_000).toISOString(),
+    }),
+  );
+  await writer.writeSubmitted("o/r#1", opId, {
+    ...accepted,
+    detectedAt: new Date(nowMs).toISOString(),
+  });
+
+  recon.start();
+  // Wait for initial ticks
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  const beforeReset = tickCount;
+  assert.ok(beforeReset >= 1, "reconciler should have ticked");
+
+  // Account reset happens
+  account.switchTo("token_new", { id: "U_new", login: "newuser" });
+  account.advance(60_000);
+  await account.lease();
+
+  // Wait after reset
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(tickCount > beforeReset, "reconciler must continue ticking after reset");
+  recon.stop();
 });

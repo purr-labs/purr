@@ -243,6 +243,8 @@ void test("a refused reservation answers 'budget', spawns nothing, and still ser
   const payload = await json<PrIdentitiesPayload>(
     await fetch(url(base, ["octo/purr#7", "octo/widgets#3"])),
   );
+  assert.ok(payload.remote.nextAttemptAt);
+  delete payload.remote.nextAttemptAt;
   assert.deepEqual(payload.remote, {
     status: "budget",
     resetAt: "2026-09-03T01:00:00.000Z",
@@ -363,7 +365,7 @@ void test("a rate limit answers 'rate-limited', closes the bucket, and the next 
   );
 });
 
-/* ------------------ review round: a rate limit that still carries `data` */
+/* ------------------ a rate limit that still carries `data` */
 
 void test("a RATE_LIMITED body that still carries `data` is a failure, not a partial success", async (t) => {
   useTempStateDir(t);
@@ -438,7 +440,7 @@ void test("a body whose every alias failed is a failure, even with no RATE_LIMIT
   assert.match(payload.remote.message ?? "", /not accessible/);
 });
 
-/* -------- review round: a recovered partial body proves GitHub is reachable */
+/* -------- a recovered partial body proves GitHub is reachable */
 
 void test("recovering a partial body reports GitHub as REACHABLE again", async (t) => {
   useTempStateDir(t);
@@ -657,4 +659,17 @@ void test("a different user never gets the previous user's cached answer", async
 
   await fetch(url(base, ["octo/purr#7"]));
   assert.equal(identityRequests(gh).length, 2, "a principal change must drop the identity cache");
+});
+
+void test("identity: rate-limited reservation preserves resetAt and sets nextAttemptAt", async (t) => {
+  useTempStateDir(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  const resetAt = new Date(Date.now() + 65_000).toISOString();
+  gh.github.budget.markExhausted("graphql", resetAt);
+
+  const base = await startTestServer(t, gh);
+  const payload = await json<PrIdentitiesPayload>(await fetch(url(base, ["octo/purr#7"])));
+  assert.equal(payload.remote.status, "rate-limited");
+  assert.equal(payload.remote.resetAt, resetAt);
+  assert.equal(payload.remote.nextAttemptAt, resetAt);
 });

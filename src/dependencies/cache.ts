@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { sweepCacheDir, touchEntry, writeFileAtomic } from "../diskCache.ts";
 import type { Fetched } from "./fetch.ts";
+import { createCache, type Cache, type DisposerScope } from "../cache.ts";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -31,24 +32,30 @@ export const createTtlCache = (deps: {
   dir: string | null;
   maxBytes?: number;
   maxEntries?: number;
+  scope: DisposerScope;
 }): TtlCache => {
   const now = deps.now;
   const dir = deps.dir;
   const maxBytes = deps.maxBytes ?? 32 * 1024 * 1024;
   const maxEntries = deps.maxEntries ?? 5000;
 
-  const memCache = new Map<string, MemoryEntry<unknown>>();
+  const memCache: Cache<string, MemoryEntry<unknown>> = createCache<string, MemoryEntry<unknown>>(
+    {
+      name: "dependencies-memory",
+      invalidation: {
+        on: "never",
+        why: "public package and advisory metadata are immutable / publicly versioned",
+      },
+      okTtlMs: 24 * 60 * 60 * 1000,
+      failureTtlMs: 0,
+      maxEntries,
+    },
+    { scope: deps.scope, now: deps.now },
+    (k) => k,
+  );
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: dependency in-flight fetches
   const inFlight = new Map<string, Promise<Fetched<unknown>>>();
   let lastSweepAt = -60_000;
-
-  const setMem = (key: string, entry: MemoryEntry<unknown>): void => {
-    memCache.delete(key);
-    if (memCache.size >= maxEntries) {
-      const oldest = memCache.keys().next().value;
-      if (oldest !== undefined) memCache.delete(oldest);
-    }
-    memCache.set(key, entry);
-  };
 
   const maybeSweep = (): void => {
     if (!dir) return;
@@ -71,13 +78,12 @@ export const createTtlCache = (deps: {
       ttlMs: number | ((result: Fetched<T>) => number),
       load: () => Promise<Fetched<T>>,
     ): Promise<Fetched<T>> {
-      const mem = memCache.get(key);
+      const mem = memCache.peek(key)?.value;
       if (mem) {
         // oxlint-disable-next-line no-unsafe-type-assertion -- cached value for key
         const ttl = resolveTtl(ttlMs, mem.result as Fetched<T>);
         if (now() - mem.fetchedAt < ttl) {
-          memCache.delete(key);
-          memCache.set(key, mem);
+          memCache.put(key, { kind: "ok", value: mem });
           // oxlint-disable-next-line no-unsafe-type-assertion -- cached value for key
           return mem.result as Fetched<T>;
         }
@@ -102,7 +108,7 @@ export const createTtlCache = (deps: {
               const ttl = resolveTtl(ttlMs, result);
               if (now() - parsed.fetchedAt < ttl) {
                 touchEntry(filePath);
-                setMem(key, { fetchedAt: parsed.fetchedAt, result });
+                memCache.put(key, { kind: "ok", value: { fetchedAt: parsed.fetchedAt, result } });
                 return result;
               }
             }
@@ -123,7 +129,7 @@ export const createTtlCache = (deps: {
           const result = await load();
           if (result.kind === "ok" || result.kind === "not-found") {
             const fetchedAt = now();
-            setMem(key, { fetchedAt, result });
+            memCache.put(key, { kind: "ok", value: { fetchedAt, result } });
             if (filePath) {
               try {
                 const entry = {

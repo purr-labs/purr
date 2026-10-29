@@ -154,3 +154,61 @@ void test("concurrent A/B review submission: B does its own pending-review looku
   assert.notEqual(vars?.reviewId, "REVIEW_OF_A", "B must never submit A's review id");
   assert.equal(vars?.reviewId, "REVIEW_OF_B", "B must submit its own review id");
 });
+
+void test("parked pendingReviewLocks waiters are rejected with AccountChangedError on account reset", async (t) => {
+  const gh = fakeGitHub(t);
+  const root = initRepo(t, "pending-sharing-reset-");
+  const base = commitFile(root, "a", "a", "base");
+  const head = commitFile(root, "a", "b", "head");
+  const s = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+    gh,
+  });
+  t.after(() => s.close());
+
+  const opened = await fetch(s.pr + "/session");
+  assert.equal(opened.status, 200, await opened.text());
+
+  const gate = gh.respondWhenGated(
+    "reviews(states:[PENDING]",
+    JSON.stringify({
+      data: {
+        repository: { pullRequest: { reviews: { nodes: [{ id: "REVIEW_OF_A", body: "" }] } } },
+      },
+    }),
+  );
+
+  const post = () =>
+    fetch(s.pr + "/review/comments", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-purr-account": gh.account.revision(),
+      },
+      body: JSON.stringify({ subjectType: "FILE", path: "a", body: "draft", mode: "review" }),
+    });
+
+  // Start req1, which holds the lock while gated
+  const req1 = post();
+  await gate.reached();
+
+  // Start req2 under same account, which parks on the lock
+  const req2 = post();
+
+  // Reset/switch account while req2 is parked
+  gh.account.switchTo("fake-B", { id: "U_B", login: "B" });
+  gh.account.advance(60001);
+  await gh.account.lease();
+
+  gate.release();
+  const [res1, res2] = await Promise.all([req1, req2]);
+  assert.equal(res1.status, 409);
+  assert.equal(
+    res2.status,
+    409,
+    "parked waiter must reject with AccountChangedError (409) on reset",
+  );
+});

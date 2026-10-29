@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { type GitHubTransport, validatePathAndBuildUrl } from "../src/githubTransport.ts";
 import { loadOutbox } from "../src/outbox.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -40,6 +41,7 @@ void test("gh auth switch mid-session discovered by normal web GET: switches tok
     http: transport,
     account,
     connectivity: gh.connectivity,
+    scope: createDisposerScope(),
   });
 
   // Pre-seed viewer review query for user 1
@@ -339,6 +341,7 @@ void test("gh auth switch mid-session discovered by poller tick: switches token,
     http: transport,
     account,
     connectivity: gh.connectivity,
+    scope: createDisposerScope(),
   });
 
   const server = await startPrServer(t, {

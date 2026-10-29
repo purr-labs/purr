@@ -878,6 +878,11 @@ void test("needsCarryOver runs once per head, and again once a content-only reas
   assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "deepened");
   state.carryOvers = [logged({ mode: "content", reason: "fetch" })];
   assert.equal(await needsCarryOver(session, ONLINE), null, "a failed fetch is not retried");
+  assert.deepEqual(
+    await needsCarryOver(session, { ...ONLINE, retryFetch: true }),
+    [gone],
+    "a failed fetch is retried when retryFetch is true",
+  );
   state.carryOvers = [logged({ incomplete: true })];
   assert.deepEqual(await needsCarryOver(session, ONLINE), [gone], "git could not finish");
 });
@@ -981,4 +986,85 @@ void test("content mode never crosses paths even with matching blob", async (t) 
   const markOnC = next.state.marks.find((m) => m.path === "c.ts");
   assert.equal(markOnC, undefined, "record on a is not placed on c");
   assert.deepEqual(await covered(next, "head", "c.ts"), [], "c.ts has no coverage");
+});
+
+void test("carry-over: started under G1, gate held, account switched to G2 without replacing the session, gate released: no records and no carry-over log entry are saved, and applyCarryOver reports applied: false", async (t) => {
+  const root = setup(t, "purr-carry-gate-switch-");
+  const base = commitTree(root, { "a.ts": SIX }, "base");
+  const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
+  const state = fresh();
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 7);
+  const [c1b = ""] = rebuild(root, base, [{ "a.ts": `${SIX}7\n` }], ["c1b"]);
+  const session = sessionFor(root, [base, c1b], state);
+  const plan = await planCarryOver(session, ONLINE);
+  assert.ok(plan);
+
+  let generation = 1;
+  const stillCurrent = () => generation === 1;
+
+  // Hold the ledger read gate
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let starts = 0;
+  const reader = session.ledger.read(async () => {
+    if (++starts <= 3) await session.ledger.publish({ install: () => {} });
+    else {
+      entered.resolve();
+      await release.promise;
+    }
+  });
+  await entered.promise;
+
+  // Start applyCarryOver with stillCurrent guard (started under G1)
+  const carryPromise = applyCarryOver(session, plan, { stillCurrent });
+
+  // Switch account to G2 while publication is parked at the gate
+  generation = 2;
+  release.resolve();
+  await reader;
+
+  const result = await carryPromise;
+  assert.equal(result.applied, false);
+  assert.equal(result.changed, false);
+  assert.deepEqual(result.headChanges, []);
+  assert.equal(session.state.carryOvers?.length ?? 0, 0, "no carry-over log entry saved");
+  assert.equal(session.state.marks[0]?.markedAt, c1, "original mark remains untouched");
+});
+
+void test("carryOver: a persisted fetch failure (legacy entry, no new fields) is retried once per head per account generation; the once-per-session guard is re-armed by the account reset (Contract 4)", async (t) => {
+  const root = setup(t, "purr-carry-retry-fetch-");
+  const base = commitTree(root, { "a.ts": SIX }, "base");
+  const c1 = commitTree(root, { "a.ts": `${SIX}7\n` }, "c1");
+  const state = fresh();
+  await mark(sessionFor(root, [base, c1], state), c1, "a.ts", "RIGHT", 7, 7);
+  const [c1b = ""] = rebuild(root, base, [{ "a.ts": `${SIX}7\n` }], ["c1b"]);
+  const session = sessionFor(root, [base, c1b], state);
+
+  // Persisted fetch failure: legacy entry with mode: "content", reason: "fetch"
+  state.carryOvers = [
+    {
+      oldTips: [c1],
+      head: c1b,
+      mode: "content",
+      reason: "fetch",
+      matched: 0,
+      unmatched: 1,
+      keptLines: 0,
+      lostLines: 0,
+      at: "2026-09-28T00:00:00.000Z",
+      revisions: [c1],
+    },
+  ];
+
+  // 1. Without retryFetch: settled, does not retry
+  assert.equal(
+    await needsCarryOver(session, { online: true, shallow: false, retryFetch: false }),
+    null,
+  );
+
+  // 2. With retryFetch: true: retried!
+  assert.deepEqual(
+    await needsCarryOver(session, { online: true, shallow: false, retryFetch: true }),
+    [c1],
+  );
 });

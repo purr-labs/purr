@@ -21,6 +21,7 @@ import type {
   ScopeBaselineChangedEvent,
   LastReviewChangedEvent,
   MergeOperationEvent,
+  SnapshotChangedEvent,
   WhitespaceModeChangedEvent,
 } from "@purr/api-types";
 
@@ -37,6 +38,7 @@ export type PurrEventPayloadMap = {
   "review-published": ReviewPublishedEvent;
   "whitespace-mode": WhitespaceModeChangedEvent;
   "review-changed": ReviewChangedEvent;
+  "snapshot-changed": SnapshotChangedEvent;
 };
 
 export interface EventConnection {
@@ -57,9 +59,11 @@ export interface EventBrokerOptions {
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 
+// oxlint-disable-next-line purr/no-adhoc-state -- registry: active SSE brokers
 const activeBrokers = new Set<EventBroker>();
 
 export class EventBroker {
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: active SSE connections
   private connections = new Set<EventConnection>();
   private heartbeatIntervalMs: number;
   private closed = false;
@@ -206,6 +210,10 @@ export class EventBroker {
     this.broadcast("review-changed", event);
   }
 
+  publishSnapshotChanged(event: SnapshotChangedEvent): void {
+    this.broadcast("snapshot-changed", event);
+  }
+
   close(): void {
     if (this.closed) return;
     this.closed = true;
@@ -257,6 +265,13 @@ export function publishReviewRecordsUpdated(event: ReviewRecordsUpdatedEvent): v
  */
 export function publishWhitespaceModeChanged(event: WhitespaceModeChangedEvent): void {
   broadcastEvent("whitespace-mode", event);
+}
+
+/**
+ * Publish a `snapshot-changed` event to all active SSE streams across all running brokers.
+ */
+export function publishSnapshotChanged(event: SnapshotChangedEvent): void {
+  broadcastEvent("snapshot-changed", event);
 }
 
 export const resetForTests = (): void => {

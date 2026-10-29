@@ -13,6 +13,7 @@ import { scenario } from "./helpers/reviewScenario.ts";
 import { commitFile, initRepo, sessionFor, startPrServer } from "./helpers/prServer.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 
 void test("GET session answers stamp equal to ledger epoch and revision, head identity, and undoTop", async (t) => {
@@ -30,6 +31,7 @@ void test("GET session answers stamp equal to ledger epoch and revision, head id
         head: sess.head,
         pr: { commits: [] },
         dir: "",
+        owner: { scope: createDisposerScope(), account: fakeAccount() },
         account: fakeAccount(),
       }),
     ),

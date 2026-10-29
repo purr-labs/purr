@@ -49,7 +49,12 @@ import {
   GRACE_FLOOR_MS,
   type StoragePolicy,
   type Plan,
+  type StorageJanitorOptions,
 } from "../src/storage.ts";
+import { createDisposerScope } from "../src/cache.ts";
+
+const createStorageJanitorScoped = (options: Partial<StorageJanitorOptions> = {}) =>
+  createStorageJanitor({ scope: options.scope ?? createDisposerScope(), ...options });
 import { save } from "../src/state.ts";
 import type { ReviewState } from "../src/state.ts";
 import { createSessionManager as createManager } from "../src/sessions.ts";
@@ -72,6 +77,7 @@ const createSessionManager: typeof createManager = (openFn, cache, owners) =>
     },
     cache,
     owners ?? testOwners(),
+    { scope: createDisposerScope() },
   );
 
 /** Not root: `chmod 555` actually restricts, so the permission-failure tests are meaningful. */
@@ -853,7 +859,7 @@ void test("createStorageJanitor.gc reports an unreapable leftover as failed (rea
 
   const idleDir = makeClone(cache, "ok", "idle", daysAgo(40));
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const result = await storage.gc({ dryRun: false });
 
   assert.deepEqual(
@@ -900,7 +906,7 @@ void test("createStorageJanitor: payload/setPolicy/gc all work with no SessionMa
   const { cache } = useTempDirs(t);
   const idleDir = makeClone(cache, "o", "idle", daysAgo(40));
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const before = await storage.payload();
   assert.deepEqual(before.policy, DEFAULT_POLICY);
   assert.equal(before.repos.find((r) => r.repo === "o/idle")?.evictable, "idle");
@@ -931,7 +937,7 @@ void test("createStorageJanitor.onCloneComplete is cap-only — idle time alone 
   const idleButSmallDir = makeClone(cache, "o", "idle", daysAgo(400));
   savePolicy({ idleDays: 30, maxBytes: 1_000_000_000, history: "after-open" });
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   await storage.onCloneComplete(idleButSmallDir);
   assert.ok(
     existsSync(idleButSmallDir),
@@ -964,7 +970,7 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
     console.error = originalError;
   });
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   await storage.onCloneComplete(stuckDir);
 
   assert.ok(existsSync(stuckDir), "the cap eviction failed — the dir is still there");
@@ -974,18 +980,23 @@ void test("N3: onCloneComplete logs one stderr line per failed eviction — its 
   );
 });
 
-const fakeSession = (dir: string, gh?: FakeGitHub): Session => ({
-  repo: "o/r",
-  // Only identity matters to the manager here; the PR body is never read.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
-  pr: { number: 1 } as Session["pr"],
-  head: "head",
-  base: "base",
-  ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-  dir,
-  account: gh?.account ?? fakeAccount(),
-  ...(gh ? { deps: { github: gh.github, connectivity: gh.connectivity } } : {}),
-});
+const fakeSession = (dir: string, gh?: FakeGitHub): Session => {
+  const scope = createDisposerScope();
+  const account = gh?.account ?? fakeAccount();
+  return {
+    repo: "o/r",
+    // Only identity matters to the manager here; the PR body is never read.
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double, same convention as test/sessions.test.ts
+    pr: { number: 1 } as Session["pr"],
+    head: "head",
+    base: "base",
+    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
+    dir,
+    owner: { scope, account },
+    account,
+    ...(gh ? { deps: { github: gh.github, connectivity: gh.connectivity } } : {}),
+  };
+};
 
 void test("createStorageJanitor.gc re-checks protection FRESH at apply time — never trusts an earlier plan's snapshot", async (t) => {
   const gh = fakeGitHub(t);
@@ -994,7 +1005,7 @@ void test("createStorageJanitor.gc re-checks protection FRESH at apply time — 
   const dir = makeClone(cache, "o", "r", daysAgo(40));
   const sessions = createSessionManager(() => fakeSession(dir, gh));
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   storage.attachSessions(sessions);
 
   // Nobody has this open yet: the dry-run plan legitimately includes it.
@@ -1036,7 +1047,7 @@ void test("createStorageJanitor protects GHES mid-clone sessions via account hos
   const gh = fakeGitHub(t);
   const sessions = createSessionManager(() => openPromise);
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   storage.attachSessions(sessions, ghesHost);
 
   const inFlightOpen = sessions.open(ref);
@@ -1057,7 +1068,7 @@ void test("createStorageJanitor.gc restricts eviction to the confirmed repos lis
   const idleA = makeClone(cache, "o", "a", daysAgo(40));
   const idleB = makeClone(cache, "o", "b", daysAgo(40));
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const dry = await storage.gc({ dryRun: true });
   assert.deepEqual(dry.evicted.map((e) => e.repo).toSorted(), ["o/a", "o/b"]);
 
@@ -1080,7 +1091,7 @@ void test("createStorageJanitor.gc reaps .evicting-* leftovers before planning",
   const { cache } = useTempDirs(t);
   const stray = makeEvictingLeftover(cache, "o", "stale");
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   await storage.gc({ dryRun: true });
   assert.ok(!existsSync(stray), "reaped even on a dry-run gc call");
 });
@@ -1097,7 +1108,7 @@ void test("createStorageJanitor.sweep never rejects, even when the filesystem re
     if (existsSync(ownerDir)) chmodSync(ownerDir, 0o755);
   });
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const result = await storage.sweep();
   // Whether the underlying rename failure was caught inside applyPlan
   // (per-item, landing in `failed`) or by sweep's own outer catch, the one
@@ -1130,7 +1141,7 @@ void test("Survivor pin: sweep() still resolves and logs when gc() ITSELF throws
     console.error = originalError;
   });
 
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const result = await storage.sweep();
 
   assert.deepEqual(result, { dryRun: false, evicted: [], kept: [], failed: [], freedBytes: 0 });

@@ -28,6 +28,7 @@ import {
 import { asMarkBatchBody, asMarkBody, asMarkChange, startServer } from "../src/server.ts";
 import { ABSENT_BLOB, load, type ReviewState } from "../src/state.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import * as review from "../src/review.ts";
 import { type Session } from "../src/review.ts";
 import { tmpDir } from "./helpers/tmp.ts";
@@ -536,17 +537,24 @@ void test("asMarkBody parses single-range convenience body into single-item batc
 
 /* ------------------------------------------------ pure projection with line maps */
 
-const dummySession = (state: ReviewState): Session => ({
-  repo: "o/r",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
-  base: "base_sha",
-  head: "head_sha",
-  state,
-  ledger: testLedger(state, { repo: "o/r", number: 1 }),
-  dir: "",
-  account: fakeAccount(),
-});
+const dummySession = (state: ReviewState): Session => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
+  return {
+    snapshotId: "snapshot-test",
+    repo: "o/r",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    pr: { id: "pr_1", number: 1, commits: [] } as unknown as Session["pr"],
+    base: "base_sha",
+    head: "head_sha",
+    state,
+    ledger: testLedger(state, { repo: "o/r", number: 1 }),
+    dir: "",
+    owner: { scope, account },
+    account,
+    deps: { scope },
+  };
+};
 
 void test("projectMarks identity: lines in newRange covered when target blob is identical", async () => {
   const state = freshState();
@@ -1571,6 +1579,7 @@ void test("a file removed by a first commit whose parent is not the session base
     head: c1,
     ...withLedger(freshState(), { repo: "octo/repo", number: 1 }),
     dir: root,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
     account: fakeAccount(),
   };
   assert.equal(
@@ -1614,6 +1623,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     context: "all",
   });
   const session: Session = {
+    snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     pr: {
@@ -1626,6 +1636,7 @@ void test("an incarnation-less mark does not cover a byte-identical file or fall
     state,
     ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
     account: fakeAccount(),
   };
 
@@ -1694,6 +1705,7 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
   });
 
   const session: Session = {
+    snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     pr: {
@@ -1706,6 +1718,7 @@ void test("unplacedReviewCount places a review on a file removed at head by the 
     state,
     ledger: testLedger(state, { repo: "octo/repo", number: 1 }),
     dir: root,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
     account: fakeAccount(),
   };
 
@@ -1757,6 +1770,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
   });
 
   const session: Session = {
+    snapshotId: "snapshot-test",
     repo: "octo/repo",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     pr: {
@@ -1772,6 +1786,7 @@ void test("cross-scope unmark removes coverage from marks created in earlier com
     state,
     ledger: testLedger(state),
     dir: root,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
     account: fakeAccount(),
   };
 

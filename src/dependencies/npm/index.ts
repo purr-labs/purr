@@ -2,6 +2,7 @@ import { basename, dirname } from "node:path";
 import type { DependencyChangeItem, DependencySignal } from "@purr/api-types";
 import { blobContent, blobsAt, gitArgv, gitText, inDir } from "../../git.ts";
 import { ABSENT_BLOB } from "../../state.ts";
+import { createCache, type Cache, type DisposerScope } from "../../cache.ts";
 import type { DeclaredDependency, LockEntry } from "../types.ts";
 import {
   isPublicName,
@@ -43,19 +44,68 @@ export interface NpmManifestScope extends ManifestScope {
 const isNpmManifestScope = (scope: ManifestScope): scope is NpmManifestScope =>
   "workspaceNames" in scope;
 
-const lockfileCache = new Map<string, unknown>();
-const configCache = new Map<string, string>();
-const workspaceNamesCache = new Map<
-  string,
-  { workspaceNames: Set<string>; ownScopes: Set<string> }
->();
+interface NpmCaches {
+  lockfileCache: Cache<string, unknown>;
+  configCache: Cache<string, string>;
+  workspaceNamesCache: Cache<string, { workspaceNames: Set<string>; ownScopes: Set<string> }>;
+}
 
-const cacheSet = <K, V>(map: Map<K, V>, key: K, val: V, max = 64): void => {
-  if (map.size >= max) {
-    const first = map.keys().next().value;
-    if (first !== undefined) map.delete(first);
+// oxlint-disable-next-line purr/no-adhoc-state -- index: npm caches by scope
+const npmCachesByScope = new WeakMap<DisposerScope, NpmCaches>();
+
+const npmCachesOf = (scope: DisposerScope): NpmCaches => {
+  let caches = npmCachesByScope.get(scope);
+  if (!caches) {
+    caches = {
+      lockfileCache: createCache<string, unknown>(
+        {
+          name: "npm-lockfile",
+          invalidation: {
+            on: "never",
+            why: "git objects by oid are immutable",
+          },
+          okTtlMs: Infinity,
+          failureTtlMs: 0,
+          maxEntries: 64,
+        },
+        { scope },
+        (k) => k,
+      ),
+      configCache: createCache<string, string>(
+        {
+          name: "npm-config",
+          invalidation: {
+            on: "never",
+            why: "git objects by oid are immutable",
+          },
+          okTtlMs: Infinity,
+          failureTtlMs: 0,
+          maxEntries: 64,
+        },
+        { scope },
+        (k) => k,
+      ),
+      workspaceNamesCache: createCache<
+        string,
+        { workspaceNames: Set<string>; ownScopes: Set<string> }
+      >(
+        {
+          name: "npm-workspace-names",
+          invalidation: {
+            on: "never",
+            why: "git objects by oid are immutable",
+          },
+          okTtlMs: Infinity,
+          failureTtlMs: 0,
+          maxEntries: 64,
+        },
+        { scope },
+        (k) => k,
+      ),
+    };
+    npmCachesByScope.set(scope, caches);
   }
-  map.set(key, val);
+  return caches;
 };
 
 const getBlobSize = async (oid: string, dir: string): Promise<number> => {
@@ -63,11 +113,15 @@ const getBlobSize = async (oid: string, dir: string): Promise<number> => {
   return parseInt(out.trim(), 10) || 0;
 };
 
-const getBlobContentCached = async (oid: string, dir: string): Promise<string> => {
-  const cached = configCache.get(oid);
+const getBlobContentCached = async (
+  oid: string,
+  dir: string,
+  caches: NpmCaches | null,
+): Promise<string> => {
+  const cached = caches?.configCache.peek(oid)?.value;
   if (cached !== undefined) return cached;
   const content = await blobContent(oid, dir);
-  cacheSet(configCache, oid, content);
+  caches?.configCache.put(oid, { kind: "ok", value: content });
   return content;
 };
 
@@ -103,6 +157,7 @@ const collectWorkspaceInfo = async (
   dir: string,
   caps: ManifestContext["caps"],
   wsRoot: string,
+  caches: NpmCaches | null,
 ): Promise<{ workspaceNames: Set<string>; ownScopes: Set<string> }> => {
   let treeOid = rev;
   try {
@@ -113,7 +168,7 @@ const collectWorkspaceInfo = async (
   }
 
   const cacheKey = `${treeOid}:${wsRoot}`;
-  const cached = workspaceNamesCache.get(cacheKey);
+  const cached = caches?.workspaceNamesCache.peek(cacheKey)?.value;
   if (cached) return cached;
 
   const workspaceNames = new Set<string>();
@@ -276,7 +331,7 @@ const collectWorkspaceInfo = async (
   }
 
   const result = { workspaceNames, ownScopes };
-  cacheSet(workspaceNamesCache, cacheKey, result);
+  caches?.workspaceNamesCache.put(cacheKey, { kind: "ok", value: result });
   return result;
 };
 
@@ -338,6 +393,7 @@ const findFilesUp = async (
 };
 
 export const prepareNpmManifest = async (ctx: ManifestContext): Promise<ManifestScope> => {
+  const caches = ctx.ownerScope ? npmCachesOf(ctx.ownerScope) : null;
   const { foundFiles, dirs } = await findFilesUp(ctx.rev, ctx.path, ctx.dir);
 
   const isDeno = ctx.path.endsWith("deno.json") || ctx.path.endsWith("deno.jsonc");
@@ -374,7 +430,7 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
   let policy: RegistryPolicy = { allPrivate: false, privateScopes: new Set() };
 
   if (ctx.side === "right") {
-    const wsInfo = await collectWorkspaceInfo(ctx.rev, ctx.dir, ctx.caps, wsRoot);
+    const wsInfo = await collectWorkspaceInfo(ctx.rev, ctx.dir, ctx.caps, wsRoot, caches);
     workspaceNames = wsInfo.workspaceNames;
     ownScopes = wsInfo.ownScopes;
 
@@ -384,7 +440,7 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
         const p = d ? `${d}/${name}` : name;
         const info = foundFiles.get(p);
         if (info && info.type === "blob") {
-          const text = await getBlobContentCached(info.oid, ctx.dir);
+          const text = await getBlobContentCached(info.oid, ctx.dir, caches);
           configFiles.push({ name: p, text });
         }
       }
@@ -415,14 +471,14 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
     } else {
       const lockReader = lockReaderFor(basename(lockfilePath));
       if (lockReader) {
-        const cached = lockfileCache.get(lockfileOid);
+        const cached = caches?.lockfileCache.peek(lockfileOid)?.value;
         if (cached !== undefined) {
           parsedLock = cached;
         } else {
           const text = await blobContent(lockfileOid, ctx.dir);
           try {
             parsedLock = lockReader.parse(text);
-            cacheSet(lockfileCache, lockfileOid, parsedLock);
+            caches?.lockfileCache.put(lockfileOid, { kind: "ok", value: parsedLock });
           } catch {
             if (ctx.side === "right") {
               notes.push({
@@ -441,7 +497,7 @@ export const prepareNpmManifest = async (ctx: ManifestContext): Promise<Manifest
   const pnpmWsInfo = foundFiles.get(pnpmWsPath);
   if (pnpmWsInfo && pnpmWsInfo.type === "blob") {
     try {
-      const text = await getBlobContentCached(pnpmWsInfo.oid, ctx.dir);
+      const text = await getBlobContentCached(pnpmWsInfo.oid, ctx.dir, caches);
       pnpmCatalogs = readPnpmCatalogs(text);
     } catch {
       // ignore

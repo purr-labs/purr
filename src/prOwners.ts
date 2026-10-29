@@ -146,10 +146,15 @@ export const createPrOwners = ({
   onAcquire,
   host: hostOption,
 }: PrOwnersOptions = {}): PrOwners => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: held PR locks
   const held = new Map<string, Held>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight PR ledger acquisitions
   const acquiring = new Map<string, Promise<Ledger>>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR window leases
   const windows = new Map<string, Window>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock release listeners
   const releaseListeners = new Set<(ledger: Ledger) => void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: PR lock acquire listeners
   const acquireListeners = new Set<(ledger: Ledger) => void>();
   let port: number | null = null;
   /** Set by `closeAll`: no acquisition lands after it. */

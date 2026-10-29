@@ -16,6 +16,7 @@ import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { testLedger } from "./helpers/ledger.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const withStateDir = (t: TestContext): string => {
   const dir = tmpDir(t, "purr-migrate-");
@@ -43,18 +44,24 @@ const writeLegacyState = (): void => {
   writeFileSync(join(stateDir(), "octo__widgets__7.json"), JSON.stringify(LEGACY_STATE));
 };
 
-const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => ({
-  repo: "octo/widgets",
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double; only id/number are read
-  pr: { id: "PR_node", number: 7 } as Session["pr"],
-  head: "head-sha",
-  base: "base-sha",
-  state,
-  ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
-  dir: "/nowhere",
-  account: fake?.account ?? fakeAccount(),
-  ...(fake ? { deps: { github: fake.github, connectivity: fake.connectivity } } : {}),
-});
+const sessionFor = (state: ReviewState, fake?: FakeGitHub): Session => {
+  const scope = createDisposerScope();
+  const account = fake?.account ?? fakeAccount();
+  return {
+    snapshotId: "snapshot-test",
+    repo: "octo/widgets",
+    // oxlint-disable-next-line no-unsafe-type-assertion -- test double; only id/number are read
+    pr: { id: "PR_node", number: 7 } as Session["pr"],
+    head: "head-sha",
+    base: "base-sha",
+    state,
+    ledger: testLedger(state, { repo: "octo/widgets", number: 7 }),
+    dir: "/nowhere",
+    owner: { scope, account },
+    account,
+    ...(fake ? { deps: { github: fake.github, connectivity: fake.connectivity } } : {}),
+  };
+};
 
 void test("legacyLocalDrafts surfaces old draft keys and clearLegacyLocalDrafts removes them", (t) => {
   withStateDir(t);

@@ -1148,3 +1148,16 @@ void test("mergeBoxFor retries via resolvePrLocation when expectedPrId differs f
   assert.equal(wire.repository?.pullRequest?.id, "PR_TARGET");
   assert.equal(wire.repository?.pullRequest?.number, 2);
 });
+
+void test("lease views do not retain one account registration each", async (t) => {
+  const gh = fakeGitHub(t);
+  const lease = await gh.account.lease();
+  let registrations = 0;
+  const original = gh.account.registerScoped.bind(gh.account);
+  gh.account.registerScoped = (entry) => {
+    registrations++;
+    return original(entry);
+  };
+  for (let i = 0; i < 100; i++) gh.github.withLease(lease);
+  assert.equal(registrations, 0, "discarded lease views retained by account registry");
+});

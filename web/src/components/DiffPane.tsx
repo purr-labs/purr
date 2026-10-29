@@ -83,6 +83,7 @@ import {
   goToFileLine,
   openPr,
   openPrBackground,
+  refresh,
   renameNote,
   replyToThread,
   retryThreadPlacement,
@@ -128,7 +129,7 @@ import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
-import { DiscardedResponseError } from "../api.ts";
+import { ApiError, DiscardedResponseError } from "../api.ts";
 import {
   ImageDiffView,
   isImageFilename,
@@ -6053,6 +6054,7 @@ export const FileDiffBody = memo(function FileDiffBody({
     );
   if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
   if (diff.isError && !diff.isPlaceholderData) {
+    const isLocalCopyGone = diff.error instanceof ApiError && diff.error.code === "local-copy-gone";
     return (
       <PlacementsProvider file={bareFile} revs={rowRevs}>
         {banner}
@@ -6060,16 +6062,25 @@ export const FileDiffBody = memo(function FileDiffBody({
         {fileThreads}
         <Notice>
           <span>
-            Couldn't load this diff:{" "}
-            {diff.error instanceof Error ? diff.error.message : String(diff.error)}
+            {isLocalCopyGone
+              ? "purr's local copy of this PR is gone"
+              : `Couldn't load this diff: ${
+                  diff.error instanceof Error ? diff.error.message : String(diff.error)
+                }`}
           </span>{" "}
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            onClick={() => void diff.refetch()}
-          >
-            Retry
-          </button>
+          {isLocalCopyGone ? (
+            <button type="button" className="btn btn-xs btn-ghost" onClick={() => void refresh()}>
+              Refresh
+            </button>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-xs btn-ghost"
+              onClick={() => void diff.refetch()}
+            >
+              Retry
+            </button>
+          )}
         </Notice>
       </PlacementsProvider>
     );

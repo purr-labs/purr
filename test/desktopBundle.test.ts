@@ -14,6 +14,7 @@ import { pathToFileURL } from "node:url";
 
 import { bundle } from "../scripts/build-desktop-sidecar.ts";
 import { tmpDir } from "./helpers/tmp.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const git = (cwd: string, ...args: string[]): string =>
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", ...args], {
@@ -50,7 +51,9 @@ void test("the bundled move service runs its bundled worker and detects a move",
   const bundled: typeof import("../src/moveService.ts") = await import(
     pathToFileURL(join(out, "moveService.mjs")).href
   );
-  const service = new bundled.MoveService();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const service = new bundled.MoveService({ scope });
   t.after(() => service.terminate());
   const result = await service.getMoves({ repoDir: repo, baseRev, headRev });
 

@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import type { BootPayload } from "@purr/api-types";
 import { startServer } from "../src/server.ts";
+import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { startPrServer, initRepo, commitFile } from "./helpers/prServer.ts";
 
@@ -18,6 +21,9 @@ const startTestServer = async (fake: FakeGitHub) => {
   }
   return { server, base: `http://127.0.0.1:${address.port}` };
 };
+
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
 
 void test("server sets X-Purr-Account on a GET", async (t) => {
   const gh = fakeGitHub(t);
@@ -193,4 +199,197 @@ void test("server sets X-Purr-Account on /api/events SSE response", async (t) =>
   assert.equal(res.headers.get("content-type"), "text/event-stream");
   assert.equal(res.headers.get("x-purr-account"), gh.account.revision());
   controller.abort();
+});
+
+void test("viewerLogin: an ok answer under account A is not served under B", async (t) => {
+  const gh = fakeGitHub(t);
+  let viewerCalls = 0;
+  gh.github.getViewerLogin = async () => {
+    viewerCalls++;
+    return `user-${viewerCalls}`;
+  };
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+
+  const res1 = await fetch(`${base}/api/boot`);
+  const body1 = await json<{ viewer?: string | null }>(res1);
+  assert.equal(body1.viewer, "user-1");
+  assert.equal(viewerCalls, 1);
+
+  // Cached under same account
+  const resCached = await fetch(`${base}/api/boot`);
+  const bodyCached = await json<{ viewer?: string | null }>(resCached);
+  assert.equal(bodyCached.viewer, "user-1");
+  assert.equal(viewerCalls, 1);
+
+  // Switch to Bob
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const res2 = await fetch(`${base}/api/boot`);
+  const body2 = await json<{ viewer?: string | null }>(res2);
+  assert.equal(body2.viewer, "user-2", "must re-fetch viewer login after account change");
+  assert.equal(viewerCalls, 2);
+});
+
+void test("viewerLogin: a signed-out answer is not served after sign-in", async (t) => {
+  const gh = fakeGitHub(t);
+  let viewerCalls = 0;
+  gh.github.getViewerLogin = async () => {
+    viewerCalls++;
+    if (!gh.account.state() || gh.account.state().kind !== "signed-in") {
+      return null;
+    }
+    return "octocat";
+  };
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+
+  await gh.account.signOut();
+  const res1 = await fetch(`${base}/api/boot`);
+  const body1 = await json<{ viewer?: string | null }>(res1);
+  assert.equal(body1.viewer, null);
+
+  await gh.account.useGh();
+  const res2 = await fetch(`${base}/api/boot`);
+  const body2 = await json<{ viewer?: string | null }>(res2);
+  assert.equal(body2.viewer, "octocat", "signed-out null must not be served after sign-in");
+  assert.equal(viewerCalls, 1);
+});
+
+void test("viewerLogin: a cached failure misses after a same-user rotation", async (t) => {
+  const gh = fakeGitHub(t);
+  let viewerCalls = 0;
+  let fail = true;
+  gh.github.getViewerLogin = async () => {
+    viewerCalls++;
+    if (fail) return null;
+    return "octocat";
+  };
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => void server.close());
+
+  const res1 = await fetch(`${base}/api/boot`);
+  const body1 = await json<{ viewer?: string | null }>(res1);
+  assert.equal(body1.viewer, null);
+  assert.equal(viewerCalls, 1);
+
+  // Same-user rotation: new token, same principal
+  fail = false;
+  gh.account.switchTo("token_gen2", { id: "U_octocat", login: "octocat" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const res2 = await fetch(`${base}/api/boot`);
+  const body2 = await json<{ viewer?: string | null }>(res2);
+  assert.equal(body2.viewer, "octocat", "cached failure must not survive rotation");
+  assert.equal(viewerCalls, 2);
+});
+
+void test("launch resolution across account switch does not install old account's resolved PR", async (t) => {
+  const root = initRepo(t, "launch-switch-");
+  commitFile(root, "a", "a", "base");
+  const prevCwd = process.cwd();
+  process.chdir(root);
+  t.after(() => process.chdir(prevCwd));
+
+  const origGhRepo = process.env.GH_REPO;
+  process.env.GH_REPO = "octo/smoke";
+  t.after(() => {
+    if (origGhRepo === undefined) delete process.env.GH_REPO;
+    else process.env.GH_REPO = origGhRepo;
+  });
+
+  const gh = fakeGitHub(t);
+  await gh.account.signOut();
+
+  // Start server unauthenticated with a pending launch target
+  const gate = gh.respondWhenGated(
+    "PurrCanonicalRepository",
+    JSON.stringify({ data: { repository: { nameWithOwner: "octo/smoke" } } }),
+  );
+
+  const server = await startServer({
+    initial: null,
+    launchTarget: "1",
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => void server.close());
+
+  const addr = server.address();
+  assert.ok(addr && typeof addr !== "string");
+
+  // Sign in as user A to trigger resolution
+  await gh.account.useGh();
+  gh.account.switchTo("token_A", { id: "U_A", login: "userA" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  // Boot request triggers startPendingResolution under user A
+  const bootPromiseA = fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  await gate.reached();
+
+  // Switch to user B while resolution is in flight
+  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  gate.release();
+  await bootPromiseA;
+
+  // Boot request under user B must NOT see user A's resolved PR as initialPr
+  const bootResB = await fetch(`http://127.0.0.1:${addr.port}/api/boot`);
+  const bodyB = await json<BootPayload>(bootResB);
+  assert.equal(bodyB.initialPr, null, "user A's resolution must not install into user B");
+});
+
+void test("server close unregisters every cache and controller registered on account, counted by identity", async (t) => {
+  const gh = fakeGitHub(t);
+  const entries = new Set<object>();
+  const originalRegister = gh.account.registerScoped.bind(gh.account);
+  gh.account.registerScoped = (entry) => {
+    entries.add(entry);
+    const unregister = originalRegister(entry);
+    return () => {
+      entries.delete(entry);
+      unregister();
+    };
+  };
+
+  const scope = createDisposerScope();
+  const github = createGitHub({
+    account: gh.account,
+    connectivity: gh.connectivity,
+    http: gh.http,
+    scope,
+  });
+
+  assert.equal(entries.size, 2, "root GitHub must register its caches");
+
+  const server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github,
+    connectivity: gh.connectivity,
+  });
+
+  assert.ok(entries.size >= 5, `expected multiple registered entries, got ${entries.size}`);
+
+  await new Promise<void>((resolve, reject) => {
+    server.close((err) => (err ? reject(err) : resolve()));
+  });
+
+  assert.equal(
+    entries.size,
+    0,
+    "all entries including root caches must be unregistered on server close",
+  );
 });

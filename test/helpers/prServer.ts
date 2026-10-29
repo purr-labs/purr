@@ -6,6 +6,7 @@
 
 import type { TestContext } from "node:test";
 import type { Server } from "node:http";
+import { randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
@@ -23,6 +24,8 @@ import type { PrRef } from "../../src/sessions.ts";
 import type { Account } from "../../src/account/account.ts";
 import { fakeAccount } from "./fakeGitHubEngine.ts";
 import { testLedger } from "./ledger.ts";
+import { createScopeDeps } from "../../src/scopeResolver.ts";
+import { createDisposerScope } from "../../src/cache.ts";
 import { builderGitInit, builderGitQuiet } from "./fixtureGit.ts";
 import { rawPrResponse } from "./rawPrFixture.ts";
 
@@ -85,7 +88,11 @@ export const blobAt = (root: string, oid: string, path: string): string =>
 
 /** A Session over a scratch repo; `oids` is [base, c1, c2, …]. */
 export const sessionFor = (root: string, oids: string[], state: ReviewState): Session => {
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  const scopeDeps = createScopeDeps({ account, scope });
   const session: Session = {
+    snapshotId: randomUUID(),
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     pr: {
@@ -98,7 +105,13 @@ export const sessionFor = (root: string, oids: string[], state: ReviewState): Se
     state,
     ledger: testLedger(state),
     dir: root,
-    account: fakeAccount(),
+    owner: { scope, account },
+    account,
+    deps: {
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   session.ledger.replace(session);
   return session;
@@ -114,6 +127,8 @@ export const startPrServer = async (
     state?: Record<string, unknown>;
     /** Reuse an earlier server's state directory (a "push" restarts on a new head). */
     stateDirectory?: string;
+    /** Reuse an earlier server's cache directory (for testing cache restarts). */
+    cacheDirectory?: string;
     /** PR-level churn totals for the fake `gh` response; default 0/0/0/[]. */
     additions?: number;
     deletions?: number;
@@ -126,10 +141,12 @@ export const startPrServer = async (
     gh?: FakeGitHub;
     account?: Account;
     cloneRemoteUrl?: (repo: string) => string;
+    sessionCache?: boolean;
   },
 ): Promise<{
   pr: string;
   stateDirectory: string;
+  cacheDirectory: string;
   close: () => Promise<void>;
   refresh: (headOid: string, commits: { oid: string; headline: string }[]) => Promise<Response>;
   answerOpen: () => void;
@@ -144,7 +161,9 @@ export const startPrServer = async (
 
   const stateDirectory = opts.stateDirectory ?? join(tmpDir(t, "purr-prserver-"), "state");
   const cacheDirectory =
-    process.env.PURR_CACHE_DIR ?? join(tmpDir(t, "purr-prserver-cache-"), "cache");
+    opts.cacheDirectory ??
+    process.env.PURR_CACHE_DIR ??
+    join(tmpDir(t, "purr-prserver-cache-"), "cache");
   const prev = process.env.PURR_STATE_DIR;
   const prevCache = process.env.PURR_CACHE_DIR;
   process.env.PURR_STATE_DIR = stateDirectory;
@@ -187,6 +206,7 @@ export const startPrServer = async (
     ...(opts.owners ? { owners: opts.owners } : {}),
     ...(opts.insight ? { dependencyInsight: opts.insight } : {}),
     ...(opts.cloneRemoteUrl ? { cloneRemoteUrl: opts.cloneRemoteUrl } : {}),
+    ...(opts.sessionCache !== undefined ? { sessionCache: opts.sessionCache } : {}),
   });
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("no server address");
@@ -305,11 +325,12 @@ export const startPrServer = async (
   const answerOpen = (): void => answerBuild(opts.headOid, opts.commits, true);
   return {
     pr,
-    stateDirectory,
     close,
     refresh,
     answerOpen,
     server,
+    stateDirectory,
+    cacheDirectory,
     ref: { owner: "octo", repo: "smoke", number: 1 },
     gh,
   };

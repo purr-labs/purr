@@ -13,6 +13,7 @@ import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
+import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
   /** The PR to pre-open; `null` lands on the sessionless landing page. */
@@ -57,11 +58,13 @@ export interface LaunchedWeb {
  * that starts many servers in one process.
  */
 export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb> => {
-  const storage = createStorageJanitor();
+  const serverScope = createDisposerScope();
+  const storage = createStorageJanitor({ scope: serverScope });
   const github = options.github;
   const connectivity = options.connectivity;
   const deepen = createDeepener({
     github,
+    scope: serverScope,
     onCloneComplete: (dir) => storage.onCloneComplete(dir),
     // Settings → Storage must never show a row that is a minute behind the
     // download it is describing: the inventory's own 60s cache is fine, the
@@ -75,7 +78,7 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   });
   storage.attachDeepen(() => deepen.activeDirs());
   storage.attachCloneState((dir, repo) => deepen.state(dir, repo));
-  const highlightService = new HighlightService();
+  const highlightService = new HighlightService({ scope: serverScope });
   highlightService.warm();
   const server = await startServer({
     initial: options.initial,
@@ -90,10 +93,20 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
     connectivity,
     account: options.account,
   });
+  server.on("close", () => {
+    serverScope.dispose();
+  });
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();
   }
-  return { server, stopBackground: () => deepen.stopAll() };
+  return {
+    server,
+    stopBackground: () => {
+      deepen.stopAll();
+      storage.dispose();
+      serverScope.dispose();
+    },
+  };
 };
 
 /** A keep-alive socket must not hold the process open past this. */

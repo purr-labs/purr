@@ -4,9 +4,12 @@ import { createInsightService, validateInsightQuery } from "../src/dependencies/
 import type { FetchLike } from "../src/dependencies/fetch.ts";
 import { createOutbound } from "../src/dependencies/fetch.ts";
 import { createTtlCache } from "../src/dependencies/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const NOW = Date.parse("2026-10-10T00:00:00Z");
 type Routes = Record<string, unknown>;
+
+const testScope = createDisposerScope();
 
 const fakeFetch =
   (routes: Routes, seen: string[] = []): FetchLike =>
@@ -33,8 +36,8 @@ const fakeFetch =
 
 const service = (routes: Routes, seen?: string[]) =>
   createInsightService({
-    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 

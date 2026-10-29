@@ -19,15 +19,82 @@ import type { GitHub } from "./github.ts";
 import type { Connectivity } from "./connectivity.ts";
 import type { ViewedSync } from "./viewedSync.ts";
 import type { BaseChangeDeps } from "./baseChange.ts";
-import { createScopeDeps } from "./scopeResolver.ts";
+import { createScopeDeps, type ScopeDeps } from "./scopeResolver.ts";
+import {
+  createPartitionedCache,
+  ownerOf,
+  type CacheAccount,
+  type DisposerScope,
+  type PartitionedCache,
+} from "./cache.ts";
 import * as review from "./review.ts";
 import type { Session } from "./review.ts";
 import * as store from "./state.ts";
 import type { SessionSummary } from "./state.ts";
 import type { Ledger } from "./ledger.ts";
 import { createPrOwners, type PrOwners } from "./prOwners.ts";
+import type {
+  RestoredOutcome,
+  UnrestorableReason,
+  UnrestorableOutcome,
+  NoFileOutcome,
+  SessionLoadResult,
+  SessionWriteContext,
+} from "./sessionCache.ts";
+
+export type {
+  RestoredOutcome,
+  UnrestorableReason,
+  UnrestorableOutcome,
+  NoFileOutcome,
+  SessionLoadResult,
+  SessionWriteContext,
+};
+
+export class LocalCopyGoneError extends Error {
+  readonly code = "local-copy-gone" as const;
+  readonly reason?: UnrestorableReason;
+
+  constructor(reason?: UnrestorableReason, message = "purr's local copy of this PR is gone") {
+    super(message);
+    this.name = "LocalCopyGoneError";
+    this.reason = reason;
+  }
+}
+
+export interface GoneController {
+  markGone(ref: PrRef): void;
+  isGone(ref: PrRef): boolean;
+  clear(ref: PrRef): void;
+  clearAll(): void;
+}
+
+export const createGoneController = (): GoneController => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: deleted local copy references
+  const gone = new Set<string>();
+  return {
+    markGone: (ref: PrRef) => {
+      gone.add(refKey(ref));
+    },
+    isGone: (ref: PrRef) => {
+      return gone.has(refKey(ref));
+    },
+    clear: (ref: PrRef) => {
+      gone.delete(refKey(ref));
+    },
+    clearAll: () => {
+      gone.clear();
+    },
+  };
+};
 import { purrGitConfig, gitAuth, normalizeCacheClone, verifyUrlUnchanged } from "./gitAuth.ts";
-import { isSamePrincipal, type Account, type Lease } from "./account/account.ts";
+import {
+  AccountChangedError,
+  SignedOutError,
+  isSamePrincipal,
+  type Account,
+  type Lease,
+} from "./account/account.ts";
 import { createReadCollector, recordReadIncomplete, withReadCollector } from "./readCollector.ts";
 import type {
   CommitView,
@@ -195,9 +262,11 @@ export interface ResolveDeps {
   rmdir?: (dir: string) => void;
   github?: GitHub;
   host?: string;
+  account: CacheAccount;
+  scope: DisposerScope;
 }
 
-const defaultResolveDeps: Omit<ResolveDeps, "clone"> = {
+const defaultResolveDeps: Omit<ResolveDeps, "clone" | "account" | "scope"> = {
   cwd: () => process.cwd(),
   remoteRepoOf: git.remoteRepoOf,
   savedSessions: store.listSessions,
@@ -238,16 +307,32 @@ export const resolveRepoDir = async (ref: PrRef, deps: ResolveDeps): Promise<str
   return dir;
 };
 
+interface CacheCloneFlight {
+  account: CacheAccount;
+  generation: number;
+  promise: Promise<void>;
+}
+
 /**
  * The cache clones being checked or made, by directory. Two PRs of one repo
  * share a clone, and a clone being made has no remote yet: a second open
  * that looked then would take it for a broken one and delete it.
  */
-const cacheClones = new Map<string, Promise<void>>();
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: directory-wide clone in-flight flights
+const cacheClones = new Map<string, CacheCloneFlight>();
 
 export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Promise<void> => {
+  const account = deps.account;
+  const curGen = account.generation();
   const running = cacheClones.get(dir);
-  if (running) return running;
+  if (running) {
+    if (running.account === account && running.generation === curGen) {
+      return running.promise;
+    }
+    // A clone is currently running under a different account or an older generation:
+    // wait for it to finish (ignoring its outcome), then re-check/clone exclusively under our own account/generation.
+    return running.promise.catch(() => {}).then(() => cacheCloneAt(dir, repo, deps));
+  }
   const work = (async () => {
     if (deps.exists(dir)) {
       const checkEmpty = deps.isEmptyDir ?? isEmptyDir;
@@ -302,10 +387,16 @@ export const cacheCloneAt = (dir: string, repo: string, deps: ResolveDeps): Prom
         `purr: post-clone sweep failed: ${error instanceof Error ? error.message : String(error)}`,
       );
     }
-  })().finally(() => cacheClones.delete(dir));
-  cacheClones.set(dir, work);
+  })().finally(() => {
+    if (cacheClones.get(dir)?.promise === work) {
+      cacheClones.delete(dir);
+    }
+  });
+  cacheClones.set(dir, { account, generation: curGen, promise: work });
   return work;
 };
+
+export type ViewerRefreshOutcome = "published" | "stale" | "failed";
 
 /** One open PR: the session plus its memoized (git-spawn-heavy) commit views. */
 export interface SessionEntry {
@@ -317,6 +408,13 @@ export interface SessionEntry {
   reviewStaleGen: number;
   reviewReadSeq: number;
   reviewAdoptedSeq: number;
+  viewerRefresh?: {
+    generation: number;
+    entry: SessionEntry;
+    promise: Promise<ViewerRefreshOutcome>;
+  };
+  lastViewerRefreshAttemptAt?: number;
+  lastViewerRefreshGeneration?: number;
 }
 
 export interface SessionManager {
@@ -348,6 +446,10 @@ export interface SessionManager {
   peek: (ref: PrRef) => Session | undefined;
   /** Peek the currently open session entry for `ref`, if already loaded. */
   peekEntry: (ref: PrRef) => SessionEntry | undefined;
+  /** Mark that the local copy of this PR is gone */
+  markGone: (ref: PrRef) => void;
+  /** Check if the local copy of this PR has been marked gone */
+  isGone: (ref: PrRef) => boolean;
 }
 
 /**
@@ -406,6 +508,8 @@ export interface OpenFnOptions {
   connectivity?: Connectivity;
   viewedSync?: ViewedSync;
   baseChangeDeps?: BaseChangeDeps;
+  scopeDeps?: ScopeDeps;
+  scope?: DisposerScope;
   reviewDeps?: review.ReviewDeps;
 }
 
@@ -429,6 +533,8 @@ export const createOpenFn =
     connectivity: explicitConnectivity,
     viewedSync: explicitViewedSync,
     baseChangeDeps: explicitBaseChangeDeps,
+    scopeDeps: explicitScopeDeps,
+    scope: explicitScope,
     reviewDeps: explicitReviewDeps,
   }: OpenFnOptions = {}) =>
   async (ref: PrRef, ledger: Ledger, previous?: Session): Promise<Session> => {
@@ -439,16 +545,23 @@ export const createOpenFn =
       ...(explicitConnectivity ? { connectivity: explicitConnectivity } : {}),
       ...(explicitViewedSync ? { viewedSync: explicitViewedSync } : {}),
       ...(explicitBaseChangeDeps ? { baseChangeDeps: explicitBaseChangeDeps } : {}),
+      ...(explicitScope ? { scope: explicitScope } : {}),
+      ...(explicitScopeDeps ? { scopeDeps: explicitScopeDeps } : {}),
     };
     // No `Deepener` ⇒ no shallow path at all, whatever `storage.json` says:
     // a shallow clone nothing can ever deepen would be a downgrade, not a
     // feature.
+    const gh = reviewDeps.github ?? explicitGithub;
+    const acct = explicitAccount ?? gh?.account;
+    const ownerScope = explicitScope ?? reviewDeps.scope ?? gh?.scope;
+    if (!ownerScope) throw new Error("openFn requires an owner scope");
+    if (!acct) throw new Error("openFn requires an account in deps");
+    const host = acct.host().host;
+
     const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
     const eager = policy === "eager";
     const eagerClone = async (cloneRepo: string, cloneDir: string): Promise<void> => {
-      const gh = reviewDeps.github ?? explicitGithub;
       if (!gh) throw new Error("eager clone requires github");
-      const host = gh.account.host().host;
       const canonicalUrl = cloneRemoteUrl?.(cloneRepo) ?? `https://${host}/${cloneRepo}.git`;
       let lease: Lease | null = null;
       try {
@@ -457,8 +570,8 @@ export const createOpenFn =
         lease = null;
       }
       const runner = git.defaultGitRunner;
-      await purrGitConfig({ git: runner });
-      const auth = gitAuth(lease, canonicalUrl);
+      const configPath = await purrGitConfig({ git: runner, scope: ownerScope });
+      const auth = gitAuth(lease, canonicalUrl, configPath);
       const root = cacheDir();
       if (!existsSync(root)) {
         try {
@@ -472,7 +585,7 @@ export const createOpenFn =
         env: auth.env,
         args: auth.args,
       });
-      const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl);
+      const finalAuth = unchanged ? auth : gitAuth(null, canonicalUrl, configPath);
       const cloneArgs = [...finalAuth.args, "clone", "--bare", canonicalUrl, cloneDir];
       const authRunner = git.createAuthGitRunner({
         account: gh.account,
@@ -482,14 +595,11 @@ export const createOpenFn =
       await authRunner.run(cloneArgs);
     };
 
-    const gh = reviewDeps.github ?? explicitGithub;
-    const acct = explicitAccount ?? gh?.account;
-    // The "github.com" fallback only applies when no account is passed (tests; production always passes one).
-    const host = acct ? acct.host().host : "github.com";
-
     const dir = await resolveRepoDir(ref, {
       ...defaultResolveDeps,
       host,
+      account: acct,
+      scope: ownerScope,
       savedSessions: () => store.listSessions(host),
       remoteRepoOf: (d) => git.remoteRepoOf(d, host),
       // The fast phase: an empty bare repo (milliseconds) that
@@ -528,10 +638,14 @@ export const createOpenFn =
     // Viewed states each ride their own GraphQL call, independent of each
     // other — run together rather than sequentially, so a session build/refresh
     // pays for the slower of the calls, not their sum.
-    const scopeDeps = createScopeDeps({
-      connectivity: reviewDeps.connectivity,
-      account: session.account,
-    });
+    const { scope, account } = ownerOf(session);
+    const scopeDeps =
+      reviewDeps.scopeDeps ??
+      createScopeDeps({
+        connectivity: reviewDeps.connectivity,
+        account,
+        scope,
+      });
     const genBeforeRead = session.account.generation();
     const curState = session.account.state();
     const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
@@ -550,7 +664,12 @@ export const createOpenFn =
         scopeDeps,
         { lookup: true, reviewDeps },
       ),
-      review.attachCommitChecks(session, previous?.commitChecks, reviewDeps),
+      review.attachCommitChecks(
+        session,
+        previous?.commitChecks,
+        reviewDeps,
+        previous?.commitChecksGeneration,
+      ),
     ]);
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first
@@ -586,48 +705,35 @@ interface OpenRecord {
   managed?: ManagedEntry;
 }
 
+export type CommitViewsCache = PartitionedCache<
+  Session,
+  string,
+  { views: CommitView[]; complete: boolean }
+>;
+
 const build = (
   session: Session,
+  commitViewsCache: CommitViewsCache,
   reviewPayload?: ReviewPayload,
   reviewPayloadStale?: boolean,
   viewerStale?: boolean,
 ): ManagedEntry => {
-  let memo: {
-    [K in WhitespaceMode]?: {
-      revision: number;
-      promise: Promise<{ views: CommitView[]; complete: boolean }>;
-    };
-  } = {};
   return {
     entry: {
       session,
       commitViews: async (mode: WhitespaceMode): Promise<CommitView[]> => {
-        const revision = session.ledger.revision;
-        const cached = memo[mode];
-        if (cached && cached.revision === session.ledger.revision) {
-          const res = await cached.promise;
-          if (!res.complete) recordReadIncomplete();
-          return res.views;
-        }
-        const collector = createReadCollector();
-        const pending = withReadCollector(collector, async () => {
-          const views = await review.commitViews(session, mode);
-          return { views, complete: !collector.incomplete };
+        const key = `${mode}:${session.ledger.revision}`;
+        const answer = await commitViewsCache.get(session, key, async () => {
+          const collector = createReadCollector();
+          const views = await withReadCollector(collector, () => review.commitViews(session, mode));
+          const complete = !collector.incomplete;
+          if (!complete) {
+            return { kind: "failure", value: { views, complete } };
+          }
+          return { kind: "ok", value: { views, complete } };
         });
-        memo[mode] = { revision, promise: pending };
-        pending.then(
-          (res) => {
-            if (!res.complete && memo[mode]?.promise === pending) {
-              memo[mode] = undefined;
-            }
-          },
-          () => {
-            if (memo[mode]?.promise === pending) memo[mode] = undefined;
-          },
-        );
-        const res = await pending;
-        if (!res.complete) recordReadIncomplete();
-        return res.views;
+        if (!answer.value.complete) recordReadIncomplete();
+        return answer.value.views;
       },
       ...(reviewPayload ? { reviewPayload } : {}),
       ...(reviewPayloadStale !== undefined ? { reviewPayloadStale } : {}),
@@ -637,7 +743,7 @@ const build = (
       reviewAdoptedSeq: 0,
     },
     resetViews: () => {
-      memo = {};
+      commitViewsCache.delete(session);
     },
   };
 };
@@ -648,12 +754,8 @@ export interface SessionCacheOps {
     ref: PrRef,
     ledger: Ledger,
     account?: Account,
-  ) =>
-    | { session: Session; reviewPayload?: ReviewPayload }
-    | Session
-    | null
-    | Promise<{ session: Session; reviewPayload?: ReviewPayload } | Session | null>;
-  save?: (ref: PrRef, session: Session) => void | Promise<void>;
+  ) => SessionLoadResult | Promise<SessionLoadResult>;
+  save?: (ref: PrRef, session: Session, context: SessionWriteContext) => unknown;
   delete?: (ref: PrRef) => void | Promise<void>;
 }
 
@@ -664,6 +766,8 @@ const owned = (session: Session, ledger: Ledger): Session => {
   }
   return session;
 };
+
+const identityKey = (k: string): string => k;
 
 export const createSessionManager = (
   /**
@@ -677,7 +781,33 @@ export const createSessionManager = (
   owners: PrOwners = createPrOwners(),
   reviewDeps?: review.ReviewDeps,
 ): SessionManager => {
+  const managerScope = reviewDeps?.scope ?? reviewDeps?.github?.scope;
+  if (!managerScope) {
+    throw new Error(
+      "createSessionManager requires an owner scope in reviewDeps (reviewDeps.scope or reviewDeps.github.scope)",
+    );
+  }
+  const commitViewsCache: CommitViewsCache = createPartitionedCache<
+    Session,
+    string,
+    { views: CommitView[]; complete: boolean }
+  >(
+    {
+      name: "session-commit-views",
+      invalidation: {
+        on: "never",
+        why: "invalidated on ledger revision change or history generation advance",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { scope: managerScope },
+    identityKey,
+  );
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: open PR session records
   const entries = new Map<string, OpenRecord>();
+  const goneController = createGoneController();
   const acquire = (ref: PrRef): Promise<Ledger> =>
     owners.acquire(`${ref.owner}/${ref.repo}`, ref.number);
   /** Restores `ref`'s session from the disk cache, or builds it, on its acquired ledger. */
@@ -688,46 +818,64 @@ export const createSessionManager = (
       initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
 
     if (cache?.load) {
-      try {
-        const account = reviewDeps?.github?.account;
-        const cached = await cache.load(ref, ledger, account);
-        if (cached) {
-          const session = owned("session" in cached ? cached.session : cached, ledger);
-          if (reviewDeps) {
-            session.deps = { ...reviewDeps, ...session.deps };
-          }
-          if (account) {
-            session.account = account;
-          }
-          const reviewPayload = "reviewPayload" in cached ? cached.reviewPayload : undefined;
-          const scopeDeps = createScopeDeps({
-            connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
-            account: session.account,
-          });
-          const warmFn = reviewDeps?.warmMergeCommits ?? review.warmMergeCommits;
-          await warmFn(session, scopeDeps);
-          ledger.attach(session);
-
-          const curState = session.account.state();
-          const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
-          const principalChanged =
-            startPrincipal !== null && !isSamePrincipal(startPrincipal, curPrincipal);
-          let effectiveReviewPayload = reviewPayload;
-          if (principalChanged) {
-            review.dropSessionViewerState(session);
-            effectiveReviewPayload = undefined;
-          }
-
-          return build(
-            session,
-            effectiveReviewPayload,
-            effectiveReviewPayload !== undefined,
-            principalChanged ? true : undefined,
-          );
-        }
-      } catch {
-        // A failed restore (unreadable cache, or a merge commit that won't resolve) builds fresh.
+      const account = reviewDeps?.github?.account;
+      const cached = await cache.load(ref, ledger, account);
+      if (cached.outcome === "unrestorable") {
+        goneController.markGone(ref);
+        throw new LocalCopyGoneError(cached.reason);
       }
+      if (cached.outcome === "restored") {
+        const session = owned(cached.session, ledger);
+        if (reviewDeps) {
+          session.deps = { ...reviewDeps, ...session.deps };
+        }
+        if (account) {
+          session.account = account;
+          if (session.owner) {
+            session.owner = { scope: session.owner.scope, account };
+          }
+        }
+        const reviewPayload = cached.reviewPayload;
+        const { scope, account: sessionAccount } = ownerOf(session);
+        const scopeDeps =
+          reviewDeps?.scopeDeps ??
+          session.deps?.scopeDeps ??
+          createScopeDeps({
+            connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+            account: sessionAccount,
+            scope,
+          });
+        const warmFn = reviewDeps?.warmMergeCommits ?? review.warmMergeCommits;
+        try {
+          await warmFn(session, scopeDeps);
+        } catch (error) {
+          if (error instanceof AccountChangedError || error instanceof SignedOutError) {
+            throw error;
+          }
+          goneController.markGone(ref);
+          throw new LocalCopyGoneError("merge-commits");
+        }
+        ledger.attach(session);
+
+        const curState = session.account.state();
+        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        const principalChanged =
+          startPrincipal !== null && !isSamePrincipal(startPrincipal, curPrincipal);
+        let effectiveReviewPayload = reviewPayload;
+        if (principalChanged) {
+          review.dropSessionViewerState(session);
+          effectiveReviewPayload = undefined;
+        }
+
+        return build(
+          session,
+          commitViewsCache,
+          effectiveReviewPayload,
+          effectiveReviewPayload !== undefined,
+          principalChanged ? true : cached.viewerStale ? true : undefined,
+        );
+      }
+      // cached.outcome === "no-file": falls through to fresh build!
     }
     const session = owned(await openFn(ref, ledger), ledger);
     if (reviewDeps) {
@@ -748,15 +896,31 @@ export const createSessionManager = (
     }
     if (cache?.save) {
       try {
-        await cache.save(ref, session);
+        await cache.save(ref, session, {
+          principal: curPrincipal,
+          generation: session.account?.generation() ?? 0,
+          viewerStale: principalChanged,
+        });
       } catch {
         // Best-effort cache save
       }
     }
-    return build(session, undefined, undefined, principalChanged ? true : undefined);
+    return build(
+      session,
+      commitViewsCache,
+      undefined,
+      undefined,
+      principalChanged ? true : undefined,
+    );
   };
   /** Builds `ref`'s session aside on its ledger and swaps it in on success. */
   const rebuildOn = async (ref: PrRef, key: string, ledger: Ledger): Promise<SessionEntry> => {
+    const initialAccount = reviewDeps?.github?.account;
+    const startGen = initialAccount?.generation();
+    const initialAccountState = initialAccount?.state();
+    const startPrincipal =
+      initialAccountState?.kind === "signed-in" ? initialAccountState.principal : null;
+
     const session = owned(
       await openFn(ref, ledger, entries.get(key)?.managed?.entry.session),
       ledger,
@@ -767,30 +931,81 @@ export const createSessionManager = (
     // The serving session can learn of a newer last review while this one
     // builds: the swap keeps it rather than reinstating the build's older read.
     const serving = entries.get(key)?.managed?.entry.session;
-    const scopeDeps = createScopeDeps({
-      connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
-      account: session.account,
-    });
+    if (serving) {
+      commitViewsCache.delete(serving);
+    }
+    const { scope, account: sessionAccount } = ownerOf(session);
+    const scopeDeps =
+      reviewDeps?.scopeDeps ??
+      session.deps?.scopeDeps ??
+      createScopeDeps({
+        connectivity: session.deps?.connectivity ?? reviewDeps?.connectivity,
+        account: sessionAccount,
+        scope,
+      });
     if (serving)
       await review.adoptLastReview(session, serving, scopeDeps, session.deps ?? reviewDeps);
+
+    const curAccount = session.account ?? sessionAccount ?? initialAccount;
+    const curGen = curAccount?.generation();
+    const curState = curAccount?.state();
+    const curPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
+    const accountChanged =
+      (startGen !== undefined && curGen !== undefined && curGen !== startGen) ||
+      (startPrincipal !== null && !isSamePrincipal(startPrincipal, curPrincipal));
+
+    if (accountChanged) {
+      review.dropSessionViewerState(session);
+    }
+
     if (cache?.save) {
       try {
-        await cache.save(ref, session);
+        await cache.save(ref, session, {
+          principal: curPrincipal,
+          generation: curGen ?? 0,
+          viewerStale: accountChanged,
+        });
       } catch {
         // Best-effort cache save
       }
     }
-    const managed = build(session);
+    const managed = build(
+      session,
+      commitViewsCache,
+      undefined,
+      undefined,
+      accountChanged ? true : undefined,
+    );
     const record: OpenRecord = { ref, promise: Promise.resolve(managed), managed };
     // The swap is a publish (spec §2.1): the new session and the revision
     // move together, and the session it replaces is retired.
     await ledger.publish({
       install: () => {
+        const swapAccount = session.account ?? sessionAccount ?? initialAccount;
+        const swapGen = swapAccount?.generation();
+        const swapState = swapAccount?.state();
+        const swapPrincipal = swapState?.kind === "signed-in" ? swapState.principal : null;
+        const swapChanged =
+          (startGen !== undefined && swapGen !== undefined && swapGen !== startGen) ||
+          (startPrincipal !== null && !isSamePrincipal(startPrincipal, swapPrincipal));
+        if (swapChanged) {
+          review.dropSessionViewerState(session);
+          managed.entry.viewerStale = true;
+          if (cache?.save) {
+            void cache.save(ref, session, {
+              principal: swapPrincipal,
+              generation: swapGen ?? 0,
+              viewerStale: true,
+            });
+          }
+        }
         entries.set(key, record);
         ledger.replace(session);
       },
     });
-    await review.importViewedStates(session, reviewDeps);
+    if (!managed.entry.viewerStale) {
+      await review.importViewedStates(session, reviewDeps);
+    }
     return managed.entry;
   };
 
@@ -798,7 +1013,10 @@ export const createSessionManager = (
     // Single-flight per ref: the record is registered before the (possibly
     // minutes-long) open starts, so concurrent opens of the same PR share one
     // clone/fetch. A failed open evicts its record, so the next try is fresh.
-    open: (ref) => {
+    open: async (ref) => {
+      if (goneController.isGone(ref)) {
+        throw new LocalCopyGoneError();
+      }
       const key = refKey(ref);
       const existing = entries.get(key);
       if (existing) return existing.promise.then(({ entry }) => entry);
@@ -832,12 +1050,18 @@ export const createSessionManager = (
       const ledger = await acquire(ref);
       const end = ledger.admit();
       try {
-        return await rebuildOn(ref, key, ledger);
+        const entry = await rebuildOn(ref, key, ledger);
+        goneController.clear(ref);
+        return entry;
       } finally {
         end();
       }
     },
     invalidate: (ref) => {
+      const existing = entries.get(refKey(ref));
+      if (existing?.managed?.entry.session) {
+        commitViewsCache.delete(existing.managed.entry.session);
+      }
       entries.delete(refKey(ref));
       if (cache?.delete) {
         try {
@@ -848,8 +1072,21 @@ export const createSessionManager = (
       }
     },
     drop: (ref) => {
+      const existing = entries.get(refKey(ref));
+      if (existing?.managed?.entry.session) {
+        commitViewsCache.delete(existing.managed.entry.session);
+      }
       entries.delete(refKey(ref));
     },
+    markGone: (ref) => {
+      goneController.markGone(ref);
+      const existing = entries.get(refKey(ref));
+      if (existing?.managed?.entry.session) {
+        commitViewsCache.delete(existing.managed.entry.session);
+      }
+      entries.delete(refKey(ref));
+    },
+    isGone: (ref) => goneController.isGone(ref),
     invalidateViews: (ref) => {
       entries.get(refKey(ref))?.managed?.resetViews();
     },

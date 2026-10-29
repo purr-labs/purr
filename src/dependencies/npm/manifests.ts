@@ -3,6 +3,7 @@ import * as yaml from "yaml";
 import type { DeclaredDependency, ManifestReader, WorkspaceInfo } from "../types.ts";
 import { classifyDenoImport, classifySpec } from "./specs.ts";
 
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: package.json dependency section keys
 const PACKAGE_JSON_DEP_SECTIONS = new Set([
   "dependencies",
   "devDependencies",

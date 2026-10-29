@@ -6,6 +6,7 @@ import {
   type FakeGhOptions,
 } from "./fakeGitHubEngine.ts";
 import { createGitHub, type GitHub } from "../../src/github.ts";
+import { createDisposerScope } from "../../src/cache.ts";
 import { createConnectivity, type Connectivity } from "../../src/connectivity.ts";
 import type { GitHubTransport } from "../../src/githubTransport.ts";
 import type { Account, Lease, Viewer } from "../../src/account/account.ts";
@@ -31,6 +32,7 @@ export interface FakeGitHub extends FakeGh {
     switchTo(token: string, viewer: Viewer): void;
     advance(ms: number): void;
   };
+  scope: import("../../src/cache.ts").DisposerScope;
   http: GitHubTransport;
   httpTransport: (opts: {
     account: Account;
@@ -70,9 +72,11 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     fetch: options.fetch,
   });
   const http = engine.httpTransport({ account });
-  const github = createGitHub({ http, account, connectivity });
+  const scope = createDisposerScope();
+  const github = createGitHub({ http, account, connectivity, scope });
 
   t?.after(() => {
+    scope.dispose();
     engine.dispose();
   });
 
@@ -81,6 +85,7 @@ export const fakeGitHub = (t?: TestContext, options: FakeGitHubOptions = {}): Fa
     connectivity,
     engine,
     account,
+    scope,
     http,
     respond: engine.respond,
     respondWhen: engine.respondWhen,

@@ -1218,3 +1218,80 @@ void test("a timeline failure yields timelineError with clean message and keeps 
     await closeServer(run.server);
   }
 });
+
+void test("background review refresh does not publish an answer that stopped being current", async (t) => {
+  const root = tmpDir(t, "purr-test-bg-publish-");
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const fakeGh = fakeGitHub(t);
+
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+
+  mockGhReviewResponses(fakeGh, headOid, []);
+
+  const run = await startTestServer(fakeGh);
+  const sse = await openEvents(run.url);
+
+  try {
+    const sessionRes = await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    assert.equal(sessionRes.status, 200);
+
+    const initialReview = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    assert.equal(initialReview.status, 200);
+
+    const ref = { owner: "octo", repo: "freshness", number: 1 };
+    const entry = sessionsOf(run.server)?.peekEntry(ref);
+    assert.ok(entry, "session entry should be open");
+
+    // Mark review payload stale so background refresh triggers on next GET
+    entry.reviewPayloadStale = true;
+
+    // Gate the background refresh's reviewThreads query
+    const gate = fakeGh.respondWhenGated("reviewThreads(first:50", threadsResponse([]));
+    fakeGh.respondWhen(
+      "reviews(states:[PENDING]",
+      JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    );
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
+
+    // Drain existing SSE events
+    sse.events.length = 0;
+
+    // Trigger background refresh by GET
+    const r1 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    assert.equal(r1.status, 200);
+
+    // Wait until background refresh reaches the gate
+    await gate.reached();
+
+    // Account changes while background refresh is in flight
+    fakeGh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    fakeGh.account.advance(60_000);
+    await fakeGh.account.lease();
+
+    // Release the gate
+    gate.release();
+
+    // Wait briefly for background promise to settle
+    await new Promise((resolve) => setTimeout(resolve, 150));
+
+    // The answer was from the older account generation, so it must NOT publish review-changed!
+    const reviewChangedEvents = sse.events.filter((e) => e.name === "review-changed");
+    assert.equal(
+      reviewChangedEvents.length,
+      0,
+      "must not publish review-changed when answer is not current",
+    );
+  } finally {
+    sse.close();
+    await closeServer(run.server);
+  }
+});

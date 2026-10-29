@@ -6,6 +6,13 @@
 
 import * as git from "./git.ts";
 import { historyGeneration } from "./historyGeneration.ts";
+import {
+  createPartitionedCache,
+  createWeakOwnerMemo,
+  type DisposerScope,
+  type PartitionedCache,
+  type SessionOwner,
+} from "./cache.ts";
 
 export interface ParentEntry {
   parents: readonly string[];
@@ -15,23 +22,36 @@ export interface ParentEntry {
 export interface ParentMapSession {
   dir: string;
   pr: { commits: readonly { oid: string }[] };
+  owner: SessionOwner;
 }
 
-/**
- * Each session's map, with the history generation it was read under. A
- * generation that has since advanced (a history completing, a fetch) makes
- * it no one's to use: a read spanning that advance would otherwise pin the
- * shallow answer — empty parents — for the rest of the session.
- */
-const maps = new WeakMap<
-  ParentMapSession,
-  { generation: number; entries: Map<string, ParentEntry> }
->();
+export const parentMapScopeOf = (session: ParentMapSession): DisposerScope => session.owner.scope;
+
+const parentMapCacheOf = createWeakOwnerMemo<
+  DisposerScope,
+  PartitionedCache<ParentMapSession, number, Map<string, ParentEntry>>
+>((scope) =>
+  createPartitionedCache<ParentMapSession, number, Map<string, ParentEntry>>(
+    {
+      name: "parent-maps",
+      invalidation: {
+        on: "never",
+        why: "commit parents are immutable; generational tracking handles shallow clone deepening",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 10,
+    },
+    { scope },
+    (historyGen) => String(historyGen),
+  ),
+);
 
 /** The session's map, if one was read under its current generation. */
 const currentMap = (session: ParentMapSession): Map<string, ParentEntry> | undefined => {
-  const cached = maps.get(session);
-  return cached && cached.generation === historyGeneration(session) ? cached.entries : undefined;
+  const scope = parentMapScopeOf(session);
+  const historyGen = historyGeneration(session);
+  return parentMapCacheOf(scope).peek(session, historyGen)?.value;
 };
 
 const read = async (dir: string, oids: readonly string[]): Promise<Map<string, ParentEntry>> => {
@@ -60,6 +80,7 @@ const read = async (dir: string, oids: readonly string[]): Promise<Map<string, P
  * commits at once, and a history change makes the map stale for all of them
  * together — while a read from an older generation is never joined.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight parent reads
 const reads = new WeakMap<
   ParentMapSession,
   { generation: number; entries: Promise<Map<string, ParentEntry>> }
@@ -87,6 +108,7 @@ const sharedRead = (
 };
 
 const mutableParentMapOf = async (session: ParentMapSession): Promise<Map<string, ParentEntry>> => {
+  const scope = parentMapScopeOf(session);
   for (;;) {
     const cached = currentMap(session);
     if (cached) return cached;
@@ -97,7 +119,7 @@ const mutableParentMapOf = async (session: ParentMapSession): Promise<Map<string
     // Another read may have published while this one ran; keep the first.
     const published = currentMap(session);
     if (published) return published;
-    maps.set(session, { generation, entries });
+    parentMapCacheOf(scope).put(session, generation, { kind: "ok", value: entries });
     return entries;
   }
 };

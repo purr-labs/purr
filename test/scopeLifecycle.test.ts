@@ -11,17 +11,49 @@ import { sessionFor } from "./helpers/sinceScenarios.ts";
 import * as git from "../src/git.ts";
 import { advanceHistoryGeneration, historyGeneration } from "../src/historyGeneration.ts";
 import { parentEntryOf } from "../src/parentMap.ts";
+import { defaultPrRelativeDeps } from "../src/prRelative.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import {
-  defaultScopeDeps,
+  createScopeResolver,
   ensureScope,
   hasProvisionalScopes,
   isSettledScope,
   reresolveScopes,
   resolutionOf,
   resolvedScope,
+  resolverOf,
+  type ScopeDeps,
+  type ScopeSession,
   ScopeNotResolvedError,
 } from "../src/scopeResolver.ts";
-import { reconcileScopes, resolveShallowScopes } from "../src/server.ts";
+
+const testScopeDeps = (session?: ScopeSession, extra?: Partial<ScopeDeps>): ScopeDeps => {
+  const base = (session as unknown as { deps?: { scopeDeps?: ScopeDeps } })?.deps?.scopeDeps;
+  if (base) {
+    const result = { ...base };
+    if (extra) {
+      Object.defineProperties(result, Object.getOwnPropertyDescriptors(extra));
+    }
+    return result;
+  }
+  const account = extra?.account ?? fakeAccount();
+  const scope = extra?.scope ?? createDisposerScope();
+  const resolver = extra?.resolver ?? createScopeResolver({ account, scope });
+  const result: ScopeDeps = {
+    mergeTree: defaultPrRelativeDeps.mergeTree,
+    fetchOid: () => Promise.resolve(false),
+    isOnline: () => true,
+    account,
+    scope,
+    resolver,
+  };
+  if (extra) {
+    Object.defineProperties(result, Object.getOwnPropertyDescriptors(extra));
+  }
+  return result;
+};
+import { reconcileScopes, resolveShallowScopes, resetReconciles } from "../src/server.ts";
 import { commitShapes, warmMergeCommits } from "../src/review.ts";
 import type { ScopeBaselineChangedEvent } from "@purr/api-types";
 
@@ -90,13 +122,12 @@ void test("a request mid-swap reads the provisional result", async (t) => {
 
   let release!: () => void;
   const gate = new Promise<void>((resolve) => (release = resolve));
-  const deps = {
-    ...defaultScopeDeps,
+  const deps = testScopeDeps(session, {
     mergeTree: async (...args: Parameters<typeof git.mergeTreeWriteTree>) => {
       await gate;
       return git.mergeTreeWriteTree(...args);
     },
-  };
+  });
   const running = reresolveScopes(session, (r) => r.reason === "shallow", deps);
   await new Promise((resolve) => setImmediate(resolve));
 
@@ -174,10 +205,9 @@ void test("a shallow result that falls back for another reason once history land
   sh(clone, "git fetch -q --unshallow origin");
   // The replay now runs and hits a structural conflict: the same left (X),
   // a different reason. The "may update" note must give way to it.
-  const conflicting = {
-    ...defaultScopeDeps,
+  const conflicting = testScopeDeps(session, {
     mergeTree: () => Promise.resolve({ kind: "conflict" as const }),
-  };
+  });
   const events: ScopeBaselineChangedEvent[] = [];
   assert.equal(
     await reconcileScopes(
@@ -221,12 +251,11 @@ void test("a since R re-resolved after history completes can still be retried af
   const missing = "7".repeat(40);
   session.reviewCommits = [...(session.reviewCommits ?? []), missing];
   let clock = 0;
-  const deps = {
-    ...defaultScopeDeps,
+  const deps = testScopeDeps(session, {
     isOnline: () => true,
     now: () => clock,
     fetchOid: async () => false,
-  };
+  });
   await ensureScope(session, { kind: "since", oid: missing }, deps);
   assert.equal((await resolvedScope(session, `since:${missing}`)).reason, "shallow");
   sh(clone, "git fetch -q --unshallow origin");
@@ -254,15 +283,14 @@ void test("a baseline-changed event carries the moved scope's resolution token",
   );
 });
 
-const countingMergeTree = () => {
+const countingMergeTree = (session?: ScopeSession) => {
   const calls: string[] = [];
-  const deps = {
-    ...defaultScopeDeps,
+  const deps = testScopeDeps(session, {
     mergeTree: ((ours, theirs, dir, options) => {
       calls.push(`${ours}..${theirs}`);
       return git.mergeTreeWriteTree(ours, theirs, dir, options);
     }) as typeof git.mergeTreeWriteTree,
-  };
+  });
   return { calls, deps };
 };
 
@@ -270,7 +298,7 @@ void test("concurrent reconciles after history completes re-resolve once and pub
   const { clone, p2, session } = shallowP2(t);
   await ensureScope(session, { kind: "commit", oid: p2.merge });
   sh(clone, "git fetch -q --unshallow origin");
-  const { calls, deps } = countingMergeTree();
+  const { calls, deps } = countingMergeTree(session);
   const events: ScopeBaselineChangedEvent[] = [];
   await Promise.all(
     Array.from({ length: 5 }, () =>
@@ -291,13 +319,12 @@ void test("a re-resolution that throws settles the provisional results as git, o
   await ensureScope(session, { kind: "commit", oid: p2.merge });
   sh(clone, "git fetch -q --unshallow origin");
   let replays = 0;
-  const throwing = {
-    ...defaultScopeDeps,
+  const throwing = testScopeDeps(session, {
     mergeTree: () => {
       replays++;
       return Promise.reject(new Error("merge-tree crashed"));
     },
-  };
+  });
   const errors = t.mock.method(console, "error", () => {});
   const events: ScopeBaselineChangedEvent[] = [];
   assert.equal(
@@ -328,13 +355,12 @@ void test("a result that lands shallow after history completed is re-resolved by
   const { clone, p2, session } = shallowP2(t);
   const merge = { kind: "commit", oid: p2.merge } as const;
   const { promise: gate, resolve: release } = Promise.withResolvers<void>();
-  const slow = {
-    ...defaultScopeDeps,
+  const slow = testScopeDeps(session, {
     mergeTree: (async (...args: Parameters<typeof git.mergeTreeWriteTree>) => {
       await gate;
       return git.mergeTreeWriteTree(...args);
     }) as typeof git.mergeTreeWriteTree,
-  };
+  });
   const landing = ensureScope(session, merge, slow);
   sh(clone, "git fetch -q --unshallow origin");
   await reconcileScopes(session, () => true, ignoreEvent);
@@ -348,4 +374,96 @@ void test("a result that lands shallow after history completed is re-resolved by
   );
   assert.notEqual((await resolvedScope(session, merge)).reason, "shallow");
   assert.ok(events.length <= 1);
+});
+
+void test("reconcileScopes: epoch change during invalidateCommitShapes suppresses event publication", async (t) => {
+  const { clone, p2, session } = shallowP2(t);
+  assert.ok(session.ledger);
+  session.ledger.attach(session);
+  await reconcileScopes(
+    session,
+    () => true,
+    () => {},
+  );
+  await ensureScope(session, { kind: "commit", oid: p2.merge });
+  sh(clone, "git fetch -q --unshallow origin");
+
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const orig = session.ledger.publish.bind(session.ledger);
+  session.ledger.publish = async (c) => {
+    if (String(c.install).includes("commitShapeCache.delete")) {
+      entered.resolve();
+      await release.promise;
+    }
+    return orig(c);
+  };
+
+  const events: ScopeBaselineChangedEvent[] = [];
+  const work = reconcileScopes(
+    session,
+    () => true,
+    (e) => events.push(e),
+  );
+  await entered.promise;
+  resetReconciles();
+  release.resolve();
+  await work;
+  assert.equal(events.length, 0);
+});
+
+void test("reconcileScopes: epoch change during resolvedScope suppresses event publication", async (t) => {
+  const { clone, p2, session } = shallowP2(t);
+  assert.ok(session.ledger);
+  session.ledger.attach(session);
+  sh(clone, "git fetch -q --unshallow origin");
+
+  session.lastReview = {
+    anchor: "old",
+    reviewedOid: p2.change1,
+    reviewedShort: p2.change1.slice(0, 7),
+    submittedAt: "2026-09-01T00:00:00Z",
+    state: "APPROVED",
+    status: "changes",
+    baseline: "approximate",
+    baselineReason: "shallow",
+    baseChanged: false,
+  };
+
+  let lastReviewPublished = false;
+  let finalResolvedScopeEntered = false;
+  const orig = session.ledger.publish.bind(session.ledger);
+  session.ledger.publish = async (c) => {
+    if (String(c.install).includes("lastReview = rebuilt")) {
+      lastReviewPublished = true;
+    }
+    return orig(c);
+  };
+
+  const ownedResolver = resolverOf(session);
+  const customDeps: ScopeDeps = testScopeDeps(session, {
+    get resolver() {
+      if (lastReviewPublished) {
+        finalResolvedScopeEntered = true;
+        resetReconciles();
+      }
+      return ownedResolver;
+    },
+  });
+
+  const events: ScopeBaselineChangedEvent[] = [];
+  await reconcileScopes(
+    session,
+    () => true,
+    (e) => events.push(e),
+    customDeps,
+  );
+
+  assert.equal(lastReviewPublished, true, "lastReview update was published");
+  assert.equal(
+    finalResolvedScopeEntered,
+    true,
+    "resolvedScope was evaluated during final reconcile path",
+  );
+  assert.equal(events.length, 0, "event publication suppressed due to epoch change during await");
 });

@@ -10,22 +10,32 @@ import { commitFile, initRepo, sessionFor } from "./helpers/prServer.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
 import { emptyReviewState } from "./helpers/ledger.ts";
-import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { createLedger } from "../src/ledger.ts";
 import { createBaseChangeDeps } from "../src/baseChange.ts";
 import { attachLastReview, invalidateCommitShapes } from "../src/review.ts";
-import { ensureScope, entryStateOf } from "../src/scopeResolver.ts";
+import { createScopeDeps, ensureScope, entryStateOf } from "../src/scopeResolver.ts";
 import type { Session } from "../src/review.ts";
 
-const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => ({
-  github: gh.github,
-  connectivity: gh.connectivity,
-  baseChangeDeps: createBaseChangeDeps({
+const makeSessionDeps = (gh: ReturnType<typeof fakeGitHub>) => {
+  const scopeDeps = createScopeDeps({
+    connectivity: gh.connectivity,
+    account: gh.account,
+    scope: gh.scope,
+  });
+  return {
     github: gh.github,
     connectivity: gh.connectivity,
     account: gh.account,
-  }),
-});
+    scope: gh.scope,
+    scopeDeps,
+    baseChangeDeps: createBaseChangeDeps({
+      github: gh.github,
+      connectivity: gh.connectivity,
+      account: gh.account,
+      scope: gh.scope,
+    }),
+  };
+};
 
 void test("attachLastReview on current session raises revision by exactly one; second identical call raises nothing", async (t) => {
   const prev = process.env.PURR_STATE_DIR;
@@ -42,6 +52,8 @@ void test("attachLastReview on current session raises revision by exactly one; s
   const session = sessionFor(root, oids, state);
 
   const gh = fakeGitHub(t);
+  session.account = gh.account;
+  session.owner = { scope: gh.scope, account: gh.account };
   session.deps = makeSessionDeps(gh);
   const reviewResponse = JSON.stringify({
     data: {
@@ -98,7 +110,9 @@ void test("attachLastReview on an unattached (building) session assigns fields w
   ];
   const state = emptyReviewState();
   const ledger = createLedger({ repo: "octo/smoke", number: 1, epoch: 1, state });
+  const gh = fakeGitHub(t);
   const building: Session = {
+    snapshotId: "snapshot-test",
     repo: "octo/smoke",
     // oxlint-disable-next-line no-unsafe-type-assertion -- test double
     pr: {
@@ -111,11 +125,11 @@ void test("attachLastReview on an unattached (building) session assigns fields w
     state,
     ledger,
     dir: root,
-    account: fakeAccount(),
+    owner: { scope: gh.scope, account: gh.account },
+    account: gh.account,
   };
   assert.equal(ledger.standing(building), "building");
 
-  const gh = fakeGitHub(t);
   building.deps = makeSessionDeps(gh);
   gh.respondWhen(
     "reviews(last:100",

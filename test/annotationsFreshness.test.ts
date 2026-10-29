@@ -6,7 +6,7 @@ import { join } from "node:path";
 import http from "node:http";
 import type { Server } from "node:http";
 
-import { startServer } from "../src/server.ts";
+import { sessionsOf, startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { resetForTests as resetEvents } from "../src/events.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
@@ -690,4 +690,154 @@ void test("Freshness: nothing survives server.close()", async (t) => {
   await assert.rejects(async () => {
     await fetch(`${pr}/session`, { signal: AbortSignal.timeout(500) });
   });
+});
+
+void test("Freshness: Session.commitChecks write is fenced across account transition", async (t) => {
+  const root = tmpDir(t, "purr-annot-fence-");
+  const stateDir = join(root, "state");
+  mkdirSync(stateDir);
+  const previousStateDir = process.env.PURR_STATE_DIR;
+  const previousInterval = process.env.PURR_POLL_INTERVAL_MS;
+  process.env.PURR_STATE_DIR = stateDir;
+  process.env.PURR_POLL_INTERVAL_MS = "40";
+  resetConnectivity();
+  resetEvents();
+  t.after(() => {
+    process.env.PURR_STATE_DIR = previousStateDir;
+    if (previousInterval !== undefined) process.env.PURR_POLL_INTERVAL_MS = previousInterval;
+    else delete process.env.PURR_POLL_INTERVAL_MS;
+    resetConnectivity();
+    resetEvents();
+  });
+
+  const { cloneDir, commit1Oid, headOid } = makeScratchRepos(root);
+  writeStateFile(stateDir, "octo/smoke", 1, {
+    collapsed: [],
+    notes: [],
+    repoPath: cloneDir,
+  });
+
+  const gh = fakeGitHub(t);
+  const initialCommitChecks = JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          commits: {
+            nodes: [
+              {
+                commit: {
+                  oid: commit1Oid,
+                  statusCheckRollup: {
+                    contexts: {
+                      nodes: [
+                        {
+                          __typename: "CheckRun",
+                          name: "build",
+                          status: "IN_PROGRESS",
+                          conclusion: null,
+                          detailsUrl: null,
+                          startedAt: "2026-09-01T00:00:00Z",
+                          completedAt: null,
+                        },
+                      ],
+                    },
+                  },
+                },
+              },
+              {
+                commit: {
+                  oid: headOid,
+                  statusCheckRollup: { contexts: { nodes: [] } },
+                },
+              },
+            ],
+          },
+        },
+      },
+    },
+  });
+
+  gh.respondAlways("isInMergeQueue", JSON.stringify({ data: {} }));
+  gh.respondWhen("commits(first:100)", initialCommitChecks);
+  gh.respondAlways("PurrPullRequest", rawPrResponse(prJson(headOid, commit1Oid, [])));
+
+  const server: Server = await startServer({
+    initial: null,
+    port: 0,
+    open: false,
+    github: gh.github,
+    connectivity: gh.connectivity,
+  });
+  t.after(() => server.close());
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+  const base = `http://127.0.0.1:${address.port}`;
+  const pr = `${base}/api/pr/octo/smoke/1`;
+
+  // Gate the re-read of commitChecksRollups
+  const gate = gh.respondWhenGated(
+    "commits(first:100)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    oid: commit1Oid,
+                    statusCheckRollup: {
+                      contexts: {
+                        nodes: [
+                          {
+                            __typename: "CheckRun",
+                            name: "build",
+                            status: "COMPLETED",
+                            conclusion: "SUCCESS",
+                            detailsUrl: null,
+                            startedAt: "2026-09-01T00:00:00Z",
+                            completedAt: "2026-09-01T00:03:00Z",
+                          },
+                        ],
+                      },
+                    },
+                  },
+                },
+                {
+                  commit: {
+                    oid: headOid,
+                    statusCheckRollup: { contexts: { nodes: [] } },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      },
+    }),
+  );
+
+  const sessionRes = await fetch(`${pr}/session`);
+  assert.equal(sessionRes.status, 200);
+
+  // Wait for the re-read of commitChecksRollups to reach the gate
+  await gate.reached();
+
+  // Switch account while re-read is in flight
+  gh.account.switchTo("token_B", { id: "U_B", login: "userB" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  gate.release();
+  await new Promise((r) => setTimeout(r, 60));
+
+  // The session's commitChecks must NOT have been updated to COMPLETED by the old generation's re-read!
+  const sessionObj = sessionsOf(server)?.peek({ owner: "octo", repo: "smoke", number: 1 });
+  assert.ok(sessionObj);
+  const run = sessionObj.commitChecks?.get(commit1Oid)?.[0];
+  assert.notEqual(
+    run?.status,
+    "COMPLETED",
+    "old-generation commitChecks must not overwrite session",
+  );
 });

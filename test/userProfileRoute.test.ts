@@ -31,6 +31,9 @@ const startTestServer = async (fake: FakeGitHub) => {
   return { server, base: `http://127.0.0.1:${address.port}` };
 };
 
+// oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
+const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
+
 void test("GET /api/user/:login returns 200 with the profile for a real gh user", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond(
@@ -101,4 +104,87 @@ void test("GET /api/user/:login rejects malformed percent-encoding with 400, not
     error: "login must be a valid GitHub username",
   });
   assert.equal(gh.requests().length, 0, "malformed percent-encoding must never reach gh");
+});
+
+void test("userProfile: an ok answer under account A is not served under B", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondWhen(
+    "query($login:String!)",
+    JSON.stringify({
+      data: {
+        user: {
+          login: "testuser",
+          name: "User 1",
+          bio: null,
+          company: null,
+          location: null,
+          avatarUrl: "https://x/u1.png",
+        },
+      },
+    }),
+  );
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const res1 = await fetch(`${base}/api/user/testuser`);
+  assert.equal(res1.status, 200);
+  const user1 = await json<{ name: string }>(res1);
+  assert.equal(user1.name, "User 1");
+
+  // Switch to Bob and queue response for Bob
+  gh.respondWhen(
+    "query($login:String!)",
+    JSON.stringify({
+      data: {
+        user: {
+          login: "testuser",
+          name: "User 2",
+          bio: null,
+          company: null,
+          location: null,
+          avatarUrl: "https://x/u2.png",
+        },
+      },
+    }),
+  );
+
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const res2 = await fetch(`${base}/api/user/testuser`);
+  assert.equal(res2.status, 200);
+  const user2 = await json<{ name: string }>(res2);
+  assert.equal(user2.name, "User 2", "userProfile must re-query after account change");
+});
+
+void test("userProfile: a signed-out answer is not served after sign-in", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respondAlways(
+    "query($login:String!)",
+    JSON.stringify({
+      data: {
+        user: {
+          login: "testuser",
+          name: "Test User",
+          bio: null,
+          company: null,
+          location: null,
+          avatarUrl: "https://x/u.png",
+        },
+      },
+    }),
+  );
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  await gh.account.signOut();
+  const res1 = await fetch(`${base}/api/user/testuser`);
+  assert.notEqual(res1.status, 200);
+
+  await gh.account.useGh();
+  const res2 = await fetch(`${base}/api/user/testuser`);
+  assert.equal(res2.status, 200, "signed-out error must not outlive sign-in");
 });

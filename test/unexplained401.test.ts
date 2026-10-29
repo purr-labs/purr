@@ -1,3 +1,4 @@
+import { createDisposerScope } from "../src/cache.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -122,6 +123,7 @@ void test("a 401 on the retry after a refresh keeps the session and its generati
     account,
     connectivity: createConnectivity(),
     http: mockHttp,
+    scope: createDisposerScope(),
   });
 
   const lease = await account.lease();
@@ -244,6 +246,7 @@ void test("a persistent 401 after a refresh signs out without deleting", async (
         authFingerprint: token ? fingerprint(token) : null,
       };
     },
+    scope: createDisposerScope(),
   });
 
   const lease = await account.lease();
@@ -467,6 +470,7 @@ void test("a re-check that fails on the network re-arms on the next 401", async 
         authFingerprint: token ? fingerprint(token) : null,
       };
     },
+    scope: createDisposerScope(),
   });
 
   // First request: 401 -> refresh -> retry 401 -> viewer re-check 1 fails on network

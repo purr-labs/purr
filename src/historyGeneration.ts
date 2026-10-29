@@ -6,6 +6,7 @@
 
 import type { Session } from "./review.ts";
 
+// oxlint-disable-next-line purr/no-adhoc-state -- index: session history generation
 const generations = new WeakMap<object, number>();
 
 /** The session's current history generation (0 until it first advances). */

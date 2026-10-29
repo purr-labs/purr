@@ -10,6 +10,9 @@ import type { Session } from "../../src/review.ts";
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
 
+import { createScopeDeps } from "../../src/scopeResolver.ts";
+import { createDisposerScope } from "../../src/cache.ts";
+
 export const shallowP2 = (
   t: TestContext,
 ): {
@@ -29,7 +32,16 @@ export const shallowP2 = (
   sh(clone, `git fetch -q --depth=2 origin ${p2.change1} ${p2.change2} ${p2.merge} ${p2.change3}`);
 
   const commits = [p2.change1, p2.change2, p2.merge, p2.change3];
-  const session = sessionFor(clone, { base: p2.base, head: p2.change3 }, commits);
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const session = sessionFor(clone, { base: p2.base, head: p2.change3 }, commits, scope);
+  const scopeDeps = createScopeDeps({ account: session.account, scope });
+  session.owner = { scope, account: session.account };
+  session.deps = {
+    scope,
+    scopeDeps,
+  };
+
   session.pr = {
     ...session.pr,
     commits: commits.map((oid) => ({ oid })),

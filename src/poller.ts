@@ -93,6 +93,7 @@ const EMPTY_CHECKS: ChecksRollupPayload = { overall: "none", checks: [] };
  * review — from an earlier claim that gh "never emits" `PENDING`). Used by
  * `diffStatus` to tell a fresh review apart from a fresh request.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: poller empty payloads and review states
 const SUBMITTED_REVIEW_STATES: ReadonlySet<ReviewerState> = new Set([
   "APPROVED",
   "CHANGES_REQUESTED",
@@ -573,8 +574,10 @@ export const createPoller = (deps: PollerDeps): Poller => {
   const idleMs = deps.idleMs ?? DEFAULT_IDLE_MS;
   const settleTimeoutMs = deps.settleTimeoutMs ?? DEFAULT_SETTLE_TIMEOUT_MS;
   const log = deps.log ?? ((message: string) => console.error(terminalSafe(message)));
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 tracked PR poller records
   const tracked = new Map<string, TrackedPr>();
   /** In-flight direct fetches for `currentHeadOid`, single-flighted per PR key. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 in-flight head fetches
   const headFetches = new Map<string, Promise<PrStatus>>();
 
   // A tracked PR's `setInterval` stays armed for as long as it's tracked,
@@ -585,6 +588,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   // no-op wakeup per idle PR per interval, which is negligible next to the
   // `gh` calls it's saving.
   /** Ops that settled recently, so a hook read that raced the settlement is not held. */
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 settled merge operations
   const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
 
   /** The queue batch's recurring interval (§3.10): one per poller, armed with the first PR. */
@@ -599,6 +603,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
   let queueBatchAbort: AbortController | null = null;
   const queueBatchTimeoutMs = deps.queueBatchTimeoutMs ?? DEFAULT_QUEUE_BATCH_TIMEOUT_MS;
 
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 in-flight queue lookups
   const inFlightQueueLookups = new Set<string>();
 
   const watchedStates = (): TrackedPr[] =>

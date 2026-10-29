@@ -19,6 +19,7 @@ import type { LineHistoryEnding, LineHistoryEntry, LineHistoryStart } from "@pur
 import type { CorrespondenceService } from "./correspondenceService.ts";
 import { responseErrorText } from "./responseErrors.ts";
 import { historyState, readIgnoreList, RepoMissingError, shallowRoots } from "./git.ts";
+import { type DisposerScope, type SessionOwner } from "./cache.ts";
 import {
   step as defaultStep,
   type StepContext,
@@ -86,6 +87,7 @@ export interface Producer {
 export interface ProducerSession {
   dir: string;
   pr: { commits: readonly { oid: string }[] };
+  owner: SessionOwner;
 }
 
 export interface ProducerDeps {
@@ -106,9 +108,29 @@ interface ProducerRecord extends Producer {
   running: Promise<void> | null;
 }
 
-const caches = new WeakMap<ProducerSession, Map<string, ProducerRecord>>();
+// oxlint-disable-next-line purr/no-adhoc-state -- index: line history producer caches by scope
+const cachesByScope = new WeakMap<
+  DisposerScope,
+  WeakMap<ProducerSession, Map<string, ProducerRecord>>
+>();
+
+const cachesForScope = (
+  scope: DisposerScope,
+): WeakMap<ProducerSession, Map<string, ProducerRecord>> => {
+  let caches = cachesByScope.get(scope);
+  if (!caches) {
+    caches = new WeakMap();
+    cachesByScope.set(scope, caches);
+    scope.add(() => {
+      cachesByScope.set(scope, new WeakMap());
+    });
+  }
+  return caches;
+};
 
 const cacheOf = (session: ProducerSession): Map<string, ProducerRecord> => {
+  const scope = session.owner.scope;
+  const caches = cachesForScope(scope);
   let cache = caches.get(session);
   if (!cache) {
     cache = new Map();

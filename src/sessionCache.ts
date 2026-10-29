@@ -23,7 +23,8 @@ import type { LastReviewPayload, ReviewPayload, SessionClonePayload } from "@pur
 import * as git from "./git.ts";
 import type { PullRequest, StatusCheckRollupItem } from "./github.ts";
 import type { Session } from "./review.ts";
-import type { Account } from "./account/account.ts";
+import type { SessionOwner } from "./cache.ts";
+import { AccountChangedError, SignedOutError, type Account } from "./account/account.ts";
 import { cacheDir, isManagedCloneDir, type PrRef } from "./sessions.ts";
 import type { Ledger } from "./ledger.ts";
 
@@ -32,6 +33,7 @@ export const CACHE_VERSION = 2;
 export interface CachedSessionPayload {
   version: typeof CACHE_VERSION;
   cachedAt: string;
+  snapshotId?: string;
   principal?: { host: string; userId: string };
   repo: string;
   pr: PullRequest;
@@ -55,7 +57,45 @@ export interface RestoredSessionEntry {
   reviewPayload?: ReviewPayload;
 }
 
-export interface SessionCacheDeps {
+export type RestoredOutcome = {
+  outcome: "restored";
+  session: Session;
+  reviewPayload?: ReviewPayload;
+  viewerStale: boolean;
+};
+
+export type UnrestorableReason =
+  | "malformed"
+  | "origin"
+  | "clone"
+  | "base"
+  | "head"
+  | "merge-commits";
+
+export type UnrestorableOutcome = {
+  outcome: "unrestorable";
+  reason: UnrestorableReason;
+  detail?: string;
+};
+
+export type NoFileOutcome = {
+  outcome: "no-file";
+};
+
+export type SessionLoadResult = RestoredOutcome | UnrestorableOutcome | NoFileOutcome;
+
+export type SessionWriteResult =
+  | { outcome: "written" }
+  | { outcome: "stale-aborted" }
+  | { outcome: "disk-failed"; error: unknown };
+
+export interface SessionWriteContext {
+  principal: { host: string; userId: string; login?: string } | null;
+  generation: number;
+  viewerStale: boolean;
+}
+
+export interface SessionFileOps {
   cacheDir: () => string;
   existsSync: (path: string) => boolean;
   readFileSync: (path: string, encoding: "utf8") => string;
@@ -67,7 +107,15 @@ export interface SessionCacheDeps {
   hasCommit: (oid: string, dir: string) => boolean | Promise<boolean>;
 }
 
-const defaultDeps: SessionCacheDeps = {
+export interface SessionCacheDeps extends SessionFileOps {
+  owner: SessionOwner;
+}
+
+export interface SessionWriterDeps extends SessionFileOps {
+  account: Pick<Account, "generation">;
+}
+
+export const defaultSessionCacheOps: SessionFileOps = {
   cacheDir,
   existsSync,
   readFileSync: (p) => readFileSync(p, "utf8"),
@@ -78,6 +126,9 @@ const defaultDeps: SessionCacheDeps = {
   remoteRepoOf: git.remoteRepoOf,
   hasCommit: git.hasCommit,
 };
+
+export const defaultSessionCacheDeps = defaultSessionCacheOps;
+const defaultFileOps: SessionFileOps = defaultSessionCacheOps;
 
 const sameRepo = (a: string | null, b: string): boolean =>
   a !== null && a.toLowerCase() === b.toLowerCase();
@@ -102,14 +153,14 @@ import { normalizeHost } from "./account/hostProfile.ts";
 
 /** Directory where cached session files live: `<cacheDir>/sessions` (or `<cacheDir>/<host>/sessions`). */
 export const sessionCacheDir = (
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
 ): string => {
   const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
   const deps =
     typeof hostOrDeps === "object" && hostOrDeps !== null
       ? hostOrDeps
-      : (explicitDeps ?? defaultDeps);
+      : (explicitDeps ?? defaultFileOps);
   const base = deps.cacheDir();
   return host === "github.com" ? join(base, "sessions") : join(base, host, "sessions");
 };
@@ -117,14 +168,14 @@ export const sessionCacheDir = (
 /** Filepath for a given PR's session cache: `<cacheDir>/sessions/<owner>__<repo>__<number>.json`. */
 export const sessionCacheFile = (
   ref: PrRef,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
 ): string => {
   const host = typeof hostOrDeps === "string" ? normalizeHost(hostOrDeps) : "github.com";
   const deps =
     typeof hostOrDeps === "object" && hostOrDeps !== null
       ? hostOrDeps
-      : (explicitDeps ?? defaultDeps);
+      : (explicitDeps ?? defaultFileOps);
   return join(
     sessionCacheDir(host, deps),
     `${ref.owner.toLowerCase()}__${ref.repo.toLowerCase()}__${ref.number}.json`,
@@ -132,22 +183,22 @@ export const sessionCacheFile = (
 };
 
 const resolveHostAndDeps = (
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
-): { host: string; deps: SessionCacheDeps } => {
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
+): { host: string; deps: SessionFileOps } => {
   if (typeof hostOrDeps === "string") {
-    return { host: normalizeHost(hostOrDeps), deps: explicitDeps ?? defaultDeps };
+    return { host: normalizeHost(hostOrDeps), deps: explicitDeps ?? defaultFileOps };
   }
   if (typeof hostOrDeps === "object" && hostOrDeps !== null) {
     return { host: "github.com", deps: hostOrDeps };
   }
-  return { host: "github.com", deps: explicitDeps ?? defaultDeps };
+  return { host: "github.com", deps: explicitDeps ?? defaultFileOps };
 };
 
 const readCacheFileRaw = (
   ref: PrRef,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
 ): CachedSessionPayload | null => {
   const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   const file = sessionCacheFile(ref, host, deps);
@@ -164,21 +215,70 @@ const readCacheFileRaw = (
   return null;
 };
 
-const writeCacheFileAtomic = (
+const writeCacheFileAtomicWithResult = (
   ref: PrRef,
   payload: CachedSessionPayload,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
-): void => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult => {
+  let temp: string | null = null;
   try {
     deps.mkdirSync(sessionCacheDir(host, deps), { recursive: true });
     const file = sessionCacheFile(ref, host, deps);
-    const temp = `${file}.${randomUUID()}.tmp`;
+    temp = `${file}.${randomUUID()}.tmp`;
     deps.writeFileSync(temp, JSON.stringify(payload, null, 2));
+
+    // Pre-Write Fence: verify generation immediately before atomic rename
+    if (deps.account.generation() !== context.generation) {
+      try {
+        deps.unlinkSync(temp);
+      } catch {}
+      return { outcome: "stale-aborted" };
+    }
+
     deps.renameSync(temp, file);
-  } catch {
-    // Disk write failure is best-effort; does not crash the caller
+    return { outcome: "written" };
+  } catch (error) {
+    if (temp) {
+      try {
+        deps.unlinkSync(temp);
+      } catch {}
+    }
+    return { outcome: "disk-failed", error };
+  }
+};
+
+/**
+ * Persists only the snapshotId field to an existing session cache file on disk
+ * without touching principal, viewer fields, or reviewPayload.
+ * Allowed while viewerStale.
+ */
+export const persistSnapshotId = (
+  ref: PrRef,
+  host: string,
+  snapshotId: string,
+  deps: SessionFileOps = defaultFileOps,
+): SessionWriteResult => {
+  const normHost = normalizeHost(host);
+  const file = sessionCacheFile(ref, normHost, deps);
+  try {
+    if (!deps.existsSync(file)) {
+      return { outcome: "disk-failed", error: new Error(`session cache file not found: ${file}`) };
+    }
+    const raw = deps.readFileSync(file, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) {
+      return { outcome: "disk-failed", error: new Error("invalid json in session cache file") };
+    }
+    parsed.snapshotId = snapshotId;
+    deps.mkdirSync(sessionCacheDir(normHost, deps), { recursive: true });
+    const temp = `${file}.${randomUUID()}.tmp`;
+    deps.writeFileSync(temp, JSON.stringify(parsed, null, 2));
+    deps.renameSync(temp, file);
+    return { outcome: "written" };
+  } catch (error) {
+    return { outcome: "disk-failed", error };
   }
 };
 
@@ -191,32 +291,69 @@ export const loadSession = async (
   ref: PrRef,
   ledger: Ledger,
   account: Account,
-  deps: SessionCacheDeps = defaultDeps,
-): Promise<RestoredSessionEntry | null> => {
+  deps: SessionCacheDeps,
+): Promise<SessionLoadResult> => {
   const host = account.host().host;
-  const data = readCacheFileRaw(ref, host, deps);
-  if (!data) return null;
+  const file = sessionCacheFile(ref, host, deps);
+  if (!deps.existsSync(file)) {
+    return { outcome: "no-file" };
+  }
+
+  let data: CachedSessionPayload;
+  try {
+    const raw = deps.readFileSync(file, "utf8");
+    const parsed: unknown = JSON.parse(raw);
+    if (!isCachedSessionPayload(parsed)) {
+      return {
+        outcome: "unrestorable",
+        reason: "malformed",
+        detail: "invalid cached session schema",
+      };
+    }
+    data = parsed;
+  } catch (err) {
+    return {
+      outcome: "unrestorable",
+      reason: "malformed",
+      detail: err instanceof Error ? err.message : String(err),
+    };
+  }
 
   const curState = account.state();
   const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
 
-  if (data.principal !== undefined) {
-    if (
-      !curPrincipal ||
-      data.principal.host !== curPrincipal.host ||
-      data.principal.userId !== curPrincipal.userId
-    ) {
-      return null;
-    }
+  const { dir, head, base, repo } = data;
+  if (!deps.existsSync(dir)) {
+    return { outcome: "unrestorable", reason: "clone" };
   }
 
-  const { dir, head, base, repo } = data;
-  if (!deps.existsSync(dir)) return null;
-  if (!sameRepo(await deps.remoteRepoOf(dir), repo)) return null;
+  try {
+    const remote = await deps.remoteRepoOf(dir);
+    if (!sameRepo(remote, repo)) {
+      return { outcome: "unrestorable", reason: "origin" };
+    }
+  } catch (err) {
+    if (err instanceof AccountChangedError || err instanceof SignedOutError) throw err;
+    return { outcome: "unrestorable", reason: "origin" };
+  }
 
   // Validate that local git clone actually has the base and head commits
-  if (!(await deps.hasCommit(head, dir)) || !(await deps.hasCommit(base, dir))) {
-    return null;
+  try {
+    if (!(await deps.hasCommit(base, dir))) {
+      return { outcome: "unrestorable", reason: "base" };
+    }
+  } catch (err) {
+    if (err instanceof AccountChangedError || err instanceof SignedOutError) throw err;
+    return { outcome: "unrestorable", reason: "base" };
+  }
+
+  try {
+    if (!(await deps.hasCommit(head, dir))) {
+      return { outcome: "unrestorable", reason: "head" };
+    }
+  } catch (err) {
+    if (err instanceof AccountChangedError || err instanceof SignedOutError) throw err;
+    return { outcome: "unrestorable", reason: "head" };
   }
 
   // The review state is never cached here: the restored session serves the
@@ -231,17 +368,38 @@ export const loadSession = async (
     ? new Map(data.commitChecks)
     : undefined;
 
-  // Plain legacy rule: a legacy file (no principal) keeps viewer-dependent fields
-  // only if its viewerLogin equals the current principal's login; a legacy file without viewerLogin drops viewer fields.
+  // Cross-principal restore (structured principal) or legacy restore:
+  // - Cross-principal: If data.principal is present, it must match curPrincipal ({ host, userId }).
+  // - Legacy: If data.principal is absent, data.viewerLogin must match curPrincipal.login.
   const isLegacy = data.principal === undefined;
   const keepLegacyViewerFields =
     isLegacy &&
     curPrincipal !== null &&
     data.viewerLogin != null &&
     data.viewerLogin.toLowerCase() === curPrincipal.login.toLowerCase();
-  const dropViewerFields = isLegacy && !keepLegacyViewerFields;
+
+  const matchingStructuredPrincipal =
+    !isLegacy &&
+    curPrincipal !== null &&
+    data.principal !== undefined &&
+    data.principal.host === curPrincipal.host &&
+    data.principal.userId === curPrincipal.userId;
+
+  const dropViewerFields = isLegacy ? !keepLegacyViewerFields : !matchingStructuredPrincipal;
+
+  const snapshotId =
+    typeof data.snapshotId === "string"
+      ? data.snapshotId
+      : (() => {
+          const id = randomUUID();
+          persistSnapshotId(ref, host, id, deps);
+          return id;
+        })();
+
+  const owner: SessionOwner = { scope: deps.owner.scope, account };
 
   const session: Session = {
+    snapshotId,
     repo: data.repo,
     pr: data.pr,
     head: data.head,
@@ -250,7 +408,8 @@ export const loadSession = async (
     ledger,
     dir,
     clone,
-    account,
+    owner,
+    account: owner.account,
     ...(!dropViewerFields && curPrincipal ? { principal: curPrincipal } : {}),
     ...(!dropViewerFields && data.viewerLogin !== undefined
       ? { viewerLogin: data.viewerLogin ?? undefined }
@@ -265,12 +424,17 @@ export const loadSession = async (
     ...(commitChecks ? { commitChecks } : {}),
   };
 
+  if (session.owner.account !== session.account) {
+    throw new Error("invariant: session.owner.account === session.account");
+  }
+
   return {
+    outcome: "restored",
     session,
     ...(!dropViewerFields && data.reviewPayload ? { reviewPayload: data.reviewPayload } : {}),
+    viewerStale: dropViewerFields,
   };
 };
-
 /**
  * Writes or updates the session cache on disk, preserving any previously saved
  * review payload if not explicitly replaced.
@@ -278,25 +442,48 @@ export const loadSession = async (
 export const saveSession = (
   ref: PrRef,
   session: Session,
-  reviewPayload?: ReviewPayload,
-  host: string = session.account?.host().host ?? session.principal?.host ?? "github.com",
-  deps: SessionCacheDeps = defaultDeps,
-): void => {
+  reviewPayload: ReviewPayload | undefined,
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult => {
+  // 1. The Stale-Viewer Invariant
+  if (context.viewerStale) {
+    return { outcome: "stale-aborted" };
+  }
+
+  // Pre-write fence on generation
+  if (deps.account.generation() !== context.generation) {
+    return { outcome: "stale-aborted" };
+  }
+
   const normHost = normalizeHost(host);
   const existing = readCacheFileRaw(ref, normHost, deps);
   const commitChecks: [string, StatusCheckRollupItem[] | null][] | undefined = session.commitChecks
     ? [...session.commitChecks.entries()]
     : existing?.commitChecks;
 
-  const curState = session.account?.state();
-  const principal =
-    curState && curState.kind === "signed-in"
-      ? { host: curState.principal.host, userId: curState.principal.userId }
-      : existing?.principal;
+  const principal = context.principal
+    ? { host: context.principal.host, userId: context.principal.userId }
+    : undefined;
+
+  // Never copy previous file's reviewPayload if existing was for another principal or stale
+  const samePrincipalAsExisting =
+    existing?.principal &&
+    context.principal &&
+    existing.principal.host === context.principal.host &&
+    existing.principal.userId === context.principal.userId;
+
+  const effectiveReviewPayload = reviewPayload
+    ? reviewPayload
+    : samePrincipalAsExisting && existing?.reviewPayload
+      ? existing.reviewPayload
+      : undefined;
 
   const payload: CachedSessionPayload = {
     version: CACHE_VERSION,
     cachedAt: new Date().toISOString(),
+    snapshotId: session.snapshotId,
     ...(principal ? { principal } : {}),
     repo: session.repo,
     pr: session.pr,
@@ -311,21 +498,17 @@ export const saveSession = (
       ? { reviewCommitsBefore: session.reviewCommitsBefore }
       : {}),
     ...(commitChecks ? { commitChecks } : {}),
-    ...(reviewPayload
-      ? { reviewPayload }
-      : existing?.reviewPayload
-        ? { reviewPayload: existing.reviewPayload }
-        : {}),
+    ...(effectiveReviewPayload ? { reviewPayload: effectiveReviewPayload } : {}),
   };
 
-  writeCacheFileAtomic(ref, payload, normHost, deps);
+  return writeCacheFileAtomicWithResult(ref, payload, normHost, deps, context);
 };
 
 /** Loads only the cached review payload from disk, if present. */
 export const loadReviewPayload = (
   ref: PrRef,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
 ): ReviewPayload | null => {
   const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   const data = readCacheFileRaw(ref, host, deps);
@@ -336,34 +519,68 @@ export const loadReviewPayload = (
 export const saveReviewPayload = (
   ref: PrRef,
   reviewPayload: ReviewPayload,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
-): void => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
-  const existing = readCacheFileRaw(ref, host, deps);
-  if (!existing) return;
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult => {
+  if (context.viewerStale) {
+    return { outcome: "stale-aborted" };
+  }
+  if (deps.account.generation() !== context.generation) {
+    return { outcome: "stale-aborted" };
+  }
+  const normHost = normalizeHost(host);
+  const existing = readCacheFileRaw(ref, normHost, deps);
+  if (!existing) return { outcome: "stale-aborted" };
+
+  if (existing.principal && context.principal) {
+    if (
+      existing.principal.host !== context.principal.host ||
+      existing.principal.userId !== context.principal.userId
+    ) {
+      return { outcome: "stale-aborted" };
+    }
+  }
+
   existing.reviewPayload = reviewPayload;
-  writeCacheFileAtomic(ref, existing, host, deps);
+  return writeCacheFileAtomicWithResult(ref, existing, normHost, deps, context);
 };
 
 /** Clears the cached review payload, forcing the next review read to fetch fresh from GitHub. */
 export const invalidateReviewPayload = (
   ref: PrRef,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
-): void => {
-  const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
-  const existing = readCacheFileRaw(ref, host, deps);
-  if (!existing || existing.reviewPayload === undefined) return;
+  host: string,
+  deps: SessionWriterDeps,
+  context: SessionWriteContext,
+): SessionWriteResult => {
+  if (context.viewerStale) {
+    return { outcome: "stale-aborted" };
+  }
+  if (deps.account.generation() !== context.generation) {
+    return { outcome: "stale-aborted" };
+  }
+  const normHost = normalizeHost(host);
+  const existing = readCacheFileRaw(ref, normHost, deps);
+  if (!existing || existing.reviewPayload === undefined) return { outcome: "written" };
+
+  if (existing.principal && context.principal) {
+    if (
+      existing.principal.host !== context.principal.host ||
+      existing.principal.userId !== context.principal.userId
+    ) {
+      return { outcome: "stale-aborted" };
+    }
+  }
+
   delete existing.reviewPayload;
-  writeCacheFileAtomic(ref, existing, host, deps);
+  return writeCacheFileAtomicWithResult(ref, existing, normHost, deps, context);
 };
 
 /** Completely removes the session cache file for a PR (e.g. when clone was evicted). */
 export const deleteSession = (
   ref: PrRef,
-  hostOrDeps?: string | SessionCacheDeps,
-  explicitDeps?: SessionCacheDeps,
+  hostOrDeps?: string | SessionFileOps,
+  explicitDeps?: SessionFileOps,
 ): void => {
   const { host, deps } = resolveHostAndDeps(hostOrDeps, explicitDeps);
   const file = sessionCacheFile(ref, host, deps);

@@ -10,13 +10,15 @@ import {
   requestScopes,
   routeScopeParams,
 } from "../src/server.ts";
-import { resolvedScope } from "../src/scopeResolver.ts";
+import { resolvedScope, createScopeDeps } from "../src/scopeResolver.ts";
 import { runSearch, searchSourcesFor } from "../src/diffSearch.ts";
 import type { Session } from "../src/review.ts";
 import { flakyGit } from "./helpers/flakyGit.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
 import { withLedger } from "./helpers/ledger.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const url = (query: string) => new URL(`http://x/api/pr/o/r/1/search?${query}`);
 const opts = (q: string, mode: string, path: string | null = null) => ({
@@ -29,6 +31,9 @@ const opts = (q: string, mode: string, path: string | null = null) => ({
 const p2Session = (t: import("node:test").TestContext) => {
   const dir = tmpDir(t, "scopeRequest-");
   const { p2, root: repo } = buildShapes(dir);
+  const account = fakeAccount();
+  const scope = createDisposerScope();
+  const scopeDeps = createScopeDeps({ account, scope });
   const session = {
     dir,
     repo: "owner/repo",
@@ -39,6 +44,13 @@ const p2Session = (t: import("node:test").TestContext) => {
     base: p2.base,
     head: p2.change3,
     pr: { commits: p2.commits.map((oid) => ({ oid })) },
+    owner: { scope, account },
+    account,
+    deps: {
+      account,
+      scope,
+      scopeDeps,
+    },
   };
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   const sess = session as any as Session;
@@ -142,6 +154,8 @@ void test("with whitespace hidden, a whitespace-only file is still in the diff",
   writeFileSync(join(root, "real.ts"), "y\n");
   commit("head");
   const head = shell(root, "git rev-parse HEAD").trim();
+  const scope = createDisposerScope();
+  const account = fakeAccount();
   // oxlint-disable-next-line no-unsafe-type-assertion -- test double
   const session = {
     dir: root,
@@ -153,6 +167,8 @@ void test("with whitespace hidden, a whitespace-only file is still in the diff",
     base,
     head,
     pr: { commits: [{ oid: head }] },
+    owner: { scope, account },
+    account,
   } as any as Session;
   const resolved = await resolvedScope(session, "head");
   const shown = await runSearch(

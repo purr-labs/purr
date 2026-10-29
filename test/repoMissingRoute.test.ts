@@ -162,17 +162,18 @@ void test("a clone evicted out from under a live session never serves a silent 2
   );
   assert.equal(diff.status, 503);
   const diffBody = await json<{ error: string; code: string }>(diff);
-  assert.equal(diffBody.code, "repo_missing");
-  assert.match(diffBody.error, /clone is gone/);
+  assert.equal(diffBody.code, "local-copy-gone");
+  assert.match(diffBody.error, /purr's local copy of this PR is gone/);
   assert.equal(
     gh.requests().length,
     callsBeforeDiff,
     "the repo-missing path is fs-only — it never calls gh",
   );
 
-  // 4. And the previously-cached session was invalidated as part of
-  //    reporting this — `sessions.invalidate` — rather than left to serve
-  //    the same gone directory to the NEXT request too.
+  // 4. And the session was marked gone — `sessions.markGone` — rather than
+  //    rebuilt or left to serve the gone directory.
   const lines = await fetch(`${pr}/lines?path=file.txt&rev=${headOid}&from=1&to=1`);
-  assert.notEqual(lines.status, 200, "GET lines must not serve an empty line array either");
+  assert.equal(lines.status, 503);
+  const linesBody = await json<{ code: string }>(lines);
+  assert.equal(linesBody.code, "local-copy-gone");
 });

@@ -34,6 +34,7 @@ import type { ReviewState } from "../src/state.ts";
 import { withLedger } from "./helpers/ledger.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { withEnv } from "./helpers/env.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 /* ------------------------------------------------------------ diff parsing */
 
@@ -909,21 +910,30 @@ void test("gitOrNull tells 'the repo dir is gone' apart from 'git ran and found 
   await assert.rejects(() => fileContentAt(head, "src/stable.ts", root), RepoMissingError);
 });
 
-void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async (t) => {
-  const { root, base, head } = buildWhitespaceFixture(t);
-  const { diffFor } = await import("../src/review.ts");
-  const fakeSession = {
+const makeFakeSession = (
+  root: string,
+  base: string,
+  head: string,
+): import("../src/review.ts").Session => {
+  const scope = createDisposerScope();
+  const account = fakeAccount();
+  return {
     repo: "o/r",
-    // Only base/head/dir are read by diffFor.
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double
     pr: {} as import("../src/review.ts").Session["pr"],
     head,
     base,
     ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
     dir: root,
-    account: fakeAccount(),
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  } as import("../src/review.ts").Session;
+    owner: { scope, account },
+    account,
+  };
+};
+
+void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an otherwise-real diff", async (t) => {
+  const { root, base, head } = buildWhitespaceFixture(t);
+  const { diffFor } = await import("../src/review.ts");
+  const fakeSession = makeFakeSession(root, base, head);
 
   const { resolvedScope } = await import("../src/scopeResolver.ts");
   const scope = await resolvedScope(fakeSession, null);
@@ -961,17 +971,7 @@ void test("diffFor flags whitespaceOnly only when hiding whitespace emptied an o
 void test("shapeFor names each file's change regions and counts its changed lines by length", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const { diffFor, shapeFor } = await import("../src/review.ts");
-  const fakeSession = {
-    repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
-    head,
-    base,
-    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-    dir: root,
-    account: fakeAccount(),
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  } as import("../src/review.ts").Session;
+  const fakeSession = makeFakeSession(root, base, head);
   const { resolvedScope } = await import("../src/scopeResolver.ts");
   const scope = await resolvedScope(fakeSession, null);
   const shape = await shapeFor(fakeSession, { scope, ignoreWhitespace: false });
@@ -1005,17 +1005,7 @@ void test("shapeFor names each file's change regions and counts its changed line
 void test("diffFor and diffsFor leave the event loop free while git runs", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const { diffFor, diffsFor } = await import("../src/review.ts");
-  const fakeSession = {
-    repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
-    head,
-    base,
-    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-    dir: root,
-    account: fakeAccount(),
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  } as import("../src/review.ts").Session;
+  const fakeSession = makeFakeSession(root, base, head);
   const { resolvedScope } = await import("../src/scopeResolver.ts");
   const scope = await resolvedScope(fakeSession, null);
   for (const run of [
@@ -1034,17 +1024,7 @@ void test("diffFor and diffsFor leave the event loop free while git runs", async
 void test("diffsFor answers each path exactly as diffFor does for that path alone", async (t) => {
   const { root, base, head } = buildWhitespaceFixture(t);
   const { diffFor, diffsFor } = await import("../src/review.ts");
-  const fakeSession = {
-    repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
-    head,
-    base,
-    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-    dir: root,
-    account: fakeAccount(),
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  } as import("../src/review.ts").Session;
+  const fakeSession = makeFakeSession(root, base, head);
   const { resolvedScope } = await import("../src/scopeResolver.ts");
   const scope = await resolvedScope(fakeSession, null);
   for (const ignoreWhitespace of [true, false]) {
@@ -1085,18 +1065,7 @@ void test("diffFor detects renames without changes and with changes when queried
   const head = shell(root, "git rev-parse HEAD").trim();
 
   const { diffFor } = await import("../src/review.ts");
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const fakeSession = {
-    repo: "o/r",
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-    pr: {} as import("../src/review.ts").Session["pr"],
-    head,
-    base,
-    ...withLedger({ collapsed: [], notes: [], marks: [], acks: [] }, { repo: "o/r", number: 1 }),
-    dir: root,
-    account: fakeAccount(),
-    // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  } as import("../src/review.ts").Session;
+  const fakeSession = makeFakeSession(root, base, head);
 
   const { resolvedScope } = await import("../src/scopeResolver.ts");
   const scope = await resolvedScope(fakeSession, null);

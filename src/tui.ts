@@ -14,7 +14,7 @@ import { applyReviewWrite } from "./reviewWrites.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "./whitespaceMode.ts";
 import { HEAD_SCOPE } from "@purr/scope";
 import * as git from "./git.ts";
-import { ensureScope, resolvedScope } from "./scopeResolver.ts";
+import { createScopeDeps, ensureScope, resolvedScope } from "./scopeResolver.ts";
 import type {
   CommitView,
   FileStatus,
@@ -27,6 +27,7 @@ import { VIEWERS, resolveViewer, availableViewers } from "./viewers.ts";
 import type { Viewer } from "./viewers.ts";
 import { style } from "./ansiStyle.ts";
 import { terminalSafe } from "./terminalText.ts";
+import { createDisposerScope } from "./cache.ts";
 
 const ESC = "\x1b[";
 const ALT_ON = `${ESC}?1049h`;
@@ -265,9 +266,17 @@ export const runTui = async ({
   const github = explicitGithub ?? context?.github;
   const connectivity = explicitConnectivity ?? context?.connectivity;
   if (!github || !connectivity) throw new Error("runTui requires github and connectivity");
+  const tuiScope = context?.scope ? context.scope : createDisposerScope();
+  const tuiScopeDeps = createScopeDeps({
+    connectivity,
+    account: github.account,
+    scope: tuiScope,
+  });
   const reviewDeps: review.ReviewDeps = {
     github,
     connectivity,
+    scope: tuiScope,
+    scopeDeps: tuiScopeDeps,
   };
   const session = await review.openSession(target, owners, reviewDeps);
   const [owner = "", repo = ""] = session.repo.toLowerCase().split("/");
@@ -354,8 +363,8 @@ export const runTui = async ({
     if (!file) return;
     const s = scope();
     const rawScope = s.oid ? { kind: "commit" as const, oid: s.oid } : { kind: "head" as const };
-    await ensureScope(session, rawScope);
-    const { left: base, right: head } = await resolvedScope(session, rawScope);
+    await ensureScope(session, rawScope, tuiScopeDeps);
+    const { left: base, right: head } = await resolvedScope(session, rawScope, tuiScopeDeps);
     const range = [base, head];
     const diff = await git.rawDiffOrNull({
       base,

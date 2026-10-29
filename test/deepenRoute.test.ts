@@ -22,7 +22,7 @@ import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import { cloneCachePath, isManagedCloneDir } from "../src/sessions.ts";
 import type { SessionManager } from "../src/sessions.ts";
 import { createDeepener } from "../src/deepen.ts";
-import type { Deepener } from "../src/deepen.ts";
+import type { Deepener, DeepenerOptions } from "../src/deepen.ts";
 import {
   DEFAULT_POLICY,
   assertEvictable,
@@ -32,7 +32,17 @@ import {
   planEviction,
   savePolicy,
   scanCache,
+  type StorageJanitorOptions,
 } from "../src/storage.ts";
+import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
+
+const createDeepenerScoped = (
+  options: Omit<DeepenerOptions, "scope"> & { scope?: DisposerScope },
+): Deepener => createDeepener({ scope: options.scope ?? createDisposerScope(), ...options });
+const createStorageJanitorScoped = (
+  options: Partial<StorageJanitorOptions> = {},
+): ReturnType<typeof createStorageJanitor> =>
+  createStorageJanitor({ scope: options.scope ?? createDisposerScope(), ...options });
 import { fetchPullRequest } from "../src/git.ts";
 import type { ClonePayload, StoragePayload, StoragePolicy } from "@purr/api-types";
 
@@ -94,7 +104,10 @@ const startTestServer = async (
 void test("GET /api/storage/clone: 404 clone_missing for an unknown repo, and no gh call at all", async (t) => {
   useTempEnv(t);
   const gh = fakeGitHub(t, { defaultDeny: true });
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(null), github: gh.github });
+  const deepen = createDeepenerScoped({
+    commitsTotal: () => Promise.resolve(null),
+    github: gh.github,
+  });
   const base = await startTestServer(t, { deepen, gh });
 
   const missing = await fetch(`${base}/api/storage/clone/octo/never-opened`);
@@ -150,7 +163,10 @@ void test("GET /api/storage/clone reports a real shallow clone, and POST starts 
     { dir, managed: true, mergeBase: fixture.mergeBase, account: gh.account },
   );
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(21), github: gh.github });
+  const deepen = createDeepenerScoped({
+    commitsTotal: () => Promise.resolve(21),
+    github: gh.github,
+  });
   const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
 
@@ -206,13 +222,13 @@ void test("GET /api/storage reflects a download the instant it starts, whatever 
   );
 
   // A step that never settles, so the job stays `deepening` for the whole test.
-  const deepen = createDeepener({
+  const deepen = createDeepenerScoped({
     github: gh.github,
     commitsTotal: () => Promise.resolve(9),
     spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
   });
   t.after(() => deepen.stopAll());
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   storage.attachDeepen(() => deepen.activeDirs());
   storage.attachCloneState((cloneDir, repo) => deepen.state(cloneDir, repo));
   const base = await startTestServer(t, { deepen, storage, gh });
@@ -262,7 +278,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
   utimesSync(dir, old, old);
 
   // A job in flight, held open by a step that never settles.
-  const deepen = createDeepener({
+  const deepen = createDeepenerScoped({
     github: gh.github,
     commitsTotal: () => Promise.resolve(9),
     spawn: () => ({ done: new Promise(() => {}), kill: () => {} }),
@@ -303,9 +319,11 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     openRefs: () => [],
     peek: () => undefined,
     peekEntry: () => undefined,
+    markGone: () => {},
+    isGone: () => false,
   };
 
-  const withoutDeepen = createStorageJanitor();
+  const withoutDeepen = createStorageJanitorScoped();
   withoutDeepen.attachSessions(noSessions);
   assert.deepEqual(
     (await withoutDeepen.gc({ dryRun: true })).evicted.map((item) => item.repo),
@@ -313,7 +331,7 @@ void test("a dir with a job in flight is protected from eviction, however idle i
     "with nothing attached, the janitor would sweep it",
   );
 
-  const withDeepen = createStorageJanitor();
+  const withDeepen = createStorageJanitorScoped();
   withDeepen.attachSessions(noSessions);
   withDeepen.attachDeepen(() => deepen.activeDirs());
   const planned = await withDeepen.gc({ dryRun: true });
@@ -355,7 +373,7 @@ void test("storage.json: history round-trips, a pre-feature file reads as after-
 
   // Through the route: `history` persists, and a body that omits it leaves the
   // saved value alone rather than resetting it.
-  const storage = createStorageJanitor();
+  const storage = createStorageJanitorScoped();
   const base = await startTestServer(t, { storage, gh });
   const put = async (body: unknown): Promise<StoragePolicy> =>
     json<StoragePolicy>(
@@ -405,7 +423,10 @@ void test("a symlinked cache slot is refused by both clone verbs — purr never 
   mkdirSync(join(slot, ".."), { recursive: true });
   symlinkSync(own, slot);
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(11), github: gh.github });
+  const deepen = createDeepenerScoped({
+    commitsTotal: () => Promise.resolve(11),
+    github: gh.github,
+  });
   const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${fixture.owner}/${fixture.repo}`;
 
@@ -462,7 +483,10 @@ void test("a cache slot that is a git WORKTREE of the user's repo is refused too
   );
   assert.equal(isManagedCloneDir(slot), false, "purr must not claim to own a worktree");
 
-  const deepen = createDeepener({ commitsTotal: () => Promise.resolve(2), github: gh.github });
+  const deepen = createDeepenerScoped({
+    commitsTotal: () => Promise.resolve(2),
+    github: gh.github,
+  });
   const base = await startTestServer(t, { deepen, gh });
   const path = `${base}/api/storage/clone/${owner}/${repo}`;
   for (const [label, response] of [
@@ -495,7 +519,7 @@ void test("POST …/cancel stops a running download and leaves it resumable", as
   );
 
   // A step that never settles on its own, so the cancel is what ends it.
-  const deepen = createDeepener({
+  const deepen = createDeepenerScoped({
     github: gh.github,
     commitsTotal: () => Promise.resolve(21),
     spawn: () => {

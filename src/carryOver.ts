@@ -33,6 +33,8 @@ export interface CarryOverEnv {
   online: boolean;
   /** A shallow clone cannot be trusted to fetch history by oid: no fetch is tried. */
   shallow: boolean;
+  /** True when a persisted content-mode fetch failure is eligible to retry (once per head per account generation). */
+  retryFetch?: boolean;
 }
 
 /** One record's carried lines at one place: written as a mark with `on: true`. */
@@ -95,6 +97,7 @@ export interface CarryOverPlan {
   unmatched: number;
   sources: CarrySource[];
   names: CarryNamePlan[];
+  stillCurrent?: () => boolean;
 }
 
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
@@ -144,6 +147,7 @@ export const needsCarryOver = async (
     if (e.incomplete) return false;
     if (e.mode === "content" && e.reason === "offline" && env.online) return false;
     if (e.mode === "content" && e.reason === "shallow" && !env.shallow) return false;
+    if (e.mode === "content" && e.reason === "fetch" && env.retryFetch) return false;
     const covered = new Set(e.revisions);
     return revisions.every((r) => covered.has(r));
   });
@@ -278,6 +282,7 @@ export const planCarryOver = async (
     for (const oid of absent) {
       const outcome = await git.fetchOidOutcome(oid, dir, {
         account: session.account,
+        scope: session.owner?.scope,
       });
       if (outcome === "fetched") absent.delete(oid);
       if (outcome === "unreachable") {

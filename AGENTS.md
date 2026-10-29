@@ -55,6 +55,10 @@ Purr routinely handles PRs with 200+ files and 30,000+ lines (e.g. PR #153). Cod
 - Memoize heavy row blocks (`FileDiffBody`, `SplitRows`, `UnifiedRows`, `SectionHeader`).
 - Cache file list lookups with `WeakMap` or precomputed index maps (`web/src/lib/files.ts`) to avoid $O(\text{sections} \times \text{files})$ scans on every render pass.
 
+### 2.6 Cache Discipline: Derived Data and Account Scope
+
+Derived data kept across requests goes through `createCache` (`src/cache.ts`); it is reset by the account and never stores an answer from an older account generation. Controllers holding account-dependent state register with `registerAccountScoped`. See `docs/superpowers/specs/2026-10-20-cache-discipline-design.md`.
+
 ---
 
 ## 3. Scroll Preservation & Viewport Invariants

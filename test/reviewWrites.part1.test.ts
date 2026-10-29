@@ -454,3 +454,62 @@ void test("every session of one PR shares its records: a write on the replaced s
   });
   assert.ok(swappedIn.state.marks.length > 0, "the swapped-in session has the write");
 });
+
+void test("review write: an abandoned stillCurrent write is not retried, changes no records, emits no success event; a revision conflict with stillCurrent true is still retried", async (t) => {
+  const root = initRepo(t, "purr-write-stillcurrent-");
+  const base = commitTree(root, { "a.ts": "1\n" }, "base");
+  const c1 = commitTree(root, { "a.ts": "2\n" }, "c1");
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = tmpDir(t, "purr-write-stillcurrent-state-");
+  t.after(() => {
+    process.env.PURR_STATE_DIR = prev;
+  });
+  const state = store.load("octo/smoke", 1);
+  const session = sessionFor(root, [base, c1], state);
+
+  // 1. Abandoned stillCurrent write
+  let attempts = 0;
+  const writeAbandoned: ReviewWrite = {
+    scope: "head",
+    expectedHead: c1,
+    mode: "shown",
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+    stillCurrent: () => {
+      attempts++;
+      return false;
+    },
+  };
+  const resAbandoned = await applyReviewWrite(session, writeAbandoned);
+  assert.equal(attempts, 1, "abandoned write is not retried");
+  assert.deepEqual(resAbandoned.headChanges, [], "no headChanges (no success event)");
+  assert.equal(resAbandoned.response.transactionId, "", "no Undo entry");
+  assert.deepEqual(session.state.marks, [], "no marks added");
+  assert.deepEqual(session.state.acks, [], "no acks added");
+
+  // 2. Revision conflict with stillCurrent true is still retried
+  let publishCount = 0;
+  const origPublish = session.ledger.publish.bind(session.ledger);
+  let interleaved = false;
+  session.ledger.publish = async (change) => {
+    publishCount++;
+    if (!interleaved) {
+      interleaved = true;
+      await origPublish({ install: () => {} });
+    }
+    return origPublish(change);
+  };
+
+  const writeRetry: ReviewWrite = {
+    scope: "head",
+    expectedHead: c1,
+    mode: "shown",
+    changes: [],
+    files: [{ path: "a.ts", reviewed: true }],
+    stillCurrent: () => true,
+  };
+  const resRetry = await applyReviewWrite(session, writeRetry);
+  assert.ok(publishCount > 1, "retried after revision conflict");
+  assert.ok(resRetry.headChanges.length > 0, "changes emitted on successful retry");
+  assert.ok(session.state.acks.length > 0 || session.state.marks.length > 0, "records changed");
+});

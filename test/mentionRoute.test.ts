@@ -165,7 +165,10 @@ const respondReviewPayload = (
 void test("mentionParticipants returns just the author when there is no other activity", async (t) => {
   const gh = fakeGitHub(t);
   respondReviewPayload(gh);
-  assert.deepEqual(await mentionParticipants(fakeSession(gh)), [{ login: "pr-author" }]);
+  assert.deepEqual(await mentionParticipants(fakeSession(gh)), {
+    kind: "ok",
+    value: [{ login: "pr-author" }],
+  });
 });
 
 void test("mentionParticipants adds thread and conversation commenters, deduped and author-excluded", async (t) => {
@@ -174,8 +177,11 @@ void test("mentionParticipants adds thread and conversation commenters, deduped 
     threadAuthors: ["alice", "bob", "alice"],
     conversationAuthors: ["bob", "pr-author"],
   });
-  const users = await mentionParticipants(fakeSession(gh));
-  assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }]);
+  const res = await mentionParticipants(fakeSession(gh));
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "pr-author" }, { login: "alice" }, { login: "bob" }],
+  });
 });
 
 void test("mentionParticipants adds a timeline review's author even with no inline comments, tagged kind/url from its real __typename", async (t) => {
@@ -190,15 +196,18 @@ void test("mentionParticipants adds a timeline review's author even with no inli
     reviewAuthors: ["copilot-pull-request-reviewer"],
     botLogins: new Set(["copilot-pull-request-reviewer"]),
   });
-  const users = await mentionParticipants(fakeSession(gh));
-  assert.deepEqual(users, [
-    { login: "pr-author" },
-    {
-      login: "copilot-pull-request-reviewer",
-      kind: "bot",
-      url: "https://github.com/apps/copilot-pull-request-reviewer",
-    },
-  ]);
+  const res = await mentionParticipants(fakeSession(gh));
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [
+      { login: "pr-author" },
+      {
+        login: "copilot-pull-request-reviewer",
+        kind: "bot",
+        url: "https://github.com/apps/copilot-pull-request-reviewer",
+      },
+    ],
+  });
 });
 
 void test("mentionParticipants dedupes a reviewer who ALSO left inline comments — one row, not two", async (t) => {
@@ -207,8 +216,11 @@ void test("mentionParticipants dedupes a reviewer who ALSO left inline comments 
     threadAuthors: ["alice"],
     reviewAuthors: ["alice"],
   });
-  const users = await mentionParticipants(fakeSession(gh));
-  assert.deepEqual(users, [{ login: "pr-author" }, { login: "alice" }]);
+  const res = await mentionParticipants(fakeSession(gh));
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "pr-author" }, { login: "alice" }],
+  });
 });
 
 void test("mentionParticipants leaves a REAL User un-badged even when her login collides with a well-known bot's", async (t) => {
@@ -218,8 +230,11 @@ void test("mentionParticipants leaves a REAL User un-badged even when her login 
   // her comment says `User` — `mentionParticipants` must take that at face
   // value and never infer "bot" from the login string alone.
   respondReviewPayload(gh, { conversationAuthors: ["claude"] });
-  const users = await mentionParticipants(fakeSession(gh));
-  assert.deepEqual(users, [{ login: "pr-author" }, { login: "claude" }]);
+  const res = await mentionParticipants(fakeSession(gh));
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "pr-author" }, { login: "claude" }],
+  });
 });
 
 void test("mentionParticipants badges/links a bot-authored PR's own author (e.g. Dependabot-opened)", async (t) => {
@@ -230,18 +245,22 @@ void test("mentionParticipants badges/links a bot-authored PR's own author (e.g.
     is_bot: true,
     url: "https://github.com/apps/dependabot",
   });
-  const users = await mentionParticipants(session);
-  assert.deepEqual(users, [
-    { login: "dependabot", kind: "bot", url: "https://github.com/apps/dependabot" },
-  ]);
+  const res = await mentionParticipants(session);
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "dependabot", kind: "bot", url: "https://github.com/apps/dependabot" }],
+  });
 });
 
 void test("mentionParticipants leaves a human PR author exactly as before (no kind/url)", async (t) => {
   const gh = fakeGitHub(t);
   respondReviewPayload(gh);
   const session = fakeSession(gh, { login: "pr-author", is_bot: false });
-  const users = await mentionParticipants(session);
-  assert.deepEqual(users, [{ login: "pr-author" }]);
+  const res = await mentionParticipants(session);
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "pr-author" }],
+  });
 });
 
 void test("mentionParticipants returns no author candidate for a deleted/ghost account (author: null), without throwing", async (t) => {
@@ -251,8 +270,11 @@ void test("mentionParticipants returns no author candidate for a deleted/ghost a
   // path, a real TypeError that failed opening the PR outright.
   const gh = fakeGitHub(t);
   respondReviewPayload(gh, { conversationAuthors: ["alice"] });
-  const users = await mentionParticipants(fakeSession(gh, null));
-  assert.deepEqual(users, [{ login: "alice" }]);
+  const res = await mentionParticipants(fakeSession(gh, null));
+  assert.deepEqual(res, {
+    kind: "ok",
+    value: [{ login: "alice" }],
+  });
 });
 
 void test("mentionParticipants degrades to just the author when the review payload fetch fails", async (t) => {
@@ -264,6 +286,9 @@ void test("mentionParticipants degrades to just the author when the review paylo
     { status: 500, body: { message: "API error" } },
     { status: 500, body: { message: "API error" } },
   );
-  const users = await mentionParticipants(fakeSession(gh));
-  assert.deepEqual(users, [{ login: "pr-author" }]);
+  const res = await mentionParticipants(fakeSession(gh));
+  assert.deepEqual(res, {
+    kind: "failure",
+    value: [{ login: "pr-author" }],
+  });
 });

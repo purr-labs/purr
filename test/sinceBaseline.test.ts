@@ -13,17 +13,21 @@ import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { buildSinceScenarios, patchLines } from "./helpers/sinceScenarios.ts";
 import { buildShapes } from "./helpers/prRelativeScenarios.ts";
+import { defaultPrRelativeDeps } from "../src/prRelative.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import {
-  defaultScopeDeps,
+  createScopeResolver,
   ensureScope,
   ensureScopes,
   ensureScopeRevs,
   knownScopeRevs,
   resolvedScope,
   type ScopeDeps,
+  type ScopeSession,
 } from "../src/scopeResolver.ts";
 import * as git from "../src/git.ts";
 import { mergeTreeWriteTree } from "../src/git.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 const sh = (cwd: string, command: string): string =>
   execFileSync("/bin/sh", ["-c", command], { cwd, encoding: "utf8" }).trim();
@@ -31,18 +35,49 @@ const commit = (cwd: string, message: string): string => {
   sh(cwd, `git add -A && git -c user.email=t@t -c user.name=t commit -qm '${message}'`);
   return sh(cwd, "git rev-parse HEAD");
 };
-const mockSession = (dir: string, base: string, head: string, reviewed?: string): any => ({
+const mockSession = (
+  dir: string,
+  base: string,
+  head: string,
+  reviewed?: string,
+  scope = createDisposerScope(),
+  account = fakeAccount(),
+): ScopeSession => ({
   dir,
   base,
   head,
   pr: { commits: [{ oid: head }, ...(reviewed ? [{ oid: reviewed }] : [])] },
+  owner: { scope, account },
+  account,
 });
 
-const offlineDeps = (overrides: Partial<ScopeDeps> = {}): ScopeDeps => ({
-  ...defaultScopeDeps,
-  fetchOid: async () => false,
-  ...overrides,
-});
+const isSession = (s: unknown): s is ScopeSession =>
+  typeof s === "object" && s !== null && "head" in s;
+
+const offlineDeps = (
+  sessionOrOverrides?: ScopeSession | Partial<ScopeDeps>,
+  maybeOverrides?: Partial<ScopeDeps>,
+): ScopeDeps => {
+  const session = isSession(sessionOrOverrides) ? sessionOrOverrides : undefined;
+  const overrides = isSession(sessionOrOverrides) ? maybeOverrides : sessionOrOverrides;
+  const account = session?.account ?? overrides?.account ?? fakeAccount();
+  const scope = session?.owner?.scope ?? overrides?.scope ?? createDisposerScope();
+  const resolver =
+    overrides?.resolver ?? (account && scope ? createScopeResolver({ account, scope }) : undefined);
+  const result: ScopeDeps = {
+    mergeTree: defaultPrRelativeDeps.mergeTree,
+    fetchOid: async () => false,
+    isOnline: () => true,
+    account,
+    scope,
+    ...(resolver ? { resolver } : {}),
+    ...overrides,
+  };
+  if (overrides) {
+    Object.defineProperties(result, Object.getOwnPropertyDescriptors(overrides));
+  }
+  return result;
+};
 
 void test("the seven GitHub-verified scenarios resolve to GitHub's (or the replay's) answer", async (t) => {
   const root = tmpDir(t, "purr-since-scenarios-");
@@ -317,13 +352,12 @@ void test("mergeTree is called with the author's side FIRST (reviewed, base), pl
   await ensureScope(
     session,
     { kind: "since", oid: s2.reviewed },
-    {
-      ...defaultScopeDeps,
+    offlineDeps({
       mergeTree: async (ours, theirs, dir, options) => {
         calls.push([ours, theirs, String(options?.favorOurs === true)]);
         return git.mergeTreeWriteTree(ours, theirs, dir, options);
       },
-    },
+    }),
   );
   // A clean replay is the plain merge alone: -X ours only runs on a conflict.
   assert.deepEqual(calls, [[s2.reviewed, s2.base, "false"]]);
@@ -411,14 +445,13 @@ void test("offline, a missing R is unavailable/offline and no fetch is attempted
   const r = await ensureScope(
     mockSession(root, init, init, "a".repeat(40)),
     { kind: "since", oid: "a".repeat(40) },
-    {
-      ...defaultScopeDeps,
+    offlineDeps({
       isOnline: () => false,
       fetchOid: async () => {
         fetched += 1;
         return false;
       },
-    },
+    }),
   );
   assert.equal(r.reason, "offline");
   assert.equal(fetched, 0);
@@ -438,8 +471,7 @@ void test("a depth-limited clone never runs merge-tree and never fetches: approx
   const r = await ensureScope(
     mockSession(clone, s2.base, s2.head, s2.reviewed),
     { kind: "since", oid: s2.reviewed },
-    {
-      ...defaultScopeDeps,
+    offlineDeps({
       mergeTree: async (...args) => {
         merged += 1;
         return mergeTreeWriteTree(...args);
@@ -448,7 +480,7 @@ void test("a depth-limited clone never runs merge-tree and never fetches: approx
         fetched += 1;
         return false;
       },
-    },
+    }),
   );
   assert.equal(r.baseline, "approximate");
   assert.equal(r.reason, "shallow");
@@ -461,7 +493,7 @@ void test("ensureScope is single-flight per session and R, and cached for sync r
   const s2 = buildSinceScenarios(root)[1]!;
   const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
   let merged = 0;
-  const deps = offlineDeps({
+  const deps = offlineDeps(session, {
     mergeTree: async (...args) => {
       merged += 1;
       return mergeTreeWriteTree(...args);
@@ -482,7 +514,7 @@ void test("a pruned baseline tree is regenerated on the next ensure", async (t) 
   const s2 = buildSinceScenarios(root)[1]!;
   const session: any = mockSession(root, s2.base, s2.head, s2.reviewed);
   let merged = 0;
-  const deps = offlineDeps({
+  const deps = offlineDeps(session, {
     mergeTree: async (...args) => {
       merged += 1;
       return mergeTreeWriteTree(...args);
@@ -517,8 +549,7 @@ void test("a depth-limited clone missing R never fetches it: unavailable/shallow
   const r = await ensureScope(
     mockSession(clone, base, head, s3.reviewed),
     { kind: "since", oid: s3.reviewed },
-    {
-      ...defaultScopeDeps,
+    offlineDeps({
       isOnline: () => true,
       mergeTree: async (...args) => {
         merged += 1;
@@ -528,7 +559,7 @@ void test("a depth-limited clone missing R never fetches it: unavailable/shallow
         fetched += 1;
         return false;
       },
-    },
+    }),
   );
   assert.equal(r.baseline, "unavailable");
   assert.equal(r.reason, "shallow");
@@ -542,7 +573,7 @@ void test("a pruned R with T still present keeps the replay; a failed re-fetch o
   const session: any = mockSession(root, s4.base, s4.head, s4.reviewed);
   let fetched = 0;
   let merged = 0;
-  const deps = offlineDeps({
+  const deps = offlineDeps(session, {
     isOnline: () => true,
     fetchOid: async () => {
       fetched += 1;
@@ -584,7 +615,7 @@ void test("a pruned R that re-fetches keeps the replay and its provenance", asyn
   const objectPath = join(root, ".git", "objects", s4.reviewed.slice(0, 2), s4.reviewed.slice(2));
   const saved = readFileSync(objectPath);
   let fetched = 0;
-  const deps = offlineDeps({
+  const deps = offlineDeps(session, {
     isOnline: () => true,
     fetchOid: async () => {
       fetched += 1;
@@ -607,7 +638,7 @@ void test("ensureScopeRevs regenerates the resolution a revision-only read names
   const [, s2, , s4] = buildSinceScenarios(root);
   const session: any = mockSession(root, s2!.base, s2!.head, s2!.reviewed);
   let merged = 0;
-  const deps = offlineDeps({
+  const deps = offlineDeps(session, {
     mergeTree: async (...args) => {
       merged += 1;
       return mergeTreeWriteTree(...args);

@@ -46,7 +46,7 @@ export const DETECTOR_VERSION = "v1";
  * - If the change is cosmetic: update DETECTOR_SOURCE_HASH and keep the version.
  */
 export const DETECTOR_SOURCE_HASH =
-  "f993c46ce8e5d5c453db4ef2fb498c5b469d641c64547eb6886edb86b60f8d00";
+  "c1c45821ddf71cb1007fdfce20a4aef1c8ee41b64cac49407e60eeb9aed87265";
 
 export interface MoveDetectionOptions {
   /** Minimum number of contiguous lines required to form a move candidate. Defaults to 3. */
@@ -124,6 +124,7 @@ export const MAX_COPY_TARGET_COUNT = 3;
  * Language-agnostic stoplist of common keywords and control flow tokens
  * ignored when calculating identifier diversity for copy groups.
  */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: identifier stoplist
 export const IDENTIFIER_STOPLIST: ReadonlySet<string> = new Set([
   "async",
   "await",

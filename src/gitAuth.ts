@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { Lease } from "./account/account.ts";
 import { defaultGitRunner, createGitRunner, type GitRunner, gitEnv } from "./git.ts";
 import { parseRepoUrl, defaultSshHostOf } from "./repoResolve.ts";
+import { createCache, type Cache, type DisposerScope } from "./cache.ts";
 
 export const isAllowlistedGitConfigKey = (key: string): boolean => {
   const lower = key.toLowerCase();
@@ -36,46 +37,70 @@ export const isAllowlistedGitConfigKey = (key: string): boolean => {
 
 const VALID_HOST_PATTERN = /^(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::[0-9]+)?$/i;
 
-let cachedPurrGitConfigPromise: Promise<string> | null = null;
-let resolvedPurrGitConfigPath: string | null = null;
+const createPurrGitConfigCache = (scope: DisposerScope): Cache<string, string> =>
+  createCache<string, string>(
+    {
+      name: "purr-git-config",
+      invalidation: {
+        on: "never",
+        why: "system git configuration allowlist is process-scoped",
+      },
+      okTtlMs: Infinity,
+      failureTtlMs: 0,
+      maxEntries: 1,
+    },
+    { scope },
+    (k) => k,
+  );
 
-export const resetPurrGitConfigForTests = (): void => {
-  cachedPurrGitConfigPromise = null;
-  resolvedPurrGitConfigPath = null;
+// oxlint-disable-next-line purr/no-adhoc-state -- index: purr git config caches by scope
+const purrGitConfigCaches = new WeakMap<DisposerScope, Cache<string, string>>();
+
+const purrGitConfigCacheOf = (scope: DisposerScope): Cache<string, string> => {
+  let cache = purrGitConfigCaches.get(scope);
+  if (!cache) {
+    cache = createPurrGitConfigCache(scope);
+    purrGitConfigCaches.set(scope, cache);
+  }
+  return cache;
 };
 
 /**
  * Path to a purr-written global config: ONLY allowlisted keys copied from the user's
  * effective global+system config — http.proxy, https.proxy, http.<url>.proxy,
  * http.sslCAInfo, http.<url>.sslCAInfo, http.sslCAPath, http.<url>.sslCAPath,
- * http.sslBackend, http.schannelCheckRevoke, http.version; cached per process.
+ * http.sslBackend, http.schannelCheckRevoke, http.version; cached per runtime scope.
  */
-export const purrGitConfig = (deps: { git: GitRunner }): Promise<string> => {
-  if (cachedPurrGitConfigPromise) return cachedPurrGitConfigPromise;
-  cachedPurrGitConfigPromise = (async () => {
+export const purrGitConfig = async (
+  scopeOrDeps: DisposerScope | { git?: GitRunner; scope: DisposerScope },
+): Promise<string> => {
+  const scope = "dispose" in scopeOrDeps ? scopeOrDeps : scopeOrDeps.scope;
+  const runner =
+    "dispose" in scopeOrDeps ? defaultGitRunner : (scopeOrDeps.git ?? defaultGitRunner);
+  const cache = purrGitConfigCacheOf(scope);
+  const answer = await cache.get("", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "purr-git-config-"));
     const configPath = join(configDir, "purr-global.gitconfig");
     writeFileSync(configPath, "");
 
-    const raw = await deps.git.tryRun(["config", "--includes", "--list", "--show-scope", "-z"]);
+    const raw = await runner.tryRun(["config", "--includes", "--list", "--show-scope", "-z"]);
     if (raw) {
       const tokens = raw.split("\0");
       for (let i = 0; i < tokens.length - 1; i += 2) {
-        const scope = tokens[i]!;
+        const tokenScope = tokens[i]!;
         const pair = tokens[i + 1]!;
-        if (scope !== "system" && scope !== "global") continue;
+        if (tokenScope !== "system" && tokenScope !== "global") continue;
         const newlineIdx = pair.indexOf("\n");
         const key = newlineIdx === -1 ? pair : pair.slice(0, newlineIdx);
         const value = newlineIdx === -1 ? "" : pair.slice(newlineIdx + 1);
         if (isAllowlistedGitConfigKey(key)) {
-          await deps.git.run(["config", "-f", configPath, "--add", key, value]);
+          await runner.run(["config", "-f", configPath, "--add", key, value]);
         }
       }
     }
-    resolvedPurrGitConfigPath = configPath;
-    return configPath;
-  })();
-  return cachedPurrGitConfigPromise;
+    return { kind: "ok", value: configPath };
+  });
+  return answer.value;
 };
 
 const INLINE_HELPER_SCRIPT =
@@ -124,10 +149,10 @@ export const gitAuth = (
   effectiveUrl: string,
   purrConfigPath?: string,
 ): { env: Record<string, string>; args: string[] } => {
-  const configPath = purrConfigPath ?? resolvedPurrGitConfigPath;
-  if (!configPath) {
-    throw new Error("purrGitConfig must be awaited before gitAuth");
+  if (!purrConfigPath) {
+    throw new Error("purrGitConfig path must be passed explicitly to gitAuth");
   }
+  const configPath = purrConfigPath;
 
   let parsedUrl: URL | null = null;
   try {

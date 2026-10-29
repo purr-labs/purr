@@ -11,11 +11,13 @@ import { join } from "node:path";
 import type { Server } from "node:http";
 
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
 import { lineMap, lineMapFromDiff } from "../src/git.ts";
 import { blobLinesFor } from "../src/review.ts";
 import type { Session } from "../src/review.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { startServer } from "../src/server.ts";
 import { resetForTests as resetConnectivity } from "../src/connectivity.ts";
 import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
@@ -35,8 +37,17 @@ void test("blobLinesFor: a 1-based inclusive slice, clipped at the file's end, e
   const rev = git(dir, "rev-parse", "HEAD");
   // Only `.dir` (plus the object's identity, for the per-session blob cache) is
   // read here.
-  // oxlint-disable-next-line no-unsafe-type-assertion -- test double
-  const session = { dir, head: rev, base: rev } as Session;
+  const scope = createDisposerScope();
+  const account = fakeAccount();
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test double
+  const session = {
+    dir,
+    head: rev,
+    base: rev,
+    owner: { scope, account },
+    account,
+    deps: { scope },
+  } as unknown as Session;
   const slice = (path: string, from: number, to: number): Promise<BlobLinesPayload> =>
     blobLinesFor(session, { rev, path, from, to });
   assert.deepEqual(await slice("f.txt", 2, 3), {

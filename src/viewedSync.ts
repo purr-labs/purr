@@ -19,6 +19,7 @@
 
 import type { GitHub } from "./github.ts";
 import type { SyncStatusPayload } from "@purr/api-types";
+import { registerAccountScoped, type DisposerScope } from "./cache.ts";
 import {
   AccountChangedError,
   isSamePrincipal,
@@ -132,12 +133,14 @@ export interface QueueViewedOptions {
 export interface ViewedSyncOptions {
   github?: GitHub;
   account?: Account;
+  scope?: DisposerScope;
 }
 
 const isStale = (state: PrSyncState): boolean => state.staleEpoch > state.reconciledEpoch;
 
 export const createViewedSync = (options: ViewedSyncOptions = {}) => {
   const account = options.account ?? options.github?.account;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: viewed sync state by PR key
   const statesByKey = new Map<string, PrSyncState>();
 
   const currentOrLastKnownPrincipal = (): Principal | null => {
@@ -468,6 +471,13 @@ export const createViewedSync = (options: ViewedSyncOptions = {}) => {
     statesByKey.clear();
     activePushes = 0;
   };
+
+  if (account && options.scope) {
+    registerAccountScoped(account, options.scope, {
+      name: "viewedSync",
+      reset: stop,
+    });
+  }
 
   const recordConfirmed = (key: string, path: string, viewed: boolean): void => {
     const state = stateFor(key);

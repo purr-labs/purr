@@ -3,7 +3,19 @@ import assert from "node:assert/strict";
 
 import type { MentionableUser } from "@purr/api-types";
 
-import { createMentionableProvider, dedupeMentionable } from "../src/mentions.ts";
+import {
+  createMentionableProvider,
+  dedupeMentionable,
+  type MentionableDeps,
+} from "../src/mentions.ts";
+import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import {
+  createDisposerScope,
+  type CacheAccount,
+  type Classified,
+  type DisposerScope,
+} from "../src/cache.ts";
+import { SignedOutError } from "../src/account/account.ts";
 
 interface FakeContext {
   key: string;
@@ -140,8 +152,43 @@ void test("dedupeMentionable never demotes a bot back to a plain user", () => {
 
 /* ------------------------------------------------------- createMentionableProvider */
 
+const makeMentionable = (
+  overrides: Omit<
+    MentionableDeps<FakeContext>,
+    "account" | "scope" | "key" | "participants" | "remote"
+  > & {
+    key?: (c: FakeContext) => string;
+    participants?:
+      | ((c: FakeContext) => Promise<Classified<MentionableUser[]>>)
+      | (() => Promise<MentionableUser[]>);
+    remote?: (c: FakeContext, query: string) => Promise<MentionableUser[]>;
+    account?: CacheAccount;
+    scope?: DisposerScope;
+  },
+) => {
+  const account = overrides.account ?? fakeAccount();
+  const scope = overrides.scope ?? createDisposerScope();
+  const key = overrides.key ?? ((c: FakeContext) => c.key);
+  const participants = overrides.participants
+    ? async (c: FakeContext) => {
+        const res = await overrides.participants!(c);
+        if ("kind" in res) return res;
+        return { kind: "ok" as const, value: res };
+      }
+    : async () => ({ kind: "ok" as const, value: [] });
+  const remote = overrides.remote ?? (async () => []);
+  return createMentionableProvider<FakeContext>({
+    ...overrides,
+    account,
+    scope,
+    key,
+    participants,
+    remote,
+  });
+};
+
 void test("merges and dedupes participants with the remote lookup", async () => {
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [{ login: "author" }, { login: "shared" }],
     remote: async () => [{ login: "SHARED", name: "Shared Person" }, { login: "collaborator" }],
@@ -156,7 +203,7 @@ void test("merges and dedupes participants with the remote lookup", async () => 
 });
 
 void test("degrades to participants-only when the remote lookup fails", async () => {
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [{ login: "author" }],
     remote: async () => {
@@ -170,7 +217,7 @@ void test("degrades to participants-only when the remote lookup fails", async ()
 
 void test("a failed remote lookup is not cached — the next call retries", async () => {
   let calls = 0;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [],
     remote: async () => {
@@ -190,7 +237,7 @@ void test("a failed remote lookup is not cached — the next call retries", asyn
 void test("caches a successful merge per (context, query) within the TTL", async () => {
   let calls = 0;
   let clock = 0;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [],
     remote: async (c, query) => {
@@ -220,7 +267,7 @@ void test("caches a successful merge per (context, query) within the TTL", async
 void test("participants are cached per PR only — independent of the query fragment", async () => {
   let participantCalls = 0;
   let remoteCalls = 0;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => {
       participantCalls++;
@@ -250,7 +297,7 @@ void test("participants are cached per PR only — independent of the query frag
 /* --------------------------------------------------------- alwaysAvailable */
 
 void test("alwaysAvailable candidates are merged into every response, regardless of query", async () => {
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [{ login: "author" }],
     remote: async () => [],
@@ -273,7 +320,7 @@ void test("alwaysAvailable candidates are merged into every response, regardless
 
 void test("alwaysAvailable is called synchronously — no extra gh call, and it still runs when the remote lookup fails", async () => {
   let alwaysAvailableCalls = 0;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [],
     remote: async () => {
@@ -291,7 +338,7 @@ void test("alwaysAvailable is called synchronously — no extra gh call, and it 
 });
 
 void test("a real bot participant keeps its own kind/url — the well-known list's duplicate for the same login changes nothing", async () => {
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     // Represents the fixed `mentionParticipants`: a bot that already
     // commented on THIS pr, correctly kind/url-tagged from real GraphQL
@@ -299,7 +346,7 @@ void test("a real bot participant keeps its own kind/url — the well-known list
     participants: async () => [
       {
         login: "copilot-pull-request-reviewer",
-        kind: "bot",
+        kind: "bot" as const,
         url: "https://github.com/apps/copilot-pull-request-reviewer",
       },
     ],
@@ -320,7 +367,7 @@ void test("a real bot participant keeps its own kind/url — the well-known list
 });
 
 void test("a CONFIRMED human participant whose login collides with a well-known bot is never relabeled or relinked", async () => {
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     // A real human named "claude" already commented on this PR —
     // `mentionParticipants` determined via GraphQL `__typename` that she's a
@@ -344,7 +391,7 @@ void test("a CONFIRMED human participant whose login collides with a well-known 
 void test("concurrent identical requests share one in-flight remote call", async () => {
   let calls = 0;
   let release!: (users: MentionableUser[]) => void;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [],
     remote: () => {
@@ -366,7 +413,7 @@ void test("concurrent identical requests share one in-flight remote call", async
 
 void test("the cache is capped, evicting the oldest entries", async () => {
   let calls = 0;
-  const provider = createMentionableProvider<FakeContext>({
+  const provider = makeMentionable({
     key: (c) => c.key,
     participants: async () => [],
     remote: async () => {
@@ -384,4 +431,117 @@ void test("the cache is capped, evicting the oldest entries", async () => {
   assert.equal(calls, 220, "a recent query is still cached");
   await provider(ctx(), "q0");
   assert.equal(calls, 221, "the oldest query was evicted by the cap");
+});
+
+void test("mentions: an ok answer under account A is not served under B", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let calls = 0;
+  const provider = makeMentionable({
+    key: (c) => c.key,
+    participants: async () => [{ login: "alice" }],
+    remote: async () => {
+      calls++;
+      return [{ login: `candidate-${calls}` }];
+    },
+    account,
+    scope,
+  });
+
+  const res1 = await provider(ctx(), "cand");
+  assert.equal(calls, 1);
+  assert.equal(
+    res1.users.some((u) => u.login === "candidate-1"),
+    true,
+  );
+
+  // Switch account to Bob
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  const res2 = await provider(ctx(), "cand");
+  assert.equal(calls, 2, "must not serve account A's answer under account B");
+  assert.equal(
+    res2.users.some((u) => u.login === "candidate-2"),
+    true,
+  );
+});
+
+void test("mentions: a signed-out answer is not served after sign-in", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let remoteCalled = false;
+  const provider = makeMentionable({
+    key: (c) => c.key,
+    participants: async () => [{ login: "alice" }],
+    remote: async () => {
+      if (!account.state() || account.state().kind !== "signed-in") {
+        throw new SignedOutError("signed out");
+      }
+      remoteCalled = true;
+      return [{ login: "remote-cand" }];
+    },
+    account,
+    scope,
+  });
+
+  await account.signOut();
+  const res1 = await provider(ctx(), "cand");
+  assert.ok(res1.error);
+
+  await account.useGh();
+  const res2 = await provider(ctx(), "cand");
+  assert.equal(res2.error, undefined);
+  assert.equal(remoteCalled, true);
+  assert.equal(
+    res2.users.some((u) => u.login === "remote-cand"),
+    true,
+  );
+});
+
+void test("mentions: the author-only fallback is retried on the next request", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let participantCalls = 0;
+  let succeedParticipants = false;
+
+  const provider = makeMentionable({
+    key: (c) => c.key,
+    participants: async () => {
+      participantCalls++;
+      if (!succeedParticipants) {
+        // author-only fallback after a failed review read is classified as failure
+        return { kind: "failure" as const, value: [{ login: "author" }] };
+      }
+      return { kind: "ok" as const, value: [{ login: "author" }, { login: "commenter" }] };
+    },
+    remote: async () => [],
+    account,
+    scope,
+  });
+
+  const res1 = await provider(ctx(), "");
+  assert.equal(participantCalls, 1);
+  assert.deepEqual(res1.users, [{ login: "author" }]);
+
+  // Second request: fallback was failure, so it must be retried immediately (failureTtlMs = 0)
+  succeedParticipants = true;
+  const res2 = await provider(ctx(), "");
+  assert.equal(participantCalls, 2, "the author-only fallback must be retried on next request");
+  assert.deepEqual(res2.users, [{ login: "author" }, { login: "commenter" }]);
+
+  // Third request: ok result was cached (okTtlMs = 5m), so no new call
+  const res3 = await provider(ctx(), "");
+  assert.equal(participantCalls, 2, "ok result must be cached");
+  assert.deepEqual(res3.users, [{ login: "author" }, { login: "commenter" }]);
 });

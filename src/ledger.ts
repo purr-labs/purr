@@ -53,6 +53,8 @@ export interface Change {
   expectRevision?: number;
   /** Publish only if the current session matches; otherwise nothing is installed and `moved` is true. */
   expectCurrent?: object;
+  /** Guard evaluated after gate wait and expect checks; false abandons publication without writing. */
+  stillCurrent?: () => boolean;
 }
 
 export interface Published {
@@ -61,6 +63,8 @@ export interface Published {
   published: boolean;
   /** `expectRevision` was given and the revision had moved: prepare again. */
   moved: boolean;
+  /** True when publication was abandoned because stillCurrent returned false: do not retry. */
+  abandoned?: true;
 }
 
 export interface Stamp {
@@ -170,6 +174,7 @@ export const createLedger = ({
   // a stream of gated reads cannot starve them.
   let waiting = 0;
   let waited = Promise.withResolvers<void>();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: ledger transaction listeners
   const listeners = new Set<(stamp: Stamp) => void>();
   const ops = createOperationRegistry();
   const sessionNow = (): Session => {
@@ -199,6 +204,9 @@ export const createLedger = ({
     }
     if (change.expectCurrent !== undefined && current !== change.expectCurrent) {
       return { revision, published: false, moved: true };
+    }
+    if (change.stillCurrent !== undefined && !change.stillCurrent()) {
+      return { revision, published: false, moved: true, abandoned: true };
     }
     const fields: Partial<RecordFields> = {};
     for (const field of RECORD_FIELDS) {
@@ -299,6 +307,7 @@ export const createLedger = ({
     },
     close: () => {
       closing = true;
+      current = undefined;
       return new Promise<void>((resolve) => {
         drained = resolve;
         settle();
@@ -381,6 +390,9 @@ export const publishOn = async (
   install: () => void,
   change: Omit<Change, "install"> = {},
 ): Promise<void> => {
+  if (change.stillCurrent !== undefined && !change.stillCurrent()) {
+    return;
+  }
   const ledger = session.ledger;
   if (!ledger || ledger.readOnly) {
     install();

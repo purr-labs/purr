@@ -104,6 +104,7 @@ interface Lane {
 }
 
 export const createFetchQueue = (): FetchQueue => {
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: git fetch concurrency lanes
   const lanes = new Map<string, Lane>();
 
   const laneFor = (dir: string): Lane => {

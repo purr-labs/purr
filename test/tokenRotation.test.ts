@@ -22,6 +22,7 @@ import { fingerprint } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
 import { createGitHub } from "../src/github.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { createConnectivity } from "../src/connectivity.ts";
 import type { GitHubRequest, GitHubResponse } from "../src/githubTransport.ts";
 import { hostProfile } from "../src/account/hostProfile.ts";
@@ -456,7 +457,7 @@ void test("two concurrent requests receiving 401 trigger exactly one refresh and
     };
   };
 
-  const gh = createGitHub({ account, connectivity, http: mockHttp });
+  const gh = createGitHub({ account, connectivity, http: mockHttp, scope: createDisposerScope() });
   const [leaseA, leaseB] = await Promise.all([account.lease(), account.lease()]);
 
   const [resA, resB] = await Promise.all([
@@ -556,6 +557,7 @@ void test("a 401 with a current token triggers one refresh and one retry, never 
   };
 
   const gh = createGitHub({
+    scope: createDisposerScope(),
     account,
     connectivity,
     http: mockHttp,
@@ -626,6 +628,7 @@ void test("a 401 with a current token triggers one refresh and one retry, never 
   };
 
   const gh2 = createGitHub({
+    scope: createDisposerScope(),
     account: account2,
     connectivity,
     http: mockHttpAlways401,
@@ -953,6 +956,7 @@ void test("401 write regression: Alice's POST gets 401 and gh switches to Bob â†
 
   const connectivity = createConnectivity();
   const gh = createGitHub({
+    scope: createDisposerScope(),
     account,
     connectivity,
     http: mockHttp,
@@ -1349,6 +1353,7 @@ void test("account switch between successful app refresh and retry lease prevent
   };
   let requests = 0;
   const gh = createGitHub({
+    scope: createDisposerScope(),
     account,
     connectivity: createConnectivity(),
     http: async (lease) => {
@@ -2056,6 +2061,7 @@ void test("a process holding a rotated-away pair adopts the stored one on 401", 
         authFingerprint: token ? fingerprint(token) : null,
       };
     },
+    scope: createDisposerScope(),
   });
 
   const resB = await ghB.rest<{ ok: boolean; token: string }>(leaseB, {

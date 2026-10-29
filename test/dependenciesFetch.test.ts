@@ -3,6 +3,9 @@ import assert from "node:assert/strict";
 import { tmpDir } from "./helpers/tmp.ts";
 import { createOutbound } from "../src/dependencies/fetch.ts";
 import { createTtlCache } from "../src/dependencies/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
+
+const testScope = createDisposerScope();
 
 const json = (status: number, body: unknown, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), {
@@ -21,6 +24,7 @@ void test("outbound: ok, 404, 5xx negative-cached 60 s, fresh bypass, user agent
   ];
   const out = createOutbound({
     now: () => now,
+    scope: testScope,
     fetch: async (url, init) => {
       seen.push({ url, ua: new Headers(init?.headers).get("user-agent") });
       return answers.shift()!;
@@ -41,6 +45,7 @@ void test("outbound: 429 honours Retry-After, capped at 600 s", async () => {
   let calls = 0;
   const out = createOutbound({
     now: () => now,
+    scope: testScope,
     fetch: async () => (calls++, json(429, {}, { "retry-after": "3600" })),
   });
   await out.json("https://x/r");
@@ -56,6 +61,7 @@ void test("outbound: timeout is unavailable; at most maxInFlight concurrent", as
   const slow = createOutbound({
     now: () => 0,
     timeoutMs: 20,
+    scope: testScope,
     fetch: (_u, init) =>
       new Promise((_r, reject) =>
         init?.signal?.addEventListener("abort", () => reject(new Error("aborted"))),
@@ -67,6 +73,7 @@ void test("outbound: timeout is unavailable; at most maxInFlight concurrent", as
   const capped = createOutbound({
     now: () => 0,
     maxInFlight: 2,
+    scope: testScope,
     fetch: async () => {
       inFlight++;
       peak = Math.max(peak, inFlight);
@@ -84,10 +91,10 @@ void test("ttl cache: shares in-flight loads, honours TTL, persists to disk, nev
   let now = 0;
   let loads = 0;
   const load = async () => (loads++, { kind: "ok" as const, value: loads });
-  const cache = createTtlCache({ now: () => now, dir });
+  const cache = createTtlCache({ now: () => now, dir, scope: testScope });
   const [a, b] = await Promise.all([cache.get("k", 1000, load), cache.get("k", 1000, load)]);
   assert.deepEqual([a, b, loads], [{ kind: "ok", value: 1 }, { kind: "ok", value: 1 }, 1]);
-  const reopened = createTtlCache({ now: () => now, dir });
+  const reopened = createTtlCache({ now: () => now, dir, scope: testScope });
   assert.deepEqual(await reopened.get("k", 1000, load), { kind: "ok", value: 1 });
   now = 1001;
   assert.deepEqual(await reopened.get("k", 1000, load), { kind: "ok", value: 2 });
@@ -101,7 +108,7 @@ void test("ttl cache: shares in-flight loads, honours TTL, persists to disk, nev
 void test("ttl cache: memory bound evicts least recently used entry", async () => {
   let loads = 0;
   const load = async () => (loads++, { kind: "ok" as const, value: loads });
-  const cache = createTtlCache({ now: () => 0, dir: null, maxEntries: 3 });
+  const cache = createTtlCache({ now: () => 0, dir: null, maxEntries: 3, scope: testScope });
 
   // Load keys 1, 2, 3
   await cache.get("k1", 1000, load);
@@ -132,6 +139,7 @@ void test("outbound: queued requests are not timed out by their wait for a slot"
     now: () => 0,
     timeoutMs: 50,
     maxInFlight: 1,
+    scope: testScope,
     fetch: async () => {
       await new Promise((r) => setTimeout(r, 30));
       return json(200, { ok: true });
@@ -153,6 +161,7 @@ void test("outbound: a body that never finishes is a timeout (unavailable)", asy
   const out = createOutbound({
     now: () => 0,
     timeoutMs: 30,
+    scope: testScope,
     fetch: async (_u, init) =>
       new Response(
         new ReadableStream({

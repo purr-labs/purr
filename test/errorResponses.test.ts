@@ -324,6 +324,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
       openCalls++;
       const state = { collapsed: [], notes: [], marks: [], acks: [] };
       return {
+        snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         pr: {
@@ -352,6 +353,8 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
         state: ledger?.state ?? state,
         ledger: ledger ?? testLedger(state, { repo: "octo/sec", number: 1 }),
         dir: repoDir,
+        owner: { scope: gh.github.scope, account: gh.account },
+        scope: gh.github.scope,
         account: gh.account,
       };
     },
@@ -369,8 +372,8 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own JSON response
   const body = (await res.json()) as { error?: string; code?: string };
 
-  assert.equal(body.code, "repo_missing");
-  assert.match(body.error ?? "", /clone is gone/);
+  assert.equal(body.code, "local-copy-gone");
+  assert.match(body.error ?? "", /purr's local copy of this PR is gone/);
   const rawJson = JSON.stringify(body);
   assert.ok(!rawJson.includes("/"), "body must not contain /");
   assert.ok(!rawJson.includes(root), "body must not contain local root path");
@@ -378,7 +381,7 @@ void test("non-PR-scoped repos route with a session whose repo is missing return
   assert.equal(openCalls, 1);
   const sessionRes = await fetch(`${base}/api/pr/octo/sec/1/session`);
   assert.equal(sessionRes.status, 503);
-  assert.equal(openCalls, 2);
+  assert.equal(openCalls, 1, "no rebuild runs on a gone local copy");
 });
 
 void test("route throwing real readFileSync ENOENT does not format as command not found", async (t) => {
@@ -1046,6 +1049,7 @@ void test("source token: 403 on a review write produces forbidden code and pull 
     account: gh.account,
     openFn: async (_ref, ledger) => {
       return {
+        snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         pr: {
@@ -1074,6 +1078,8 @@ void test("source token: 403 on a review write produces forbidden code and pull 
         dir: repoDir,
         state: ledger.state,
         ledger,
+        owner: { scope: gh.github.scope, account: gh.account },
+        scope: gh.github.scope,
         account: gh.account,
         viewerLogin: "octocat",
         pendingReviewId: "review_123",
@@ -1155,6 +1161,7 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
     account: gh.account,
     openFn: async (_ref, ledger) => {
       return {
+        snapshotId: "snapshot-test",
         repo: "octo/sec",
         // oxlint-disable-next-line typescript/no-unsafe-type-assertion
         pr: {
@@ -1184,6 +1191,8 @@ void test("source token: 403 on a merge produces forbidden code and contents wri
         dir: repoDir,
         state: ledger.state,
         ledger,
+        owner: { scope: gh.github.scope, account: gh.account },
+        scope: gh.github.scope,
         account: gh.account,
         viewerLogin: "octocat",
       };

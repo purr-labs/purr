@@ -4,11 +4,13 @@ import { createInsightService, type OsvRecord } from "../src/dependencies/insigh
 import type { FetchLike } from "../src/dependencies/fetch.ts";
 import { createOutbound } from "../src/dependencies/fetch.ts";
 import { createTtlCache } from "../src/dependencies/cache.ts";
+import { createDisposerScope } from "../src/cache.ts";
 import { commitFile, initRepo, startPrServer } from "./helpers/prServer.ts";
 import type { DependencyScreenRequestItem } from "@purr/api-types";
 
 const NOW = Date.parse("2026-10-10T00:00:00Z");
 type Routes = Record<string, unknown>;
+const testScope = createDisposerScope();
 
 const fakeFetch =
   (routes: Routes, seen: string[] = []): FetchLike =>
@@ -36,8 +38,8 @@ const fakeFetch =
 
 const service = (routes: Routes, seen?: string[]) =>
   createInsightService({
-    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch: fakeFetch(routes, seen), now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
 
@@ -619,8 +621,8 @@ void test("6. Incomplete advisory details are unavailable, not clean, and recove
   };
 
   const svc = createInsightService({
-    outbound: createOutbound({ fetch: fakeFetch(routes), now: () => now }),
-    cache: createTtlCache({ dir: null, now: () => now }),
+    outbound: createOutbound({ fetch: fakeFetch(routes), now: () => now, scope: testScope }),
+    cache: createTtlCache({ dir: null, now: () => now, scope: testScope }),
     now: () => now,
   });
 
@@ -685,8 +687,8 @@ void test("a bump whose new version could not be scanned claims no fixes", async
     return okJson({});
   };
   const svc = createInsightService({
-    outbound: createOutbound({ fetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
   const previous = { ecosystem: "npm", name: "test-pkg", version: "1.0.0", range: "1.0.0" };
@@ -722,8 +724,8 @@ void test("advisories still paging at the cap read as incomplete", async () => {
     return okJson({});
   };
   const svc = createInsightService({
-    outbound: createOutbound({ fetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
   const [screen] = await svc.screen([
@@ -766,8 +768,8 @@ void test("an explicit retry reaches every recovered fact source", async () => {
     return okJson({ versions: [{ versionKey: { version: "1.0.0" }, isDefault: true }] });
   };
   const svc = createInsightService({
-    outbound: createOutbound({ fetch, now: () => NOW }),
-    cache: createTtlCache({ now: () => NOW, dir: null }),
+    outbound: createOutbound({ fetch, now: () => NOW, scope: testScope }),
+    cache: createTtlCache({ now: () => NOW, dir: null, scope: testScope }),
     now: () => NOW,
   });
   const query = { ecosystem: "npm", name: "test-pkg", version: "1.0.0", range: "1.0.0" };

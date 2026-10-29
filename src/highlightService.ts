@@ -20,6 +20,7 @@ import {
 } from "./diskCache.ts";
 import { cacheDir as defaultCacheDir } from "./sessions.ts";
 import type { HighlightJob, HighlightResult } from "./highlightWorker.ts";
+import type { DisposerScope } from "./cache.ts";
 
 /** Entries kept in memory (blobs, not lines). */
 const MEMORY_ENTRIES = 200;
@@ -40,6 +41,7 @@ export class HighlightService {
   private readonly dir: string;
   private readonly workerUrl: URL;
   private readonly createWorker: (url: URL) => Worker;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: byte-budgeted LRU syntax highlighting memory
   private readonly memory = new Map<string, { lines: string[] | null; bytes: number }>();
   private memoryBytes = 0;
   private readonly maxMemoryBytes: number;
@@ -47,9 +49,11 @@ export class HighlightService {
   private readonly sweepIntervalMs: number;
   private readonly diskDeps: DiskCacheDeps;
   private lastSweep = Number.NEGATIVE_INFINITY;
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: in-flight syntax highlight jobs
   private readonly inFlight = new Map<string, Promise<string[] | null>>();
   private readonly slots: Slot[] = [];
   private readonly queue: { job: HighlightJob; resolve: (lines: string[] | null) => void }[] = [];
+  // oxlint-disable-next-line purr/no-adhoc-state -- controller: waiting syntax highlight requests
   private readonly waiting = new Map<number, (lines: string[] | null) => void>();
   private nextId = 1;
   private stopping = false;
@@ -66,6 +70,7 @@ export class HighlightService {
       maxDiskBytes?: number;
       sweepIntervalMs?: number;
       diskDeps?: DiskCacheDeps;
+      scope?: DisposerScope;
     } = {},
   ) {
     this.dir = join(options.cacheDir ?? defaultCacheDir(), "highlight");
@@ -76,6 +81,11 @@ export class HighlightService {
     this.poolSize = options.poolSize ?? Math.max(1, Math.min(2, availableParallelism() - 1));
     this.workerUrl = options.workerUrl ?? new URL("./highlightWorker.ts", import.meta.url);
     this.createWorker = options.createWorker ?? ((url) => new Worker(url));
+    if (options.scope) {
+      options.scope.add(() => {
+        this.memory.clear();
+      });
+    }
   }
 
   /**
@@ -174,6 +184,7 @@ export class HighlightService {
       const item = this.queue.shift();
       item?.resolve(null);
     }
+    this.memory.clear();
     await Promise.all(this.slots.map((slot) => slot.worker.terminate()));
   }
 
@@ -218,7 +229,7 @@ export class HighlightService {
     sweepCacheDir(this.dir, this.maxDiskBytes, this.diskDeps);
   }
 
-  /** Most recently used last; evicts the oldest past either cap, always keeping the newest. */
+  /** Stores result into memory cache front, evicting oldest if exceeding entry or byte cap. */
   private remember(key: string, lines: string[] | null, bytes: number): void {
     const previous = this.memory.get(key);
     if (previous) {
@@ -227,6 +238,7 @@ export class HighlightService {
     }
     this.memory.set(key, { lines, bytes });
     this.memoryBytes += bytes;
+
     while (
       this.memory.size > 1 &&
       (this.memory.size > MEMORY_ENTRIES || this.memoryBytes > this.maxMemoryBytes)

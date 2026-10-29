@@ -203,6 +203,7 @@ describe("DiffPane error state", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
+    queryClient.clear();
   });
 
   it("shows error notice with Retry when diff route answers 500, and renders diff on Retry", async () => {
@@ -286,6 +287,103 @@ describe("DiffPane error state", () => {
     await screen.findByText("const x = 1;");
     expect(screen.queryByText(/Couldn't load this diff/i)).toBeNull();
     expect(screen.queryByText("No textual diff for this file")).toBeNull();
+  });
+
+  it("shows 'purr\\'s local copy of this PR is gone' and Refresh button when diff fails with local-copy-gone, and clicking Refresh calls refresh and recovers", async () => {
+    let failWithGone = true;
+    let refreshCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (url.includes("/refresh")) {
+        refreshCalls++;
+        failWithGone = false;
+        return new Response(JSON.stringify(makeSession()), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.includes("/diff?")) {
+        if (failWithGone) {
+          return new Response(
+            JSON.stringify({
+              error: "purr's local copy of this PR is gone",
+              code: "local-copy-gone",
+            }),
+            {
+              status: 503,
+              headers: { "content-type": "application/json" },
+            },
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            files: [
+              {
+                path: "src/widget.ts",
+                displayPath: "src/widget.ts",
+                oldPath: null,
+                oldBlob: "b1",
+                newBlob: "b2",
+                status: "modified",
+                binary: false,
+                hunks: [
+                  {
+                    oldStart: 1,
+                    oldLines: 1,
+                    newStart: 1,
+                    newLines: 1,
+                    header: "test hunk",
+                    lines: [{ type: "add", text: "const x = 1;", newNumber: 1, oldNumber: null }],
+                  },
+                ],
+                additions: 1,
+                deletions: 0,
+              },
+            ],
+            revs: { left: "base-sha", right: "head-sha" },
+            whitespaceOnly: false,
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
+    });
+    const session = makeSession();
+    seedSession(client, fixtureRef, session);
+    client.setQueryData(reviewKey(fixtureRef), emptyReview);
+    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
+    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    client.setQueryData(
+      dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+      emptyDependencyChanges,
+    );
+
+    const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
+      <QueryClientProvider client={client}>{children}</QueryClientProvider>
+    );
+    render(<DiffPane />, { wrapper });
+
+    const notice = await screen.findByText(/purr's local copy of this PR is gone/i);
+    expect(notice).toBeTruthy();
+    const refreshBtn = screen.getByRole("button", { name: "Refresh" });
+    expect(refreshBtn).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+    expect(screen.queryByText("No textual diff for this file")).toBeNull();
+
+    // Clicking Refresh calls refresh action and recovers
+    await act(async () => {
+      fireEvent.click(refreshBtn);
+    });
+
+    expect(refreshCalls).toBe(1);
+    await screen.findByText("const x = 1;");
+    expect(screen.queryByText(/purr's local copy of this PR is gone/i)).toBeNull();
   });
 });
 

@@ -50,6 +50,7 @@ export interface Connectivity {
 export const createConnectivity = (): Connectivity => {
   let online = true;
   let since = new Date().toISOString();
+  // oxlint-disable-next-line purr/no-adhoc-state -- registry: connectivity status and listeners
   const listeners = new Set<TransitionListener>();
 
   const transitionTo = (next: boolean): void => {

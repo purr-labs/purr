@@ -23,11 +23,17 @@
 import type { BrowsePrRow, FinderScope, PrInvolvement, RemoteSearchState } from "@purr/api-types";
 
 import type { Account } from "./account/account.ts";
-import { isNetworkError } from "./connectivity.ts";
 import type { GitHubBudget } from "./githubBudget.ts";
-import { RateLimitedError, type GitHub } from "./github.ts";
+import type { GitHub } from "./github.ts";
 import { responseError } from "./responseErrors.ts";
 import { formatScopeParam } from "./search.ts";
+import {
+  classifyRemoteError,
+  classifyReservationDenial,
+  createCache,
+  type Classified,
+  type DisposerScope,
+} from "./cache.ts";
 
 /** The dashboard's six involvement buttons — the single-select filter group. */
 export const isPrInvolvement = (value: string): value is PrInvolvement =>
@@ -104,14 +110,15 @@ export interface PrBrowserDeps {
   remote: (request: PrBrowseRemoteRequest) => Promise<PrBrowseRemoteOutcome>;
   budget?: Pick<GitHubBudget, "reserveFor" | "markExhausted" | "snapshot">;
   github?: GitHub;
-  account?: Account;
+  account: Account;
+  scope: DisposerScope;
   ttlMs?: number;
   now?: () => number;
 }
 
 export interface PrBrowser {
   (request: PrBrowseRequest): Promise<PrBrowseOutcome>;
-  dropCache?: () => void;
+  clear?: () => void;
 }
 
 /** Filter switches happen; runaway churn (many scopes in one session) should
@@ -150,11 +157,6 @@ const cacheKey = (request: PrBrowseRequest): string =>
     request.unresolvedThreads === true ? "unresolved" : "-",
   ].join("|");
 
-interface CacheEntry {
-  expiresAt: number;
-  promise: Promise<PrBrowseOutcome>;
-}
-
 /**
  * The browse backend. Every remote call passes the budget gate; a first
  * page's outcome is cached per its own key, expiry rewritten once the
@@ -165,38 +167,25 @@ export const createPrBrowser = ({
   remote,
   budget: explicitBudget,
   github,
-  account: explicitAccount,
+  account,
+  scope,
   ttlMs = 60_000,
   now = Date.now,
 }: PrBrowserDeps): PrBrowser => {
   const budget = explicitBudget ?? github?.budget;
   if (!budget) throw new Error("createPrBrowser requires budget or github");
-  const account = explicitAccount ?? github?.account;
-  const cache = new Map<string, CacheEntry>();
 
-  const expiryFor = (outcome: PrBrowseOutcome): number => {
-    const { status, resetAt } = outcome.remote;
-    // `budget` is purr's own refusal, not GitHub's — see `BUDGET_BACKOFF_MS`'s
-    // doc (F4): never honor the GraphQL hour window for this one.
-    if (status === "budget") return now() + BUDGET_BACKOFF_MS;
-    if (status === "rate-limited") {
-      const at = resetAt === undefined ? NaN : Date.parse(resetAt);
-      return Number.isNaN(at) ? now() + ERROR_TTL_MS : at;
-    }
-    if (status === "offline" || status === "error") return now() + ERROR_TTL_MS;
-    return now() + ttlMs;
-  };
-
-  const sweep = (): void => {
-    for (const [key, entry] of cache) {
-      if (now() >= entry.expiresAt) cache.delete(key);
-    }
-    while (cache.size >= MAX_CACHE_ENTRIES) {
-      const oldest: string | undefined = cache.keys().next().value;
-      if (oldest === undefined) break;
-      cache.delete(oldest);
-    }
-  };
+  const cache = createCache<string, PrBrowseOutcome>(
+    {
+      name: "browse",
+      invalidation: { on: "generation" },
+      okTtlMs: ttlMs,
+      failureTtlMs: ERROR_TTL_MS,
+      maxEntries: MAX_CACHE_ENTRIES,
+    },
+    { account, scope, now },
+    (k) => k,
+  );
 
   /** The shared meter's last-known GraphQL headroom — rides on EVERY outcome
    * (not just failures), so the client's refresh gate can honor the design's
@@ -206,18 +195,39 @@ export const createPrBrowser = ({
    * rate_limit` spend of its own. */
   const remaining = (): number | null => budget.snapshot("graphql").remaining;
 
+  const toResponseErrorPayload = (err: unknown) => {
+    const st = account.state();
+    return responseError(err, {
+      accountHost: account.host().host,
+      accountSource: st.kind === "signed-in" ? st.source : undefined,
+      scope: "read:prs",
+      login:
+        st.kind === "signed-in" ? st.principal.login : (account.lastKnownPrincipal()?.login ?? ""),
+    });
+  };
+
   /** One budget-gated gh call, classified the same way the finder's `attempt` is. */
-  const run = async (request: PrBrowseRequest): Promise<PrBrowseOutcome> => {
+  const run = async (request: PrBrowseRequest): Promise<Classified<PrBrowseOutcome>> => {
+    const startGen = account.generation();
     const reservation = budget.reserveFor("graphql", 1);
     if (!reservation.ok) {
+      const denial = classifyReservationDenial(reservation, {
+        now,
+        errorTtlMs: ERROR_TTL_MS,
+        budgetBackoffMs: BUDGET_BACKOFF_MS,
+      });
       return {
-        rows: [],
-        total: 0,
-        remote: {
-          status: reservation.reason,
-          ...(reservation.resetAt === undefined ? {} : { resetAt: reservation.resetAt }),
-          remaining: remaining(),
+        kind: "failure",
+        value: {
+          rows: [],
+          total: 0,
+          remote: {
+            status: denial.reason,
+            ...(denial.resetAt === undefined ? {} : { resetAt: denial.resetAt }),
+            remaining: remaining(),
+          },
         },
+        retryAt: denial.retryAt,
       };
     }
     const extra =
@@ -235,78 +245,99 @@ export const createPrBrowser = ({
         withUnresolvedThreads: request.unresolvedThreads,
         first: request.scope.kind === "repo" ? REPO_SCOPE_PAGE_SIZE : PAGE_SIZE,
       });
-      return { rows, total, cursor, remote: { status: "ok", remaining: remaining() } };
+      return {
+        kind: "ok",
+        value: { rows, total, cursor, remote: { status: "ok", remaining: remaining() } },
+      };
     } catch (error) {
-      if (error instanceof RateLimitedError) {
-        // Tell the gate, not just this cache entry: the NEXT filter click is a
-        // different cache key, and it must be refused without spawning too.
-        if (error.resetAt !== undefined) budget.markExhausted("graphql", error.resetAt);
+      const classified = classifyRemoteError(error, {
+        startGen,
+        account,
+        budget,
+        resource: "graphql",
+        now,
+        errorTtlMs: ERROR_TTL_MS,
+      });
+      if (classified.kind === "rate-limited") {
         return {
-          rows: [],
-          total: 0,
-          remote: {
-            status: "rate-limited",
-            ...(error.resetAt === undefined ? {} : { resetAt: error.resetAt }),
-            remaining: remaining(),
+          kind: "failure",
+          value: {
+            rows: [],
+            total: 0,
+            remote: {
+              status: "rate-limited",
+              ...(classified.resetAt === undefined ? {} : { resetAt: classified.resetAt }),
+              remaining: remaining(),
+            },
+          },
+          retryAt: classified.retryAt,
+        };
+      }
+      if (classified.kind === "account") {
+        const respErr = toResponseErrorPayload(classified.error);
+        return {
+          kind: "account",
+          value: {
+            rows: [],
+            total: 0,
+            remote: {
+              status: "error",
+              message: respErr.message,
+              ...(respErr.code ? { code: respErr.code } : {}),
+              ...(respErr.url ? { url: respErr.url } : {}),
+              ...(respErr.org ? { org: respErr.org } : {}),
+              ...(respErr.hint ? { hint: respErr.hint } : {}),
+              remaining: remaining(),
+            },
           },
         };
       }
-      if (isNetworkError(error)) {
-        return { rows: [], total: 0, remote: { status: "offline", remaining: remaining() } };
+      if (classified.kind === "offline") {
+        return {
+          kind: "failure",
+          value: { rows: [], total: 0, remote: { status: "offline", remaining: remaining() } },
+          retryAt: classified.retryAt,
+        };
       }
-      const st = account?.state();
-      const classified = responseError(error, {
-        accountHost: account?.host().host,
-        accountSource: st?.kind === "signed-in" ? st.source : undefined,
-        scope: "read:prs",
-        login:
-          st?.kind === "signed-in"
-            ? st.principal.login
-            : (account?.lastKnownPrincipal()?.login ?? ""),
-      });
+      const respErr = toResponseErrorPayload(classified.error);
       return {
-        rows: [],
-        total: 0,
-        remote: {
-          status: "error",
-          message: classified.message,
-          ...(classified.code ? { code: classified.code } : {}),
-          ...(classified.url ? { url: classified.url } : {}),
-          ...(classified.org ? { org: classified.org } : {}),
-          ...(classified.hint ? { hint: classified.hint } : {}),
-          remaining: remaining(),
+        kind: "failure",
+        value: {
+          rows: [],
+          total: 0,
+          remote: {
+            status: "error",
+            message: respErr.message,
+            ...(respErr.code ? { code: respErr.code } : {}),
+            ...(respErr.url ? { url: respErr.url } : {}),
+            ...(respErr.org ? { org: respErr.org } : {}),
+            ...(respErr.hint ? { hint: respErr.hint } : {}),
+            remaining: remaining(),
+          },
         },
+        retryAt: classified.retryAt,
       };
     }
   };
 
   const browser: PrBrowser = async (request) => {
-    if (request.after !== undefined) return run(request);
-
-    const key = cacheKey(request);
-    const hit = cache.get(key);
-    if (hit && now() < hit.expiresAt) return hit.promise;
-    sweep();
-    const startGen = account?.generation();
-    const entry: CacheEntry = { expiresAt: now() + ttlMs, promise: run(request) };
-    cache.set(key, entry);
-    void entry.promise.then(
-      (outcome) => {
-        if (cache.get(key) !== entry) return;
-        if (account && account.generation() !== startGen) {
-          cache.delete(key);
-          return;
-        }
-        entry.expiresAt = expiryFor(outcome);
-      },
-      () => {
-        if (cache.get(key) === entry) cache.delete(key);
-      },
-    );
-    return entry.promise;
+    const outcome =
+      request.after !== undefined
+        ? await run(request)
+        : await cache.get(cacheKey(request), () => run(request));
+    if (outcome.kind === "failure" && outcome.retryAt !== undefined) {
+      return {
+        ...outcome.value,
+        remote: {
+          ...outcome.value.remote,
+          nextAttemptAt: new Date(outcome.retryAt).toISOString(),
+        },
+      };
+    }
+    return outcome.value;
   };
 
-  browser.dropCache = () => {
+  browser.clear = () => {
     cache.clear();
   };
 

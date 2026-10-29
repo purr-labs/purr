@@ -2,10 +2,13 @@
 // the real store, so a test that reads the state file back still sees them.
 // One ledger per state object, like one owner per PR: two sessions built on
 // the same state (a test's "rebuild") share it.
+import { randomUUID } from "node:crypto";
 import { createLedger, type Ledger, type LedgerInit } from "../../src/ledger.ts";
 import { processTmpDir } from "./tmp.ts";
 import { createPrOwners, type PrOwners, type PrOwnersOptions } from "../../src/prOwners.ts";
 import type { ReviewState } from "../../src/state.ts";
+
+import { createDisposerScope, type DisposerScope } from "../../src/cache.ts";
 
 const ledgers = new WeakMap<ReviewState, Ledger>();
 
@@ -18,11 +21,16 @@ export const testLedger = (state: ReviewState, init: Partial<LedgerInit> = {}): 
   return ledger;
 };
 
-/** `{ state, ledger }` for a Session literal whose state is an expression. */
+/** `{ state, ledger, scope }` for a Session literal whose state is an expression. */
 export const withLedger = (
   state: ReviewState,
   init: Partial<LedgerInit> = {},
-): { state: ReviewState; ledger: Ledger } => ({ state, ledger: testLedger(state, init) });
+): { state: ReviewState; ledger: Ledger; scope: DisposerScope; snapshotId: string } => ({
+  snapshotId: randomUUID(),
+  state,
+  ledger: testLedger(state, init),
+  scope: createDisposerScope(),
+});
 
 /**
  * An owner registry for tests: its own lock table (no files are locked, so

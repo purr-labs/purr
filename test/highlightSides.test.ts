@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import { createHighlightSides, type HighlightSidesDeps } from "../src/highlightSides.ts";
 import { ABSENT_BLOB } from "../src/state.ts";
+import { createDisposerScope } from "../src/cache.ts";
 
 /** Fake git: blobs by `rev:path`, counting every call. */
 const fakeGit = (blobs: Record<string, string>, contents: Record<string, string>) => {
@@ -44,7 +45,7 @@ const fakeService = () => {
 // the whole file) on every request, cache hit or not, blocking the server.
 void test("a repeated side costs no git: resolution is kept and a cache hit reads nothing", async () => {
   const { deps, calls } = fakeGit({ "c1:a.ts": "oid-a" }, { "oid-a": "const a = 1;" });
-  const sides = createHighlightSides(fakeService(), deps);
+  const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
   const first = await sides.highlight("/repo", [{ rev: "c1", path: "a.ts" }]);
   const second = await sides.highlight("/repo", [{ rev: "c1", path: "a.ts" }]);
   assert.deepEqual(second, first);
@@ -59,7 +60,7 @@ void test("many sides at one rev resolve in one git batch", async () => {
     { "c1:a.ts": "oid-a", "c1:b.ts": "oid-b", "c2:a.ts": "oid-a2" },
     { "oid-a": "a", "oid-b": "b", "oid-a2": "a2" },
   );
-  const sides = createHighlightSides(fakeService(), deps);
+  const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
   const result = await sides.highlight("/repo", [
     { rev: "c1", path: "a.ts" },
     { rev: "c1", path: "b.ts" },
@@ -77,7 +78,7 @@ void test("many sides at one rev resolve in one git batch", async () => {
 
 void test("a side with no file answers null; a generated or unsupported one answers no lines, unread", async () => {
   const { deps, calls } = fakeGit({ "c1:dist/app.min.js": "oid-min", "c1:notes.xyz": "oid-x" }, {});
-  const sides = createHighlightSides(fakeService(), deps);
+  const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
   const [gone, generated, unsupported] = await sides.highlight("/repo", [
     { rev: "c1", path: "gone.ts" },
     { rev: "c1", path: "dist/app.min.js" },
@@ -91,7 +92,7 @@ void test("a side with no file answers null; a generated or unsupported one answ
 
 void test("a binary blob is not highlighted", async () => {
   const { deps } = fakeGit({ "c1:a.ts": "oid-bin" }, { "oid-bin": "abc\0def" });
-  const sides = createHighlightSides(fakeService(), deps);
+  const sides = createHighlightSides(fakeService(), deps, { scope: createDisposerScope() });
   const [side] = await sides.highlight("/repo", [{ rev: "c1", path: "a.ts" }]);
   assert.equal(side?.lines, null);
 });

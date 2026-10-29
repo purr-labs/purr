@@ -11,10 +11,15 @@ import {
   formatScopeParam,
   mergeSearchPrs,
   parseScopeParam,
+  type PrSearcherDeps,
   type RemoteSearchRequest,
 } from "../src/search.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
-import type { FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
+import { fakeAccount, type FakeRecordedRequest } from "./helpers/fakeGitHubEngine.ts";
+import { createDisposerScope, type DisposerScope } from "../src/cache.ts";
+import { AccountChangedError, SignedOutError, type Account } from "../src/account/account.ts";
+import { RateLimitedError } from "../src/github.ts";
+import { AccountNotWritableError } from "../src/githubTransport.ts";
 
 const result = (overrides: Partial<SearchResultPr> = {}): SearchResultPr => ({
   owner: "octo",
@@ -109,22 +114,52 @@ void test("scope params round-trip, and an unusable one degrades to global", () 
 
 /* --------------------------------------------------------- createPrSearcher */
 
+const makeSearch = (
+  overrides: Omit<PrSearcherDeps, "account" | "scope"> & {
+    account?: Account;
+    scope?: DisposerScope;
+    t?: import("node:test").TestContext;
+  },
+): ReturnType<typeof createPrSearcher> => {
+  const account = overrides.account ?? fakeAccount();
+  const scope = overrides.scope ?? createDisposerScope();
+  if (overrides.t && !overrides.scope) {
+    overrides.t.after(() => scope.dispose());
+  }
+  return createPrSearcher({
+    account,
+    scope,
+    ...overrides,
+  });
+};
+
 /** A searcher over a stub remote that records every request it is asked for. */
 const stubSearcher = ({
+  t,
   now = () => 0,
   rows = () => [result()],
   total = () => 1,
   budget = openBudget(now),
   recents = [] as SearchResultPr[],
+  account = fakeAccount(),
+  scope = createDisposerScope(),
 }: {
+  t?: import("node:test").TestContext;
   now?: () => number;
   rows?: (request: RemoteSearchRequest) => SearchResultPr[];
   total?: (request: RemoteSearchRequest) => number;
   budget?: ReturnType<typeof createGitHubBudget>;
   recents?: SearchResultPr[];
+  account?: Account;
+  scope?: DisposerScope;
 } = {}) => {
+  if (t) {
+    t.after(() => scope.dispose());
+  }
   const asked: RemoteSearchRequest[] = [];
   const search = createPrSearcher({
+    account,
+    scope,
     recents: () => recents,
     budget,
     now,
@@ -133,12 +168,12 @@ const stubSearcher = ({
       return { prs: rows(request), total: total(request) };
     },
   });
-  return { search, asked };
+  return { search, asked, account, scope };
 };
 
-void test("a global query fetches the yours tier once and one text search per query", async () => {
+void test("a global query fetches the yours tier once and one text search per query", async (t) => {
   let clock = 0;
-  const { search, asked } = stubSearcher({ now: () => clock });
+  const { search, asked } = stubSearcher({ t, now: () => clock });
 
   await search({ query: "theme", scope: GLOBAL });
   assert.deepEqual(
@@ -167,8 +202,9 @@ void test("a global query fetches the yours tier once and one text search per qu
   );
 });
 
-void test("the yours tier's rows are marked as their own source", async () => {
+void test("the yours tier's rows are marked as their own source", async (t) => {
   const { search } = stubSearcher({
+    t,
     rows: (request) =>
       request.involvement === "involves"
         ? [result({ number: 5 })]
@@ -184,8 +220,8 @@ void test("the yours tier's rows are marked as their own source", async () => {
   );
 });
 
-void test("a complete repo-scope prefetch answers every keystroke with zero calls", async () => {
-  const { search, asked } = stubSearcher({ total: () => 37 });
+void test("a complete repo-scope prefetch answers every keystroke with zero calls", async (t) => {
+  const { search, asked } = stubSearcher({ t, total: () => 37 });
 
   const first = await search({ query: "", scope: PURR });
   assert.equal(asked.length, 1, "one prefetch");
@@ -206,8 +242,8 @@ void test("a complete repo-scope prefetch answers every keystroke with zero call
   );
 });
 
-void test("an incomplete scope falls through to text searches and keeps the yours tier", async () => {
-  const { search, asked } = stubSearcher({ total: () => 312 });
+void test("an incomplete scope falls through to text searches and keeps the yours tier", async (t) => {
+  const { search, asked } = stubSearcher({ t, total: () => 312 });
   const payload = await search({ query: "theme", scope: PURR });
   assert.equal(payload.remote.status, "ok");
   assert.equal(payload.remote.complete, undefined);
@@ -222,8 +258,8 @@ void test("an incomplete scope falls through to text searches and keeps the your
   );
 });
 
-void test("a global scope has no prefetch — 'every open PR on GitHub' is not a set", async () => {
-  const { search, asked } = stubSearcher();
+void test("a global scope has no prefetch — 'every open PR on GitHub' is not a set", async (t) => {
+  const { search, asked } = stubSearcher({ t });
   await search({ query: "theme", scope: GLOBAL });
   assert.equal(
     asked.some((request) => request.involvement === undefined && request.text === undefined),
@@ -231,8 +267,8 @@ void test("a global scope has no prefetch — 'every open PR on GitHub' is not a
   );
 });
 
-void test("digits-only and one-character queries never reach gh", async () => {
-  const { search, asked } = stubSearcher();
+void test("digits-only and one-character queries never reach gh", async (t) => {
+  const { search, asked } = stubSearcher({ t });
   for (const query of ["42", "#42", "1358", "t", " ", ""]) {
     const payload = await search({ query, scope: GLOBAL });
     assert.equal(payload.remote.status, "skipped", query);
@@ -244,10 +280,11 @@ void test("digits-only and one-character queries never reach gh", async () => {
   );
 });
 
-void test("identical concurrent queries share one call; different ones coalesce latest-wins", async () => {
+void test("identical concurrent queries share one call; different ones coalesce latest-wins", async (t) => {
   let calls = 0;
   const releases: (() => void)[] = [];
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     now: () => 0,
@@ -291,7 +328,7 @@ void test("identical concurrent queries share one call; different ones coalesce 
   assert.equal(calls, 2, "two spawns for three queries — the abandoned one cost nothing");
 });
 
-void test("a displaced parking slot never becomes another request's answer", async () => {
+void test("a displaced parking slot never becomes another request's answer", async (t) => {
   // The bug this pins: a PARKED promise used to be published as the cache entry
   // for its query before it was known to run. A later request for the same query
   // shared that entry, and when a third query displaced the slot BOTH resolved
@@ -299,7 +336,8 @@ void test("a displaced parking slot never becomes another request's answer", asy
   // the client cached that non-answer for 60s.
   let calls = 0;
   const releases: (() => void)[] = [];
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     now: () => 0,
@@ -338,11 +376,12 @@ void test("a displaced parking slot never becomes another request's answer", asy
   );
 });
 
-void test("two requests for the same parked query share one call instead of displacing it", async () => {
+void test("two requests for the same parked query share one call instead of displacing it", async (t) => {
   let calls = 0;
   const texts: string[] = [];
   const releases: (() => void)[] = [];
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     now: () => 0,
@@ -372,14 +411,15 @@ void test("two requests for the same parked query share one call instead of disp
   assert.deepEqual(texts, ["alpha", "bravo"]);
 });
 
-void test("an aborted request releases its parked slot and is never searched", async () => {
+void test("an aborted request releases its parked slot and is never searched", async (t) => {
   // Spec §2.4 rule 3: an unmounted selector must drop its pending slot. Without
   // this, a query the user has already typed past still reaches gh — the exact
   // waste latest-wins exists to prevent.
   let calls = 0;
   const texts: string[] = [];
   const releases: (() => void)[] = [];
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     now: () => 0,
@@ -408,12 +448,13 @@ void test("an aborted request releases its parked slot and is never searched", a
   assert.equal(calls, 1);
 });
 
-void test("a rate limit is cached until resetAt: no retry until the window reopens", async () => {
+void test("a rate limit is cached until resetAt: no retry until the window reopens", async (t) => {
   let clock = Date.parse("2026-09-02T00:00:00.000Z");
   const resetAt = "2026-09-02T00:01:00.000Z";
   let calls = 0;
   const budget = openBudget(() => clock);
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [result({ number: 9, source: "open" })],
     budget,
     now: () => clock,
@@ -422,7 +463,6 @@ void test("a rate limit is cached until resetAt: no retry until the window reope
       calls++;
       // What the searcher sees once github.ts has classified the 403.
       budget.markExhausted("graphql", resetAt);
-      const { RateLimitedError } = await import("../src/github.ts");
       throw new RateLimitedError("HTTP 403: API rate limit exceeded", {
         resetAt,
         secondary: false,
@@ -455,7 +495,7 @@ void test("a rate limit is cached until resetAt: no retry until the window reope
   assert.equal(calls, 2);
 });
 
-void test("offline spends nothing: no tier spawns a doomed process", async () => {
+void test("offline spends nothing: no tier spawns a doomed process", async (t) => {
   // purr already KNOWS whether gh can reach GitHub — every gh call reports in.
   // Without consulting that, one keystroke fired three processes and waited out
   // their DNS timeouts to rediscover it, three times.
@@ -463,7 +503,7 @@ void test("offline spends nothing: no tier spawns a doomed process", async () =>
   resetForTests();
   reportGitHubFailure(new GitHubNetworkError("dial tcp: lookup api.github.com: no such host"));
   try {
-    const { search, asked } = stubSearcher({ recents: [result({ source: "open" })] });
+    const { search, asked } = stubSearcher({ t, recents: [result({ source: "open" })] });
     const payload = await search({ query: "theme", scope: PURR });
     assert.equal(payload.remote.status, "offline");
     assert.equal(asked.length, 0, "not one tier tried");
@@ -473,10 +513,10 @@ void test("offline spends nothing: no tier spawns a doomed process", async () =>
   }
 });
 
-void test("the reserve gate refuses before GitHub has to, and says so", async () => {
+void test("the reserve gate refuses before GitHub has to, and says so", async (t) => {
   const budget = openBudget();
   budget.record("graphql", { remaining: 150, resetAt: "2026-09-02T01:00:00.000Z" });
-  const { search, asked } = stubSearcher({ budget, recents: [result({ source: "open" })] });
+  const { search, asked } = stubSearcher({ t, budget, recents: [result({ source: "open" })] });
   const payload = await search({ query: "theme", scope: GLOBAL });
   assert.deepEqual(payload.remote, {
     status: "budget",
@@ -486,8 +526,9 @@ void test("the reserve gate refuses before GitHub has to, and says so", async ()
   assert.equal(asked.length, 0, "nothing was spawned");
 });
 
-void test("an offline gh failure is reported as offline, not as a broken search", async () => {
-  const search = createPrSearcher({
+void test("an offline gh failure is reported as offline, not as a broken search", async (t) => {
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     now: () => 0,
@@ -503,10 +544,11 @@ void test("an offline gh failure is reported as offline, not as a broken search"
   assert.equal(payload.remoteError, undefined, "offline is not an error banner");
 });
 
-void test("an ordinary gh failure surfaces its stderr and retries after a grace period", async () => {
+void test("an ordinary gh failure surfaces its stderr and retries after a grace period", async (t) => {
   let clock = 0;
   let calls = 0;
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(() => clock),
     now: () => clock,
@@ -529,8 +571,8 @@ void test("an ordinary gh failure surfaces its stderr and retries after a grace 
   assert.equal(calls, 2, "retried after the grace period");
 });
 
-void test("a scope's caches are its own — switching the chip does not reuse the other's", async () => {
-  const { search, asked } = stubSearcher({ total: () => 312 });
+void test("a scope's caches are its own — switching the chip does not reuse the other's", async (t) => {
+  const { search, asked } = stubSearcher({ t, total: () => 312 });
   await search({ query: "theme", scope: PURR });
   await search({ query: "theme", scope: { kind: "repo", owner: "cli", repo: "cli" } });
   assert.deepEqual(
@@ -541,9 +583,10 @@ void test("a scope's caches are its own — switching the chip does not reuse th
   );
 });
 
-void test("the per-(scope, query) cache is capped, evicting the oldest entries", async () => {
+void test("the per-(scope, query) cache is capped, evicting the oldest entries", async (t) => {
   const texts: string[] = [];
-  const search = createPrSearcher({
+  const search = makeSearch({
+    t,
     recents: () => [],
     budget: openBudget(),
     ttlMs: Number.MAX_SAFE_INTEGER,
@@ -566,13 +609,15 @@ void test("createRecentsProvider caches within the TTL and never caches failures
   let loads = 0;
   let clock = 0;
   let fail = false;
+  const account = fakeAccount();
+  const scope = createDisposerScope();
   const recents = createRecentsProvider(
     async () => {
       loads++;
       if (fail) throw new Error("gh down");
-      return [result()];
+      return { kind: "ok", value: [result()] };
     },
-    { ttlMs: 30_000, now: () => clock },
+    { account, scope, ttlMs: 30_000, now: () => clock },
   );
 
   await recents();
@@ -588,6 +633,61 @@ void test("createRecentsProvider caches within the TTL and never caches failures
   fail = false;
   assert.deepEqual(await recents(), [result()], "the failure was not cached");
   assert.equal(loads, 4);
+});
+
+void test("recents: an ok answer under account A is not served under B", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let loads = 0;
+  const recents = createRecentsProvider(
+    async () => {
+      loads++;
+      return { kind: "ok", value: [{ ...result(), number: loads }] };
+    },
+    { account, scope, ttlMs: 30_000 },
+  );
+
+  const res1 = await recents();
+  assert.equal(loads, 1);
+  assert.equal(res1[0]?.number, 1);
+
+  // Switch account to Bob
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  const res2 = await recents();
+  assert.equal(loads, 2, "recents under account A must not be served under account B");
+  assert.equal(res2[0]?.number, 2);
+});
+
+void test("recents: a signed-out answer is not served after sign-in", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let loads = 0;
+  const recents = createRecentsProvider(
+    async () => {
+      loads++;
+      if (!account.state() || account.state().kind !== "signed-in") {
+        throw new SignedOutError("signed out");
+      }
+      return { kind: "ok", value: [{ ...result(), number: loads }] };
+    },
+    { account, scope, ttlMs: 30_000 },
+  );
+
+  await account.signOut();
+  await assert.rejects(recents());
+
+  await account.useGh();
+  const res = await recents();
+  assert.equal(res[0]?.number, 2, "signed out failure must not outlive sign-in");
 });
 
 /* =========================================================================
@@ -634,8 +734,15 @@ const graphqlSearcher = (
   budget: ReturnType<typeof createGitHubBudget>,
   now: () => number,
   gh: FakeGitHub,
-): ReturnType<typeof createPrSearcher> =>
-  createPrSearcher({
+  t?: import("node:test").TestContext,
+  scope: DisposerScope = createDisposerScope(),
+): ReturnType<typeof createPrSearcher> => {
+  if (t) {
+    t.after(() => scope.dispose());
+  }
+  return createPrSearcher({
+    account: gh.account,
+    scope,
     recents: () => [],
     budget,
     now,
@@ -645,6 +752,7 @@ const graphqlSearcher = (
       return { prs: rows, total };
     },
   });
+};
 
 const RESPONSE = (issueCount: number): string =>
   JSON.stringify({
@@ -680,6 +788,7 @@ void test("rate budget: a 22-char typing session in global scope costs one call 
     openBudget(() => clock),
     () => clock,
     gh,
+    t,
   );
   for (const prefix of prefixes) {
     clock += 300; // one settled query per keystroke: hunt-and-peck cadence
@@ -734,6 +843,7 @@ void test("rate budget: the same session in a complete repo scope costs exactly 
     openBudget(() => clock),
     () => clock,
     gh,
+    t,
   );
   for (const prefix of settledPrefixes(SESSION_QUERY)) {
     clock += 300;
@@ -773,7 +883,7 @@ void test("rate budget: a 403 mid-session spends nothing more until resetAt", as
 
   let clock = 0;
   const budget = createTestBudget(gh, () => clock);
-  const search = graphqlSearcher(budget, () => clock, gh);
+  const search = graphqlSearcher(budget, () => clock, gh, t);
 
   /** Spawns whose composed query is a text search (i.e. not the `yours` tier). */
   const textSpawns = (): number =>
@@ -849,7 +959,7 @@ void test("a reopening window is not greeted with a burst: the current query goe
 
   let clock = 0;
   const budget = createTestBudget(gh, () => clock);
-  const search = graphqlSearcher(budget, () => clock, gh);
+  const search = graphqlSearcher(budget, () => clock, gh, t);
 
   const limited = await search({ query: "theme", scope: GLOBAL });
   assert.equal(limited.remote.status, "rate-limited");
@@ -903,7 +1013,11 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
     reserveFor: (): { ok: true } => ({ ok: true }),
     markExhausted: (): void => {},
   };
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
   const search = createPrSearcher({
+    account: gh.account,
+    scope: testScope,
     recents: () => [],
     budget: openGate,
     now: () => clock,
@@ -931,4 +1045,380 @@ void test("eviction-after-resetAt holds a repeated query on its own, with the ga
   const recovered = await search({ query: "theme", scope: GLOBAL });
   assert.equal(recovered.remote.status, "ok");
   assert.ok(getSearchRequests(gh).length > spawns, "and it does retry once the window reopens");
+});
+
+/* ------------------------------------------------------------------------- */
+/* Search tiers and queues cache discipline                                  */
+/* ------------------------------------------------------------------------- */
+
+void test("search: a signed-out error is not served after sign-in", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let remoteCalls = 0;
+  const search = createPrSearcher({
+    account,
+    scope,
+    budget: openBudget(),
+    recents: () => [],
+    remote: async (request) => {
+      remoteCalls++;
+      const st = account.state();
+      if (st.kind !== "signed-in") {
+        throw new SignedOutError("signed out");
+      }
+      return { prs: [result({ title: request.text ?? "scope-pr" })], total: 200 };
+    },
+  });
+
+  await account.signOut();
+  const first = await search({ query: "theme", scope: PURR });
+  assert.equal(first.remote.status, "error");
+  const callsAtFirst = remoteCalls;
+  assert.ok(callsAtFirst >= 1, "made remote calls while signed out");
+
+  await account.useGh();
+  const second = await search({ query: "theme", scope: PURR });
+  assert.equal(second.remote.status, "ok");
+  assert.ok(
+    remoteCalls > callsAtFirst,
+    "re-queried after sign-in instead of serving cached signed-out error",
+  );
+});
+
+void test("search: an ok answer under A is not served under B", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let yoursCalls = 0;
+  const search = createPrSearcher({
+    account,
+    scope,
+    budget: openBudget(),
+    recents: () => [],
+    remote: async (request) => {
+      if (request.involvement === "involves") {
+        yoursCalls++;
+        const st = account.state();
+        const login = st.kind === "signed-in" ? st.principal.login : "unknown";
+        return { prs: [result({ title: `PR by ${login}`, number: yoursCalls })], total: 1 };
+      }
+      return { prs: [], total: 0 };
+    },
+  });
+
+  const resA = await search({ query: "", scope: GLOBAL });
+  assert.equal(yoursCalls, 1);
+  assert.equal(resA.prs[0]?.title, "PR by alice");
+
+  // Switch to Bob
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  const resB = await search({ query: "", scope: GLOBAL });
+  assert.equal(yoursCalls, 2, "yours tier must re-query under account B");
+  assert.equal(resB.prs[0]?.title, "PR by bob");
+});
+
+void test("search: a rate-limited answer from one account is not served after a switch", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let shouldRateLimit = true;
+  let searchCalls = 0;
+  const openGate = {
+    reserveFor: (): { ok: true } => ({ ok: true }),
+    markExhausted: (): void => {},
+  };
+  const search = createPrSearcher({
+    account,
+    scope,
+    budget: openGate,
+    recents: () => [],
+    remote: async (_request) => {
+      searchCalls++;
+      if (shouldRateLimit) {
+        throw new RateLimitedError("API rate limit exceeded", {
+          resetAt: "2026-10-21T12:00:00Z",
+          secondary: false,
+        });
+      }
+      return { prs: [result({ title: "ok pr" })], total: 1 };
+    },
+  });
+
+  const res1 = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(res1.remote.status, "rate-limited");
+  const callsAtLimit = searchCalls;
+
+  shouldRateLimit = false;
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  const res2 = await search({ query: "theme", scope: GLOBAL });
+  assert.equal(res2.remote.status, "ok");
+  assert.ok(searchCalls > callsAtLimit, "rate-limited answer under A not served under B");
+});
+
+void test(
+  "search: a waiter parked when the account changes is rejected with AccountChangedError",
+  { timeout: 2000 },
+  async (t) => {
+    const account = fakeAccount({ login: "alice", userId: "U_alice" });
+    await account.ready;
+    const scope = createDisposerScope();
+    t.after(() => scope.dispose());
+
+    let releaseAlpha!: () => void;
+    const alphaRunning = new Promise<void>((resolve) => {
+      releaseAlpha = resolve;
+    });
+
+    const search = createPrSearcher({
+      account,
+      scope,
+      budget: openBudget(),
+      recents: () => [],
+      remote: async (request) => {
+        if (request.text === "alpha") {
+          await alphaRunning;
+          return { prs: [result({ title: "alpha" })], total: 1 };
+        }
+        if (request.text === "bravo") {
+          return { prs: [result({ title: "bravo" })], total: 1 };
+        }
+        return { prs: [], total: 0 };
+      },
+    });
+
+    const alphaPromise = search({ query: "alpha", scope: GLOBAL });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const bravoPromise = search({ query: "bravo", scope: GLOBAL });
+
+    account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+    account.advance(60_000);
+    await account.lease();
+
+    await assert.rejects(
+      bravoPromise,
+      (err: unknown) => {
+        assert.ok(err instanceof AccountChangedError);
+        return true;
+      },
+      "parked waiter must be rejected with AccountChangedError on account change",
+    );
+
+    releaseAlpha();
+    await alphaPromise.catch(() => {});
+  },
+);
+
+void test("search: a drain started before a reset cannot dequeue from the queue created after it", async (t) => {
+  const account = fakeAccount({ login: "alice", userId: "U_alice" });
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+
+  let releaseAlpha!: () => void;
+  const alphaGate = new Promise<void>((resolve) => {
+    releaseAlpha = resolve;
+  });
+
+  let releaseDelta!: () => void;
+  const deltaGate = new Promise<void>((resolve) => {
+    releaseDelta = resolve;
+  });
+
+  let echoStarted = false;
+
+  const search = createPrSearcher({
+    account,
+    scope,
+    budget: openBudget(),
+    recents: () => [],
+    remote: async (request) => {
+      if (request.text === "alpha") {
+        await alphaGate;
+        return { prs: [result({ title: "alpha" })], total: 1 };
+      }
+      if (request.text === "delta") {
+        await deltaGate;
+        return { prs: [result({ title: "delta" })], total: 1 };
+      }
+      if (request.text === "echo") {
+        echoStarted = true;
+        return { prs: [result({ title: "echo" })], total: 1 };
+      }
+      return { prs: [], total: 0 };
+    },
+  });
+
+  // Start "alpha" under account A
+  const alphaPromise = search({ query: "alpha", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Account switch: resets queues and advances epoch
+  account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+
+  // Under account B, start "delta" (queue not busy in new epoch, so delta runs)
+  const deltaPromise = search({ query: "delta", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  // Start "echo" (delta is running, so echo parks in new epoch's queue)
+  const echoPromise = search({ query: "echo", scope: GLOBAL });
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(echoStarted, false, "echo is parked behind delta in new queue");
+
+  // Now release "alpha" from old epoch! Its drain must NOT dequeue "echo" from new queue!
+  releaseAlpha();
+  await alphaPromise.catch(() => {});
+  await new Promise((resolve) => setImmediate(resolve));
+
+  assert.equal(
+    echoStarted,
+    false,
+    "drain from old epoch must not dequeue echo from the new epoch queue",
+  );
+
+  // Now release "delta" in new epoch. Its drain DOES dequeue "echo"
+  releaseDelta();
+  await deltaPromise;
+  await echoPromise;
+  assert.equal(echoStarted, true, "echo runs after delta completes in its epoch");
+});
+
+void test("old rate-limit rejection must not exhaust current generation budget", async (t) => {
+  const account = fakeAccount();
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  let reject!: (e: Error) => void;
+  let marks = 0;
+  const search = createPrSearcher({
+    account,
+    scope,
+    recents: () => [],
+    budget: {
+      reserveFor: () => ({ ok: true }),
+      markExhausted: () => {
+        marks++;
+      },
+    },
+    remote: () =>
+      new Promise((_, j) => {
+        reject = j;
+      }),
+  });
+  const p = search({ query: "", scope: GLOBAL });
+  await new Promise((r) => setImmediate(r));
+  account.switchTo("tokenB", { id: "U_B", login: "bob" });
+  account.advance(60_000);
+  await account.lease();
+  reject(
+    new RateLimitedError("old limit", {
+      resetAt: new Date(Date.now() + 60_000).toISOString(),
+      secondary: false,
+    }),
+  );
+  await p;
+  assert.equal(marks, 0);
+});
+
+void test("disposing search scope settles parked waiters without waiting for remote", async () => {
+  const account = fakeAccount();
+  await account.ready;
+  const scope = createDisposerScope();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => {
+    release = r;
+  });
+  const search = createPrSearcher({
+    account,
+    scope,
+    recents: () => [],
+    budget: { reserveFor: () => ({ ok: true }), markExhausted: () => {} },
+    remote: async (r) => {
+      if (r.text === "alpha") await gate;
+      return { prs: [], total: 0 };
+    },
+  });
+  const running = search({ query: "alpha", scope: GLOBAL });
+  await new Promise((r) => setImmediate(r));
+  let settled = false;
+  let rejectedError: unknown = null;
+  const parked = search({ query: "bravo", scope: GLOBAL }).then(
+    () => {
+      settled = true;
+    },
+    (err: unknown) => {
+      settled = true;
+      rejectedError = err;
+    },
+  );
+  await new Promise((r) => setImmediate(r));
+  scope.dispose();
+  await new Promise((r) => setImmediate(r));
+  const observed = settled;
+  release();
+  await Promise.allSettled([running, parked]);
+  assert.equal(observed, true, "parked waiter still pending after dispose");
+  assert.ok(rejectedError instanceof Error, "parked waiter was rejected with an error");
+  assert.match(rejectedError.message, /disposed/);
+});
+
+void test("all three tiers retry unverified refusal in same generation", async (t) => {
+  const account = fakeAccount();
+  await account.ready;
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const counts = { scope: 0, yours: 0, text: 0 };
+  const search = createPrSearcher({
+    account,
+    scope,
+    recents: () => [],
+    budget: { reserveFor: () => ({ ok: true }), markExhausted: () => {} },
+    remote: async (r) => {
+      counts[r.text ? "text" : r.involvement ? "yours" : "scope"]++;
+      throw new AccountNotWritableError();
+    },
+  });
+  const input = { query: "alpha", scope: { kind: "repo" as const, owner: "o", repo: "r" } };
+  await search(input);
+  await search(input);
+  assert.deepEqual(counts, { scope: 2, yours: 2, text: 2 });
+});
+
+void test("all three tiers retry signed-out refusal in same generation", async (t) => {
+  const account = fakeAccount();
+  await account.ready;
+  await account.signOut();
+  const scope = createDisposerScope();
+  t.after(() => scope.dispose());
+  const counts = { scope: 0, yours: 0, text: 0 };
+  const search = createPrSearcher({
+    account,
+    scope,
+    recents: () => [],
+    budget: { reserveFor: () => ({ ok: true }), markExhausted: () => {} },
+    remote: async (r) => {
+      counts[r.text ? "text" : r.involvement ? "yours" : "scope"]++;
+      throw new SignedOutError("signed out");
+    },
+  });
+  const input = { query: "alpha", scope: { kind: "repo" as const, owner: "o", repo: "r" } };
+  await search(input);
+  await search(input);
+  assert.deepEqual(counts, { scope: 2, yours: 2, text: 2 });
 });

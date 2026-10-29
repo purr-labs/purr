@@ -9,11 +9,15 @@
 import { test } from "node:test";
 import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 
 import type { BrowsePayload } from "@purr/api-types";
 
 import { startServer } from "../src/server.ts";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
+import { tmpDir } from "./helpers/tmp.ts";
+import { createMergeOpStore } from "../src/mergeOps.ts";
+import { claim, accepted } from "./helpers/mergeOpFixtures.ts";
 
 // oxlint-disable-next-line no-unnecessary-type-parameters, no-unsafe-type-assertion -- test-side trust boundary for the server's own JSON responses
 const json = async <T>(response: Response): Promise<T> => (await response.json()) as T;
@@ -263,6 +267,8 @@ void test("a refused reservation answers 'budget' and spawns nothing", async (t)
   const response = await fetch(`${base}/api/prs/browse`);
   assert.equal(response.status, 200);
   const payload = await json<BrowsePayload>(response);
+  assert.ok(payload.remote.nextAttemptAt);
+  delete payload.remote.nextAttemptAt;
   assert.deepEqual(payload.remote, {
     status: "budget",
     resetAt: "2026-09-02T01:00:00.000Z",
@@ -319,4 +325,161 @@ void test("GET /api/prs/browse rejects a cross-origin request", async (t) => {
     headers: { origin: "https://evil.example" },
   });
   assert.equal(response.status, 403);
+});
+
+/* ------------------------------------------------- account changes & merge */
+
+const useTempStateDir = (t: TestContext): string => {
+  const dir = tmpDir(t, "purr-state-");
+  const prev = process.env.PURR_STATE_DIR;
+  process.env.PURR_STATE_DIR = dir;
+  t.after(() => {
+    if (prev === undefined) delete process.env.PURR_STATE_DIR;
+    else process.env.PURR_STATE_DIR = prev;
+  });
+  return dir;
+};
+
+void test("browse: an ok answer under account A is not served under B", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondAlways("search(query:$q", searchResponse([prNode(1)]));
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(getSearchCalls(gh).length, 1);
+  assert.equal(res1.rows[0]?.number, 1);
+
+  // Switch to Bob
+  gh.account.switchTo("token_bob", { id: "U_bob", login: "bob" });
+  gh.account.advance(60_000);
+  await gh.account.lease();
+
+  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(getSearchCalls(gh).length, 2, "account switch must drop browse cache");
+  assert.equal(res2.rows[0]?.number, 1);
+});
+
+void test("browse: a signed-out answer is not served after sign-in", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondAlways("search(query:$q", searchResponse([prNode(1)]));
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  await gh.account.signOut();
+  const signedOut = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(signedOut.remote.status, "error");
+
+  await gh.account.useGh();
+  const signedIn = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(signedIn.remote.status, "ok", "the signed-out answer must not outlive sign-in");
+  assert.equal(signedIn.rows.length, 1);
+});
+
+void test("browse: the first page is re-read after an own merge settles", async (t) => {
+  const stateDir = useTempStateDir(t);
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  gh.respondAlways("search(query:$q", searchResponse([prNode(1)]));
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(getSearchCalls(gh).length, 1);
+  assert.equal(res1.rows[0]?.number, 1);
+
+  // Repeating request hits cache
+  const resCached = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(getSearchCalls(gh).length, 1);
+  assert.equal(resCached.rows[0]?.number, 1);
+
+  // Simulate an own merge settling
+  const opStore = createMergeOpStore(join(stateDir, "merge-ops"));
+  const opId = opStore.newOpId();
+  await opStore.writeClaim("faux-org/demo#1", opId, claim());
+  await opStore.writeSubmitted("faux-org/demo#1", opId, accepted);
+  await opStore.writeObservation("faux-org/demo#1", opId, {
+    kind: "status",
+    status: "merged",
+    details: { sha: "1111111111111111111111111111111111111111" },
+    observedAt: new Date().toISOString(),
+  });
+  await server.mergeOps.publishChanged("faux-org/demo#1");
+
+  // Next request must re-read first page because own merge settled
+  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(
+    getSearchCalls(gh).length,
+    2,
+    "browse first page must be re-read after own merge settles",
+  );
+  assert.equal(res2.rows[0]?.number, 1);
+});
+
+void test("browse: repeated signed-out reads in same generation are never cached", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  withHealthyBudget(t, gh);
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  await gh.account.signOut();
+  const res1 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(res1.remote.status, "error");
+  assert.ok(res1.remote.code);
+
+  const res2 = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(res2.remote.status, "error");
+  assert.ok(res2.remote.code);
+});
+
+void test("browse: rate-limited reservation preserves resetAt and sets nextAttemptAt", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  const resetAt = new Date(Date.now() + 65_000).toISOString();
+  gh.github.budget.markExhausted("graphql", resetAt);
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const res = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse`));
+  assert.equal(res.remote.status, "rate-limited");
+  assert.equal(res.remote.resetAt, resetAt);
+  assert.equal(res.remote.nextAttemptAt, resetAt);
+});
+
+void test("browse: later pages with after cursor attach nextAttemptAt on degraded outcomes", async (t) => {
+  const gh = fakeGitHub(t, { defaultDeny: true });
+  gh.respondAlways(
+    "viewer { id login }",
+    JSON.stringify({ data: { viewer: { id: "U_octocat", login: "octocat" } } }),
+  );
+  const resetAt = new Date(Date.now() + 65_000).toISOString();
+  gh.github.budget.markExhausted("graphql", resetAt);
+
+  const { server, base } = await startTestServer(gh);
+  t.after(() => server.close());
+
+  const res = await json<BrowsePayload>(await fetch(`${base}/api/prs/browse?after=cursor123`));
+  assert.equal(res.remote.status, "rate-limited");
+  assert.equal(res.remote.nextAttemptAt, resetAt);
 });
