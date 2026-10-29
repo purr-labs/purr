@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -11,7 +12,10 @@ import type {
   SessionPayload,
 } from "@purr/api-types";
 import {
+  diffKey,
   marksKey,
+  marksPrefix,
+  moveComparisonKey,
   movedSinceReviewKey,
   movesKey,
   notesKey,
@@ -26,6 +30,8 @@ import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { isGestureActive } from "../lib/gesture.ts";
 import { COALESCE_WINDOW_MS } from "../lib/events.ts";
 import { tagMovesResponse } from "../lib/moveContext.ts";
+
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
 import {
   emptyNotes,
   emptyReview,
@@ -36,8 +42,6 @@ import {
   resetUi,
   diffAt,
 } from "../test/fixtures.tsx";
-
-const prKey = "octo/purr#7";
 
 /** The document's move-marker rows. */
 const markers = (): Element[] => [...document.querySelectorAll(".move-marker-row")];
@@ -110,17 +114,17 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     if (initialMarks) {
-      client.setQueryData(marksKey(fixtureRef, "head"), initialMarks);
-      client.setQueriesData({ queryKey: ["marks"] }, initialMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), initialMarks);
-      queryClient.setQueriesData({ queryKey: ["marks"] }, initialMarks);
+      client.setQueryData(testMarksKey("head"), initialMarks);
+      client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
+      queryClient.setQueryData(testMarksKey("head"), initialMarks);
+      queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, initialMarks);
     }
 
     const movesPayload: MovesResponse = Array.isArray(moves)
@@ -134,14 +138,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
           skippedPaths: [],
         }
       : moves;
-    client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), movesPayload);
-    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload);
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
       moves: [],
       pending: false,
       incomplete: false,
     });
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", "src/widget.ts", 3, false),
       diffAt(client, "head", {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -272,9 +276,9 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
-    client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
       base: session.base,
       head: session.head,
       moves: [],
@@ -283,7 +287,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedPaths: ["src/a.ts", "src/b.ts"],
     });
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
       diffAt(client, "head", {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -309,10 +313,10 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     // Stale response that returned an older head commit
-    client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
       base: session.base,
       head: "older-stale-head-oid",
       moves: [exactMove],
@@ -321,7 +325,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedPaths: [],
     });
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
       diffAt(client, "head", {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -356,7 +360,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // Then the file's diff refetches at the new head: its rows are new, and
     // the old moves' comparison no longer describes them.
-    const key = ["diff", prKey, "head", "src/widget.ts", 3, false];
+    const key = diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false);
     act(() => {
       client.setQueryData(key, diffAt(client, "head", client.getQueryData(key)));
     });
@@ -427,7 +431,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
 
     const movesPayload: MovesResponse = {
       base: session.base,
@@ -438,8 +442,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedFiles: 0,
       skippedPaths: [],
     };
-    client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), movesPayload);
-    client.setQueryData(marksKey(fixtureRef, "head"), {
+    client.setQueryData(movesKey(fixtureRef, "unbound", "head"), movesPayload);
+    client.setQueryData(testMarksKey("head"), {
       base: session.base,
       head: session.head,
       coverage: {
@@ -450,7 +454,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       },
     });
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
       diffAt(client, "head", {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -489,14 +493,14 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
       moves: [],
       pending: false,
       incomplete: false,
     });
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, false],
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", "src/widget.ts", 3, false),
       diffAt(client, "head", {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -519,7 +523,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
       if (url.includes("/moves")) {
         fetchCount++;
-        if (fetchCount === 1) {
+        if (fetchCount <= 4) {
           return new Response(JSON.stringify({ error: "worker thread allocation failed" }), {
             status: 500,
             headers: { "content-type": "application/json" },
@@ -544,13 +548,13 @@ describe("DiffPane moved code markers & comparison integration", () => {
         "Moved code detection unavailable: worker thread allocation failed",
       );
     });
-    expect(fetchCount).toBe(1);
+    expect(fetchCount).toBe(4);
 
     const retryBtn = screen.getByRole("button", { name: "Retry" });
     fireEvent.click(retryBtn);
 
     await waitFor(() => {
-      expect(fetchCount).toBe(2);
+      expect(fetchCount).toBe(5);
     });
 
     await waitFor(() => {
@@ -604,7 +608,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     );
 
     act(() => {
-      client.setQueryData(marksKey(fixtureRef, "head"), updatedMarks);
+      client.setQueryData(testMarksKey("head"), updatedMarks);
     });
 
     // In the committed render pass from the marks update, the chip must show "Reviewed"
@@ -628,7 +632,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
       targetLines: ["function oldHelper() {", "  return true;"],
     };
     client.setQueryData(
-      ["move-compare", "octo/purr#7", exactMove.id, "head", session.base, session.head],
+      moveComparisonKey(fixtureRef, "unbound", exactMove.id, "head", session.base, session.head),
       comparePayload,
     );
 
@@ -713,7 +717,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // --- Application 1: one move lands, its marker above the reader ---
     act(() => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [exactMove],
@@ -730,7 +734,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     // --- Application 2: a second move lands, one more marker above ---
     await new Promise((resolve) => setTimeout(resolve, 50)); // past the frame of the first
     act(() => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [exactMove, editedMove],
@@ -781,14 +785,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
     );
 
     await act(async () => {
-      client.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        olderMovesPayload,
-      );
-      queryClient.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        olderMovesPayload,
-      );
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), olderMovesPayload);
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), olderMovesPayload);
       await new Promise((r) => setTimeout(r, COALESCE_WINDOW_MS + 20));
     });
 
@@ -834,14 +832,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
     );
 
     await act(async () => {
-      client.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        completePayload,
-      );
-      queryClient.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        completePayload,
-      );
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), completePayload);
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), completePayload);
       await new Promise((r) => setTimeout(r, COALESCE_WINDOW_MS + 20));
     });
 
@@ -874,7 +866,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
 
     // Seed diff and empty moves for the new scope (seq 1, lower than scope 1's seq 5)
     client.setQueryData(
-      ["diff", prKey, commitOid, "src/widget.ts", 3, false],
+      diffKey(fixtureRef, "unbound", commitOid, "src/widget.ts", 3, false),
       diffAt(client, commitOid, {
         files: [diffFile],
         revs: { left: "base-sha", right: "head-sha" },
@@ -893,14 +885,8 @@ describe("DiffPane moved code markers & comparison integration", () => {
       },
       1,
     );
-    client.setQueryData(
-      movesKey(fixtureRef, commitOid, `${commitOid}^`, commitOid),
-      commitScopeMoves,
-    );
-    queryClient.setQueryData(
-      movesKey(fixtureRef, commitOid, `${commitOid}^`, commitOid),
-      commitScopeMoves,
-    );
+    client.setQueryData(movesKey(fixtureRef, "unbound", commitOid), commitScopeMoves);
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", commitOid), commitScopeMoves);
 
     // Re-render under new scope
     client.rerender(<DiffPane />);
@@ -934,18 +920,15 @@ describe("DiffPane moved code markers & comparison integration", () => {
       skippedPaths: [],
     });
     await act(async () => {
-      client.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
-        checkpoint([exactMove], false),
-      );
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), checkpoint([exactMove], false));
       await new Promise((r) => setTimeout(r, 10));
       client.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
+        movesKey(fixtureRef, "unbound", "head"),
         checkpoint([exactMove, editedMove], false),
       );
       await new Promise((r) => setTimeout(r, 10));
       client.setQueryData(
-        movesKey(fixtureRef, "head", session.base, session.head),
+        movesKey(fixtureRef, "unbound", "head"),
         checkpoint([exactMove, editedMove], true),
       );
     });
@@ -989,10 +972,10 @@ describe("DiffPane moved code markers & comparison integration", () => {
     };
 
     await act(async () => {
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp1);
-      queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp1);
-      client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp2);
-      queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), cp2);
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), cp1);
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), cp1);
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), cp2);
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), cp2);
     });
 
     // Wait past the coalesce window — gesture must still prevent any application
@@ -1017,3 +1000,7 @@ describe("DiffPane moved code markers & comparison integration", () => {
     });
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

@@ -2,11 +2,14 @@ import { createContext, useContext, type MouseEventHandler, type ReactNode } fro
 import type { CodeMove, DiffLine, MovedSinceReview } from "@purr/api-types";
 import { ArrowRightLeft, Check } from "lucide-react";
 import { jumpToMoveLocation, openSinceSource } from "../actions.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SNAPSHOT_CHANGED_NOTICE, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
 import { getMoveGroup, type FileMoves } from "../lib/movedCode.ts";
 import { PlaceRow } from "../lib/placeKeeper.ts";
 import type { MoveCoverageInfo } from "../lib/moveReview.ts";
 import { scopeRevs } from "../lib/scope.ts";
-import { useMoves, useSession } from "../queries.ts";
+import { useConsumerSession } from "../queries.ts";
+import { FolderMovesContext } from "./DiffPane.tsx";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
 import { Menu } from "../ui/Menu/Menu.tsx";
@@ -655,7 +658,7 @@ export const SinceReviewMarkerCell = ({
   onCompare,
   onOpenSource,
 }: SinceReviewMarkerCellProps): ReactNode => {
-  const session = useSession().data;
+  const session = useConsumerSession();
   const shortR =
     session?.commits.find((c) => c.oid === witness.reviewedAt)?.short ??
     witness.reviewedAt.slice(0, 7);
@@ -764,7 +767,9 @@ export interface MoveIndexStatusBannerProps {
   skippedFiles?: number;
   skippedPaths?: readonly string[];
   errorMessage?: string | null;
+  error?: unknown;
   onRetry?: () => void;
+  onRefresh?: () => void;
 }
 
 export const UnifiedMoveMarkers = ({
@@ -1012,9 +1017,11 @@ export const MoveIndexStatusBanner = ({
   skippedFiles = 0,
   skippedPaths = [],
   errorMessage,
+  error,
   onRetry,
+  onRefresh,
 }: MoveIndexStatusBannerProps): ReactNode => {
-  if (isLoading) {
+  if (isLoading && !isError) {
     return (
       <div className="move-index-status move-loading" role="status">
         <Spinner /> Checking for moved code…
@@ -1023,13 +1030,17 @@ export const MoveIndexStatusBanner = ({
   }
 
   if (isError) {
+    const isSnapshot = isSnapshotChangedError(error);
     return (
       <div className="move-index-status move-error" role="status">
         <span>
-          Moved code detection unavailable
-          {errorMessage ? `: ${errorMessage}` : ""}
+          {isSnapshot
+            ? SNAPSHOT_CHANGED_NOTICE
+            : `Moved code detection unavailable${errorMessage ? `: ${errorMessage}` : ""}`}
         </span>
-        {onRetry ? (
+        {isSnapshot ? (
+          <SnapshotRefreshButton className="btn btn-sm move-action-btn" onClick={onRefresh} />
+        ) : onRetry ? (
           <button type="button" className="btn btn-sm move-action-btn" onClick={onRetry}>
             Retry
           </button>
@@ -1062,12 +1073,13 @@ export const MoveIndexStatusBanner = ({
  * and renders MoveIndexStatusBanner.
  */
 export const MoveStatusBanner = ({
-  enabled = true,
+  enabled: _enabled = true,
 }: {
   enabled?: boolean;
 } = {}): ReactNode => {
-  const movesQuery = useMoves({ enabled });
-  const session = useSession().data;
+  const folderMoves = useContext(FolderMovesContext);
+  const movesQuery = folderMoves.movesQuery;
+  const session = useConsumerSession();
   const scope = useUi((state) => state.scope);
   const revs = session ? scopeRevs(session, scope) : null;
   const isMovesDataCurrent = Boolean(
@@ -1087,6 +1099,7 @@ export const MoveStatusBanner = ({
       skippedFiles={currentMoves?.skippedFiles}
       skippedPaths={currentMoves?.skippedPaths}
       errorMessage={movesQuery.error?.message}
+      error={movesQuery.error}
       onRetry={() => {
         void movesQuery.refetch();
       }}

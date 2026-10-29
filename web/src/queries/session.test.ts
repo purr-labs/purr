@@ -1,0 +1,471 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { PrRefPayload } from "@purr/api-types";
+import { queryClient } from "../queryClient.ts";
+import { makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
+import { rangeViewKey, prKey } from "./keys.ts";
+import { createElement, useState, type ReactNode } from "react";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
+import { useUi } from "../store.ts";
+import { renderHook, act } from "@testing-library/react";
+import {
+  sessionQuery,
+  useSnapshotId,
+  useCachedSession,
+  useConsumerSession,
+  useRangeViews,
+  SessionContext,
+} from "./session.ts";
+import { useDiffShapes } from "./diff.ts";
+import { rangeViewQuery, useRangeViewFailed } from "./range.ts";
+import { markPrefetchedRangeScope } from "../lib/reviewDemand.ts";
+import { refreshPr } from "../actions.ts";
+import { elsewhere, onSnapshotChanged } from "./snapshot.ts";
+import { cachedSession, nextEpoch } from "../queries.ts";
+import { scopeResolutionOf } from "../lib/scope.ts";
+import { createProductionHarness } from "../test/productionHarness.tsx";
+
+const fixtureRef: PrRefPayload = { owner: "octo", repo: "purr", number: 42 };
+
+const wrapper = ({ children }: { children: ReactNode }) =>
+  createElement(QueryClientProvider, { client: queryClient }, children);
+
+describe("session query definition and lifecycle adoption", () => {
+  beforeEach(() => {
+    nextEpoch();
+    queryClient.clear();
+    resetUi({ pr: fixtureRef, scope: "head" });
+    vi.restoreAllMocks();
+  });
+
+  it("C2-bootstrap-no-param: session bootstrap fetch sends no snapshot parameter", async () => {
+    let requestedUrl = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string | URL) => {
+        requestedUrl = url.toString();
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({ ...makeSession(), snapshotId: "snap-bootstrap" }),
+          text: async () => JSON.stringify({ ...makeSession(), snapshotId: "snap-bootstrap" }),
+        };
+      }),
+    );
+
+    expect(queryClient.getQueryData(sessionQuery(fixtureRef).queryKey)).toBeUndefined();
+    await queryClient.fetchQuery(sessionQuery(fixtureRef));
+
+    expect(requestedUrl).toMatch(/\/session$/);
+    expect(requestedUrl).not.toContain("snapshot=");
+
+    const { result } = renderHook(() => useSnapshotId(fixtureRef), { wrapper });
+    expect(result.current).toBe("snap-bootstrap");
+  });
+
+  it("C2-refetch-sends-pin: session refetch with cached snapshot sends pinned snapshotId", async () => {
+    let requestedUrl = "";
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string | URL) => {
+        requestedUrl = url.toString();
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ "content-type": "application/json" }),
+          json: async () => ({ ...makeSession(), snapshotId: "snap-pinned" }),
+          text: async () => JSON.stringify({ ...makeSession(), snapshotId: "snap-pinned" }),
+        };
+      }),
+    );
+
+    // Seed session with a pinned snapshotId
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, {
+      ...makeSession(),
+      snapshotId: "snap-pinned",
+    });
+
+    await queryClient.fetchQuery({ ...sessionQuery(fixtureRef), staleTime: 0 });
+
+    expect(requestedUrl).toContain("/session?snapshot=snap-pinned");
+  });
+
+  it("holds a snapshot event before posting this window's refresh", async () => {
+    let posted = false;
+    queryClient.setQueryData(
+      sessionQuery(fixtureRef).queryKey,
+      makeSession({ snapshotId: "snap-old" }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockImplementation(async (url: string | URL, init?: RequestInit) => {
+        if (url.toString().includes("/refresh") && init?.method === "POST") {
+          posted = true;
+          onSnapshotChanged({ ...fixtureRef, snapshotId: "snap-new" });
+          expect(elsewhere(fixtureRef)).toBeNull();
+        }
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers(),
+          json: async () => ({ ...makeSession(), snapshotId: "snap-new" }),
+        };
+      }),
+    );
+    await refreshPr(fixtureRef, false, { quiet: true });
+    expect(posted).toBe(true);
+    expect(elsewhere(fixtureRef)).toBeNull();
+  });
+
+  it("C5-aggregate-ranges-gc-after-panel-close: range observer count drops to 0 when scope panel closes, collected after gcTime", async () => {
+    const harness = createProductionHarness();
+    try {
+      const scope = "since:abcd";
+      act(() => {
+        useUi.setState({ pr: fixtureRef, scope });
+      });
+
+      harness.client.setQueryData(
+        sessionQuery(fixtureRef).queryKey,
+        makeSession({ snapshotId: "snap-c5" }),
+      );
+      harness.client.setQueryData(
+        rangeViewKey(fixtureRef, "snap-c5", scope, "shown"),
+        makeRangeView({ from: "abcd", to: "head-sha" }),
+      );
+
+      const { unmount, rerender } = renderHook(() => useCachedSession(fixtureRef), {
+        wrapper: harness.wrapper,
+      });
+
+      const query = harness.client.getQueryCache().find({
+        queryKey: rangeViewKey(fixtureRef, "snap-c5", scope, "shown"),
+      });
+      expect(query).toBeDefined();
+      expect(query?.getObserversCount()).toBeGreaterThanOrEqual(1);
+
+      // Switch scope away from the since scope (closing/leaving that panel scope)
+      act(() => {
+        useUi.setState({ scope: "head" });
+      });
+      rerender();
+
+      expect(query?.getObserversCount()).toBe(0);
+
+      // Advance timers past gcTime (5 minutes)
+      await harness.advance(5 * 60 * 1000 + 1000);
+
+      // Entry is collected by GC
+      const afterGc = harness.client.getQueryCache().find({
+        queryKey: rangeViewKey(fixtureRef, "snap-c5", scope, "shown"),
+      });
+      expect(afterGc).toBeUndefined();
+      unmount();
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  it("aggregate observers do not import unobserved closed scopes", () => {
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "A" }));
+    queryClient.setQueryData(
+      rangeViewKey(fixtureRef, "A", "since:closed", "shown"),
+      makeRangeView(),
+    );
+    const h = renderHook(() => useRangeViews(fixtureRef), { wrapper });
+    expect(h.result.current["since:closed"]).toBeUndefined();
+    h.unmount();
+  });
+
+  it("a cache-only aggregate re-renders when the session lands after mount", async () => {
+    const scope = `since:${"a".repeat(40)}`;
+    resetUi({ pr: fixtureRef, scope });
+    queryClient.setQueryData(rangeViewKey(fixtureRef, "A", scope, "shown"), makeRangeView());
+    const h = renderHook(() => useRangeViews(fixtureRef, { enabled: false }), { wrapper });
+    expect(h.result.current[scope]).toBeUndefined();
+    await act(async () => {
+      queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "A" }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(h.result.current[scope]).toBeDefined();
+    h.unmount();
+  });
+
+  it("a newly prefetched range gains an aggregate observer with unchanged current scope", () => {
+    const h = renderHook(() => useRangeViews(fixtureRef), { wrapper });
+    act(() => markPrefetchedRangeScope(fixtureRef, "since:new"));
+    h.rerender();
+    const q = queryClient
+      .getQueryCache()
+      .find({ queryKey: rangeViewKey(fixtureRef, "unbound", "since:new", "shown") });
+    expect(q?.getObserversCount() ?? 0).toBeGreaterThan(0);
+    h.unmount();
+  });
+
+  it("cache-only session read does not bootstrap a cold session", () => {
+    const network = vi.fn((_url: RequestInfo | URL) => new Promise<Response>(() => {}));
+    vi.stubGlobal("fetch", network);
+    const h = renderHook(() => useCachedSession(fixtureRef), { wrapper });
+    expect(network).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it("imperative composed session excludes ranges from an older snapshot", () => {
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "B" }));
+    queryClient.setQueryData(rangeViewKey(fixtureRef, "A", "since:abcd", "shown"), makeRangeView());
+    expect(cachedSession(queryClient, fixtureRef)?.ranges?.["since:abcd"]).toBeUndefined();
+  });
+
+  it("imperative composition does not import a shown view into a hidden-mode session", () => {
+    const scope = `since:${"a".repeat(40)}`;
+    queryClient.setQueryData(
+      sessionQuery(fixtureRef).queryKey,
+      makeSession({ snapshotId: "A", mode: "hidden" }),
+    );
+    queryClient.setQueryData(
+      rangeViewKey(fixtureRef, "A", scope, "shown"),
+      makeRangeView({ resolution: "R1", mode: "shown" }),
+    );
+    expect(cachedSession(queryClient, fixtureRef)?.ranges?.[scope]).toBeUndefined();
+  });
+
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+
+  it.each([`since:${a}`, `${a}..${b}`])(
+    "authoritative range at %s remains visible without a fake empty-token alias",
+    (scope) => {
+      resetUi({ pr: fixtureRef, scope });
+      queryClient.setQueryData(
+        sessionQuery(fixtureRef).queryKey,
+        makeSession({ snapshotId: "A", mode: "shown" }),
+      );
+      const view = makeRangeView({ resolution: "server-token", mode: "shown" });
+      queryClient.setQueryData(rangeViewQuery(fixtureRef, "A", scope, "shown").queryKey, view);
+      expect(cachedSession(queryClient, fixtureRef)?.ranges?.[scope]).toEqual(view);
+    },
+  );
+
+  it("head has no fetched range token; commits including merge views use server token", () => {
+    const session = makeSession();
+    const commit = {
+      ...session.commits[0]!,
+      oid: a,
+      resolution: "merge-server-token",
+      parents: [b, "c".repeat(40)],
+    };
+    const root = { ...session, commits: [commit] };
+    expect(scopeResolutionOf(root, "head")).toBe("");
+    expect(scopeResolutionOf(root, a)).toBe("merge-server-token");
+  });
+
+  it("a cache-only range error reader does not start a request", () => {
+    const network = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-type": "application/json" }),
+      json: async () => makeRangeView(),
+      text: async () => JSON.stringify(makeRangeView()),
+    }));
+    vi.stubGlobal("fetch", network);
+    const h = renderHook(() => useRangeViewFailed(fixtureRef, "since:abcd"), { wrapper });
+    expect(network).not.toHaveBeenCalled();
+    h.unmount();
+  });
+
+  it("a context for PR A does not supply the snapshot for PR B", () => {
+    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    queryClient.setQueryData(sessionQuery(other).queryKey, makeSession({ snapshotId: "B" }));
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          SessionContext.Provider,
+          // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+          { value: { ...makeSession({ snapshotId: "A" }), ranges: {} } as any },
+          children,
+        ),
+      );
+    const h = renderHook(() => useSnapshotId(other, { enabled: false }), { wrapper: w });
+    expect(h.result.current).toBe("B");
+  });
+
+  it("snapshot context can become available without changing hook order", () => {
+    let session: any = undefined;
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SessionContext.Provider, { value: session }, children),
+      );
+    const h = renderHook(
+      () => {
+        const sid = useSnapshotId(fixtureRef, { enabled: false });
+        useState(0);
+        return sid;
+      },
+      { wrapper: w },
+    );
+    session = { ...makeSession({ snapshotId: "A" }), ranges: {} };
+    expect(() => h.rerender()).not.toThrow();
+  });
+
+  it("shape session prop can load without changing hook order", () => {
+    let session: any = undefined;
+    const h = renderHook(() => useDiffShapes(true, { session }), { wrapper });
+    session = makeSession({ snapshotId: "A" });
+    expect(() => h.rerender()).not.toThrow();
+  });
+
+  it.each(["absent", "different"])(
+    "consumer session falls back to a real observer when context is %s",
+    (kind) => {
+      const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+      queryClient.setQueryData(
+        sessionQuery(fixtureRef).queryKey,
+        makeSession({ snapshotId: "target" }),
+      );
+      const context =
+        kind === "different"
+          ? {
+              prKey: prKey(other),
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+              session: { ...makeSession({ snapshotId: "other" }), ranges: {} } as any,
+            }
+          : undefined;
+      // oxlint-disable-next-line unicorn/consistent-function-scoping
+      const w = ({ children }: { children: ReactNode }) =>
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(SessionContext.Provider, { value: context }, children),
+        );
+      const h = renderHook(() => useConsumerSession(fixtureRef), { wrapper: w });
+      expect({
+        pin: h.result.current?.snapshotId,
+        observers: queryClient
+          .getQueryCache()
+          .find({ queryKey: sessionQuery(fixtureRef).queryKey })
+          ?.getObserversCount(),
+      }).toEqual({ pin: "target", observers: 1 });
+    },
+  );
+
+  it("range aggregate uses the known requested identity when context belongs to another PR", () => {
+    const other = { ...fixtureRef, number: fixtureRef.number + 1 };
+    const scope = "since:" + "a".repeat(40);
+    resetUi({ pr: other, scope });
+    queryClient.setQueryData(sessionQuery(other).queryKey, makeSession({ snapshotId: "B" }));
+    const view = makeRangeView();
+    queryClient.setQueryData(rangeViewKey(other, "B", scope, "shown"), view);
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          SessionContext.Provider,
+          {
+            value: {
+              prKey: prKey(fixtureRef),
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+              session: { ...makeSession({ snapshotId: "A" }), ranges: {} } as any,
+            },
+          },
+          children,
+        ),
+      );
+    const h = renderHook(() => useRangeViews(other, { enabled: false }), { wrapper: w });
+    expect(h.result.current[scope]).toEqual(view);
+  });
+
+  it("consumer fallback includes the observed active range", () => {
+    queryClient.clear();
+    const scope = "since:" + "a".repeat(40);
+    resetUi({ pr: fixtureRef, scope });
+    queryClient.setQueryData(sessionQuery(fixtureRef).queryKey, makeSession({ snapshotId: "A" }));
+    const range = makeRangeView();
+    queryClient.setQueryData(rangeViewKey(fixtureRef, "A", scope, "shown"), range);
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const h = renderHook(() => useConsumerSession(fixtureRef), { wrapper: w });
+    expect(h.result.current?.ranges?.[scope]).toEqual(range);
+  });
+
+  it("cold since reader waits for the session pin before requesting its range", async () => {
+    queryClient.clear();
+    resetUi({ pr: fixtureRef, scope: "since:" + "a".repeat(40) });
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url) => {
+        urls.push(String(url));
+        return new Promise<Response>(() => {});
+      }),
+    );
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client: queryClient }, children);
+    const h = renderHook(() => useConsumerSession(fixtureRef), { wrapper: w });
+    await new Promise((r) => setTimeout(r, 0));
+    h.unmount();
+    vi.unstubAllGlobals();
+    queryClient.clear();
+    expect(urls.filter((x) => x.includes("/range?"))).toEqual([]);
+  });
+
+  it("session uses the native snapshot error focus policy", () => {
+    expect(typeof sessionQuery(fixtureRef).refetchOnWindowFocus).toBe("function");
+  });
+
+  it("release does not refetch an invalidated session on focus", async () => {
+    const c = new QueryClient();
+    const def = sessionQuery(fixtureRef);
+    const data = makeSession();
+    c.setQueryData(def.queryKey, data);
+    const mockFetch = vi.fn(async () => data);
+    const o = new QueryObserver(c, { ...def, queryFn: mockFetch });
+    const stop = o.subscribe(() => {});
+    await c.invalidateQueries({ queryKey: def.queryKey, refetchType: "none" });
+    c.getQueryCache().onFocus();
+    try {
+      expect(mockFetch).not.toHaveBeenCalled();
+    } finally {
+      stop();
+      c.clear();
+    }
+  });
+
+  it("session owner_changed settles after its domain retries and recovers on Retry", async () => {
+    const h = createProductionHarness();
+    try {
+      let calls = 0;
+      let shouldRecover = false;
+      h.network.respond(/\/session/, () => {
+        calls++;
+        if (shouldRecover) {
+          return makeSession({ snapshotId: "recovered-id" });
+        }
+        return new Response(JSON.stringify({ error: "owner changed", code: "owner_changed" }), {
+          status: 409,
+          headers: { "content-type": "application/json" },
+        });
+      });
+
+      const hook = renderHook(() => useConsumerSession(fixtureRef), { wrapper: h.wrapper });
+      await h.advance(100_000);
+      expect(calls).toBe(6);
+
+      // Server recovers after an explicit Retry.
+      shouldRecover = true;
+      void h.client.refetchQueries({ queryKey: sessionQuery(fixtureRef).queryKey, exact: true });
+      await h.advance(1);
+      expect(hook.result.current?.snapshotId).toBe("recovered-id");
+    } finally {
+      h.cleanup();
+    }
+  });
+});

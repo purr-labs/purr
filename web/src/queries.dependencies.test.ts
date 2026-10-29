@@ -22,24 +22,43 @@ afterEach(() => {
 
 describe("dependency query keys", () => {
   it("changes are per PR and scope", () => {
-    expect(dependencyChangesKey(fixtureRef, "head")).toEqual([
-      "dependency-changes",
+    expect(dependencyChangesKey(fixtureRef, "snap-1", "head")).toEqual([
+      "pr",
       expect.any(String),
+      "dependencies",
+      "changes",
+      "snap-1",
       "head",
       "",
       "",
+      "account",
     ]);
-    expect(dependencyChangesKey(fixtureRef, "")).toEqual(dependencyChangesKey(fixtureRef, "head"));
+    expect(dependencyChangesKey(fixtureRef, "snap-1", "")).toEqual(
+      dependencyChangesKey(fixtureRef, "snap-1", "head"),
+    );
   });
   it("two keys for the same PR and scope but different heads differ", () => {
-    const k1 = dependencyChangesKey(fixtureRef, "head", "base-sha", "head-1");
-    const k2 = dependencyChangesKey(fixtureRef, "head", "base-sha", "head-2");
+    const k1 = dependencyChangesKey(fixtureRef, "snap-1", "head", "base-sha", "head-1");
+    const k2 = dependencyChangesKey(fixtureRef, "snap-1", "head", "base-sha", "head-2");
     expect(k1).not.toEqual(k2);
   });
   it("insight is per dependency lookup, independent of the PR", () => {
     expect(
       dependencyInsightKey({ ecosystem: "npm", name: "x", version: null, range: "^1" }),
-    ).toEqual(["dependency-insight", "npm", "x", "", "^1", "", "", "", ""]);
+    ).toEqual([
+      "global",
+      "dependencies",
+      "insight",
+      "npm",
+      "x",
+      "",
+      "^1",
+      "",
+      "",
+      "",
+      "",
+      "account",
+    ]);
   });
   it("dependencyInsightKey differs for the same lookup with two different previous lookups", () => {
     const lookup = { ecosystem: "npm", name: "x", version: "2.0.0", range: "^2.0.0" };
@@ -121,9 +140,12 @@ describe("dependency query keys", () => {
       signals: [],
     };
     expect(dependencyScreenBatchKey(fixtureRef, [item1])).toEqual([
-      "dependency-screens-batch",
+      "pr",
       expect.any(String),
+      "dependencies",
+      "screens",
       ["dependency-screen|npm|x|1.0.0|1.0.0||||||||"],
+      "account",
     ]);
   });
 

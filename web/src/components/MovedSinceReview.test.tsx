@@ -8,6 +8,7 @@ import type {
   MoveComparisonResponse,
   MovedSinceReview,
   MovedSinceReviewPayload,
+  WhitespaceMode,
 } from "@purr/api-types";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
@@ -20,12 +21,17 @@ import {
   sessionKey,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { openSinceNotice } from "../store.ts";
+import { openSinceNotice, useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
 import { ChangedSinceNotice } from "./ChangedSinceNotice.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 import { MoveComparison } from "./MoveComparison.tsx";
 import { SinceReviewMarkerRow } from "./MoveMarkers.tsx";
+
+const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
+  const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  return marksKey(fixtureRef, "unbound", scope, mode);
+};
 
 const R = "aaaa111122223333444455556666777788889999";
 const SHORT_R = "aaaa111";
@@ -216,15 +222,15 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         pending: false,
         incomplete: false,
       };
-      client.setQueryData(movedSinceReviewKey(fixtureRef), payload);
-      queryClient.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
 
-      client.setQueryData(movesKey(fixtureRef, "head"), {
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
       });
-      queryClient.setQueryData(movesKey(fixtureRef, "head"), {
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
@@ -260,8 +266,11 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
           },
         ],
       };
-      client.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, false), diff);
-      queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, false), diff);
+      client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false), diff);
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
+        diff,
+      );
 
       // Uncovered: marks has no coverage for src/widget.ts
       const uncoveredMarks: MarksPayload = makeMarks(
@@ -275,8 +284,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         },
         { base: "base-sha", head: "head-sha" },
       );
-      client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+      client.setQueryData(testMarksKey("head"), uncoveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), uncoveredMarks);
 
       resetUi({ path: "src/widget.ts", scope: "head" });
 
@@ -303,8 +312,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         },
         { base: "base-sha", head: "head-sha" },
       );
-      client.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
+      client.setQueryData(testMarksKey("head"), coveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), coveredMarks);
 
       rerender(
         <QueryClientProvider client={client}>
@@ -335,15 +344,15 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         pending: false,
         incomplete: false,
       };
-      client.setQueryData(movedSinceReviewKey(fixtureRef), payload);
-      queryClient.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
 
-      client.setQueryData(movesKey(fixtureRef, "head"), {
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
       });
-      queryClient.setQueryData(movesKey(fixtureRef, "head"), {
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
@@ -380,15 +389,18 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
           },
         ],
       };
-      client.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
-      queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+      client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+        diff,
+      );
 
       const uncoveredMarks: MarksPayload = makeMarks(
         { "src/widget.ts": { newLines: [], oldLines: [], newOwners: [], oldOwners: [] } },
         { base: "base-sha", head: "head-sha" },
       );
-      client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
+      client.setQueryData(testMarksKey("head"), uncoveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), uncoveredMarks);
 
       resetUi({ path: "src/widget.ts", scope: "head", hideWhitespace: true });
 
@@ -406,6 +418,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
     });
 
     it("with whitespace hidden and a mixed block, marker anchors at the edited line and clears when covered", async () => {
+      resetUi({ path: "src/widget.ts", scope: "head", hideWhitespace: true });
       const client = testClient();
       const session = makeSession();
       client.setQueryData(sessionKey(fixtureRef), session);
@@ -422,15 +435,15 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         pending: false,
         incomplete: false,
       };
-      client.setQueryData(movedSinceReviewKey(fixtureRef), payload);
-      queryClient.setQueryData(movedSinceReviewKey(fixtureRef), payload);
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
+      queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), payload);
 
-      client.setQueryData(movesKey(fixtureRef, "head"), {
+      client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
       });
-      queryClient.setQueryData(movesKey(fixtureRef, "head"), {
+      queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: session.base,
         head: session.head,
         moves: [],
@@ -467,17 +480,18 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
           },
         ],
       };
-      client.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
-      queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diff);
+      client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
+      queryClient.setQueryData(
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+        diff,
+      );
 
       const uncoveredMarks: MarksPayload = makeMarks(
         { "src/widget.ts": { newLines: [], oldLines: [], newOwners: [], oldOwners: [] } },
         { base: "base-sha", head: "head-sha" },
       );
-      client.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), uncoveredMarks);
-
-      resetUi({ path: "src/widget.ts", scope: "head", hideWhitespace: true });
+      client.setQueryData(testMarksKey("head"), uncoveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), uncoveredMarks);
 
       const { rerender } = render(
         <QueryClientProvider client={client}>
@@ -499,8 +513,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         { "src/widget.ts": { newLines: [4], oldLines: [], newOwners: [], oldOwners: [] } },
         { base: "base-sha", head: "head-sha" },
       );
-      client.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), coveredMarks);
+      client.setQueryData(testMarksKey("head"), coveredMarks);
+      queryClient.setQueryData(testMarksKey("head"), coveredMarks);
 
       rerender(
         <QueryClientProvider client={client}>
@@ -526,7 +540,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
       const session = makeSession({
@@ -594,7 +608,10 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         targetLines: comparisonResponse.targetLines.slice(0, 6),
       };
 
-      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, witness4.id), comparison4);
+      client.setQueryData(
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness4.id),
+        comparison4,
+      );
       const session = makeSession({
         commits: [{ ...makeSession().commits[0]!, oid: R, short: SHORT_R }],
       });
@@ -651,7 +668,10 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         sourceLines: comparisonResponse.sourceLines.slice(0, 3),
         targetLines: comparisonResponse.targetLines.slice(0, 3),
       };
-      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, witness1.id), comparison1);
+      client.setQueryData(
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness1.id),
+        comparison1,
+      );
 
       render(
         <QueryClientProvider client={client}>
@@ -676,7 +696,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
       const session = makeSession({
@@ -705,10 +725,10 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [witness],
         pending: false,
         incomplete: false,
@@ -739,10 +759,10 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [witness],
         pending: false,
         incomplete: false,
@@ -797,10 +817,10 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [witness],
         pending: false,
         incomplete: false,
@@ -848,7 +868,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         changed: [], // empty changed
       });
 
-      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, witness.id), {
+      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id), {
         base: R,
         head: "head-sha",
         move: {
@@ -886,7 +906,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         allChanges: { base: "all-changes-base", head: "all-changes-head" },
       });
 
-      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, witness.id), {
+      client.setQueryData(movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id), {
         base: R,
         head: "head-sha",
         move: {
@@ -958,7 +978,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
       client.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -985,7 +1005,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
       });
 
       client.setQueryData(
-        movedSinceReviewComparisonKey(fixtureRef, witness.id),
+        movedSinceReviewComparisonKey(fixtureRef, "unbound", witness.id),
         comparisonResponse,
       );
       client.setQueryData(sessionKey(fixtureRef), makeSession());
@@ -1021,7 +1041,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         target: { path: "src/dest.ts", startLine: 50, endLine: 58 },
       });
 
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [witness],
         pending: false,
         incomplete: false,
@@ -1070,7 +1090,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
 
     it("footer renders 'Looking for moved code…' when pending: true", async () => {
       const client = testClient();
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [],
         pending: true,
         incomplete: false,
@@ -1104,7 +1124,7 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
 
     it("footer renders 'Some reviews were not checked for moved code' when incomplete: true", async () => {
       const client = testClient();
-      client.setQueryData(movedSinceReviewKey(fixtureRef), {
+      client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
         moves: [],
         pending: false,
         incomplete: true,
@@ -1140,6 +1160,9 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
   describe("404 handling", () => {
     it("a 404 from compare endpoint closes dialog and refetches moves/since-review", async () => {
       const client = testClient();
+      const session = makeSession();
+      client.setQueryData(sessionKey(fixtureRef), session);
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
       const witness = makeWitness({ id: "w-404" });
       const onClose = vi.fn();
 
@@ -1164,7 +1187,8 @@ describe("MovedSinceReview — Spec §7 test 14", () => {
         expect(onClose).toHaveBeenCalled();
       });
       expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: movedSinceReviewKey(fixtureRef),
+        queryKey: movedSinceReviewKey(fixtureRef, "unbound"),
+        exact: true,
       });
     });
   });

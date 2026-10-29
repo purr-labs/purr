@@ -9,6 +9,8 @@ import {
 import type { SearchMode, SearchResult } from "@purr/api-types";
 
 import { jumpToSearchResult } from "../actions.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { cx } from "../lib/cx.ts";
 import { filesInScope } from "../lib/files.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
@@ -80,6 +82,8 @@ const ctxOnChange = (event: ChangeEvent<HTMLInputElement>): void => {
 
 interface SearchStatusLineProps {
   status: SearchStatus;
+  error?: unknown;
+  hasResults?: boolean;
   axes: string;
   summary: string;
   canWidenScope: boolean;
@@ -89,8 +93,10 @@ interface SearchStatusLineProps {
 }
 
 // oxlint-disable-next-line typescript/consistent-return
-const SearchStatusLine = ({
+export const SearchStatusLine = ({
   status,
+  error,
+  hasResults = false,
   axes,
   summary,
   canWidenScope,
@@ -104,7 +110,14 @@ const SearchStatusLine = ({
     case "searching":
       return <LoadingLine text="Searching…" className="empty" />;
     case "failed":
-      return <div className="empty">Search failed</div>;
+      if (isSnapshotChangedError(error) && hasResults) {
+        return <div className={styles["search-summary"]}>{summary}</div>;
+      }
+      return (
+        <div className="empty">
+          {isSnapshotChangedError(error) ? SNAPSHOT_CHANGED_NOTICE : "Search failed"}
+        </div>
+      );
     case "empty":
       return (
         <>
@@ -360,6 +373,8 @@ export const SearchPanel = (): ReactNode => {
       </div>
       <SearchStatusLine
         status={status}
+        error={search.error}
+        hasResults={results.length > 0}
         axes={axes}
         summary={summary}
         canWidenScope={canWidenScope}

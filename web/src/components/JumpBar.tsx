@@ -1,4 +1,5 @@
 import { useRef, useState, type ReactNode } from "react";
+import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { Menu } from "@base-ui/react";
 import { Copy } from "lucide-react";
 import { Popover } from "../ui/Popover/Popover.tsx";
@@ -20,7 +21,7 @@ import { folderViewLabel } from "../lib/folderView.ts";
 import { rangeViewOf, scopeChipLabel, scopeCrumbLabel, sinceScopeOf } from "../lib/scope.ts";
 import { countsForReview } from "../lib/reviewProgress.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
-import { fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
+import { cachedSession, fetchBulkDiff, prefetchFullDiff, useSession } from "../queries.ts";
 import {
   effectiveContext,
   openFileComposer,
@@ -39,21 +40,24 @@ import { Tooltip } from "./Tooltip.tsx";
 import { cx } from "../lib/cx.ts";
 import styles from "./JumpBar.module.css";
 
-const setDiffContext = (lines: number): void => {
+const setDiffContext = (lines: number, client: QueryClient): void => {
   useUi.setState({ context: lines, contextOverride: null });
   const state = useUi.getState();
   if (state.pr) {
+    const session = cachedSession(client, state.pr);
+    const snapshotId = session?.snapshotId ?? "unbound";
     if (state.dir !== null) {
       if (lines < 100000) {
-        void fetchBulkDiff(state.pr, state.scope, lines, state.hideWhitespace);
+        void fetchBulkDiff(state.pr, snapshotId, state.scope, lines, state.hideWhitespace);
       }
     } else if (state.path && lines < 100000) {
-      prefetchFullDiff(state.pr, state.scope, state.path, state.hideWhitespace);
+      prefetchFullDiff(state.pr, snapshotId, state.scope, state.path, state.hideWhitespace);
     }
   }
 };
 
 export const JumpBar = (): ReactNode => {
+  const queryClient = useQueryClient();
   const session = useSession().data;
   const scope = useUi((state) => state.scope);
   const path = useUi((state) => state.path);
@@ -554,7 +558,7 @@ export const JumpBar = (): ReactNode => {
                 className={context === 3 ? "on" : ""}
                 aria-pressed={context === 3}
                 aria-label="3 lines"
-                onClick={() => setDiffContext(3)}
+                onClick={() => setDiffContext(3, queryClient)}
               >
                 3<span className={styles["jb-long"]}>{" lines"}</span>
               </button>
@@ -562,7 +566,7 @@ export const JumpBar = (): ReactNode => {
                 type="button"
                 className={context === 12 ? "on" : ""}
                 aria-pressed={context === 12}
-                onClick={() => setDiffContext(12)}
+                onClick={() => setDiffContext(12, queryClient)}
               >
                 12
               </button>
@@ -570,10 +574,16 @@ export const JumpBar = (): ReactNode => {
                 type="button"
                 className={context >= 100000 ? "on" : ""}
                 aria-pressed={context >= 100000}
-                onClick={() => setDiffContext(100000)}
+                onClick={() => setDiffContext(100000, queryClient)}
                 onMouseEnter={() => {
                   if (dir === null) {
-                    prefetchFullDiff(activeRef, scope, path, hideWhitespace);
+                    prefetchFullDiff(
+                      activeRef,
+                      session?.snapshotId ?? "unbound",
+                      scope,
+                      path,
+                      hideWhitespace,
+                    );
                   }
                 }}
               >
@@ -633,7 +643,7 @@ export const JumpBar = (): ReactNode => {
                   <div className={styles["jb-menu-lbl"]}>Context</div>
                   <Menu.RadioGroup
                     value={context >= 100000 ? 100000 : context}
-                    onValueChange={(value: number) => setDiffContext(value)}
+                    onValueChange={(value: number) => setDiffContext(value, queryClient)}
                   >
                     {[
                       [3, "3 lines"],

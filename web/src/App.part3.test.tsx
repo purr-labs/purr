@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -29,9 +30,11 @@ import {
 import { restoreUiStateTransport } from "./lib/uiState.ts";
 import { resetMergeOperationsForTests, settleMergeOperation } from "./lib/mergeOperations.ts";
 import {
+  bootKey,
   connectivityKey,
   notesKey,
   mergeBoxKey,
+  recentPrsKey,
   reviewKey,
   sessionKey,
   statusKey,
@@ -55,13 +58,13 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
     ...boot,
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
@@ -88,17 +91,17 @@ const renderAppNoSessions = (
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   }),
 ): void => {
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     initialPr: null,
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
-    client.setQueryData(notesKey(ref), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(notesKey(ref, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(ref), unchangedStatus);
   }
   render(
@@ -262,13 +265,13 @@ const renderAppColdCache = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     initialPr: null,
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
   render(
     <QueryClientProvider client={client}>
@@ -506,7 +509,7 @@ describe("Global session navigation and Return to review integration", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: fixtureRef,
       currentRepo: null,
       viewer: null,
@@ -729,7 +732,7 @@ describe("Global session navigation and Return to review integration", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: fixtureRef,
       currentRepo: null,
       viewer: null,
@@ -992,7 +995,7 @@ describe("composer submit keyboard flow", () => {
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
 
     // POST is now in flight
-    expect(calls.some((u) => u.includes("/review/comments"))).toBe(true);
+    await waitFor(() => expect(calls.some((u) => u.includes("/review/comments"))).toBe(true));
 
     // Textarea is readOnly and focus moved away
     expect(textarea.readOnly).toBe(true);
@@ -1093,3 +1096,7 @@ describe("a persisted merge outcome without a usable session (async-merge §3.6)
     });
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

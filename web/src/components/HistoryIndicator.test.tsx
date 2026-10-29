@@ -6,9 +6,23 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from "vitest";
 import { QueryClientProvider, type QueryClient } from "@tanstack/react-query";
 import { render, screen, waitFor, type RenderResult } from "@testing-library/react";
-import type { ClonePayload, DeepenProgress, SessionClonePayload } from "@purr/api-types";
+import type {
+  BlamePayload,
+  ClonePayload,
+  DeepenProgress,
+  SessionClonePayload,
+} from "@purr/api-types";
 
-import { cloneKey, fileBlameKey, historyKey, prKey, sessionKey } from "../queries.ts";
+import { emptyPage } from "../lib/lineHistory.ts";
+import {
+  cloneKey,
+  fileBlameKey,
+  fileBlameQuery,
+  repoFileBlameQuery,
+  historyQuery,
+  lineHistoryQuery,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { makeSession, resetUi } from "../test/fixtures.tsx";
@@ -312,19 +326,64 @@ describe("HistoryIndicator", () => {
       clonePayload({ state: "deepening", progress: progress() }),
     );
     // Annotated answers computed while the clone was shallow.
-    const blame = fileBlameKey(ref, "octo", "purr", "h.txt", "head-sha");
-    const history = historyKey(ref, "h.txt", "head-sha");
-    const lineHistory = ["lineHistory", prKey(ref), "head-sha", "h.txt", 1, "RIGHT", false];
-    client.setQueryData(blame, { path: "h.txt", lines: [], history: "shallow" });
-    client.setQueryData(history, { path: "h.txt", commits: [], history: "shallow" });
-    client.setQueryData(lineHistory, { entries: [] });
-    expect(client.getQueryState(blame)?.isInvalidated).toBe(false);
+    const blameDef = fileBlameQuery(ref, "unbound", "h.txt", "head-sha");
+    const historyDef = historyQuery(ref, "unbound", "h.txt", "head-sha");
+    const lineHistoryDef = lineHistoryQuery(
+      ref,
+      "unbound",
+      { rev: "head-sha", path: "h.txt", line: 1, side: "RIGHT" },
+      { deep: false, ws: false, ignored: false },
+      0,
+      null,
+    );
+    client.getQueryCache().build(client, { queryKey: blameDef.queryKey, meta: blameDef.meta });
+    client.getQueryCache().build(client, { queryKey: historyDef.queryKey, meta: historyDef.meta });
+    client.getQueryCache().build(client, {
+      queryKey: lineHistoryDef.queryKey,
+      meta: lineHistoryDef.meta,
+    });
+    client.setQueryData(blameDef.queryKey, {
+      path: "h.txt",
+      rev: "head-sha",
+      from: 1,
+      to: 1,
+      ignoredRevs: 0,
+      ignoredUnavailable: 0,
+      ignoredInvalid: 0,
+      ignoreList: null,
+      history: "shallow",
+      lines: [],
+    });
+    client.setQueryData(historyDef.queryKey, {
+      path: "h.txt",
+      commits: [],
+      history: "shallow",
+      truncated: false,
+    });
+    client.setQueryData(lineHistoryDef.queryKey, emptyPage());
+    const repoBlame = repoFileBlameQuery(ref.owner, ref.repo, "h.txt", "head-sha");
+    client.getQueryCache().build(client, { queryKey: repoBlame.queryKey, meta: repoBlame.meta });
+    client.setQueryData(repoBlame.queryKey, client.getQueryData<BlamePayload>(blameDef.queryKey));
+    const lookalike = historyQuery(ref, "unbound", "unflagged.txt", "head-sha");
+    client.getQueryCache().build(client, {
+      queryKey: lookalike.queryKey,
+      meta: { ...lookalike.meta, historyDependent: undefined },
+    });
+    client.setQueryData(lookalike.queryKey, {
+      path: "unflagged.txt",
+      commits: [],
+      history: "shallow",
+      truncated: false,
+    });
+    expect(client.getQueryState(blameDef.queryKey)?.isInvalidated).toBe(false);
 
     client.setQueryData(cloneKey("octo/purr"), clonePayload({ state: "full" }));
     await waitFor(() => {
-      expect(client.getQueryState(blame)?.isInvalidated).toBe(true);
-      expect(client.getQueryState(history)?.isInvalidated).toBe(true);
-      expect(client.getQueryState(lineHistory)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(blameDef.queryKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(historyDef.queryKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(lineHistoryDef.queryKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(repoBlame.queryKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(lookalike.queryKey)?.isInvalidated).toBe(false);
     });
   });
 
@@ -374,7 +433,7 @@ describe("HistoryIndicator", () => {
       { managed: true, history: "shallow" },
       clonePayload({ state: "full" }),
     );
-    const blame = fileBlameKey(ref, "octo", "purr", "h.txt", "head-sha");
+    const blame = fileBlameKey(ref, "unbound", "h.txt", "head-sha");
     client.setQueryData(blame, { path: "h.txt", lines: [], history: "full" });
     await waitFor(() => expect(useUi.getState().pr).toEqual(ref));
     expect(client.getQueryState(blame)?.isInvalidated).toBe(false);

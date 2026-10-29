@@ -1,4 +1,4 @@
-import type { PrRefPayload, Stamp } from "@purr/api-types";
+import type { PrRefPayload, LedgerStamp } from "@purr/api-types";
 import { seeEpoch } from "./reviewOwners.ts";
 
 export class SupersededAnswer extends Error {
@@ -9,7 +9,7 @@ export class SupersededAnswer extends Error {
 }
 
 export interface Stamped {
-  stamp: Stamp;
+  stamp: LedgerStamp;
   complete?: boolean;
 }
 

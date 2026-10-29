@@ -9,6 +9,7 @@ import {
   makeChecksPayload,
   makeChecksRollup,
   makeReviewState,
+  makeSession,
 } from "../test/fixtures.tsx";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 1 };
@@ -63,7 +64,10 @@ describe("computeGroupStatusCounts", () => {
     queryClient.setQueryData(checksKey(prA), checksA);
     queryClient.setQueryData(checksKey(prB), checksB);
 
-    const counts = computeGroupStatusCounts([prA, prB], identities, queryClient);
+    const counts = computeGroupStatusCounts([prA, prB], identities, {
+      [prRefKey(prA)]: checksA,
+      [prRefKey(prB)]: checksB,
+    });
 
     expect(counts.checksFailed).toBe(1);
     expect(counts.changesRequested).toBe(1);
@@ -89,7 +93,6 @@ describe("computeGroupStatusCounts", () => {
   });
 
   it("detects approved and merged statuses", () => {
-    const queryClient = new QueryClient();
     const identities: Record<string, PrIdentity> = {
       [prRefKey(prA)]: {
         title: "PR A",
@@ -110,14 +113,25 @@ describe("computeGroupStatusCounts", () => {
       }),
     });
 
-    queryClient.setQueryData(checksKey(prA), checksA);
-
-    const counts = computeGroupStatusCounts([prA, prB], identities, queryClient);
+    const counts = computeGroupStatusCounts([prA, prB], identities, {
+      [prRefKey(prA)]: checksA,
+    });
 
     expect(counts.approved).toBe(1);
     expect(counts.merged).toBe(1);
     expect(counts.approvedItems[0]?.repo).toBe("octo/purr#1");
     expect(counts.approvedItems[0]?.branch).toBe("feat/approved-branch");
     expect(counts.mergedItems[0]?.repo).toBe("octo/widgets#2");
+  });
+
+  it("group status uses session data when checks are absent", () => {
+    const s = makeSession();
+    const session = {
+      ...s,
+      pr: { ...s.pr, review: { ...s.pr.review, decision: "approved" as const } },
+    };
+    expect(computeGroupStatusCounts([prA], {}, null, { [prRefKey(prA)]: session }).approved).toBe(
+      1,
+    );
   });
 });

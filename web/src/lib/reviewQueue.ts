@@ -1,10 +1,10 @@
 import { create } from "zustand";
 import type { PrRefPayload } from "@purr/api-types";
 import { ApiError, api } from "../api.ts";
-import { prPath } from "../queries.ts";
+import { prPath } from "./prRef.ts";
 import { toast } from "../store.ts";
 import { epochOf, seeEpoch } from "./reviewOwners.ts";
-import { needAll, queueActivity } from "./reviewReads.ts";
+import { needAll } from "./reviewDemand.ts";
 import type { PendingReview } from "./pendingReview.ts";
 
 export interface QueuedWrite<R> {
@@ -146,7 +146,6 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
     if (!queue) return;
     while (queue.length > 0) {
       const item = queue[0]!;
-      queueActivity(pr, true);
 
       const op = crypto.randomUUID();
       const epoch = epochOf(pr);
@@ -208,7 +207,6 @@ const drainQueue = async (pr: PrRefPayload): Promise<void> => {
 
       item.resolve(outcome);
       queue.shift();
-      queueActivity(pr, queue.length > 0);
     }
   } catch (err: unknown) {
     // A reset dropped this drain's queue: nothing is left to settle.

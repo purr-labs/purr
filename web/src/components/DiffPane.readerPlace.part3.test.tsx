@@ -11,7 +11,14 @@ import type { ReactElement, ReactNode } from "react";
 
 import * as chunkRecyclerModule from "../lib/chunkRecycler.ts";
 import { CHUNK_ROWS } from "../lib/largeDiff.ts";
-import { checkAnnotationsKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  checkAnnotationsKey,
+  diffKey,
+  highlightKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { emptyNotes, fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
 import { setWrap, useUi } from "../store.ts";
@@ -23,7 +30,6 @@ vi.mock("../lib/panels.ts", async (importOriginal) => {
   return { ...real, captureContextAnchors: vi.fn(real.captureContextAnchors) };
 });
 
-const prKey = "octo/purr#7";
 const ROWS = 60;
 
 const oldBlobOf = (path: string): string => `old-${path}`;
@@ -105,7 +111,10 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 /** Seeds a file's diff at every context the tests switch to. */
 const seed = (path: string, text?: (i: number) => string): void => {
   for (const context of [3, 12]) {
-    queryClient.setQueryData(["diff", prKey, "head", path, context, true], diffFor(path, text));
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", path, context, true),
+      diffFor(path, text),
+    );
   }
 };
 
@@ -126,7 +135,7 @@ const renderPane = (path: string, focusLine: string | null = null): void => {
     });
   }
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview());
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   render(<DiffPane />, { wrapper });
   scroller = document.querySelector<HTMLElement>(".diff")!;
 };
@@ -225,7 +234,7 @@ describe("reader place: the window a display change asks for", TIMEOUT, () => {
     // above the focused line land, as they do once their line maps load.
     await settle(1500);
     act(() => {
-      queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), {
+      queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), {
         scope: "head",
         view: "head-sha",
         head: "head-sha",
@@ -258,7 +267,10 @@ describe("reader place: a refetched file on the same document", TIMEOUT, () => {
       const rect = this.getBoundingClientRect();
       pane.scrollTop += rect.top + rect.height / 2 - 250;
     });
-    queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", 3, true], diffFor("src/a.ts"));
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, true),
+      diffFor("src/a.ts"),
+    );
     // The whitespace-visible rows arrive from the server a moment later.
     const pending: { deliver?: (response: Response) => void } = {};
     vi.stubGlobal(
@@ -362,7 +374,7 @@ const seedTall = (): void => {
     hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
   };
   for (const context of [3, 12]) {
-    queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", context, true], {
+    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/a.ts", context, true), {
       revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [file],
@@ -535,7 +547,7 @@ describe("reader place: recycled chunks", TIMEOUT, () => {
         additions: 2_500,
         hunks: [{ header: "", oldStart: 0, newStart: 1, lines }],
       };
-      queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", 3, true], {
+      queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, true), {
         revs: { left: "base-sha", right: "head-sha" },
         whitespaceOnly: false,
         files: [file],

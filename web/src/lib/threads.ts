@@ -63,8 +63,8 @@ export const threadLocationLabel = (thread: ReviewThreadPayload): string | null 
 };
 
 /** How many comments across all threads sit in the viewer's pending review. */
-export const pendingCommentCount = (threads: ReviewThreadPayload[]): number =>
-  threads.reduce(
+export const pendingCommentCount = (threads?: readonly ReviewThreadPayload[]): number =>
+  (threads ?? []).reduce(
     (count, thread) => count + thread.comments.filter((comment) => comment.pending).length,
     0,
   );
@@ -103,9 +103,11 @@ export interface PendingComment {
  * `line: null`) rather than dropped, unlike `groupThreads`, which drops them
  * because nothing in the diff can host them.
  */
-export const pendingComments = (threads: ReviewThreadPayload[]): PendingComment[] => {
+export const pendingComments = (
+  threads: readonly ReviewThreadPayload[] | undefined,
+): PendingComment[] => {
   const flattened: PendingComment[] = [];
-  for (const thread of threads) {
+  for (const thread of threads ?? []) {
     const line = threadAnchorLine(thread);
     for (const comment of thread.comments) {
       if (!comment.pending) continue;
@@ -153,8 +155,11 @@ export const commentSnippet = (body: string, max = 80): string => {
 };
 
 /** Comment count per path — the file pane's 💬 badge. Includes file-level threads. */
-export const commentCountFor = (threads: ReviewThreadPayload[], path: string): number =>
-  threads
+export const commentCountFor = (
+  threads: readonly ReviewThreadPayload[] | undefined,
+  path: string,
+): number =>
+  (threads ?? [])
     .filter((thread) => thread.path === path)
     .reduce((count, thread) => count + thread.comments.length, 0);
 
@@ -165,7 +170,7 @@ export const commentCountFor = (threads: ReviewThreadPayload[], path: string): n
  * null).
  */
 export const fileThreadsFor = (
-  threads: ReviewThreadPayload[],
+  threads: readonly ReviewThreadPayload[] | undefined,
   path: string,
 ): ReviewThreadPayload[] =>
-  threads.filter((thread) => thread.path === path && thread.subjectType === "FILE");
+  (threads ?? []).filter((thread) => thread.path === path && thread.subjectType === "FILE");

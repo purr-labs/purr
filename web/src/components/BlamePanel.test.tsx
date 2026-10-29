@@ -1,3 +1,4 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import type {
@@ -242,6 +243,10 @@ const installEscapeCloses = (): (() => void) => {
   document.addEventListener("keydown", closeOnEscape);
   return () => document.removeEventListener("keydown", closeOnEscape);
 };
+
+// Transient failures settle after the production quick-retry window.
+configureTestingLibrary({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("BlamePanel", () => {
   it("renders nothing when closed", () => {

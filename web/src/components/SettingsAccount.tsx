@@ -1,17 +1,20 @@
 import { useCallback, useState, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { AuthPayload } from "@purr/api-types";
 import { post } from "../api.ts";
-import { authKey, useAuth } from "../queries.ts";
+import { useAuth } from "../queries.ts";
+import { useAuthMutation } from "../queries/auth.ts";
 import { authSignOutKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
 import styles from "./SettingsModal.module.css";
 
 export const SettingsAccount = (): ReactNode => {
-  const queryClient = useQueryClient();
-  const authQuery = useAuth();
-  const auth = authQuery.data;
+  const signOut = useAuthMutation(
+    () => post<AuthPayload>("/api/auth/sign-out"),
+    (_previous, data) => data,
+  );
+  const authQueryResult = useAuth();
+  const auth = authQueryResult.data;
 
   const [showChangeSource, setShowChangeSource] = useState(false);
   const [signOutError, setSignOutError] = useState<string | null>(null);
@@ -25,8 +28,7 @@ export const SettingsAccount = (): ReactNode => {
     setSignOutError(null);
     try {
       await runExclusive(authSignOutKey, async () => {
-        const data = await post<AuthPayload>("/api/auth/sign-out");
-        queryClient.setQueryData(authKey, data);
+        await signOut.mutateAsync();
       });
     } catch (err) {
       setSignOutError(err instanceof Error ? err.message : "Failed to sign out");

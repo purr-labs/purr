@@ -11,14 +11,12 @@ import {
   DIFF_PREFETCH_STALE_MS,
   cachedDiff,
   cachedFresh,
-  diffKey,
-  highlightKey,
+  diffQuery,
   highlightSides,
   lacksHighlight,
   prefetchDiffs,
   prefetchHighlights,
 } from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
 import { CONTEXT_STEPS } from "./diff.ts";
 import { createPrefetchQueue, type PrefetchItem, type PrefetchQueue } from "./prefetch.ts";
 import type { AnchorSession } from "./threadPlacement.ts";
@@ -27,6 +25,7 @@ const FULL_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1] ?? 100000;
 
 export interface FullPrefetchItem extends PrefetchItem {
   pr: PrRefPayload;
+  snapshotId: string;
   scope: string;
   path: string;
   hideWhitespace: boolean;
@@ -41,8 +40,10 @@ export const fullPrefetchItem = (
   path: string,
   hideWhitespace: boolean,
 ): FullPrefetchItem => {
+  const snapshotId = session.snapshotId ?? "unbound";
+  const def = diffQuery(pr, snapshotId, scope, path, FULL_CONTEXT, hideWhitespace);
   const sides = () => {
-    const cached = cachedDiff(pr, scope, path, FULL_CONTEXT, hideWhitespace);
+    const cached = cachedDiff(def);
     const both = cached ? highlightSides(cached.revs, cached.file) : null;
     return both ? [both.left, both.right].flatMap((side) => (side ? [side] : [])) : [];
   };
@@ -50,16 +51,14 @@ export const fullPrefetchItem = (
     // The head is part of the id: after a push, the same file is new work.
     id: `${session.head}|${scope}|${path}|${hideWhitespace ? "s" : "-"}`,
     pr,
+    snapshotId,
     scope,
     path,
     hideWhitespace,
     sides,
     done: () =>
-      cachedFresh(diffKey(pr, scope, path, FULL_CONTEXT, hideWhitespace), DIFF_PREFETCH_STALE_MS) &&
-      sides().every(
-        (side) =>
-          queryClient.getQueryData(highlightKey(pr, side.blob, side.rev, side.path)) !== undefined,
-      ),
+      cachedFresh(def, DIFF_PREFETCH_STALE_MS) &&
+      sides().every((side) => !lacksHighlight(pr, side)),
   };
 };
 
@@ -76,12 +75,20 @@ export const runFullPrefetchBatch = async (items: FullPrefetchItem[]): Promise<v
     const missing = group.filter(
       (item) =>
         !cachedFresh(
-          diffKey(item.pr, item.scope, item.path, FULL_CONTEXT, item.hideWhitespace),
+          diffQuery(
+            item.pr,
+            item.snapshotId,
+            item.scope,
+            item.path,
+            FULL_CONTEXT,
+            item.hideWhitespace,
+          ),
           DIFF_PREFETCH_STALE_MS,
         ),
     );
     await prefetchDiffs(
       first.pr,
+      first.snapshotId,
       first.scope,
       missing.map((item) => item.path),
       FULL_CONTEXT,
@@ -95,6 +102,14 @@ export const runFullPrefetchBatch = async (items: FullPrefetchItem[]): Promise<v
 };
 
 const queues = new Map<string, PrefetchQueue<FullPrefetchItem>>();
+
+export const closeTabFullPrefetch = (prKeyStr: string): void => {
+  const queue = queues.get(prKeyStr);
+  if (queue) {
+    queue.stop();
+    queues.delete(prKeyStr);
+  }
+};
 
 /** The one prefetch queue every pane of the PR tab `prTab` shares. */
 export const fullPrefetchQueueFor = (prTab: string): PrefetchQueue<FullPrefetchItem> => {

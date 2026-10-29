@@ -1,3 +1,4 @@
+import { nextChecksRevision, processEpoch } from "../processStamps.ts";
 import type { PrActivityEvent, PrActivityPayload, PrIdentity } from "@purr/api-types";
 import type { Account } from "../account/account.ts";
 import { captureCurrency, type CurrencyCheck, type CurrencyController } from "../cache.ts";
@@ -81,20 +82,18 @@ export interface ObservationStore {
   eventBaseline: (key: string) => EventBaseline | undefined;
   isReleasedAsOwn: (status: PrStatus) => boolean;
   clearAccountState: () => void;
-  clearPerPrSeq: () => void;
   clearEventsAndBaseline: (key: string) => void;
 }
 
 export const createObservationStore = (deps: ObservationStoreDeps): ObservationStore => {
   const acct = deps.account;
   const now = deps.now;
+  const epoch = processEpoch;
 
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller status and identity records
   const statusRecords = new Map<string, StatusRecord>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller status and identity records
   const identityRecords = new Map<string, IdentityRecord>();
-  // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller observation sequence numbers
-  const perPrSeq = new Map<string, number>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller shared event baseline
   const eventBaselines = new Map<string, EventBaseline>();
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: PR 2 poller per-PR event rings
@@ -105,16 +104,14 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
   const released = new Map<string, { mergeCommitOid: string | null; at: number }>();
 
   const beginObservation = (ref: PrRef): ObservationHandle => {
-    const key = refKey(ref);
-    const nextSeq = (perPrSeq.get(key) ?? 0) + 1;
-    perPrSeq.set(key, nextSeq);
+    const nextSeq = nextChecksRevision(ref);
     const currency = captureCurrency(deps.pollerController, acct);
     const curState = acct?.state();
     const principal =
       curState?.kind === "signed-in"
         ? { host: curState.principal.host, login: curState.principal.login }
         : null;
-    return { seq: nextSeq, currency, ref, principal };
+    return { epoch, seq: nextSeq, currency, ref, principal };
   };
 
   const ingest = (
@@ -132,7 +129,7 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
       if (!("headOid" in value)) return false;
       const existing = statusRecords.get(key);
       if (existing && seq <= existing.seq) return false;
-      statusRecords.set(key, { seq, observedAt: current, value, principal });
+      statusRecords.set(key, { epoch, seq, observedAt: current, value, principal });
       return true;
     }
     if ("headOid" in value) return false;
@@ -597,9 +594,6 @@ export const createObservationStore = (deps: ObservationStoreDeps): ObservationS
         for (const entry of entries) clearTimeout(entry.timer);
       }
       heldTransitionsByPr.clear();
-    },
-    clearPerPrSeq: () => {
-      perPrSeq.clear();
     },
     clearEventsAndBaseline: (key: string) => {
       eventBaselines.delete(key);

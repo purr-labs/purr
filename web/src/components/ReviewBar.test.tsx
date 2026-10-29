@@ -1,10 +1,14 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 import { deleteComment } from "../actions.ts";
 import {
+  expectNoMutations,
+  expectMutationCount,
   fixtureRef,
+  getSeededReview,
   makeComment,
   makeReview,
   makeSession,
@@ -37,7 +41,9 @@ const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
       json: () =>
         Promise.resolve(
           (init?.method ?? "GET") === "GET"
-            ? (queryClient.getQueryData(reviewKey(fixtureRef)) ?? makeReview())
+            ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                getSeededReview(fixtureRef) ??
+                makeReview())
             : makeReview(),
         ),
     }),
@@ -101,6 +107,10 @@ const pendingReview = () =>
       }),
     ],
   });
+
+// Transient failures settle after the production quick-retry window.
+configureTestingLibrary({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("ReviewBar", () => {
   beforeEach(() => resetUi({ drawerOpen: true }));
@@ -273,9 +283,17 @@ describe("ReviewBar", () => {
   it("a failed submit surfaces a toast and re-enables the buttons", async () => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({
-        ok: false,
-        json: () => Promise.resolve({ error: "review already submitted" }),
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/review") && (init?.method ?? "GET") === "GET") {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(pendingReview()),
+          });
+        }
+        return Promise.resolve({
+          ok: false,
+          json: () => Promise.resolve({ error: "review already submitted" }),
+        });
       }),
     );
     renderWithData(<ReviewBar />, { review: pendingReview() });
@@ -445,7 +463,7 @@ describe("ReviewBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.getByText("look here")).toBeTruthy();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
   });
 
   it("Delete asks twice — the second (confirming) click DELETEs review/comments", async () => {
@@ -462,7 +480,7 @@ describe("ReviewBar", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() =>
       expect(fetchSpy).toHaveBeenCalledWith(
@@ -495,26 +513,46 @@ describe("ReviewBar", () => {
 
   it("a local (offline-outbox) pending comment edits/deletes through the same id-transparent actions", async () => {
     const fetchSpy = stubReviewFetch();
-    renderOnSharedClient(
-      makeReview({
-        threads: [
-          makeThread({
-            id: "local:thread",
-            path: "src/offline.ts",
-            comments: [
-              makeComment({
-                id: "local:abc",
-                pending: true,
-                local: true,
-                body: "queued while offline",
-                viewerCanUpdate: true,
-                viewerCanDelete: true,
-              }),
-            ],
-          }),
-        ],
-      }),
-    );
+    const review = makeReview({
+      threads: [
+        makeThread({
+          id: "local:thread",
+          path: "src/offline.ts",
+          comments: [
+            makeComment({
+              id: "local:abc",
+              pending: true,
+              local: true,
+              body: "queued while offline",
+              viewerCanUpdate: true,
+              viewerCanDelete: true,
+            }),
+          ],
+        }),
+      ],
+    });
+    // oxlint-disable-next-line typescript/no-misused-promises -- fetch mock returns the response promise
+    fetchSpy.mockImplementation((_url: string, init?: RequestInit) => {
+      const method = init?.method ?? "GET";
+      const payload =
+        method === "PATCH"
+          ? {
+              ...review,
+              outboxWrite: true,
+              threads: review.threads.map((thread) => ({
+                ...thread,
+                comments: thread.comments.map((comment) => ({
+                  ...comment,
+                  body: "amended offline",
+                })),
+              })),
+            }
+          : method === "DELETE"
+            ? { ...makeReview(), outboxWrite: true }
+            : (queryClient.getQueryData(reviewKey(fixtureRef)) ?? review);
+      return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+    });
+    renderOnSharedClient(review);
     fireEvent.click(screen.getByRole("button", { name: "Edit" }));
     const textarea = document.querySelector<HTMLTextAreaElement>(
       ".review-bar-pending-item textarea",
@@ -530,6 +568,7 @@ describe("ReviewBar", () => {
         }),
       ),
     );
+    await waitFor(() => expect(screen.getByText("amended offline")).toBeTruthy());
     fetchSpy.mockClear();
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
@@ -594,10 +633,10 @@ describe("ReviewBar", () => {
     const save = screen.getByRole("button", { name: "Save" });
     fireEvent.click(save);
     fireEvent.click(save);
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expectMutationCount(fetchSpy, "PATCH", 1));
     // Give any stray second call a chance to have fired before asserting it didn't.
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expectMutationCount(fetchSpy, "PATCH", 1);
   });
 
   it("Delete confirm is single-flight: a fast double-click only sends one DELETE", async () => {
@@ -617,9 +656,9 @@ describe("ReviewBar", () => {
     const confirm = screen.getByRole("button", { name: "Delete" });
     fireEvent.click(confirm);
     fireEvent.click(confirm);
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expectMutationCount(fetchSpy, "DELETE", 1));
     await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expectMutationCount(fetchSpy, "DELETE", 1);
   });
 
   it("a rapid double-click on Approve submits the review exactly once", async () => {

@@ -473,7 +473,7 @@ void test("the file is rewritten under the new principal only after refreshViewe
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
 
@@ -514,6 +514,130 @@ void test("the file is rewritten under the new principal only after refreshViewe
   assert.equal(entry.viewerStale, false);
 });
 
+void test("a viewer refresh whose read began before an own write's re-read does not replace it", async (t) => {
+  const cache = tmpDir(t, "purr-id-cache-");
+  const cloneDir = tmpDir(t, "purr-id-repo-");
+  const ref = { owner: "octo", repo: "widget", number: 7 };
+
+  const deps: SessionCacheDeps = {
+    cacheDir: () => cache,
+    existsSync,
+    readFileSync: (p) => readFileSync(p, "utf8"),
+    writeFileSync,
+    renameSync,
+    unlinkSync,
+    mkdirSync,
+    remoteRepoOf: (d) => (d === cloneDir ? "octo/widget" : null),
+    hasCommit: () => true,
+    owner: { scope: createDisposerScope(), account: fakeAccount() },
+  };
+
+  const accountUser1 = fakeAccount({ login: "user1", userId: "U_user1" });
+  await accountUser1.ready;
+
+  const session = makeFakeSession("octo/widget", 7, cloneDir, accountUser1);
+  const fakeReview: ReviewPayload = {
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+  };
+
+  sessionCache.saveSession(
+    ref,
+    session,
+    fakeReview,
+    "github.com",
+    { ...deps, account: accountUser1 },
+    {
+      principal: { host: "github.com", userId: "U_user1" },
+      generation: accountUser1.generation(),
+      viewerStale: false,
+    },
+  );
+
+  const accountUser2 = fakeAccount({ login: "user2", userId: "U_user2" });
+  await accountUser2.ready;
+
+  // Restore under user2
+  const restored = await sessionCache.loadSession(
+    ref,
+    testLedger(emptyReviewState()),
+    accountUser2,
+    deps,
+  );
+  assert.equal(restored.outcome, "restored");
+  if (restored.outcome !== "restored") throw new Error("expected restored");
+  assert.equal(restored.viewerStale, true);
+
+  const filePath = sessionCache.sessionCacheFile(ref, "github.com", deps);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const fileBefore = JSON.parse(
+    readFileSync(filePath, "utf8"),
+  ) as sessionCache.CachedSessionPayload;
+  assert.equal(
+    fileBefore.principal?.userId,
+    "U_user1",
+    "file before refresh must still belong to user1",
+  );
+
+  restored.session.ledger.attach(restored.session);
+  const entry: SessionEntry = {
+    session: restored.session,
+    commitViews: async () => [],
+    viewerStale: true,
+    reviewStaleGen: 0,
+    reviewEpoch: 1,
+    reviewAdoptedSeq: 0,
+  };
+
+  const gh = fakeGitHub(t);
+  gh.account = accountUser2;
+  gh.github.viewerLastReview = async () => ({
+    login: "user2",
+    review: null,
+    reviewCommits: [],
+    reviewCommitsBefore: null,
+    baseChanges: [],
+    baseTip: null,
+  });
+
+  const testScope = createDisposerScope();
+  t.after(() => testScope.dispose());
+
+  const newerReview: ReviewPayload = {
+    pending: null,
+    threads: [],
+    conversation: [],
+    timeline: [],
+    stamp: { epoch: 1, revision: 2 },
+  };
+
+  const outcome = await refreshViewerState(ref, entry, {
+    account: accountUser2,
+    connectivity: defaultConnectivity,
+    github: gh.github,
+    sessions: mockSessionManager(entry),
+    serverDisposerScope: testScope,
+    useSessionCache: true,
+    sessionCacheDeps: deps,
+    // An own write's re-read starts and is adopted while this read is in flight.
+    getReviewPayload: async () => {
+      entry.reviewAdoptedSeq = Number.MAX_SAFE_INTEGER;
+      entry.reviewPayload = newerReview;
+      return fakeReview;
+    },
+  });
+
+  assert.equal(outcome, "published");
+  assert.equal(entry.reviewPayload, newerReview, "the newer adopted answer stands");
+  assert.equal(
+    entry.reviewAdoptedSeq,
+    Number.MAX_SAFE_INTEGER,
+    "the adopted revision never moves back",
+  );
+  assert.equal(entry.viewerStale, false);
+});
 void test("refreshViewerState: the review-payload read failing after the last-review read succeeded publishes nothing, keeps viewerStale, returns 'failed'; a 'none' last review is a success; an offline fallback payload is a failure", async (t) => {
   const cloneDir = tmpDir(t, "purr-ref-repo-");
   const ref = { owner: "octo", repo: "widget", number: 7 };
@@ -535,7 +659,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       commitViews: async () => [],
       viewerStale: true,
       reviewStaleGen: 0,
-      reviewReadSeq: 0,
+      reviewEpoch: 1,
       reviewAdoptedSeq: 0,
     };
     const gh = fakeGitHub(t);
@@ -577,7 +701,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       commitViews: async () => [],
       viewerStale: true,
       reviewStaleGen: 0,
-      reviewReadSeq: 0,
+      reviewEpoch: 1,
       reviewAdoptedSeq: 0,
     };
     const gh = fakeGitHub(t);
@@ -623,7 +747,7 @@ void test("refreshViewerState: the review-payload read failing after the last-re
       commitViews: async () => [],
       viewerStale: true,
       reviewStaleGen: 0,
-      reviewReadSeq: 0,
+      reviewEpoch: 1,
       reviewAdoptedSeq: 0,
     };
     const gh = fakeGitHub(t);
@@ -704,7 +828,7 @@ void test("found last review + failing payload read -> outcome 'failed', viewerS
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
 
@@ -775,7 +899,7 @@ void test("refreshViewerState: a generation change between the reads and the pub
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
 
@@ -873,7 +997,7 @@ void test("switch during the viewer read -> 'stale', no unhandled rejection", as
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
 
@@ -1030,7 +1154,7 @@ void test("openTracked retry: a viewerStale entry starts one refresh per generat
     commitViews: async () => [],
     viewerStale: true,
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
 
@@ -2444,20 +2568,24 @@ void test("lastReviewPayloads: two successive successful reads then offline fall
   gh.github.listConversationComments = async () => comments as any;
 
   // First read: empty comments
-  await reviewPayload(session, false, {
+  const first = await reviewPayload(session, false, {
+    github: gh.github,
+    connectivity: gh.connectivity,
+    lastReviewPayloads,
+  });
+  assert.equal(lastReviewPayloads.peek("octo/smoke#1"), undefined);
+  lastReviewPayloads.put("octo/smoke#1", { kind: "ok", value: first });
+  assert.deepEqual(lastReviewPayloads.peek("octo/smoke#1")?.value?.conversation, []);
+
+  // Second read: contains a new comment (must overwrite!)
+  comments = [{ id: 123, body: "new comment" }];
+  const second = await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
     lastReviewPayloads,
   });
   assert.deepEqual(lastReviewPayloads.peek("octo/smoke#1")?.value?.conversation, []);
-
-  // Second read: contains a new comment (must overwrite!)
-  comments = [{ id: 123, body: "new comment" }];
-  await reviewPayload(session, false, {
-    github: gh.github,
-    connectivity: gh.connectivity,
-    lastReviewPayloads,
-  });
+  lastReviewPayloads.put("octo/smoke#1", { kind: "ok", value: second });
   assert.deepEqual(lastReviewPayloads.peek("octo/smoke#1")?.value?.conversation, comments);
 
   // Now offline fallback returns the second read's payload
@@ -2490,11 +2618,12 @@ void test("lastReviewPayloads: generation reset clears stored payloads", async (
   gh.github.listConversationComments = async () => [{ id: 1, body: "hello" } as any];
   gh.github.listTimeline = async () => [];
 
-  await reviewPayload(session, false, {
+  const adopted = await reviewPayload(session, false, {
     github: gh.github,
     connectivity: gh.connectivity,
     lastReviewPayloads,
   });
+  lastReviewPayloads.put("octo/smoke#1", { kind: "ok", value: adopted });
   assert.ok(lastReviewPayloads.peek("octo/smoke#1")?.value);
 
   // Account switch / reset

@@ -8,7 +8,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewThreadPayload } from "@purr/api-types";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -23,7 +23,6 @@ import { addComment, jumpToThread } from "../actions.ts";
 import { setCommentsMode, useUi, type UiState } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const PATH = "src/widget.ts";
 
 /** Split rows (L1,R1) context · (L2,R2) a changed pair · (L3,R3) context. */
@@ -68,8 +67,8 @@ const renderPane = (
   resetUi({ scope: "head", path: PATH, hideWhitespace: true, booted: true, view, ...state });
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, "head", PATH, 3, true], DIFF);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, true), DIFF);
   render(<DiffPane />, { wrapper });
 };
 

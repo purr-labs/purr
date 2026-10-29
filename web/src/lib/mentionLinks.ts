@@ -74,13 +74,13 @@ export const buildParticipantKinds = (
     if (!login || isBot === undefined) return;
     kinds.set(login.toLowerCase(), { isBot, url });
   };
-  if (!review) return kinds;
+  if (!review || !Array.isArray(review.threads)) return kinds;
   for (const thread of review.threads) {
     for (const comment of thread.comments) {
       record(comment.author, comment.authorIsBot, comment.authorUrl);
     }
   }
-  for (const comment of review.conversation) {
+  for (const comment of review.conversation ?? []) {
     record(comment.author, comment.authorIsBot, comment.authorUrl);
   }
   for (const event of review.timeline) {

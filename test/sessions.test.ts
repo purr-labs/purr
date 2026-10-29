@@ -5,6 +5,7 @@ import type { TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { execFileSync } from "node:child_process";
 
 import {
   cacheCloneAt,
@@ -1402,4 +1403,13 @@ void test("an open attaches its session to the ledger, and a rebuild publishes i
   await assert.rejects(manager.rebuild(ref), /offline/);
   assert.equal(ledger.revision, 1, "a failed rebuild publishes nothing");
   assert.equal(ledger.session, rebuilt.session);
+});
+
+void test("independent processes allocate distinct review epochs under the same clock", () => {
+  const script = `Date.now = () => 123456; const { nextReviewEpoch } = await import("./src/sessions.ts"); process.stdout.write(String(nextReviewEpoch()));`;
+  const first = Number(execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }));
+  const second = Number(execFileSync(process.execPath, ["-e", script], { encoding: "utf8" }));
+  assert.ok(Number.isSafeInteger(first));
+  assert.ok(Number.isSafeInteger(second));
+  assert.notEqual(first, second);
 });

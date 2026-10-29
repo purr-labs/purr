@@ -135,7 +135,7 @@ const baseFiles = () => {
   return files;
 };
 
-export function buildFixture(dir) {
+export function buildFixture(dir, { extraPrs = 8 } = {}) {
   const origin = path.join(dir, "github.com", "octo", "smoke.git");
   const clone = path.join(dir, "clone");
   fs.mkdirSync(origin, { recursive: true });
@@ -159,7 +159,49 @@ export function buildFixture(dir) {
     const [additions, deletions, file] = row.split("\t");
     return { path: file, additions: Number(additions), deletions: Number(deletions) };
   });
-  return { clone, origin, base, head, files: changedFiles };
+
+  const extraPrEntries = {};
+  const modFiles = files.filter(([rel]) => rel.startsWith(`${APP_DIR}/mod-`));
+  for (let p = 0; p < extraPrs; p++) {
+    const prNum = 101 + p;
+    git(clone, "checkout", "-qB", `base-${prNum}`, base);
+    write(
+      clone,
+      "src/engine/base.ts",
+      `// base for PR ${prNum}\nexport const basePr = ${prNum};\n`,
+    );
+    git(clone, "add", "src/engine/base.ts");
+    git(clone, "commit", "-qm", `base ${prNum}`);
+    const prBase = git(clone, "rev-parse", "HEAD").trim();
+
+    const pickedFiles = [];
+    for (let k = 0; k < 40; k++) {
+      const fileIdx = (k + p * 5) % modFiles.length;
+      pickedFiles.push(modFiles[fileIdx]);
+    }
+    pickedFiles.forEach(([rel, text], idx) => {
+      write(clone, rel, changed(text, prNum * 1000 + idx + 7));
+    });
+    git(clone, "commit", "-aqm", `PR ${prNum} rework`);
+    const prHead = git(clone, "rev-parse", "HEAD").trim();
+    git(clone, "push", "-q", "origin", `${prHead}:refs/pull/${prNum}/head`);
+
+    const prNumstat = git(clone, "diff", "--numstat", prBase, prHead).trim().split("\n");
+    const prChangedFiles = prNumstat.map((row) => {
+      const [additions, deletions, file] = row.split("\t");
+      return { path: file, additions: Number(additions), deletions: Number(deletions) };
+    });
+    extraPrEntries[prNum] = {
+      base: prBase,
+      head: prHead,
+      files: prChangedFiles,
+      changedFiles: prChangedFiles.length,
+      title: `PR ${prNum}`,
+    };
+  }
+
+  git(clone, "checkout", "-qB", "main", base);
+  return { clone, origin, base, head, files: changedFiles, extraPrs: extraPrEntries };
 }
 
 /**
@@ -199,12 +241,21 @@ export async function bootFixture({ root, port, dir }) {
       additions,
       deletions,
       changedFiles: fixture.files.length,
+      extraPrs: fixture.extraPrs,
     }),
   );
   fs.writeFileSync(
     path.join(stateDir, "octo__smoke__42.json"),
     JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
   );
+  if (fixture.extraPrs) {
+    for (const prNum of Object.keys(fixture.extraPrs)) {
+      fs.writeFileSync(
+        path.join(stateDir, `octo__smoke__${prNum}.json`),
+        JSON.stringify({ approved: {}, collapsed: [], notes: [], repoPath: fixture.clone }) + "\n",
+      );
+    }
+  }
   const smokeToken = "smoke_token_octocat";
   const smokeFp = crypto.createHash("sha256").update(smokeToken).digest("hex");
   fs.writeFileSync(

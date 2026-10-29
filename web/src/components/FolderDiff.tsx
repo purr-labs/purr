@@ -21,10 +21,12 @@ import {
   useMemo,
   useRef,
   useState,
+  type ContextType,
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import type { FileView } from "@purr/api-types";
+import { useQueryClient } from "@tanstack/react-query";
+import type { DiffResponse, FileView } from "@purr/api-types";
 
 import { activateSection, openInSplit, setReviewed } from "../actions.ts";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
@@ -48,13 +50,25 @@ import { ackRequest, LANDING_DEADLINE_MS } from "../navTransaction.ts";
 import { prefsKey, sectionId, withWidth } from "../lib/blockHeights.ts";
 import { publishCollapsedSections } from "../lib/collapsedSections.ts";
 import { PLACEHOLDER_ATTRIBUTE, PlaceKeeperContext, usePlaceBlock } from "../lib/placeKeeper.ts";
-import { cachedDiffFile, useDiffShapes, useReview, useSession } from "../queries.ts";
+import {
+  diffKey,
+  useDiffArrivals,
+  useDiffShapes,
+  useMoves,
+  useMovedSinceReview,
+  useReview,
+  useConsumerSession,
+  prKey,
+  SessionContext,
+  ReviewContext,
+} from "../queries.ts";
 import { effectiveContext, openFileComposer, useUi } from "../store.ts";
 import { ChurnWidget } from "./ChurnWidget.tsx";
 import { gatedSectionEstimate, type FileAnnotationCounts } from "../lib/fileAnnotations.ts";
 import {
   BlockHeightsContext,
   FileDiffBody,
+  FolderMovesContext,
   PaneWidthContext,
   PlaceBlock,
   useBlockScope,
@@ -199,6 +213,7 @@ const SectionHeader = memo(function SectionHeader({
  * problem, so it re-renders only when the observed width crosses a bucket.
  */
 const WIDTH_RERENDER_BUCKET_PX = 120;
+const PLACEHOLDER_PROP = { [PLACEHOLDER_ATTRIBUTE]: "" } as const;
 
 const FolderDiffInner = ({
   dir,
@@ -209,7 +224,8 @@ const FolderDiffInner = ({
   active: boolean;
   panelId?: string;
 }): ReactNode => {
-  const session = useSession().data;
+  const pr = useUi((state) => state.pr);
+  const session = useConsumerSession(pr);
   const scope = useUi((state) => state.scope);
   const filter = useUi((state) => state.filter);
   const hideReviewed = useUi((state) => state.hideReviewed);
@@ -225,6 +241,57 @@ const FolderDiffInner = ({
   );
   const replyTo = useUi((state) => (active ? state.replyTo : null));
   const review = useReview().data;
+  const isHeadScope = !scope || scope === "head";
+  const movesQuery = useMoves();
+  const movedSinceReviewQuery = useMovedSinceReview(pr, { enabled: isHeadScope });
+  const movesContextValue = useMemo(
+    () => ({
+      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
+      movesQuery: {
+        data: movesQuery.data,
+        error: movesQuery.error,
+        isError: movesQuery.isError,
+        isPending: movesQuery.isPending,
+        isLoading: movesQuery.isLoading,
+        isSuccess: movesQuery.isSuccess,
+        status: movesQuery.status,
+        fetchStatus: movesQuery.fetchStatus,
+        refetch: movesQuery.refetch,
+      },
+      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
+      movedSinceReviewQuery: {
+        data: movedSinceReviewQuery.data,
+        error: movedSinceReviewQuery.error,
+        isError: movedSinceReviewQuery.isError,
+        isPending: movedSinceReviewQuery.isPending,
+        isLoading: movedSinceReviewQuery.isLoading,
+        isSuccess: movedSinceReviewQuery.isSuccess,
+        status: movedSinceReviewQuery.status,
+        fetchStatus: movedSinceReviewQuery.fetchStatus,
+        refetch: movedSinceReviewQuery.refetch,
+      },
+    }),
+    [
+      movesQuery.data,
+      movesQuery.error,
+      movesQuery.isError,
+      movesQuery.isPending,
+      movesQuery.isLoading,
+      movesQuery.isSuccess,
+      movesQuery.status,
+      movesQuery.fetchStatus,
+      movesQuery.refetch,
+      movedSinceReviewQuery.data,
+      movedSinceReviewQuery.error,
+      movedSinceReviewQuery.isError,
+      movedSinceReviewQuery.isPending,
+      movedSinceReviewQuery.isLoading,
+      movedSinceReviewQuery.isSuccess,
+      movedSinceReviewQuery.status,
+      movedSinceReviewQuery.fetchStatus,
+      movedSinceReviewQuery.refetch,
+    ],
+  );
 
   // Section order is owned by `sectionOrder` (lib/sectionOrder.ts) so folder view and find agree.
   const files = useMemo(
@@ -244,7 +311,6 @@ const FolderDiffInner = ({
   );
 
   // For the cached-row-count lookup that widens placeholder estimates.
-  const pr = useUi((state) => state.pr);
   const wrap = useRef<HTMLDivElement>(null);
   // The document is a block of the pane's place keeper: a section arriving or
   // leaving (a filter, hide-reviewed, a push) is its change, and the keeper
@@ -273,25 +339,6 @@ const FolderDiffInner = ({
   // Which large/generated diffs were loaded this session — a gated section's
   // body is just its "Load diff" bar, so its height estimate must be, too.
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
-  const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
-  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
-  useEffect(() => publishCollapsedSections(panelId ?? "main", collapsed), [panelId, collapsed]);
-
-  const prefetchFiles = useContext(PrefetchContext);
-  useEffect(() => {
-    prefetchFiles(files.filter((file) => near.has(file.path)));
-  }, [near, files, prefetchFiles]);
-
-  // A different folder is a different document: reseed the near set from the
-  // new files' estimates (the observer refines it as soon as it fires). The
-  // registry itself is NOT cleared — it is keyed by path, which is already
-  // folder-independent (a file's path is globally unique in the PR), so old
-  // measurements stay reusable if the same file reappears under another dir.
-  const [seededFor, setSeededFor] = useState(dir);
-  if (seededFor !== dir) {
-    setSeededFor(dir);
-    setNear(seedNear(files, loadedLargeDiffs));
-  }
 
   // Every display pref that changes a section's rendered height, folded into
   // one prefs key (`lib/blockHeights.ts`) shared with the recycler; heights
@@ -309,7 +356,7 @@ const FolderDiffInner = ({
   const blameGutterOpen = useUi((state) => state.blameGutterOpen);
 
   const countsByPath = useFileAnnotationCounts();
-  const [, setRenderedWidth] = useState(0);
+  const [renderedWidth, setRenderedWidth] = useState(0);
   const layout = prefsKey({
     view,
     context,
@@ -327,26 +374,90 @@ const FolderDiffInner = ({
   // A never-rendered section's estimate (lib/sectionEstimate.ts): from its
   // cached diff's rows, else its shape, else its churn; wrapped at the
   // pane's width once the diff font's width is known.
-  const shapes = useDiffShapes(true);
+  const shapesOptions = useMemo(() => ({ session: session ?? undefined }), [session]);
+  const shapes = useDiffShapes(true, shapesOptions);
   const paneWidth = useContext(PaneWidthContext);
   const charPx = cachedMonoCharPx();
-  const chars =
-    wrapEnabled && charPx !== null && paneWidth.current !== null
-      ? wrapCharsFor({
-          tableWidthPx: paneWidth.current,
-          blameOpen: blameGutterOpen,
-          splitRatio: 50,
-          charPx,
-        })
-      : null;
-  const estimateBody = (file: FileView, gated: boolean): number => {
-    if (gated) return gatedSectionEstimate(countsByPath.get(file.path));
-    const cached = pr ? cachedDiffFile(pr, scope, file.path, context, hideWhitespace) : undefined;
-    if (cached) return Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, chars));
-    const shape = shapes?.get(file.path);
-    if (shape) return Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, chars));
-    return sectionHeightEstimate(file, false);
-  };
+  const chars = useMemo(
+    () =>
+      wrapEnabled && charPx !== null && (renderedWidth > 0 || paneWidth.current !== null)
+        ? wrapCharsFor({
+            tableWidthPx: renderedWidth > 0 ? renderedWidth : (paneWidth.current ?? 0),
+            blameOpen: blameGutterOpen,
+            splitRatio: 50,
+            charPx,
+          })
+        : null,
+    [wrapEnabled, charPx, renderedWidth, blameGutterOpen],
+  );
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const queryClient = useQueryClient();
+  const diffArrivals = useDiffArrivals(pr, snapshotId);
+  const prevEstimatesRef = useRef<ReadonlyMap<string, number>>(new Map());
+  const estimates = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const file of files) {
+      const gated = isGated(file, loadedLargeDiffs);
+      if (gated) {
+        map.set(file.path, gatedSectionEstimate());
+        continue;
+      }
+      const cached = pr
+        ? queryClient
+            .getQueryData<DiffResponse>(
+              diffKey(pr, snapshotId, scope, file.path, context, hideWhitespace),
+            )
+            ?.files.find((entry) => (entry.displayPath ?? entry.path) === file.path)
+        : undefined;
+      if (cached) {
+        map.set(file.path, Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(cached, view, chars)));
+        continue;
+      }
+      const shape = shapes?.get(file.path);
+      if (shape) {
+        map.set(
+          file.path,
+          Math.max(MIN_SECTION_HEIGHT, shapeBodyHeight(shape, context, view, chars)),
+        );
+        continue;
+      }
+      map.set(file.path, sectionHeightEstimate(file, false));
+    }
+    const prev = prevEstimatesRef.current;
+    if (map.size === prev.size) {
+      let same = true;
+      for (const [k, v] of map) {
+        if (prev.get(k) !== v) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return prev;
+    }
+    prevEstimatesRef.current = map;
+    return map;
+  }, [
+    files,
+    loadedLargeDiffs,
+    pr,
+    snapshotId,
+    scope,
+    context,
+    hideWhitespace,
+    view,
+    chars,
+    shapes,
+    queryClient,
+    diffArrivals,
+  ]);
+
+  const sectionIds = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const file of files) {
+      map.set(file.path, sectionId(heightScope, file.path));
+    }
+    return map;
+  }, [files, heightScope]);
 
   // With `wrap` on, a narrower pane re-wraps (and re-heights) every line, so a
   // height measured at one width says nothing about another — placeholders
@@ -393,6 +504,119 @@ const FolderDiffInner = ({
     if (findSection !== null) set.add(findSection);
     return set;
   }, [activePath, replyTo, review, editingPaths, findSection]);
+
+  const contextValue = useContext(SessionContext);
+  const sessionContextValue = useMemo(() => {
+    const targetKey = pr ? prKey(pr) : null;
+    if (
+      contextValue &&
+      "prKey" in contextValue &&
+      contextValue.prKey === targetKey &&
+      contextValue.session === session
+    ) {
+      return contextValue;
+    }
+    return session && pr ? { prKey: prKey(pr), session } : undefined;
+  }, [contextValue, session, pr?.owner, pr?.repo, pr?.number]);
+
+  if (files.length === 0) {
+    // Same "in flight, not actually empty" check `FilePane` makes: a fetched
+    // scope (a commit range, or "since my last review") shows no files until
+    // its `/range` view lands — this told a user mid-fetch that a folder had
+    // nothing in it, when the scope simply hadn't loaded yet.
+    if (session && isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) {
+      return <KrakenLoadingLine text="Loading…" className="empty" />;
+    }
+    return <div className="empty">No files under {folderViewLabel(dir)}</div>;
+  }
+
+  return (
+    <SessionContext.Provider value={sessionContextValue}>
+      <ReviewContext.Provider value={review}>
+        <FolderMovesContext.Provider value={movesContextValue}>
+          <FolderDiffSections
+            dir={dir}
+            active={active}
+            panelId={panelId}
+            files={files}
+            loadedLargeDiffs={loadedLargeDiffs}
+            activePath={activePath}
+            pinned={pinned}
+            sectionIds={sectionIds}
+            heightScope={heightScope}
+            layout={layout}
+            estimates={estimates}
+            countsByPath={countsByPath}
+            wrap={wrap}
+            sections={sections}
+            observer={observer}
+            keeper={keeper}
+            blockHeights={blockHeights}
+          />
+        </FolderMovesContext.Provider>
+      </ReviewContext.Provider>
+    </SessionContext.Provider>
+  );
+};
+
+const FolderDiffSections = memo(function FolderDiffSections({
+  dir,
+  active,
+  panelId,
+  files,
+  loadedLargeDiffs,
+  activePath,
+  pinned,
+  sectionIds,
+  heightScope,
+  layout,
+  estimates,
+  countsByPath,
+  wrap,
+  sections,
+  observer,
+  keeper,
+  blockHeights,
+}: {
+  dir: string;
+  active: boolean;
+  panelId?: string;
+  files: FileView[];
+  loadedLargeDiffs: ReadonlySet<string>;
+  activePath: string | null;
+  pinned: ReadonlySet<string>;
+  sectionIds: ReadonlyMap<string, string>;
+  heightScope: string;
+  layout: string;
+  estimates: ReadonlyMap<string, number>;
+  countsByPath: ReadonlyMap<string, FileAnnotationCounts>;
+  wrap: React.RefObject<HTMLDivElement | null>;
+  sections: React.RefObject<Map<string, Element>>;
+  observer: React.RefObject<IntersectionObserver | null>;
+  keeper: ContextType<typeof PlaceKeeperContext>;
+  blockHeights: ContextType<typeof BlockHeightsContext>;
+}): ReactNode {
+  const paneWidth = useContext(PaneWidthContext);
+  const widthLayout = withWidth(layout, paneWidth.current ?? 0);
+  const [near, setNear] = useState<ReadonlySet<string>>(() => seedNear(files, loadedLargeDiffs));
+  const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(new Set());
+  useEffect(() => publishCollapsedSections(panelId ?? "main", collapsed), [panelId, collapsed]);
+
+  const prefetchFiles = useContext(PrefetchContext);
+  useEffect(() => {
+    prefetchFiles(files.filter((file) => near.has(file.path)));
+  }, [near, files, prefetchFiles]);
+
+  // A different folder is a different document: reseed the near set from the
+  // new files' estimates (the observer refines it as soon as it fires). The
+  // registry itself is NOT cleared — it is keyed by path, which is already
+  // folder-independent (a file's path is globally unique in the PR), so old
+  // measurements stay reusable if the same file reappears under another dir.
+  const [seededFor, setSeededFor] = useState(dir);
+  if (seededFor !== dir) {
+    setSeededFor(dir);
+    setNear(seedNear(files, loadedLargeDiffs));
+  }
 
   // The observer must be (re)created once real sections exist: a first render
   // with ZERO files (a stash-restored scope whose session hasn't loaded)
@@ -548,17 +772,6 @@ const FolderDiffInner = ({
     [panelId],
   );
 
-  if (files.length === 0) {
-    // Same "in flight, not actually empty" check `FilePane` makes: a fetched
-    // scope (a commit range, or "since my last review") shows no files until
-    // its `/range` view lands — this told a user mid-fetch that a folder had
-    // nothing in it, when the scope simply hadn't loaded yet.
-    if (session && isFetchedScope(scope) && rangeViewOf(session, scope) === undefined) {
-      return <KrakenLoadingLine text="Loading…" className="empty" />;
-    }
-    return <div className="empty">No files under {folderViewLabel(dir)}</div>;
-  }
-
   return (
     <div className="folder-diff" ref={wrap}>
       <PlaceBlock>
@@ -570,13 +783,11 @@ const FolderDiffInner = ({
         // estimate — widened by the file's actual row count when its diff is
         // already cached, so a context change re-reserves honestly instead of
         // keeping a narrow-context height (see `sectionHeightEstimate`).
+        const sid = sectionIds.get(file.path) ?? sectionId(heightScope, file.path);
         const height =
-          (gated
-            ? undefined
-            : blockHeights.get(
-                sectionId(heightScope, file.path),
-                withWidth(layout, paneWidth.current ?? 0),
-              )) ?? estimateBody(file, gated);
+          (gated ? undefined : blockHeights.get(sid, widthLayout)) ??
+          estimates.get(file.path) ??
+          MIN_SECTION_HEIGHT;
         return (
           <FileSection
             key={file.path}
@@ -584,9 +795,8 @@ const FolderDiffInner = ({
             collapsed={collapsed.has(file.path)}
             mounted={near.has(file.path) || pinned.has(file.path)}
             isActive={activePath === file.path}
-            active={active && activePath === file.path}
             placeholderHeight={height}
-            id={sectionId(heightScope, file.path)}
+            id={sid}
             layout={layout}
             gated={gated}
             summaryCounts={gated ? countsByPath.get(file.path) : undefined}
@@ -599,20 +809,22 @@ const FolderDiffInner = ({
       })}
     </div>
   );
-};
+});
 
-export const FolderDiff = (props: {
+export const FolderDiff = memo(function FolderDiff(props: {
   dir: string;
   active: boolean;
   panelId?: string;
-}): ReactNode => {
+}): ReactNode {
   const scope = useUi((state) => state.scope);
   return (
     <FileAnnotationsProvider scope={scope}>
       <FolderDiffInner {...props} />
     </FileAnnotationsProvider>
   );
-};
+});
+
+const BLOCK_OPTIONS = { kind: "block" } as const;
 
 /**
  * One file's `<section>` in a folder document — header, plus either the real
@@ -632,7 +844,6 @@ const FileSection = memo(function FileSection({
   collapsed,
   mounted,
   isActive,
-  active,
   placeholderHeight,
   id,
   layout,
@@ -649,8 +860,6 @@ const FileSection = memo(function FileSection({
   mounted: boolean;
   /** This document's active section (drives the header's accent). */
   isActive: boolean;
-  /** …and this pane is the active one, so the body mirrors focus/composer. */
-  active: boolean;
   placeholderHeight: number;
   /** The body's identity in the height registry (`lib/blockHeights.ts`'s `sectionId`). */
   id: string;
@@ -687,12 +896,16 @@ const FileSection = memo(function FileSection({
   // of the diff behind it, so it has no identity while gated.
   const sectionRef = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
-  usePlaceBlock(sectionRef, { kind: "block" });
-  usePlaceBlock(bodyRef, {
-    kind: "placeholder-capable",
-    id: gated ? undefined : id,
-    layout: gated ? undefined : layout,
-  });
+  usePlaceBlock(sectionRef, BLOCK_OPTIONS);
+  const bodyOptions = useMemo(
+    () => ({
+      kind: "placeholder-capable" as const,
+      id: gated ? undefined : id,
+      layout: gated ? undefined : layout,
+    }),
+    [gated, id, layout],
+  );
+  usePlaceBlock(bodyRef, bodyOptions);
   const setSectionRef = useCallback(
     (element: HTMLElement | null) => {
       sectionRef.current = element;
@@ -700,8 +913,8 @@ const FileSection = memo(function FileSection({
     },
     [register],
   );
-  const placeholder = { [PLACEHOLDER_ATTRIBUTE]: "" };
   const height = gated ? gatedSectionEstimate(summaryCounts) : placeholderHeight;
+  const style = useMemo(() => ({ height }), [height]);
   return (
     <section
       className={`file-section ${isActive ? "active" : ""}`}
@@ -715,15 +928,14 @@ const FileSection = memo(function FileSection({
           {mounted ? (
             <FileDiffBody
               path={path}
-              active={active}
               suppressMoveStatusBanner={true}
               // The active section is a jump's target: its rows must be in the
               // same commit, for the jump to find its line.
               deferRows={!isActive}
-              loading={<div className="file-section-loading" {...placeholder} style={{ height }} />}
+              loading={<div className="file-section-loading" {...PLACEHOLDER_PROP} style={style} />}
             />
           ) : (
-            <div className="file-section-placeholder" {...placeholder} style={{ height }} />
+            <div className="file-section-placeholder" {...PLACEHOLDER_PROP} style={style} />
           )}
         </div>
       )}

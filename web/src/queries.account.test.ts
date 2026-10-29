@@ -1,18 +1,20 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AttachmentPayload, BootPayload } from "@purr/api-types";
 import { QueryObserver, environmentManager, focusManager } from "@tanstack/react-query";
 import { queryClient } from "./queryClient.ts";
-import { fixtureRef, makeReview, makeSession } from "./test/fixtures.tsx";
-import { reviewKey, sessionKey, mergeBoxKey, marksKey, prKey } from "./queries.ts";
+import { fixtureRef, makeMarks, makeReview, makeSession } from "./test/fixtures.tsx";
+import { bootKey, prKey, reviewQuery, sessionQuery, mergeBoxQuery, marksQuery } from "./queries.ts";
 import { useUi } from "./store.ts";
 import {
   getAccountRevision,
   setAccountRevision,
   resetAccountRevisionForTests,
+  onAccountRevisionChange,
   api,
   send,
 } from "./api.ts";
 import { enqueue, resetReviewQueue } from "./lib/reviewQueue.ts";
+import { handleAccountRevisionChange } from "./queries.ts";
 import { startServer } from "../../src/server.ts";
 import * as store from "../../src/state.ts";
 import { fakeGitHub } from "../../test/helpers/fakeGitHub.ts";
@@ -28,7 +30,14 @@ describe("queries account revision protocol", () => {
     expect(storageRoot("cache", "github.com").startsWith(join(homedir(), ".cache"))).toBe(false);
   });
 
+  let unsubAccount: (() => void) | undefined;
+  beforeEach(() => {
+    unsubAccount = onAccountRevisionChange(() => handleAccountRevisionChange());
+  });
+
   afterEach(() => {
+    unsubAccount?.();
+    unsubAccount = undefined;
     environmentManager.setIsServer(() => true);
     focusManager.setFocused(undefined);
     vi.useRealTimers();
@@ -38,23 +47,30 @@ describe("queries account revision protocol", () => {
     queryClient.clear();
   });
 
-  it("seed ['review', prKey(ref)] and the other real keys, switch revision -> getQueryData undefined immediately even if refetch rejects", async () => {
+  it("seed reviewKey(ref) and the other real keys, switch revision -> viewer undefined immediately, github kept until replaced", async () => {
     await setAccountRevision("rev-A");
     const pr = fixtureRef;
-    const rKey = reviewKey(pr);
-    const sKey = sessionKey(pr);
-    const mKey = mergeBoxKey(pr);
-    const mkKey = marksKey(pr, "head");
+    const rDef = reviewQuery(pr);
+    const sDef = sessionQuery(pr);
+    const mDef = mergeBoxQuery(pr);
+    const mkDef = marksQuery(pr, "unbound", "head", "shown");
 
-    queryClient.setQueryData(rKey, makeReview());
-    queryClient.setQueryData(sKey, makeSession());
-    queryClient.setQueryData(mKey, { box: null, operations: [] });
-    queryClient.setQueryData(mkKey, { marks: [], headSha: "sha1" });
+    queryClient.getQueryCache().build(queryClient, { queryKey: rDef.queryKey, meta: rDef.meta });
+    queryClient.setQueryData(rDef.queryKey, makeReview());
 
-    expect(queryClient.getQueryData(rKey)).toBeDefined();
-    expect(queryClient.getQueryData(sKey)).toBeDefined();
-    expect(queryClient.getQueryData(mKey)).toBeDefined();
-    expect(queryClient.getQueryData(mkKey)).toBeDefined();
+    queryClient.getQueryCache().build(queryClient, { queryKey: sDef.queryKey, meta: sDef.meta });
+    queryClient.setQueryData(sDef.queryKey, makeSession());
+
+    queryClient.getQueryCache().build(queryClient, { queryKey: mDef.queryKey, meta: mDef.meta });
+    queryClient.setQueryData(mDef.queryKey, { box: null, boxError: null, operations: [] });
+
+    queryClient.getQueryCache().build(queryClient, { queryKey: mkDef.queryKey, meta: mkDef.meta });
+    queryClient.setQueryData(mkDef.queryKey, makeMarks());
+
+    expect(queryClient.getQueryData(rDef.queryKey)).toBeDefined();
+    expect(queryClient.getQueryData(sDef.queryKey)).toBeDefined();
+    expect(queryClient.getQueryData(mDef.queryKey)).toBeDefined();
+    expect(queryClient.getQueryData(mkDef.queryKey)).toBeDefined();
 
     // Stub fetch to reject if refetch happens
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("network error on refetch")));
@@ -62,11 +78,12 @@ describe("queries account revision protocol", () => {
     // Switch revision to B
     await setAccountRevision("rev-B");
 
-    // Immediately undefined!
-    expect(queryClient.getQueryData(rKey)).toBeUndefined();
-    expect(queryClient.getQueryData(sKey)).toBeUndefined();
-    expect(queryClient.getQueryData(mKey)).toBeUndefined();
-    expect(queryClient.getQueryData(mkKey)).toBeUndefined();
+    // Viewer queries are immediately removed
+    expect(queryClient.getQueryData(rDef.queryKey)).toBeUndefined();
+    expect(queryClient.getQueryData(mDef.queryKey)).toBeUndefined();
+    // GitHub queries stay shown until replaced
+    expect(queryClient.getQueryData(sDef.queryKey)).toBeDefined();
+    expect(queryClient.getQueryData(mkDef.queryKey)).toBeDefined();
   });
 
   it("composer draft text survives an account revision switch", async () => {
@@ -109,7 +126,7 @@ describe("queries account revision protocol", () => {
     expect(useUi.getState().toast?.message).toMatch(/account changed|dropped/i);
   });
 
-  it("handleAccountRevisionChange calls resetTabIdentityAttempts and clears tab identity snapshots in useUi", async () => {
+  it("handleAccountRevisionChange keeps tab identity snapshots in useUi", async () => {
     await setAccountRevision("rev-A");
     const pr = fixtureRef;
     const key = prKey(pr);
@@ -123,16 +140,17 @@ describe("queries account revision protocol", () => {
 
     await setAccountRevision("rev-B");
 
-    // Clears tab identity snapshots:
-    expect(Object.keys(useUi.getState().identities)).toHaveLength(0);
+    // Keeps tab identity snapshots:
+    expect(Object.keys(useUi.getState().identities)).toHaveLength(1);
+    expect(useUi.getState().identities[key]?.title).toBe("PR Title");
   });
 
   it("account switch updates viewer used by prFilters", async () => {
-    queryClient.setQueryDefaults(["boot"], {
+    queryClient.setQueryDefaults(bootKey(), {
       queryFn: () => api<BootPayload>("/api/boot"),
     });
     await setAccountRevision("rev-A");
-    queryClient.setQueryData(["boot"], {
+    queryClient.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: null,
       viewer: "octocat",
@@ -168,7 +186,7 @@ describe("queries account revision protocol", () => {
     await setAccountRevision("rev-B");
 
     await vi.waitFor(() => {
-      const boot = queryClient.getQueryData<BootPayload>(["boot"]);
+      const boot = queryClient.getQueryData<BootPayload>(bootKey());
       expect(boot?.viewer).toBe("bob");
     });
   });
@@ -237,9 +255,10 @@ describe("queries account revision protocol", () => {
 
       // Seed real queries under A
       const pr = fixtureRef;
-      const rKey = reviewKey(pr);
-      queryClient.setQueryData(rKey, makeReview());
-      expect(queryClient.getQueryData(rKey)).toBeDefined();
+      const rDef = reviewQuery(pr);
+      queryClient.getQueryCache().build(queryClient, { queryKey: rDef.queryKey, meta: rDef.meta });
+      queryClient.setQueryData(rDef.queryKey, makeReview());
+      expect(queryClient.getQueryData(rDef.queryKey)).toBeDefined();
 
       // Setup a real polled query under queryClient
       gh.respondAlways(
@@ -300,7 +319,7 @@ describe("queries account revision protocol", () => {
       });
 
       // Old review key's data is removed:
-      expect(queryClient.getQueryData(rKey)).toBeUndefined();
+      expect(queryClient.getQueryData(rDef.queryKey)).toBeUndefined();
 
       // 4. Next GitHub-writing POST carries B AND the server accepts it (assert response status):
       const attachmentRes = await send<AttachmentPayload>("POST", "/api/attachments", {

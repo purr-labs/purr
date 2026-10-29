@@ -1,6 +1,9 @@
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import type { PrRefPayload } from "@purr/api-types";
+import { handleReviewPublished } from "./events.ts";
+import { enqueue, resetReviewQueue } from "./reviewQueue.ts";
 import { epochOf, onOwnerChange, resetReviewOwners, seeEpoch } from "./reviewOwners.ts";
+import { closeTab } from "../queries.ts";
 
 describe("reviewOwners", () => {
   const pr: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
@@ -20,7 +23,7 @@ describe("reviewOwners", () => {
     expect(seeEpoch(pr, 1)).toBe("higher");
     expect(epochOf(pr)).toBe(1);
     expect(listener).toHaveBeenCalledTimes(1);
-    expect(listener).toHaveBeenCalledWith(pr);
+    expect(listener).toHaveBeenCalledWith(pr, undefined);
 
     // Same epoch does not notify again and returns 'same'
     expect(seeEpoch(pr, 1)).toBe("same");
@@ -78,5 +81,37 @@ describe("reviewOwners", () => {
     seeEpoch(pr, 1);
     // listener should not have been called again after resetReviewOwners
     expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("drops recorded epoch when tab closes", () => {
+    seeEpoch(pr, 3);
+    expect(epochOf(pr)).toBe(3);
+    closeTab("octo/purr#7");
+    expect(epochOf(pr)).toBe(0);
+  });
+
+  it("a queued write uses the owner epoch observed by production SSE", async () => {
+    resetReviewOwners();
+    resetReviewQueue();
+    expect(handleReviewPublished(JSON.stringify({ ...pr, stamp: { epoch: 7, revision: 3 } }))).toBe(
+      true,
+    );
+    expect(epochOf(pr)).toBe(7);
+    let sent = -1;
+    await enqueue(pr, {
+      intent: {
+        scope: "head",
+        revs: { base: "base", head: "head" },
+        headRevs: { base: "base", head: "head" },
+        change: { kind: "check", verdicts: new Map([["a.ts", true]]) },
+        seq: 1,
+      },
+      send: async (_op, epoch) => {
+        sent = epoch;
+        return {};
+      },
+      landed: () => {},
+    });
+    expect(sent).toBe(7);
   });
 });

@@ -3,13 +3,12 @@ import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { fileBlameKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, fileBlameKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import * as largeDiff from "../lib/largeDiff.ts";
 import { useUi } from "../store.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const ROWS = 200;
 
 const diff = {
@@ -53,7 +52,7 @@ const frame = (): Promise<void> =>
 /** Replaces the diff and lets the query cache's batched notification land. */
 const setDiff = (data: unknown): Promise<void> =>
   act(async () => {
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], data);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), data);
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
@@ -65,8 +64,8 @@ describe.each(["unified", "split"] as const)("the hover strip (%s)", (view) => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true, view });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
   });
   afterEach(() => cleanup());
 
@@ -171,21 +170,24 @@ describe.each(["unified", "split"] as const)("the hover strip (%s)", (view) => {
 
   it("a click on a blame-column cell opens the blame popover on that row", async () => {
     const session = makeSession();
-    client.setQueryData(fileBlameKey(fixtureRef, "octo", "purr", "src/widget.ts", session.head), {
-      path: "src/widget.ts",
-      rev: session.head,
-      from: 1,
-      to: ROWS,
-      history: "full",
-      lines: Array.from({ length: ROWS }, (_, i) => ({
-        line: i + 1,
-        oid: `oid${i % 3}`,
-        short: `sh${i % 3}`,
-        author: "octo",
-        authorTime: "2026-01-01T00:00:00Z",
-        summary: "a change",
-      })),
-    });
+    client.setQueryData(
+      fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", "src/widget.ts", session.head),
+      {
+        path: "src/widget.ts",
+        rev: session.head,
+        from: 1,
+        to: ROWS,
+        history: "full",
+        lines: Array.from({ length: ROWS }, (_, i) => ({
+          line: i + 1,
+          oid: `oid${i % 3}`,
+          short: `sh${i % 3}`,
+          author: "octo",
+          authorTime: "2026-01-01T00:00:00Z",
+          summary: "a change",
+        })),
+      },
+    );
     act(() => useUi.setState({ blameGutterOpen: true }));
     render(<DiffPane />, { wrapper });
     const hovered = document.querySelector<HTMLElement>(
@@ -229,8 +231,8 @@ describe("a pane that fails to render", () => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
     vi.spyOn(console, "error").mockImplementation(() => {});
     vi.spyOn(largeDiff, "buildChunks").mockImplementation(() => {
       throw new Error("rows exploded");
@@ -273,8 +275,8 @@ describe("a line blame with two panes on one file", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
     render(
       <>
         <div data-testid="p1">
@@ -330,8 +332,8 @@ describe("the blame gutter", () => {
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], {
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), {
       revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
       files: [
@@ -354,15 +356,18 @@ describe("the blame gutter", () => {
         },
       ],
     });
-    client.setQueryData(fileBlameKey(fixtureRef, "octo", "purr", "src/widget.ts", session.head), {
-      path: "src/widget.ts",
-      rev: session.head,
-      from: 1,
-      to: 8,
-      history: "full",
-      // Head lines 4 and 5 are other lines than the deleted old 4 and the context's old 5.
-      lines: [blame(4, "head-four"), blame(5, "head-five"), blame(7, "ctx"), blame(8, "added")],
-    });
+    client.setQueryData(
+      fileBlameKey(fixtureRef, session.snapshotId ?? "unbound", "src/widget.ts", session.head),
+      {
+        path: "src/widget.ts",
+        rev: session.head,
+        from: 1,
+        to: 8,
+        history: "full",
+        // Head lines 4 and 5 are other lines than the deleted old 4 and the context's old 5.
+        lines: [blame(4, "head-four"), blame(5, "head-five"), blame(7, "ctx"), blame(8, "added")],
+      },
+    );
     act(() => useUi.setState({ blameGutterOpen: true }));
     render(<DiffPane />, { wrapper });
     await frame();

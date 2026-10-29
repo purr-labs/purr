@@ -21,9 +21,9 @@ export const Inspector = ({ width, paneRef }: InspectorProps = {}): ReactNode =>
   const review = useReview().data;
   const notes = useNotes().data;
 
-  const conversationCount = review?.conversation.length ?? 0;
+  const conversationCount = review?.conversation?.length ?? 0;
   const unresolvedCount = inboxProgress(review?.threads ?? []).unresolved;
-  const notesCount = notes?.notes.length ?? 0;
+  const notesCount = notes?.notes?.length ?? 0;
 
   return (
     <aside

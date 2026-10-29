@@ -2,8 +2,10 @@ import { QueryObserver } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  closeTab,
   diffKey,
-  fetchHighlight,
+  diffPrefix,
+  highlightQuery,
   highlightKey,
   prefetchDiff,
   prefetchDiffs,
@@ -12,7 +14,7 @@ import {
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { fixtureRef, makeSession } from "../test/fixtures.tsx";
-import { fullPrefetchItem, runFullPrefetchBatch } from "./fullPrefetch.ts";
+import { fullPrefetchItem, fullPrefetchQueueFor, runFullPrefetchBatch } from "./fullPrefetch.ts";
 import { refreshMovedScope } from "./viewReaction.ts";
 
 const path = "src/a.ts";
@@ -42,7 +44,10 @@ describe("fullPrefetchItem", () => {
     const session = makeSession();
     const item = fullPrefetchItem(fixtureRef, session, "head", path, true);
     expect(item.done()).toBe(false);
-    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 100000, true), fullDiff);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 100000, true),
+      fullDiff,
+    );
     expect(item.done()).toBe(false);
     for (const [blob, rev] of [
       ["old-blob", session.base],
@@ -55,19 +60,24 @@ describe("fullPrefetchItem", () => {
       });
     }
     expect(item.done()).toBe(true);
-    queryClient.removeQueries({ queryKey: diffKey(fixtureRef, "head", path, 100000, true) });
+    queryClient.removeQueries({
+      queryKey: diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 100000, true),
+    });
     expect(item.done()).toBe(false);
   });
 
   it("an invalidated Full diff is work again, and a push makes it a new item", async () => {
     const session = makeSession();
-    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 100000, true), {
-      ...fullDiff,
-      files: [{ ...fullDiff.files[0]!, oldBlob: null, newBlob: null }],
-    });
+    queryClient.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 100000, true),
+      {
+        ...fullDiff,
+        files: [{ ...fullDiff.files[0]!, oldBlob: null, newBlob: null }],
+      },
+    );
     const item = fullPrefetchItem(fixtureRef, session, "head", path, true);
     expect(item.done()).toBe(true);
-    await queryClient.invalidateQueries({ queryKey: ["diff"], refetchType: "none" });
+    await queryClient.invalidateQueries({ queryKey: diffPrefix(fixtureRef), refetchType: "none" });
     expect(item.done()).toBe(false);
     const pushed = fullPrefetchItem(fixtureRef, { ...session, head: "pushed" }, "head", path, true);
     expect(pushed.id).not.toBe(item.id);
@@ -90,16 +100,25 @@ describe("prefetchDiff", () => {
       "fetch",
       vi.fn(async () => new Response(JSON.stringify(fullDiff), { status: 200 })),
     );
-    const unread = diffKey(fixtureRef, "head", path, 100000, true);
-    const read = diffKey(fixtureRef, "head", "src/b.ts", 100000, true);
-    await prefetchDiff(fixtureRef, "head", path, 100000, true);
-    await prefetchDiff(fixtureRef, "head", "src/b.ts", 100000, true);
+    const unread = diffKey(fixtureRef, "unbound", "head", path, 100000, true);
+    const read = diffKey(fixtureRef, "unbound", "head", "src/b.ts", 100000, true);
+    await prefetchDiff(fixtureRef, "unbound", "head", path, 100000, true);
+    await prefetchDiff(fixtureRef, "unbound", "head", "src/b.ts", 100000, true);
     const observer = new QueryObserver(queryClient, { queryKey: read, enabled: false });
     const unsubscribe = observer.subscribe(() => {});
     await vi.advanceTimersByTimeAsync(11 * 60_000);
     expect(queryClient.getQueryData(unread)).toBeUndefined();
     expect(queryClient.getQueryData(read)).toBeDefined();
     unsubscribe();
+  });
+
+  it("tab close stops and drops its full-prefetch queue", () => {
+    const key = prKey(fixtureRef);
+    const queue = fullPrefetchQueueFor(key);
+    const stop = vi.spyOn(queue, "stop");
+    closeTab(key);
+    expect(stop).toHaveBeenCalledTimes(1);
+    expect(fullPrefetchQueueFor(key)).not.toBe(queue);
   });
 });
 
@@ -162,7 +181,10 @@ describe("runFullPrefetchBatch", () => {
 
   it("a row that mounts while the batch's highlighting is in flight joins it", async () => {
     const session = makeSession();
-    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 100000, true), fullDiff);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", path, 100000, true),
+      fullDiff,
+    );
     const requests: string[] = [];
     const reply: { resolve?: (response: Response) => void } = {};
     vi.stubGlobal(
@@ -181,8 +203,7 @@ describe("runFullPrefetchBatch", () => {
     await vi.waitFor(() => expect(requests).toHaveLength(1));
     // The row's own query, as `useBlobHighlight` asks it.
     const observer = new QueryObserver(queryClient, {
-      queryKey: highlightKey(fixtureRef, "new-blob", session.head, path),
-      queryFn: () => fetchHighlight(fixtureRef, session.head, path),
+      ...highlightQuery(fixtureRef, "new-blob", session.head, path),
       staleTime: Infinity,
       retry: false,
     });
@@ -208,7 +229,7 @@ describe("runFullPrefetchBatch", () => {
   // The diff never waits for highlighting: a prefetched diff lands at once,
   // even in place of a cached one, and asks for no highlighting itself.
   it("a prefetched diff that replaces a cached one lands at once, asking no highlighting", async () => {
-    const key = diffKey(fixtureRef, "head", path, 100000, true);
+    const key = diffKey(fixtureRef, "unbound", "head", path, 100000, true);
     queryClient.setQueryData(key, fullDiff);
     const pushed = {
       ...fullDiff,
@@ -229,7 +250,7 @@ describe("runFullPrefetchBatch", () => {
       }),
     );
     void queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
-    await prefetchDiffs(fixtureRef, "head", [path], 100000, true);
+    await prefetchDiffs(fixtureRef, "unbound", "head", [path], 100000, true);
     expect(queryClient.getQueryData(key)).toEqual(pushed);
     expect(asked.filter((url) => url.includes("/highlight"))).toEqual([]);
   });
@@ -253,7 +274,7 @@ describe("bulk prefetch writes and highlight batches", () => {
     files: [{ ...fullDiff.files[0]!, path: p, displayPath: p, oldPath: p, newBlob: `pushed-${p}` }],
   });
   const seedStale = async (p: string, scope = "head"): Promise<readonly unknown[]> => {
-    const key = diffKey(fixtureRef, scope, p, 100000, true);
+    const key = diffKey(fixtureRef, "unbound", scope, p, 100000, true);
     queryClient.setQueryData(key, cached(p));
     await queryClient.invalidateQueries({ queryKey: key, refetchType: "none" });
     return key;
@@ -271,10 +292,10 @@ describe("bulk prefetch writes and highlight batches", () => {
           }),
       ),
     );
-    const prefetch = prefetchDiffs(fixtureRef, "c1oid", [path], 100000, true);
+    const prefetch = prefetchDiffs(fixtureRef, "unbound", "c1oid", [path], 100000, true);
     await vi.waitFor(() => expect(reply.resolve).toBeDefined());
     // The scope's resolution moves while the batch is in flight.
-    refreshMovedScope(queryClient, prKey(fixtureRef), "c1oid");
+    refreshMovedScope(prKey(fixtureRef), "c1oid");
     reply.resolve?.(new Response(JSON.stringify({ diffs: [pushed(path)] })));
     await prefetch;
     await vi.waitFor(() => expect(queryClient.getQueryState(key)?.fetchStatus).toBe("idle"));
@@ -299,8 +320,7 @@ describe("bulk prefetch writes and highlight batches", () => {
     );
     const batch = prefetchHighlights(fixtureRef, [side]);
     const observer = new QueryObserver(queryClient, {
-      queryKey: highlightKey(fixtureRef, side.blob, side.rev, side.path),
-      queryFn: () => fetchHighlight(fixtureRef, side.rev, side.path),
+      ...highlightQuery(fixtureRef, side.blob, side.rev, side.path),
       staleTime: Infinity,
       retry: false,
     });

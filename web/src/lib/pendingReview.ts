@@ -67,6 +67,7 @@ export interface PendingReview {
   readonly change: PendingChange;
   readonly ack?: PendingReviewAck;
   readonly seq?: number;
+  readonly requestedPin?: string;
 }
 
 export const NO_PENDING: readonly PendingReview[] = [];

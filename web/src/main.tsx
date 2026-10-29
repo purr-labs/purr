@@ -59,6 +59,7 @@ const start = async (): Promise<void> => {
     import("./colorVision.ts"),
     import("./store.ts"),
   ]);
+  const client = queryClient;
   // A patch the server REJECTS (a value over its size cap, say) would otherwise
   // fail silently forever, and the user would only discover their layout was
   // never saved on the next launch. Reported once per session — see
@@ -72,9 +73,13 @@ const start = async (): Promise<void> => {
   // Same no-flash treatment for the color-vision pref — see colorVision.ts
   // and the same inline snippet, which sets `data-color-vision` even earlier.
   initColorVision();
+  if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+    const { installPerfProbe } = await import("./perfProbe.ts");
+    installPerfProbe(client);
+  }
   root.render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
+      <QueryClientProvider client={client}>
         <LucideProvider strokeWidth={1.5} absoluteStrokeWidth>
           <App />
         </LucideProvider>

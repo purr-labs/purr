@@ -1,19 +1,20 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import type { BlameLine, LineBeforePayload } from "@purr/api-types";
 import { ArrowLeft, ArrowRight, History, Pin, GitCommit, Undo2, X } from "lucide-react";
 
 import { highlight, languageFor } from "../highlight.ts";
 import { retryText } from "../lib/lineHistory.ts";
 import {
-  cachedLineBefore,
   fetchLineBefore,
   type LineBeforeAsk,
   useBlob,
-  useLineBeforeAnswers,
+  useCachedLineBefore,
   useCommitDiff,
   useRepoFileBlame,
   useSession,
 } from "../queries.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { closePanelById, setActivePanel, useUi } from "../store.ts";
 import { openCommitSession } from "../actions.ts";
 import { LoadingLine } from "./Spinner.tsx";
@@ -47,6 +48,77 @@ const continues = (previous: BlameLine | undefined, line: BlameLine): boolean =>
   previous.pathAtCommit === line.pathAtCommit &&
   (previous.originalLine ?? previous.line) + 1 === (line.originalLine ?? line.line);
 
+interface BlobRowProps {
+  lineText: string;
+  lineNum: number;
+  isTarget: boolean;
+  targetLineRef?: RefObject<HTMLTableRowElement | null>;
+  isAdded: boolean;
+  blameOn: boolean;
+  blamed?: BlameLine;
+  blockStart: boolean;
+  askFor: (line: BlameLine) => LineBeforeAsk;
+  blameBefore: (line: BlameLine) => Promise<void>;
+  language: string | null;
+}
+
+const BlobRow = memo(function BlobRow({
+  lineText,
+  lineNum,
+  isTarget,
+  targetLineRef,
+  isAdded,
+  blameOn,
+  blamed,
+  blockStart,
+  askFor,
+  blameBefore,
+  language,
+}: BlobRowProps) {
+  const ask = blamed && blockStart ? askFor(blamed) : null;
+  const kept = useCachedLineBefore(ask);
+  const why =
+    kept?.kind === "none" ? NONE[kept.reason] : blamed?.noEarlier ? NONE[blamed.noEarlier] : null;
+  const rowClass = [isTarget ? styles.targetLine : "", isAdded ? styles.diffAddedLine : ""]
+    .filter(Boolean)
+    .join(" ");
+
+  return (
+    <tr key={lineNum} ref={isTarget ? targetLineRef : undefined} className={rowClass || undefined}>
+      {blameOn && (
+        <td className={styles.blameCell}>
+          {blockStart && blamed && (
+            <span className={styles.blameBlock}>
+              <Tooltip content={blamed.summary}>
+                <span className={styles.blameSha}>
+                  {blamed.shallow ? `≤ ${blamed.short}` : blamed.short}
+                </span>
+              </Tooltip>
+              <span className={styles.blameAuthor}>{blamed.author}</span>
+              <Tooltip content={why ?? "Blame before this change"}>
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  aria-label="Blame before this change"
+                  disabled={why !== null}
+                  onClick={() => void blameBefore(blamed)}
+                >
+                  <Undo2 size={12} />
+                </button>
+              </Tooltip>
+            </span>
+          )}
+        </td>
+      )}
+      <td className={styles.lineno}>{lineNum}</td>
+      <td
+        className={styles.code}
+        dangerouslySetInnerHTML={{ __html: highlight(lineText, language ?? "") }}
+      />
+    </tr>
+  );
+});
+
 export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   const panel = useUi((state) => state.panels.panels.find((p) => p.id === panelId));
   const pr = useUi((state) => state.pr);
@@ -79,8 +151,6 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
   }
   const place = visits.key === originKey ? visits.stack[visits.at] : origin;
   const note = visits.note?.at === visits.at ? visits.note.text : null;
-  // Blocks' kept answers are read from the cache below; this keeps them current.
-  useLineBeforeAnswers();
   const [blameOn, setBlameOn] = useState(false);
   const [showIgnored, setShowIgnored] = useState(false);
 
@@ -272,16 +342,22 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
 
       {place.notice && <Notice>{place.notice}</Notice>}
       {note && <Notice>{note}</Notice>}
-      {blameOn && blame.isError && (
+      {blameOn && blame.isError && (!isSnapshotChangedError(blame.error) || !blame.data) && (
         <Notice>
-          <span>Couldn't load blame: {blame.error.message}</span>{" "}
-          <button
-            type="button"
-            className="btn btn-xs btn-ghost"
-            onClick={() => void blame.refetch()}
-          >
-            Retry
-          </button>
+          {isSnapshotChangedError(blame.error) ? (
+            <SnapshotNoticeContent action />
+          ) : (
+            <>
+              <span>Couldn't load blame: {blame.error.message}</span>{" "}
+              <button
+                type="button"
+                className="btn btn-xs btn-ghost"
+                onClick={() => void blame.refetch()}
+              >
+                Retry
+              </button>
+            </>
+          )}
         </Notice>
       )}
       {blameOn &&
@@ -313,81 +389,46 @@ export const BlobPane = ({ panelId }: BlobPaneProps): ReactNode => {
             <LoadingLine text="Loading historical snapshot…" />
           </div>
         )}
-        {query.isError && (
+        {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
           <div className={styles.emptyState}>
-            Failed to load file at {shortRev}: {query.error.message}
+            {isSnapshotChangedError(query.error)
+              ? SNAPSHOT_CHANGED_NOTICE
+              : `Failed to load file at ${shortRev}: ${query.error.message}`}
           </div>
         )}
         {query.data && query.data.binary && (
           <div className={styles.emptyState}>Binary file cannot be displayed in text viewer.</div>
         )}
-        {query.data && !query.data.binary && (
-          <table className={styles.table}>
-            <tbody>
-              {query.data.lines.map((lineText, idx) => {
-                const lineNum = idx + 1;
-                const isTarget = targetLine === lineNum;
-                const isAdded = commitAddedLines.has(lineNum);
-                const rowClass = [
-                  isTarget ? styles.targetLine : "",
-                  isAdded ? styles.diffAddedLine : "",
-                ]
-                  .filter(Boolean)
-                  .join(" ");
-                const blamed = blameOn ? blameByLine.get(lineNum) : undefined;
-                const blockStart =
-                  blamed !== undefined && !continues(blameByLine.get(lineNum - 1), blamed);
-                // An answer kept from an earlier lookup is the server's word on this block.
-                const kept = blamed ? cachedLineBefore(askFor(blamed)) : undefined;
-                // The server's word, from the blame or from an earlier lookup.
-                const why =
-                  kept?.kind === "none"
-                    ? NONE[kept.reason]
-                    : blamed?.noEarlier
-                      ? NONE[blamed.noEarlier]
-                      : null;
-                return (
-                  <tr
-                    key={lineNum}
-                    ref={isTarget ? targetLineRef : undefined}
-                    className={rowClass || undefined}
-                  >
-                    {blameOn && (
-                      <td className={styles.blameCell}>
-                        {blockStart && blamed && (
-                          <span className={styles.blameBlock}>
-                            <Tooltip content={blamed.summary}>
-                              <span className={styles.blameSha}>
-                                {blamed.shallow ? `≤ ${blamed.short}` : blamed.short}
-                              </span>
-                            </Tooltip>
-                            <span className={styles.blameAuthor}>{blamed.author}</span>
-                            <Tooltip content={why ?? "Blame before this change"}>
-                              <button
-                                type="button"
-                                className="btn btn-xs btn-ghost"
-                                aria-label="Blame before this change"
-                                disabled={why !== null}
-                                onClick={() => void blameBefore(blamed)}
-                              >
-                                <Undo2 size={12} />
-                              </button>
-                            </Tooltip>
-                          </span>
-                        )}
-                      </td>
-                    )}
-                    <td className={styles.lineno}>{lineNum}</td>
-                    <td
-                      className={styles.code}
-                      dangerouslySetInnerHTML={{ __html: highlight(lineText, language) }}
+        {(!query.isError || isSnapshotChangedError(query.error)) &&
+          query.data &&
+          !query.data.binary && (
+            <table className={styles.table}>
+              <tbody>
+                {query.data.lines.map((lineText, idx) => {
+                  const lineNum = idx + 1;
+                  const blamed = blameOn ? blameByLine.get(lineNum) : undefined;
+                  const blockStart =
+                    blamed !== undefined && !continues(blameByLine.get(lineNum - 1), blamed);
+                  return (
+                    <BlobRow
+                      key={lineNum}
+                      lineText={lineText}
+                      lineNum={lineNum}
+                      isTarget={targetLine === lineNum}
+                      targetLineRef={targetLine === lineNum ? targetLineRef : undefined}
+                      isAdded={commitAddedLines.has(lineNum)}
+                      blameOn={blameOn}
+                      blamed={blamed}
+                      blockStart={blockStart}
+                      askFor={askFor}
+                      blameBefore={blameBefore}
+                      language={language}
                     />
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        )}
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
       </div>
     </div>
   );

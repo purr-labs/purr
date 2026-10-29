@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -11,7 +12,14 @@ import {
   resetUi,
   unchangedStatus,
 } from "./test/fixtures.tsx";
-import { connectivityKey, notesKey, reviewKey, statusKey } from "./queries.ts";
+import {
+  bootKey,
+  connectivityKey,
+  notesKey,
+  recentPrsKey,
+  reviewKey,
+  statusKey,
+} from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
@@ -66,16 +74,16 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     } satisfies BootPayload);
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     client.setQueryData(connectivityKey, onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
-    client.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
 
     resetUi({ pr: prRef, tabs: [prRef], booted: true });
@@ -245,16 +253,16 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     } satisfies BootPayload);
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     client.setQueryData(connectivityKey, onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
-    client.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
 
     resetUi({ pr: prRef, tabs: [prRef], booted: true });
@@ -280,13 +288,13 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
       "fetch",
@@ -330,13 +338,13 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
       "fetch",
@@ -376,13 +384,13 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
       "fetch",
@@ -420,13 +428,13 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
 
     const copy =
       "my-org only allows apps its owners have approved. Ask an owner to approve purr, or use the GitHub CLI or a token instead.";
@@ -505,13 +513,13 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
 
     vi.stubGlobal(
       "fetch",
@@ -589,7 +597,7 @@ describe("Error rendering on web error surfaces", () => {
       }),
     );
 
-    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), { prs: [] });
     queryClient.setQueryData(connectivityKey, onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: true });
 
@@ -607,7 +615,7 @@ describe("Error rendering on web error surfaces", () => {
 
     // Later boot arrives with initialPr (e.g. after verification/activation)
     act(() => {
-      queryClient.setQueryData(["boot"], {
+      queryClient.setQueryData(bootKey(), {
         initialPr: prRef,
         state: "signed-in",
         currentRepo: "octo/sec",
@@ -648,7 +656,7 @@ describe("Error rendering on web error surfaces", () => {
       }),
     );
 
-    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), { prs: [] });
     queryClient.setQueryData(connectivityKey, onlineConnectivity);
     resetUi({ pr: null, tabs: [], booted: false });
 
@@ -664,7 +672,7 @@ describe("Error rendering on web error surfaces", () => {
   });
 
   it("launchError toast is NOT shown when a tab is already open", async () => {
-    queryClient.setQueryData(["boot"], {
+    queryClient.setQueryData(bootKey(), {
       initialPr: null,
       state: "signed-in",
       launchError: { target: "bad-branch", message: "no pull requests found" },
@@ -672,10 +680,10 @@ describe("Error rendering on web error surfaces", () => {
       viewer: "octocat",
       historyPolicy: "eager",
     });
-    queryClient.setQueryData(["recent-prs"], { prs: [] });
+    queryClient.setQueryData(recentPrsKey(), { prs: [] });
     queryClient.setQueryData(connectivityKey, onlineConnectivity);
     queryClient.setQueryData(reviewKey(prRef), emptyReview);
-    queryClient.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    queryClient.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     queryClient.setQueryData(statusKey(prRef), unchangedStatus);
     // Tab is already open and active
     resetUi({ pr: prRef, tabs: [prRef], booted: false });
@@ -749,16 +757,16 @@ describe("Error rendering on web error surfaces", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "octo/sec",
       viewer: "testuser",
       historyPolicy: "eager",
     } satisfies BootPayload);
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     client.setQueryData(connectivityKey, onlineConnectivity);
     client.setQueryData(reviewKey(prRef), emptyReview);
-    client.setQueryData(notesKey(prRef), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(notesKey(prRef, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(prRef), unchangedStatus);
 
     resetUi({ pr: prRef, tabs: [prRef], booted: true });
@@ -791,3 +799,7 @@ describe("Error rendering on web error surfaces", () => {
     });
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

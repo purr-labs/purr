@@ -1,3 +1,4 @@
+import { isArea, keyPr } from "../queries/keys.ts";
 import { useEffect } from "react";
 import {
   checkAnnotationsUpdatedEventSchema,
@@ -9,76 +10,63 @@ import {
   scopeBaselineChangedEventSchema,
   type MergeOperationView,
   whitespaceModeChangedEventSchema,
+  snapshotChangedEventSchema,
   type MoveIndexUpdatedEvent,
   type PrRefPayload,
   type RangeViewPayload,
   type SessionPayload,
 } from "@purr/api-types";
 import { sameScope } from "@purr/scope";
-import type { QueryClient } from "@tanstack/react-query";
 import { recheckReviewRecords, reviewRecordsUpdated, scopeViewMoved } from "../actions.ts";
-import { queryClient } from "../queryClient.ts";
 import {
   checkAnnotationsPrefix,
+  commitChecksPrefix,
   dependencyChangesPrefix,
+  invalidateMarks,
   mergeBoxKey,
   mergeOperationsKey,
-  invalidateMarks,
-  commitChecksKey,
-  fetchSession,
-  movedSinceReviewKey,
-  movesKey,
+  movedSinceReviewQuery,
+  movesQuery,
+  openRangeScopes,
   prKey,
-  rangeViewKey,
   rangeViewQuery,
   reviewKey,
-  sessionKey,
+  searchPrefix,
 } from "../queries.ts";
+import { sessionQuery } from "../queries/session.ts";
 import { adoptMode, bumpModeGen } from "./whitespaceMode.ts";
+import { parsePrRefKey } from "./prRef.ts";
 import { installOwnerListener, seeEpoch } from "./reviewOwners.ts";
-import { need, needAll } from "./reviewReads.ts";
+import { need, needAll } from "./reviewDemand.ts";
+import { queryClient } from "../queryClient.ts";
+import { onSnapshotChanged } from "../queries/snapshot.ts";
 import { installViewReaction } from "./viewReaction.ts";
 import { settleMergeOperation } from "./mergeOperations.ts";
-import { parsePrRefKey } from "./prRef.ts";
-import { parseScope } from "./scope.ts";
+import { parseScope, type SessionWithRanges } from "./scope.ts";
 import { prTabKey, useUi } from "../store.ts";
 import { resendPresence, startPresence, windowId } from "./presence.ts";
 
-const sessionFetch =
-  (ref: PrRefPayload, client: QueryClient, views: boolean) => (): Promise<SessionPayload> =>
-    fetchSession(ref, client, { views });
+const cachedSessionPrs = (): PrRefPayload[] =>
+  queryClient
+    .getQueryCache()
+    .findAll({ predicate: (query) => isArea(query.queryKey, "session") })
+    .flatMap((query) => {
+      const key = keyPr(query.queryKey);
+      const ref = key === null ? null : parsePrRefKey(key);
+      return ref ? [ref] : [];
+    });
 
-const refetchSession = (
-  currentQueryClient: QueryClient,
-  ref: PrRefPayload,
-  { views = true }: { views?: boolean } = {},
-): void => {
-  if (currentQueryClient === queryClient) {
-    if (views) needAll(ref, "fresh");
-    else need(ref, { kind: "session" }, "fresh");
-  } else {
-    void currentQueryClient
-      .cancelQueries({ queryKey: sessionKey(ref), exact: true }, { revert: false, silent: true })
-      .then(() =>
-        currentQueryClient.fetchQuery({
-          queryKey: sessionKey(ref),
-          queryFn: sessionFetch(ref, currentQueryClient, views),
-          staleTime: 0,
-        }),
-      )
-      .catch(() => {});
-  }
-};
+const isSamePr = (a: PrRefPayload, b: PrRefPayload): boolean =>
+  a.owner.toLowerCase() === b.owner.toLowerCase() &&
+  a.repo.toLowerCase() === b.repo.toLowerCase() &&
+  a.number === b.number;
 
-const refetchView = (currentQueryClient: QueryClient, ref: PrRefPayload, scope: string): void => {
-  if (currentQueryClient === queryClient) {
-    need(ref, { kind: "range", scope }, "fresh");
-  } else {
-    void currentQueryClient
-      .cancelQueries({ queryKey: rangeViewKey(ref, scope), exact: true })
-      .then(() => currentQueryClient.fetchQuery({ ...rangeViewQuery(ref, scope), staleTime: 0 }))
-      .catch(() => {});
-  }
+const getSessionData = (ref: PrRefPayload): SessionPayload | undefined =>
+  queryClient.getQueryData(sessionQuery(ref).queryKey);
+
+const refetchSession = (ref: PrRefPayload, { views = true }: { views?: boolean } = {}): void => {
+  if (views) needAll(ref, "fresh");
+  else need(ref, { kind: "session" }, "fresh");
 };
 
 /**
@@ -108,41 +96,47 @@ export const isCurrentScopeMatch = (
  */
 export const COALESCE_WINDOW_MS = 50;
 
-let coalesceTimer: ReturnType<typeof setTimeout> | null = null;
-let pendingInvalidation: (() => void) | null = null;
-let annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
-/** Every PR an annotations event arrived for within the window — one burst can span tabs. */
-const pendingAnnotationPrs = new Map<string, PrRefPayload>();
-let recordsCoalesceTimer: ReturnType<typeof setTimeout> | null = null;
-/** Every PR a review-records event arrived for within the window. */
-const pendingRecordsPrs = new Map<string, PrRefPayload>();
-/**
- * One coalescing timer per (PR, since scope) — unlike the annotations burst
- * above (one shared timer, since every PR's annotations refetch the same
- * way), a since-baseline refresh drops a SPECIFIC scope's cached range, so a
- * burst for `since:a` on one PR must never clear or delay a burst for
- * `since:b` on another, or on the same PR.
- */
-const sinceCoalesceTimers = new Map<string, ReturnType<typeof setTimeout>>();
+interface CoalescingState {
+  coalesceTimer: ReturnType<typeof setTimeout> | null;
+  pendingInvalidation: (() => void) | null;
+  annotationsCoalesceTimer: ReturnType<typeof setTimeout> | null;
+  pendingAnnotationPrs: Map<string, PrRefPayload>;
+  recordsCoalesceTimer: ReturnType<typeof setTimeout> | null;
+  pendingRecordsPrs: Map<string, PrRefPayload>;
+  sinceCoalesceTimers: Map<string, ReturnType<typeof setTimeout>>;
+}
+
+const coalescing: CoalescingState = {
+  coalesceTimer: null,
+  pendingInvalidation: null,
+  annotationsCoalesceTimer: null,
+  pendingAnnotationPrs: new Map(),
+  recordsCoalesceTimer: null,
+  pendingRecordsPrs: new Map(),
+  sinceCoalesceTimers: new Map(),
+};
+
+const getCoalescingState = (): CoalescingState => coalescing;
 
 export const resetEventsCoalescingForTests = (): void => {
-  if (coalesceTimer !== null) {
-    clearTimeout(coalesceTimer);
-    coalesceTimer = null;
+  const s = coalescing;
+  if (s.coalesceTimer !== null) {
+    clearTimeout(s.coalesceTimer);
+    s.coalesceTimer = null;
   }
-  pendingInvalidation = null;
-  if (annotationsCoalesceTimer !== null) {
-    clearTimeout(annotationsCoalesceTimer);
-    annotationsCoalesceTimer = null;
+  s.pendingInvalidation = null;
+  if (s.annotationsCoalesceTimer !== null) {
+    clearTimeout(s.annotationsCoalesceTimer);
+    s.annotationsCoalesceTimer = null;
   }
-  pendingAnnotationPrs.clear();
-  if (recordsCoalesceTimer !== null) {
-    clearTimeout(recordsCoalesceTimer);
-    recordsCoalesceTimer = null;
+  s.pendingAnnotationPrs.clear();
+  if (s.recordsCoalesceTimer !== null) {
+    clearTimeout(s.recordsCoalesceTimer);
+    s.recordsCoalesceTimer = null;
   }
-  pendingRecordsPrs.clear();
-  for (const timer of sinceCoalesceTimers.values()) clearTimeout(timer);
-  sinceCoalesceTimers.clear();
+  s.pendingRecordsPrs.clear();
+  for (const timer of s.sinceCoalesceTimers.values()) clearTimeout(timer);
+  s.sinceCoalesceTimers.clear();
 };
 
 /**
@@ -150,7 +144,7 @@ export const resetEventsCoalescingForTests = (): void => {
  * Validates payload against the shared zod schema, verifies scope match via sameScope,
  * coalesces rapid bursts and invalidates the moves query so it refetches.
  */
-export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryClient): boolean => {
+export const handleMoveIndexUpdated = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -167,7 +161,7 @@ export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryC
   const { pr, scope } = useUi.getState();
   if (!pr) return false;
 
-  const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const session = getSessionData(pr);
   const scopeMatches = isCurrentScopeMatch(payload, pr, scope, session);
   const isHeadScope =
     payload.owner === pr.owner &&
@@ -179,32 +173,34 @@ export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryC
     return false;
   }
 
-  const targetKey = scopeMatches ? movesKey(pr, scope) : null;
-
-  pendingInvalidation = () => {
-    if (targetKey) {
-      void currentQueryClient.invalidateQueries({
-        queryKey: targetKey,
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const s = getCoalescingState();
+  s.pendingInvalidation = () => {
+    if (scopeMatches) {
+      void queryClient.invalidateQueries({
+        queryKey: movesQuery(pr, snapshotId, scope).queryKey,
+        exact: true,
       });
     }
     if (
       isHeadScope &&
-      currentQueryClient.getQueryCache().find({ queryKey: movedSinceReviewKey(pr) })
+      queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined
     ) {
-      void currentQueryClient.invalidateQueries({
-        queryKey: movedSinceReviewKey(pr),
+      void queryClient.invalidateQueries({
+        queryKey: movedSinceReviewQuery(pr, snapshotId).queryKey,
+        exact: true,
       });
     }
   };
 
-  if (coalesceTimer !== null) {
-    clearTimeout(coalesceTimer);
+  if (s.coalesceTimer !== null) {
+    clearTimeout(s.coalesceTimer);
   }
 
-  coalesceTimer = setTimeout(() => {
-    coalesceTimer = null;
-    const inv = pendingInvalidation;
-    pendingInvalidation = null;
+  s.coalesceTimer = setTimeout(() => {
+    s.coalesceTimer = null;
+    const inv = s.pendingInvalidation;
+    s.pendingInvalidation = null;
     inv?.();
   }, COALESCE_WINDOW_MS);
 
@@ -218,10 +214,7 @@ export const handleMoveIndexUpdated = (data: string, currentQueryClient = queryC
  * the background would otherwise come back showing annotations from before its
  * checks finished. Bursts coalesce per PR within the window.
  */
-export const handleCheckAnnotationsUpdated = (
-  data: string,
-  currentQueryClient = queryClient,
-): boolean => {
+export const handleCheckAnnotationsUpdated = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -232,17 +225,22 @@ export const handleCheckAnnotationsUpdated = (
   if (!parsed.success) return false;
   const { owner, repo, number } = parsed.data;
   const ref: PrRefPayload = { owner, repo, number };
-  pendingAnnotationPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+  const s = getCoalescingState();
+  s.pendingAnnotationPrs.set(`${owner}/${repo}#${String(number)}`, ref);
 
-  if (annotationsCoalesceTimer !== null) clearTimeout(annotationsCoalesceTimer);
-  annotationsCoalesceTimer = setTimeout(() => {
-    annotationsCoalesceTimer = null;
-    const refs = [...pendingAnnotationPrs.values()];
-    pendingAnnotationPrs.clear();
+  if (s.annotationsCoalesceTimer !== null) clearTimeout(s.annotationsCoalesceTimer);
+  s.annotationsCoalesceTimer = setTimeout(() => {
+    s.annotationsCoalesceTimer = null;
+    const refs = [...s.pendingAnnotationPrs.values()];
+    s.pendingAnnotationPrs.clear();
     for (const pending of refs) {
-      void currentQueryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pending) });
-      if (currentQueryClient.getQueryCache().find({ queryKey: commitChecksKey(pending) })) {
-        void currentQueryClient.invalidateQueries({ queryKey: commitChecksKey(pending) });
+      void queryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(pending) });
+      if (
+        queryClient
+          .getQueryCache()
+          .find({ queryKey: commitChecksPrefix(pending), exact: false }) !== undefined
+      ) {
+        void queryClient.invalidateQueries({ queryKey: commitChecksPrefix(pending) });
       }
     }
   }, COALESCE_WINDOW_MS);
@@ -255,18 +253,35 @@ const sinceCoalesceKey = (ref: PrRefPayload, scope: string): string =>
 
 /** Every view query of `ref`, with its data (undefined while its first fetch is in flight). */
 const viewQueriesOf = (
-  currentQueryClient: QueryClient,
   ref: PrRefPayload,
-): { scope: string; view: RangeViewPayload | undefined }[] =>
-  currentQueryClient
-    .getQueryCache()
-    .findAll({ queryKey: ["range", prKey(ref)] })
-    .flatMap((query) => {
-      const scope = query.queryKey[2];
-      return typeof scope === "string"
-        ? [{ scope, view: currentQueryClient.getQueryData<RangeViewPayload>(query.queryKey) }]
-        : [];
-    });
+  targetScope?: string,
+): { scope: string; view: RangeViewPayload | undefined }[] => {
+  const session = getSessionData(ref);
+  if (!session) return [];
+  const scopes = new Set<string>();
+  if (targetScope) scopes.add(targetScope);
+  for (const rev of session.sinceRevs ?? []) scopes.add(`since:${rev}`);
+  for (const c of session.commits ?? []) scopes.add(c.oid);
+  for (const scope of openRangeScopes(ref)) scopes.add(scope);
+  const sessionRanges = (session as SessionWithRanges).ranges;
+  if (sessionRanges) {
+    for (const scope of Object.keys(sessionRanges)) scopes.add(scope);
+  }
+  const snapshotId = session.snapshotId ?? "unbound";
+  const ws = session.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  const result: { scope: string; view: RangeViewPayload | undefined }[] = [];
+  for (const scope of scopes) {
+    const def = rangeViewQuery(ref, snapshotId, scope, ws);
+    const state = queryClient.getQueryState(def.queryKey);
+    const view = queryClient.getQueryData(def.queryKey) ?? sessionRanges?.[scope];
+    if (view !== undefined) {
+      result.push({ scope, view });
+    } else if (state !== undefined && state.fetchStatus === "fetching") {
+      result.push({ scope, view: undefined });
+    }
+  }
+  return result;
+};
 
 /**
  * Asks for a view again: its fetch in flight is cancelled (it would answer
@@ -279,10 +294,7 @@ const viewQueriesOf = (
  * with it. The session alone is asked again, when its anchor isn't the
  * event's already; its views are untouched.
  */
-export const handleLastReviewChanged = (
-  data: string,
-  currentQueryClient: QueryClient = queryClient,
-): boolean => {
+export const handleLastReviewChanged = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -294,10 +306,11 @@ export const handleLastReviewChanged = (
   const { owner, repo, number, anchor } = parsed.data;
   const ref: PrRefPayload = { owner, repo, number };
   // A PR this client never asked for has nothing to update.
-  const state = currentQueryClient.getQueryState<SessionPayload>(sessionKey(ref));
+  const state = queryClient.getQueryState(sessionQuery(ref).queryKey);
   if (state === undefined) return true;
-  const reread = rereadFor(state.data, { kind: "last-review", anchor });
-  if (reread) refetchSession(currentQueryClient, ref);
+  const session = getSessionData(ref);
+  const reread = rereadFor(session, { kind: "last-review", anchor });
+  if (reread) refetchSession(ref, reread);
   return true;
 };
 
@@ -306,10 +319,7 @@ export const handleLastReviewChanged = (
  * If the client currently has a tab open for that PR, invalidates its review query
  * so it refetches while keeping existing data on screen.
  */
-export const handleReviewChanged = (
-  data: string,
-  currentQueryClient: QueryClient = queryClient,
-): boolean => {
+export const handleReviewChanged = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -325,7 +335,7 @@ export const handleReviewChanged = (
     (pr !== null && pr.owner === owner && pr.repo === repo && pr.number === number);
   if (!hasOpenTab) return true;
   const ref: PrRefPayload = { owner, repo, number };
-  void currentQueryClient.invalidateQueries({ queryKey: reviewKey(ref) });
+  void queryClient.invalidateQueries({ queryKey: reviewKey(ref) });
   return true;
 };
 
@@ -341,10 +351,7 @@ export const handleReviewChanged = (
  * the viewer's last review). The view-moved reaction refreshes diffs and
  * decorations once the new data lands.
  */
-export const handleScopeBaselineChanged = (
-  data: string,
-  currentQueryClient = queryClient,
-): boolean => {
+export const handleScopeBaselineChanged = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -356,25 +363,26 @@ export const handleScopeBaselineChanged = (
   const { owner, repo, number, scope, resolution } = parsed.data;
   const ref: PrRefPayload = { owner, repo, number };
   const key = sinceCoalesceKey(ref, scope);
-  const existing = sinceCoalesceTimers.get(key);
+  const s = getCoalescingState();
+  const existing = s.sinceCoalesceTimers.get(key);
   if (existing !== undefined) clearTimeout(existing);
-  sinceCoalesceTimers.set(
+  s.sinceCoalesceTimers.set(
     key,
     setTimeout(() => {
-      sinceCoalesceTimers.delete(key);
+      s.sinceCoalesceTimers.delete(key);
       // Search may have read this scope with no range view of its own (a
       // revision chosen only in the search sheet), so it is refreshed for
       // every baseline move of the PR.
-      void currentQueryClient.invalidateQueries({ queryKey: ["search", prKey(ref)] });
+      void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
       const target = parseScope(scope);
-      const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(ref));
+      const session = getSessionData(ref);
       if (target?.kind === "commit") {
         const view = session?.commits?.find((c) => c.oid === target.oid);
-        if (view?.resolution !== resolution) refetchSession(currentQueryClient, ref);
+        if (view?.resolution !== resolution) refetchSession(ref);
         return;
       }
       const reviewed = target?.kind === "since" ? target.oid : null;
-      const views = viewQueriesOf(currentQueryClient, ref);
+      const views = viewQueriesOf(ref, scope);
       const matching = views.filter(
         ({ scope: other, view }) =>
           other === scope || (reviewed !== null && view?.reviewed === reviewed),
@@ -387,11 +395,7 @@ export const handleScopeBaselineChanged = (
               ({ scope: other, view }) => view === undefined && other.startsWith("since:"),
             );
       for (const each of new Set([...stale, ...inFlight].map((v) => v.scope))) {
-        if (currentQueryClient === queryClient) {
-          need(ref, { kind: "range", scope: each }, "fresh");
-        } else {
-          refetchView(currentQueryClient, ref, each);
-        }
+        need(ref, { kind: "range", scope: each }, "fresh");
       }
       const lastReviewMoved =
         reviewed !== null &&
@@ -400,15 +404,11 @@ export const handleScopeBaselineChanged = (
       // The views this event names are asked above; the session is asked for
       // its own summary of the review.
       if (lastReviewMoved) {
-        if (currentQueryClient === queryClient) {
-          need(ref, { kind: "session" }, "fresh");
-        } else {
-          refetchSession(currentQueryClient, ref);
-        }
+        need(ref, { kind: "session" }, "fresh");
       }
       if (reviewed !== null) {
-        void currentQueryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(ref) });
-        void currentQueryClient.invalidateQueries({ queryKey: dependencyChangesPrefix(ref) });
+        void queryClient.invalidateQueries({ queryKey: checkAnnotationsPrefix(ref) });
+        void queryClient.invalidateQueries({ queryKey: dependencyChangesPrefix(ref) });
       }
     }, COALESCE_WINDOW_MS),
   );
@@ -465,44 +465,25 @@ const rereadFor = (
 };
 
 /** Asks every cached PR session again that `reason` makes out of date (`rereadFor`). */
-export const rereadCachedSessions = (
-  currentQueryClient: QueryClient,
-  reason: StaleReason,
-): void => {
+export const rereadCachedSessions = (reason: StaleReason): void => {
   const onScreen = useUi.getState().pr;
-  const onScreenKey = onScreen ? sessionKey(onScreen)[1] : null;
-  const queries = currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] });
-  const sorted = queries.toSorted((a, b) => {
-    if (a.queryKey[1] === onScreenKey) return -1;
-    if (b.queryKey[1] === onScreenKey) return 1;
+  const onScreenKey = onScreen ? prKey(onScreen) : null;
+  const prs = cachedSessionPrs();
+  const sorted = prs.toSorted((a, b) => {
+    const aKey = prKey(a);
+    const bKey = prKey(b);
+    if (aKey === onScreenKey) return -1;
+    if (bKey === onScreenKey) return 1;
     return 0;
   });
 
-  for (const query of sorted) {
-    const [, key] = query.queryKey;
-    const ref = typeof key === "string" ? parsePrRefKey(key) : null;
-    if (!ref) continue;
-    const reread = rereadFor(
-      currentQueryClient.getQueryData<SessionPayload>(query.queryKey),
-      reason,
-    );
+  for (const ref of sorted) {
+    const reread = rereadFor(getSessionData(ref), reason);
     if (reread) {
-      if (currentQueryClient === queryClient) {
-        if (reread.views) {
-          needAll(ref, "fresh");
-        } else {
-          need(ref, { kind: "session" }, "fresh");
-        }
+      if (reread.views) {
+        needAll(ref, "fresh");
       } else {
-        refetchSession(currentQueryClient, ref, reread);
-        if (reread.views) {
-          for (const q of currentQueryClient
-            .getQueryCache()
-            .findAll({ queryKey: ["range", prKey(ref)] })) {
-            if (typeof q.queryKey[2] === "string")
-              refetchView(currentQueryClient, ref, q.queryKey[2]);
-          }
-        }
+        need(ref, { kind: "session" }, "fresh");
       }
     }
   }
@@ -522,7 +503,7 @@ export const resetBootIdForTests = (): void => {
  * refused), so the settled sessions' views are re-asked too; the
  * provisional ones already are, on every reconnect.
  */
-export const handleEventsHello = (data: string, currentQueryClient = queryClient): void => {
+export const handleEventsHello = (data: string): void => {
   let parsed: unknown;
   try {
     parsed = JSON.parse(data);
@@ -533,7 +514,7 @@ export const handleEventsHello = (data: string, currentQueryClient = queryClient
   const bootId = String(parsed.bootId);
   const restarted = lastBootId !== null && lastBootId !== bootId;
   lastBootId = bootId;
-  if (restarted) rereadCachedSessions(currentQueryClient, { kind: "restart" });
+  if (restarted) rereadCachedSessions({ kind: "restart" });
 };
 
 /**
@@ -555,14 +536,17 @@ export const handleReviewRecordsUpdated = (data: string): boolean => {
   if (!parsed.success) return false;
   const { owner, repo, number } = parsed.data;
   const ref: PrRefPayload = { owner, repo, number };
-  pendingRecordsPrs.set(`${owner}/${repo}#${String(number)}`, ref);
+  const s = getCoalescingState();
+  s.pendingRecordsPrs.set(`${owner}/${repo}#${String(number)}`, ref);
 
-  if (recordsCoalesceTimer !== null) clearTimeout(recordsCoalesceTimer);
-  recordsCoalesceTimer = setTimeout(() => {
-    recordsCoalesceTimer = null;
-    const refs = [...pendingRecordsPrs.values()];
-    pendingRecordsPrs.clear();
-    for (const pending of refs) void reviewRecordsUpdated(pending);
+  if (s.recordsCoalesceTimer !== null) clearTimeout(s.recordsCoalesceTimer);
+  s.recordsCoalesceTimer = setTimeout(() => {
+    s.recordsCoalesceTimer = null;
+    const refs = [...s.pendingRecordsPrs.values()];
+    s.pendingRecordsPrs.clear();
+    for (const pending of refs) {
+      void reviewRecordsUpdated(pending);
+    }
   }, COALESCE_WINDOW_MS);
   return true;
 };
@@ -571,10 +555,7 @@ export const handleReviewRecordsUpdated = (data: string): boolean => {
  * Handles a `whitespace-mode` event: the server's whitespace mode changed.
  * Adopts the server's mode and invalidates session/views/marks queries.
  */
-export const handleWhitespaceModeChanged = (
-  data: string,
-  currentQueryClient = queryClient,
-): boolean => {
+export const handleWhitespaceModeChanged = (data: string): boolean => {
   let raw: unknown;
   try {
     raw = JSON.parse(data);
@@ -585,11 +566,8 @@ export const handleWhitespaceModeChanged = (
   if (!parsed.success) return false;
   bumpModeGen();
   adoptMode(parsed.data.mode);
-  for (const query of currentQueryClient.getQueryCache().findAll({ queryKey: ["session"] })) {
-    const [, key] = query.queryKey;
-    const ref = typeof key === "string" ? parsePrRefKey(key) : null;
-    if (!ref) continue;
-    refetchSession(currentQueryClient, ref, { views: true });
+  for (const ref of cachedSessionPrs()) {
+    refetchSession(ref, { views: true });
     invalidateMarks(ref);
   }
   return true;
@@ -598,9 +576,7 @@ export const handleWhitespaceModeChanged = (
 /**
  * Handles `review-published`: a review change was published to the PR's ledger.
  * The event carries the PR's stamp { epoch, revision }.
- * - Same epoch: raises needAll(pr, stamp.revision).
- * - Higher epoch: raises needAll(pr, "fresh") (and seeEpoch notifies owner change).
- * - Lower epoch: ignored.
+ * A current or newer epoch raises the stamped revision; older epochs are ignored.
  */
 export const handleReviewPublished = (data: string): boolean => {
   let raw: unknown;
@@ -613,11 +589,9 @@ export const handleReviewPublished = (data: string): boolean => {
   if (!parsed.success) return false;
   const { owner, repo, number, stamp } = parsed.data;
   const pr: PrRefPayload = { owner, repo, number };
-  const status = seeEpoch(pr, stamp.epoch);
-  if (status === "same") {
-    needAll(pr, stamp.revision);
-  } else if (status === "higher") {
-    needAll(pr, "fresh");
+  const status = seeEpoch(pr, stamp.epoch, stamp.revision);
+  if (status !== "lower") {
+    needAll(pr, stamp.revision, stamp.epoch);
   }
   return true;
 };
@@ -631,54 +605,76 @@ const recheckTabs = async (
   tabs: readonly PrRefPayload[],
 ): Promise<void> => {
   const rest = onScreen ? tabs.filter((tab) => prTabKey(tab) !== prTabKey(onScreen)) : tabs;
-  for (const tab of onScreen ? [onScreen, ...rest] : rest) await recheckReviewRecords(tab);
+  for (const tab of onScreen ? [onScreen, ...rest] : rest) {
+    await recheckReviewRecords(tab);
+  }
+};
+
+/**
+ * Handles a `snapshot-changed` SSE message, marking elsewhere on snapshot mismatch.
+ */
+export const handleSnapshotChanged = (rawData: string): boolean => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(rawData);
+  } catch {
+    return false;
+  }
+  const parsed = snapshotChangedEventSchema.safeParse(raw);
+  if (!parsed.success) return false;
+  onSnapshotChanged(parsed.data);
+  return true;
 };
 
 /** A `merge-operation` event's payload: the server's own derived op (§3.6). */
 const parseMergeOperation = (data: string): MergeOperationView =>
   // oxlint-disable-next-line no-unsafe-type-assertion -- the server's own event payload
   JSON.parse(data) as MergeOperationView;
-export const handleEventsOpen = (currentQueryClient = queryClient, reconnect = true): void => {
+export const handleEventsOpen = (reconnect = true): void => {
   resetEventsCoalescingForTests();
   // Events sent while the stream was down are gone; annotations are
   // event-driven, so re-ask all of them rather than keep what may be stale.
   // Not on the stream's FIRST open: nothing was missed, and the queries are
   // loading anyway — re-asking would fetch every one of them twice.
   if (reconnect) {
-    void currentQueryClient.invalidateQueries({ queryKey: ["check-annotations"] });
-    void currentQueryClient.invalidateQueries({ queryKey: ["dependency-changes"] });
+    void queryClient.invalidateQueries({
+      predicate: (query) => isArea(query.queryKey, "annotations"),
+    });
+    void queryClient.invalidateQueries({
+      predicate: (query) => isArea(query.queryKey, "dependency-changes"),
+    });
   }
   const { pr, scope, tabs } = useUi.getState();
-  // Any review-changed event missed while offline is recovered on reconnect for all open tabs.
+  const cachedPrs = cachedSessionPrs();
+  const openPrs = pr ? [pr, ...tabs.filter((t) => prTabKey(t) !== prTabKey(pr))] : tabs;
+  const applicablePrs = openPrs.filter((tab) => cachedPrs.some((cached) => isSamePr(cached, tab)));
+
   if (reconnect) {
-    for (const tab of tabs) {
-      void currentQueryClient.invalidateQueries({ queryKey: reviewKey(tab) });
+    for (const tab of openPrs) {
+      void queryClient.invalidateQueries({ queryKey: reviewKey(tab) });
     }
-    if (pr && !tabs.some((t) => prTabKey(t) === prTabKey(pr))) {
-      void currentQueryClient.invalidateQueries({ queryKey: reviewKey(pr) });
+    for (const ref of applicablePrs) {
+      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(ref) });
+      void queryClient.invalidateQueries({ queryKey: mergeOperationsKey(ref) });
     }
+    const onScreen = pr && applicablePrs.some((p) => isSamePr(p, pr)) ? pr : null;
+    void recheckTabs(onScreen, applicablePrs);
   }
-  if (currentQueryClient !== queryClient) {
-    if (reconnect) rereadCachedSessions(currentQueryClient, { kind: "reconnect" });
-    return;
-  }
-  if (reconnect) void recheckTabs(pr, tabs);
-  if (!pr) return;
-  // A merge operation may have settled while the stream was down: its event is
-  // gone, so the box re-reads the persisted operations (async-merge spec §3.6).
-  if (reconnect) {
-    void currentQueryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
-    void currentQueryClient.invalidateQueries({ queryKey: mergeOperationsKey(pr) });
-  }
-  const session = currentQueryClient.getQueryData<SessionPayload>(sessionKey(pr));
-  if (!session) return;
-  void currentQueryClient.invalidateQueries({
-    queryKey: movesKey(pr, scope),
-  });
-  if (currentQueryClient.getQueryCache().find({ queryKey: movedSinceReviewKey(pr) })) {
-    void currentQueryClient.invalidateQueries({
-      queryKey: movedSinceReviewKey(pr),
+
+  if (pr && applicablePrs.some((p) => isSamePr(p, pr))) {
+    const session = getSessionData(pr);
+    if (!session) return;
+    const snapshotId = session.snapshotId ?? "unbound";
+    void queryClient.invalidateQueries({
+      queryKey: movesQuery(pr, snapshotId, scope).queryKey,
+      exact: true,
     });
+    if (queryClient.getQueryData(movedSinceReviewQuery(pr, snapshotId).queryKey) !== undefined) {
+      void queryClient.invalidateQueries({
+        queryKey: movedSinceReviewQuery(pr, snapshotId).queryKey,
+        exact: true,
+      });
+    }
   }
 };
 
@@ -693,8 +689,14 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
 
     const es = new EventSource(url);
     const stopPresence = startPresence();
-    const stopReaction = installViewReaction(queryClient, scopeViewMoved);
+    const stopReaction = installViewReaction(scopeViewMoved);
     const stopOwner = installOwnerListener();
+
+    const onSnapshotChangedMessage = (e: Event): void => {
+      if ("data" in e && typeof e.data === "string") {
+        handleSnapshotChanged(e.data);
+      }
+    };
 
     const onMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
@@ -740,7 +742,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
 
     const onWhitespaceModeMessage = (e: Event): void => {
       if ("data" in e && typeof e.data === "string") {
-        handleWhitespaceModeChanged(e.data, queryClient);
+        handleWhitespaceModeChanged(e.data);
       }
     };
 
@@ -748,7 +750,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     const onOpen = (): void => {
       // A restarted server holds no leases: tell it again what this window shows.
       if (opened) resendPresence();
-      handleEventsOpen(queryClient, opened);
+      handleEventsOpen(opened);
       opened = true;
     };
 
@@ -757,6 +759,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     };
 
     es.addEventListener("merge-operation", onMergeOperation);
+    es.addEventListener("snapshot-changed", onSnapshotChangedMessage);
     es.addEventListener("move-index-updated", onMessage);
     es.addEventListener("check-annotations-updated", onAnnotationsMessage);
     es.addEventListener("review-records-updated", onRecordsMessage);
@@ -771,6 +774,7 @@ export const usePurrEvents = (url = `/api/events?window=${windowId}`): void => {
     return () => {
       resetEventsCoalescingForTests();
       es.removeEventListener("merge-operation", onMergeOperation);
+      es.removeEventListener("snapshot-changed", onSnapshotChangedMessage);
       es.removeEventListener("move-index-updated", onMessage);
       es.removeEventListener("check-annotations-updated", onAnnotationsMessage);
       es.removeEventListener("review-records-updated", onRecordsMessage);

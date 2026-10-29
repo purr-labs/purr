@@ -1,36 +1,37 @@
 import type { PrRefPayload } from "@purr/api-types";
 import { dropAllLayers } from "./pendingReview.ts";
-import { needAll } from "./reviewReads.ts";
+import { needAll } from "./reviewDemand.ts";
 
 const canonicalKey = ({ owner, repo, number }: PrRefPayload): string =>
   `${owner.toLowerCase()}/${repo.toLowerCase()}#${number}`;
-
-type OwnerChangeListener = (pr: PrRefPayload) => void;
-
+type OwnerChangeListener = (pr: PrRefPayload, revision?: number) => void;
+// oxlint-disable-next-line purr/no-adhoc-state -- per-PR owner epoch, not server data
 const epochs = new Map<string, number>();
+// oxlint-disable-next-line purr/no-adhoc-state -- owner-change subscriptions
 const listeners = new Set<OwnerChangeListener>();
 
-/** The highest epoch seen for the PR, or 0. */
+export const closeTabReviewOwners = (key: string): void => {
+  epochs.delete(key.toLowerCase());
+};
+
+/** The highest owner-ledger epoch seen for this PR, or 0. */
 export const epochOf = (pr: PrRefPayload): number => epochs.get(canonicalKey(pr)) ?? 0;
 
-/** Records an answer's epoch: "lower" (ignore it), "same", or "higher" (another owner: the caller resets). */
-export const seeEpoch = (pr: PrRefPayload, epoch: number): "lower" | "same" | "higher" => {
-  const key = canonicalKey(pr);
-  const current = epochOf(pr);
-  if (epoch < current) {
-    return "lower";
-  }
+/** Records the ordered owner-ledger epoch, not a process stamp. */
+export const seeEpoch = (
+  pr: PrRefPayload,
+  epoch: number,
+  revision?: number,
+): "lower" | "same" | "higher" => {
+  const key = canonicalKey(pr),
+    current = epochOf(pr);
+  if (epoch < current) return "lower";
   if (epoch === current) {
-    if (!epochs.has(key)) {
-      epochs.set(key, epoch);
-    }
+    if (!epochs.has(key)) epochs.set(key, epoch);
     return "same";
   }
-  // epoch > current
   epochs.set(key, epoch);
-  for (const listener of listeners) {
-    listener(pr);
-  }
+  for (const listener of listeners) listener(pr, revision);
   return "higher";
 };
 
@@ -41,12 +42,11 @@ export const onOwnerChange = (listener: OwnerChangeListener): (() => void) => {
   };
 };
 
-export const installOwnerListener = (): (() => void) => {
-  return onOwnerChange((pr) => {
+export const installOwnerListener = (): (() => void) =>
+  onOwnerChange((pr, revision) => {
     dropAllLayers(pr);
-    needAll(pr, "fresh");
+    needAll(pr, revision ?? "fresh");
   });
-};
 
 export const resetReviewOwners = (): void => {
   epochs.clear();

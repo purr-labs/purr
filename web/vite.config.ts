@@ -60,6 +60,9 @@ const vmPool = workersThisRun() > 1;
 export default defineConfig({
   root: dirname(fileURLToPath(import.meta.url)),
   plugins: [react()],
+  define: {
+    __PURR_PERF__: JSON.stringify(process.env.PURR_PERF === "1"),
+  },
   css: {
     modules: {
       // Readable + greppable in DevTools: `Sheet__sheet-head`. No hash: basenames

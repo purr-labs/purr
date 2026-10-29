@@ -6,33 +6,46 @@
 // Context, whitespace and view changes never refetch it.
 // Rows render escaped text until it arrives; the swap changes colour only,
 // never height.
-import type { DiffFile, DiffResponse } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
-import { useDeferredValue, useMemo } from "react";
+import type { DiffFile, DiffResponse, HighlightPayload, SessionPayload } from "@purr/api-types";
+import { useQuery, type NotifyOnChangeProps, type UseQueryOptions } from "@tanstack/react-query";
+import { useContext, useDeferredValue, useMemo } from "react";
 
 import {
-  fetchHighlight,
-  highlightKey,
+  extractSessionContext,
+  highlightDisabledQuery,
+  highlightQuery,
   highlightSides,
+  prKey,
+  SessionContext,
   type HighlightSide,
-  useSession,
 } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { fileInScope } from "./files.ts";
 
 const NONE: readonly string[] | null = null;
+const HIGHLIGHT_NOTIFY_PROPS: NotifyOnChangeProps = ["data"];
+const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
+const DISABLED_HIGHLIGHT_OPTIONS = {
+  ...highlightDisabledQuery(),
+  subscribed: false,
+  notifyOnChangeProps: NO_NOTIFY_PROPS,
+};
 
 export const useBlobHighlight = (side: HighlightSide | null): readonly string[] | null => {
   const pr = useUi((state) => state.pr);
   const enabled = pr !== null && side !== null;
-  const query = useQuery({
-    queryKey: enabled ? highlightKey(pr, side.blob, side.rev, side.path) : ["highlight", "none"],
-    enabled,
-    staleTime: Infinity,
-    gcTime: 10 * 60_000,
-    retry: false,
-    queryFn: () => fetchHighlight(pr!, side!.rev, side!.path),
-  });
+  const options = useMemo(() => {
+    if (!enabled || !pr || !side) {
+      return DISABLED_HIGHLIGHT_OPTIONS;
+    }
+    return {
+      ...highlightQuery(pr, side.blob, side.rev, side.path),
+      enabled: true,
+      notifyOnChangeProps: HIGHLIGHT_NOTIFY_PROPS,
+    };
+  }, [enabled, pr?.owner, pr?.repo, pr?.number, side?.blob, side?.rev, side?.path]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const query = useQuery(options as UseQueryOptions<HighlightPayload | null>);
   // Deferred: the query store notifies synchronously, and the swap re-renders
   // every mounted row of the file (and re-parses each changed cell's HTML).
   // Mid-scroll, that blocking render landed in the frame of the chunk mount
@@ -43,10 +56,11 @@ export const useBlobHighlight = (side: HighlightSide | null): readonly string[] 
   // Only the arrival for the SAME blob is deferred: a different blob (another
   // file, another scope) takes its own lines at once, because a deferred
   // value would hand the new file's rows the previous blob's markup.
-  const blob = enabled ? highlightKey(pr, side.blob, side.rev, side.path).join("\u0000") : "";
+  const blob = side ? side.blob : "";
+  const data = query.data;
   // A payload for another blob (the rev moved on before the diff did) is not
   // this side's highlighting: its lines would colour the wrong code.
-  const lines = enabled && query.data?.blob === side.blob ? (query.data.lines ?? NONE) : NONE;
+  const lines = enabled && data?.blob === side.blob ? (data.lines ?? NONE) : NONE;
   const current = useMemo(() => ({ blob, lines }), [blob, lines]);
   const deferred = useDeferredValue(current);
   return deferred.blob === blob ? deferred.lines : lines;
@@ -62,8 +76,14 @@ export const useFileHighlight = (
   file: DiffFile,
   revs: DiffResponse["revs"] | null,
   placeholder: boolean,
+  sessionProp?: SessionPayload,
 ): { left: readonly string[] | null; right: readonly string[] | null } => {
-  const session = useSession().data;
+  const pr = useUi((state) => state.pr);
+  const contextValue = useContext(SessionContext);
+  const { prKey: ctxPrKey, session: ctxSession } = extractSessionContext(contextValue);
+  const targetPrKey = pr ? prKey(pr) : null;
+  const isMatch = Boolean(pr && ctxPrKey && ctxPrKey === targetPrKey && ctxSession);
+  const session = sessionProp ?? (isMatch ? ctxSession : undefined);
   const scope = useUi((state) => state.scope);
   const generated = session
     ? fileInScope(session, scope, file.displayPath ?? "")?.generated

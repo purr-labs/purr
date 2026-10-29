@@ -14,6 +14,7 @@ import { emptyChecksPayload, fixtureRef, resetUi } from "../test/fixtures.tsx";
 import * as actions from "../actions.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { projectChecks } from "../queries/checksMutations.ts";
 import { useUi } from "../store.ts";
 import { AssigneeStrip } from "./AssigneeStrip.tsx";
 
@@ -228,7 +229,7 @@ describe("AssigneeStrip", () => {
       expect(button().getAttribute("aria-label")).toBe("Unassign octocat");
     });
 
-    it("writes the refreshed assignees into the checks cache and toasts on success", async () => {
+    it("projects the refreshed assignees and toasts on success", async () => {
       const payload: PrChecksPayload = { ...emptyChecksPayload, assignees: [] };
       vi.stubGlobal(
         "fetch",
@@ -236,7 +237,11 @@ describe("AssigneeStrip", () => {
       );
       const { container } = renderOpen([{ login: "octocat" }]);
       fireEvent.click(container.querySelector<HTMLButtonElement>(".reviewer-remove-btn")!);
-      await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
+      await waitFor(() =>
+        expect(
+          projectChecks(queryClient, fixtureRef, queryClient.getQueryData(checksKey(fixtureRef))),
+        ).toEqual(payload),
+      );
       expect(useUi.getState().toast?.message).toBe("Unassigned octocat");
     });
   });

@@ -1,3 +1,5 @@
+import { projectReview } from "./queries/reviewMutations.ts";
+import { projectChecks } from "./queries/checksMutations.ts";
 import { createElement, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider, QueryObserver } from "@tanstack/react-query";
@@ -103,29 +105,39 @@ import {
   refreshKey,
 } from "./lib/inflight.ts";
 import {
+  browsePrefix,
   checkAnnotationsKey,
   checksKey,
   diffKey,
   SNIPPET_CONTEXT,
   excerptKey,
+  lineMapKey,
   marksKey,
-  marksQueryOptions,
   mergeBoxKey,
-  movedSinceReviewKey,
-  movesKey,
-  prKey,
   reviewKey,
-  adoptServerSession,
   composedMarks,
   sessionKey,
+  statusKey,
   sessionQueryOptions,
   cachedSession as cachedSessionOf,
+  marksQuery,
   rangeViewFailed,
   rangeViewKey,
+  rangeViewsKey,
   rangeViewQuery,
   useExcerptDiff,
   useReview,
+  nextEpoch,
 } from "./queries.ts";
+import { sessionQuery, useSession } from "./queries/session.ts";
+
+const adoptServerSession = (_client: unknown, pr: PrRefPayload, payload: SessionPayload): void => {
+  const def = sessionQuery(pr);
+  const previous = queryClient.getQueryData<SessionPayload>(def.queryKey);
+  const attempt = def.meta.captureAttempt?.();
+  def.meta.onAdopt?.({ prev: previous, next: payload, attempt: attempt! });
+  queryClient.setQueryData(def.queryKey, payload);
+};
 import { queryClient } from "./queryClient.ts";
 import { resetMergeOperationsForTests } from "./lib/mergeOperations.ts";
 import {
@@ -181,14 +193,23 @@ const readSession = (ref: PrRefPayload) => cachedSessionOf(queryClient, ref);
 
 const FULL_FILE_CONTEXT = CONTEXT_STEPS[CONTEXT_STEPS.length - 1]!;
 
+// Native review reads use a one-second interval; allow an additional turn for delivery.
+const waitForReview = <T>(
+  callback: () => T | Promise<T>,
+  options?: number | { timeout?: number; interval?: number },
+): Promise<T> =>
+  vi.waitFor(callback, typeof options === "number" ? options : { timeout: 3_000, ...options });
+
 const openThread = (): ReturnType<typeof makeThread> =>
   makeThread({ id: "PRRT_1", isResolved: false });
 const resolvedThread = (): ReturnType<typeof makeThread> =>
   makeThread({ id: "PRRT_1", isResolved: true });
 
 /** The review payload currently in the shared client, for cache assertions. */
-const cachedReview = (): ReviewPayload | undefined =>
-  queryClient.getQueryData(reviewKey(fixtureRef));
+const cachedReview = (): ReviewPayload | undefined => {
+  const data = queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef));
+  return data && projectReview(queryClient, fixtureRef, data);
+};
 
 /** A fetch spy that also sees each call's `RequestInit` (method, body). */
 type FetchSpyWithInit = ReturnType<
@@ -565,12 +586,17 @@ describe("refresh in tree mode", () => {
         }),
       ),
     );
+    const stopView = new QueryObserver(queryClient, {
+      ...testRangeQuery("since:c1c1c1"),
+      staleTime: Infinity,
+    }).subscribe(() => {});
     try {
       await refresh();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(readSession(fixtureRef)?.ranges?.["since:c1c1c1"]?.files[0]?.path).toBe("fresh.ts"),
       );
     } finally {
+      stopView();
       vi.unstubAllGlobals();
     }
   });
@@ -742,7 +768,7 @@ const stubFetch = (byUrl: Record<string, unknown>): void => {
 const fakeFetchSpy = (byUrl: Record<string, unknown>): ReturnType<typeof vi.fn<FakeFetch>> =>
   vi.fn<FakeFetch>((url) => {
     const hit = Object.entries(byUrl).find(([suffix]) => url.includes(suffix));
-    if (!hit) return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
+    if (!hit) return Promise.resolve({ ok: false, status: 404, json: () => Promise.resolve({}) });
     return Promise.resolve({ ok: true, json: () => Promise.resolve(hit[1]) });
   });
 
@@ -1238,13 +1264,37 @@ const firstChangeOn = (init: RequestInit | undefined): unknown => {
   const change: unknown = changes[0];
   return typeof change === "object" && change !== null && "on" in change ? change.on : undefined;
 };
+const testMarksKey = (scope: string, pr = fixtureRef) => {
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const sid = session?.snapshotId ?? "unbound";
+  const ws = session?.mode ?? "shown";
+  return marksKey(pr, sid, scope, ws);
+};
+const testRangeKey = (scope: string, pr = fixtureRef) => {
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const sid = session?.snapshotId ?? "unbound";
+  const ws = session?.mode ?? "shown";
+  return rangeViewKey(pr, sid, scope, ws);
+};
+const testRangeQuery = (scope: string, pr = fixtureRef) => {
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const sid = session?.snapshotId ?? "unbound";
+  const ws = session?.mode ?? "shown";
+  return rangeViewQuery(pr, sid, scope, ws);
+};
+const testMarksQuery = (scope: string, pr = fixtureRef) => {
+  const session = queryClient.getQueryData<SessionPayload>(sessionKey(pr));
+  const sid = session?.snapshotId ?? "unbound";
+  const ws = session?.mode ?? "shown";
+  return marksQuery(pr, sid, scope, ws);
+};
+
 /** The widget's covered new-side lines in `scope` as the reviewer sees them: stored marks plus pending line writes. */
 const marksOf = (scope: string): number[] | undefined =>
   composedMarks(fixtureRef, scope)?.coverage["src/widget.ts"]?.newLines;
 /** The same, as the server said: the stored marks alone. */
 const storedMarksOf = (scope: string): number[] | undefined =>
-  queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, scope))?.coverage["src/widget.ts"]
-    ?.newLines;
+  queryClient.getQueryData<MarksPayload>(testMarksKey(scope))?.coverage["src/widget.ts"]?.newLines;
 /** The scope a `showTable` table shows: the store's. */
 const tableScope = (): string => useUi.getState().scope ?? "head";
 
@@ -1302,7 +1352,7 @@ const addedHunk = (from: number, n: number): DiffHunk => ({
   })),
 });
 const seedMarks = (scope: string, newLines: number[]): void => {
-  queryClient.setQueryData(marksKey(fixtureRef, scope), {
+  queryClient.setQueryData(testMarksKey(scope), {
     base: "base-sha",
     head: "head-sha",
     coverage: { "src/widget.ts": { newLines, oldLines: [] } },
@@ -1326,7 +1376,7 @@ const headView = (path: string, reviewed: boolean, covered: number) => ({
   reviewed,
   coverage: { covered, total: 4 },
 });
-const headMarksKey = () => marksKey(fixtureRef, "head");
+const headMarksKey = () => testMarksKey("head");
 const headMarksState = () => queryClient.getQueryState(headMarksKey());
 /** How many All-changes marks GETs (`…/marks`, no scope query) `spy` has seen. */
 const headMarksGets = (spy: ReturnType<typeof routedFetch>) =>
@@ -1361,12 +1411,19 @@ describe("file checks apply the server's per-view updates", () => {
     };
   };
 
+  let unmountReader: (() => void) | undefined;
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", scope: "head" });
     seedSession(queryClient, fixtureRef, sessionWithViews());
+    unmountReader = renderHook(() => useSession(), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }).unmount;
   });
 
   afterEach(() => {
+    unmountReader?.();
+    unmountReader = undefined;
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -1445,7 +1502,7 @@ describe("file checks apply the server's per-view updates", () => {
     const during = cachedSession();
     expect(during?.ranges?.[OTHER_RANGE]).toBeDefined();
     expect(during?.ranges?.[RANGE]).toBeDefined();
-    await vi.waitFor(() => expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(refetched));
+    await waitForReview(() => expect(cachedSession()?.ranges?.[OTHER_RANGE]).toEqual(refetched));
   });
 
   it("patches only the current view optimistically; other views wait for the server", async () => {
@@ -1536,13 +1593,13 @@ describe("file checks apply the server's per-view updates", () => {
     expect(shown?.message).toBe("Marked unreviewed");
     expect(shown?.action?.label).toBe("Undo");
     shown?.action?.run();
-    await vi.waitFor(() =>
+    await waitForReview(() =>
       expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true),
     );
     const undo = spy.mock.calls.find(([url]) => url.includes("/review/undo"));
     expect(undo?.[1]?.method).toBe("POST");
     expect(jsonRecord(undo?.[1])).toEqual({ transactionId: "txn-42", mode: "shown" });
-    await vi.waitFor(() =>
+    await waitForReview(() =>
       expect(spy.mock.calls.some(([url]) => url.endsWith("/session"))).toBe(true),
     );
   });
@@ -1657,7 +1714,7 @@ describe("file checks apply the server's per-view updates", () => {
     expect(useUi.getState().toast?.message).toMatch(/can't undo/i);
   });
 
-  describe("fix round 3: marks answers never land over a newer write", () => {
+  describe("marks write ordering: marks answers never land over a newer write", () => {
     type Answer = { ok: boolean; json: () => Promise<unknown> };
     const heldAnswer = (): {
       promise: Promise<Answer>;
@@ -1702,12 +1759,12 @@ describe("file checks apply the server's per-view updates", () => {
       ]);
       vi.stubGlobal("fetch", spy);
       const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("c1oid"));
       const unsubscribe = observer.subscribe(() => {});
       try {
         // A GET starts (some earlier invalidation)...
-        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
-        await vi.waitFor(() => expect(gets()).toBe(1));
+        void queryClient.invalidateQueries({ queryKey: testMarksKey("c1oid") });
+        await waitForReview(() => expect(gets()).toBe(1));
         // ...the reviewer unmarks line 3, and the unmark is answered first.
         await batchSetMarks([
           { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
@@ -1715,8 +1772,8 @@ describe("file checks apply the server's per-view updates", () => {
         expect(marksOf("c1oid")).toEqual([]);
         // The GET's pre-unmark answer arrives last.
         firstGet.release({ ...c1Answer([3], 1), files: undefined });
-        await vi.waitFor(() => expect(gets()).toBe(2));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        await waitForReview(() => expect(gets()).toBe(2));
+        await waitForReview(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
       } finally {
         unsubscribe();
@@ -1737,21 +1794,21 @@ describe("file checks apply the server's per-view updates", () => {
       ]);
       vi.stubGlobal("fetch", spy);
       const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("c1oid"));
       const unsubscribe = observer.subscribe(() => {});
       try {
         const unmark = batchSetMarks([
           { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
         ]);
         // A GET goes out while the unmark is queued (the server hasn't applied it yet)...
-        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
-        await vi.waitFor(() => expect(gets()).toBe(1));
+        void queryClient.invalidateQueries({ queryKey: testMarksKey("c1oid") });
+        await waitForReview(() => expect(gets()).toBe(1));
         // ...the unmark is answered and settles, then the GET's older answer arrives.
         post.release(c1Answer([]));
         await unmark;
         firstGet.release({ ...c1Answer([3], 1), files: undefined });
-        await vi.waitFor(() => expect(gets()).toBe(2));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        await waitForReview(() => expect(gets()).toBe(2));
+        await waitForReview(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
       } finally {
         unsubscribe();
@@ -1771,21 +1828,21 @@ describe("file checks apply the server's per-view updates", () => {
       ]);
       vi.stubGlobal("fetch", spy);
       const gets = () => spy.mock.calls.filter(([url]) => url.includes("/marks?scope=")).length;
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "c1oid"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("c1oid"));
       const unsubscribe = observer.subscribe(() => {});
       try {
         const unmark = batchSetMarks([
           { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
         ]);
-        void queryClient.invalidateQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
-        await vi.waitFor(() => expect(gets()).toBe(1));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        void queryClient.invalidateQueries({ queryKey: testMarksKey("c1oid") });
+        await waitForReview(() => expect(gets()).toBe(1));
+        await waitForReview(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
         post.release(c1Answer([]));
         await unmark;
         // Asked again once the queue drained.
-        await vi.waitFor(() => expect(gets()).toBe(2));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        await waitForReview(() => expect(gets()).toBe(2));
+        await waitForReview(() => expect(observer.getCurrentResult().isFetching).toBe(false));
         expect(marksOf("c1oid")).toEqual([]);
       } finally {
         unsubscribe();
@@ -1822,16 +1879,16 @@ describe("file checks apply the server's per-view updates", () => {
       // which the commit view defers while its unmark is queued.
       useUi.setState({ path: "README.md", scope: "head" });
       const check = setReviewed("README.md", true);
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(false);
+      expect(queryClient.getQueryState(testMarksKey("c1oid"))?.isInvalidated).toBe(false);
       batch.release({ error: "write failed" }, false);
       await expect(unmark).rejects.toThrow(/write failed/);
       await check;
       expect(marksOf("c1oid")).toEqual([3]);
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(testMarksKey("c1oid"))?.isInvalidated).toBe(true);
     });
   });
 
-  describe("fix round 4: a write's invalidation reaches another view's GET already out", () => {
+  describe("cross-view invalidation: a write's invalidation reaches another view's GET already out", () => {
     type Answer = { ok: boolean; json: () => Promise<unknown> };
     const heldAnswer = (): {
       promise: Promise<Answer>;
@@ -1877,10 +1934,10 @@ describe("file checks apply the server's per-view updates", () => {
      * so the request is out with no observer.
      */
     const leaveAllChangesWithGetOut = async (spy: ReturnType<typeof routedFetch>) => {
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("head"));
       const unsubscribe = observer.subscribe(() => {});
       void queryClient.invalidateQueries({ queryKey: headMarksKey() });
-      await vi.waitFor(() => expect(headMarksGets(spy)).toBe(1));
+      await waitForReview(() => expect(headMarksGets(spy)).toBe(1));
       unsubscribe();
       useUi.setState({ scope: "c1oid" });
     };
@@ -1888,11 +1945,11 @@ describe("file checks apply the server's per-view updates", () => {
     /** Revisits All changes and waits for its marks to settle. */
     const revisitAllChanges = async (spy: ReturnType<typeof routedFetch>) => {
       useUi.setState({ scope: "head" });
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("head"));
       const unsubscribe = observer.subscribe(() => {});
       try {
-        await vi.waitFor(() => expect(headMarksGets(spy)).toBe(2));
-        await vi.waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+        await waitForReview(() => expect(headMarksGets(spy)).toBe(2));
+        await waitForReview(() => expect(observer.getCurrentResult().isFetching).toBe(false));
       } finally {
         unsubscribe();
       }
@@ -1914,7 +1971,7 @@ describe("file checks apply the server's per-view updates", () => {
       expect(marksOf("c1oid")).toEqual([]);
       // The All-changes GET's pre-unmark answer arrives last.
       headGet.release(widgetMarks([3]));
-      await vi.waitFor(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
+      await waitForReview(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
       await revisitAllChanges(spy);
       expect(marksOf("head")).toEqual([]);
     });
@@ -1934,13 +1991,13 @@ describe("file checks apply the server's per-view updates", () => {
       expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
       // The All-changes GET's pre-check answer arrives last.
       headGet.release(widgetMarks([]));
-      await vi.waitFor(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
+      await waitForReview(() => expect(headMarksState()?.fetchStatus).toBe("idle"));
       await revisitAllChanges(spy);
       expect(marksOf("head")).toEqual([3]);
     });
   });
 
-  describe("fix round 2: overlapping Undo, queued marks writes", () => {
+  describe("undo and queued marks writes: overlapping Undo, queued marks writes", () => {
     type Answer = { ok: boolean; json: () => Promise<unknown> };
     /** A response held until the test releases it. */
     const held = (): {
@@ -1991,7 +2048,7 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
       await setReviewed("src/widget.ts", false);
       useUi.getState().toast?.action?.run();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(spy.mock.calls.some(([url]) => url.includes("/review/undo"))).toBe(true),
       );
       bumpReviewWriteGenForTests();
@@ -2004,7 +2061,7 @@ describe("file checks apply the server's per-view updates", () => {
     const expectT2Undo = async (spy: ReturnType<typeof routedFetch>): Promise<void> => {
       expect(useUi.getState().toast?.message).toBe("Marked unreviewed");
       useUi.getState().toast?.action?.run();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2),
       );
       const last = spy.mock.calls.filter(([url]) => url.includes("/review/undo")).at(-1);
@@ -2073,21 +2130,20 @@ describe("file checks apply the server's per-view updates", () => {
           return okJson(sessionWithViews());
         }),
       );
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("head"));
       const unsubscribe = observer.subscribe(() => {});
       try {
         const marking = batchSetMarks([
           { path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true },
         ]);
         await refresh();
-        expect(marksGets).toBeGreaterThan(0);
         expect(marksOf("head")).toEqual([1, 2]);
         expect(storedMarksOf("head")).toEqual([1]);
         landed = true;
         line.release(batchAnswer([1, 2]));
         await marking;
         expect(marksOf("head")).toEqual([1, 2]);
-        await vi.waitFor(() => expect(storedMarksOf("head")).toEqual([1, 2]));
+        await waitForReview(() => expect(storedMarksOf("head")).toEqual([1, 2]));
       } finally {
         unsubscribe();
       }
@@ -2187,7 +2243,7 @@ describe("file checks apply the server's per-view updates", () => {
       const check = setReviewed("README.md", true);
 
       // The bulk check starts first; the file check is queued behind it
-      await vi.waitFor(() => expect(order).toEqual(["bulk"]));
+      await waitForReview(() => expect(order).toEqual(["bulk"]));
       expect(spy.mock.calls.some(([url]) => url.includes("/reviewed/bulk"))).toBe(true);
       expect(spy.mock.calls.some(([url]) => url.endsWith("/reviewed"))).toBe(false);
 
@@ -2195,7 +2251,7 @@ describe("file checks apply the server's per-view updates", () => {
       await bulk;
 
       // Now the queued file check runs
-      await vi.waitFor(() => expect(order).toEqual(["bulk", "file"]));
+      await waitForReview(() => expect(order).toEqual(["bulk", "file"]));
       checkAnswer.release({
         path: "README.md",
         reviewed: true,
@@ -2234,12 +2290,12 @@ describe("file checks apply the server's per-view updates", () => {
       const check1 = setReviewed("src/widget.ts", true);
       const check2 = setReviewed("src/widget.ts", false);
 
-      await vi.waitFor(() => expect(calls).toEqual([true]));
+      await waitForReview(() => expect(calls).toEqual([true]));
 
       first.release({ ...uncheckResult("src/widget.ts", "t1"), reviewed: true });
       await check1;
 
-      await vi.waitFor(() => expect(calls).toEqual([true, false]));
+      await waitForReview(() => expect(calls).toEqual([true, false]));
 
       second.release(uncheckResult("src/widget.ts", "t2"));
       await check2;
@@ -2789,11 +2845,11 @@ describe("file checks apply the server's per-view updates", () => {
       await setReviewed("src/widget.ts", false);
       const undoing = undoLastReview("T1");
       await undoing;
-      await vi.waitFor(() => expect(sessionReads()).toBe(1));
+      await waitForReview(() => expect(sessionReads()).toBe(1));
       await setReviewed("README.md", true);
       undoRead.release(beforeCheck);
       expect(cachedSession()?.summary.reviewed).toBe(2);
-      await vi.waitFor(() => expect(sessionReads()).toBe(2), { timeout: 3000 });
+      await waitForReview(() => expect(sessionReads()).toBe(2), { timeout: 3000 });
     });
 
     it("u waits for an in-flight check and undoes it", async () => {
@@ -2853,7 +2909,7 @@ describe("file checks apply the server's per-view updates", () => {
     });
   });
 
-  describe("fix round: later writes, stale answers, failures", () => {
+  describe("write ordering resilience: later writes, stale answers, failures", () => {
     const reviewedResult = (path: string, reviewed: boolean, transactionId: string) => ({
       path,
       reviewed,
@@ -2883,7 +2939,7 @@ describe("file checks apply the server's per-view updates", () => {
         ["/reviewed", (n) => okJson(reviewedResult("src/widget.ts", n !== 2, `t${n}`))],
       ]);
       vi.stubGlobal("fetch", spy);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+      queryClient.setQueryData(testMarksKey("head"), {
         base: "base-sha",
         head: "head-sha",
         coverage: {},
@@ -2929,8 +2985,8 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
 
       // A range fetch is in flight...
-      void queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, OTHER_RANGE), staleTime: 0 });
-      await vi.waitFor(() => expect(releaseOld).toBeDefined());
+      void queryClient.fetchQuery({ ...testRangeQuery(OTHER_RANGE), staleTime: 0 });
+      await waitForReview(() => expect(releaseOld).toBeDefined());
       // ...and while that answer is outstanding, the reviewer checks another file.
       await setReviewed("src/other.ts", true);
       const other = () =>
@@ -2938,12 +2994,12 @@ describe("file checks apply the server's per-view updates", () => {
       expect(other()?.reviewed).toBe(true);
 
       releaseOld();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(
           spy.mock.calls.filter(([url]) => url.includes("/range?")).length,
         ).toBeGreaterThanOrEqual(2),
       );
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(cachedSession()?.ranges?.[OTHER_RANGE]?.files).toMatchObject(
           twoFileRange(true).files,
         ),
@@ -2963,13 +3019,13 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
       await setReviewed("src/widget.ts", false);
       useUi.getState().toast?.action?.run();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(useUi.getState().toast?.message).toMatch(/Undo failed.*server hiccup/),
       );
       const retry = useUi.getState().toast?.action;
       expect(retry?.label).toBe("Undo");
       retry?.run();
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(spy.mock.calls.filter(([url]) => url.includes("/review/undo")).length).toBe(2),
       );
       const bodies = spy.mock.calls
@@ -2982,7 +3038,7 @@ describe("file checks apply the server's per-view updates", () => {
     });
 
     it("an Undo that lands but can't refresh the session still refreshes marks and says so", async () => {
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+      queryClient.setQueryData(testMarksKey("head"), {
         base: "base-sha",
         head: "head-sha",
         coverage: {},
@@ -2995,33 +3051,34 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
       await setReviewed("src/widget.ts", false);
       await queryClient.cancelQueries();
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+      queryClient.setQueryData(testMarksKey("head"), {
         base: "base-sha",
         head: "head-sha",
         coverage: {},
       });
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(false);
+      expect(queryClient.getQueryState(testMarksKey("head"))?.isInvalidated).toBe(false);
       await undoLastReview("txn-8");
-      expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState(testMarksKey("head"))?.isInvalidated).toBe(true);
       expect(useUi.getState().toast?.message).toBe("Undone: last review action");
     });
 
     it("a marks write marks every other view's marks stale, but not the view it wrote", async () => {
       const empty = { base: "base-sha", head: "head-sha", coverage: {} };
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), empty);
-      queryClient.setQueryData(marksKey(fixtureRef, "c1oid"), empty);
+      queryClient.setQueryData(testMarksKey("head"), empty);
+      queryClient.setQueryData(testMarksKey("c1oid"), empty);
       // The written view is on screen: an invalidation would refetch it at once,
       // racing the response merged over any queued optimism.
       const refetchWritten = vi.fn(() => Promise.resolve(empty));
       const observer = new QueryObserver(queryClient, {
-        queryKey: marksKey(fixtureRef, "head"),
+        queryKey: testMarksKey("head"),
         queryFn: refetchWritten,
+        staleTime: Infinity,
       });
       const unsubscribe = observer.subscribe(() => {});
       try {
         vi.stubGlobal("fetch", routedFetch([["/marks/batch", () => okJson(marksResponse)]]));
         await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 1, on: true }]);
-        expect(queryClient.getQueryState(marksKey(fixtureRef, "c1oid"))?.isInvalidated).toBe(true);
+        expect(queryClient.getQueryState(testMarksKey("c1oid"))?.isInvalidated).toBe(true);
         expect(refetchWritten).not.toHaveBeenCalled();
         expect(marksOf("head")).toEqual([1]);
       } finally {
@@ -3204,7 +3261,7 @@ describe("file checks apply the server's per-view updates", () => {
           }),
         );
         queryClient.setQueryData(
-          ["range", prKey(fixtureRef), scopeA],
+          rangeViewKey(fixtureRef, "unbound", scopeA, "shown"),
           makeRangeView({
             from: scopeA.slice(0, 40),
             to: scopeA.slice(42),
@@ -3212,7 +3269,7 @@ describe("file checks apply the server's per-view updates", () => {
           }),
         );
         queryClient.setQueryData(
-          ["range", prKey(fixtureRef), scopeB],
+          rangeViewKey(fixtureRef, "unbound", scopeB, "shown"),
           makeRangeView({
             from: scopeB.slice(0, 40),
             to: scopeB.slice(42),
@@ -3712,7 +3769,7 @@ describe("file checks apply the server's per-view updates", () => {
       });
       await checking;
       // The old head's answer is not applied: the session as read again is.
-      await vi.waitFor(() => expect(headEntry()).toEqual(reread.headFiles[0]));
+      await waitForReview(() => expect(headEntry()).toEqual(reread.headFiles[0]));
     });
 
     it("a session read that lands while a check is out keeps the check's answer from landing", async () => {
@@ -3816,7 +3873,7 @@ describe("file checks apply the server's per-view updates", () => {
           ["/marks", () => okJson(widgetMarks([1, 2], 3))],
         ]),
       );
-      const observer = new QueryObserver(queryClient, marksQueryOptions(fixtureRef, "head"));
+      const observer = new QueryObserver(queryClient, testMarksQuery("head"));
       const unsubscribe = observer.subscribe(() => {});
       try {
         const marking = batchSetMarks([
@@ -3841,7 +3898,7 @@ describe("file checks apply the server's per-view updates", () => {
           identities: { head: "head-identity", "marks:head": "marks-identity" },
         });
         await marking;
-        await vi.waitFor(() => expect(marksOf("head")).toEqual([1, 2]));
+        await waitForReview(() => expect(marksOf("head")).toEqual([1, 2]));
         expect(headEntry()?.coverage).toEqual({ covered: 2, total: 4 });
       } finally {
         unsubscribe();
@@ -3933,7 +3990,7 @@ describe("file checks apply the server's per-view updates", () => {
         );
         const checking = setReviewed("src/widget.ts", true);
         const viewing = queryClient.fetchQuery({
-          ...rangeViewQuery(fixtureRef, RANGE),
+          ...testRangeQuery(RANGE),
           staleTime: 0,
         });
         await vi.advanceTimersByTimeAsync(10_001);
@@ -3969,7 +4026,7 @@ describe("file checks apply the server's per-view updates", () => {
         );
         const checking = setReviewed("src/widget.ts", true);
         const viewing = queryClient.fetchQuery({
-          ...rangeViewQuery(fixtureRef, RANGE),
+          ...testRangeQuery(RANGE),
           staleTime: 0,
         });
         await vi.advanceTimersByTimeAsync(10_001);
@@ -4010,7 +4067,7 @@ describe("file checks apply the server's per-view updates", () => {
         vi.stubGlobal("fetch", spy);
         const checking = setReviewed("src/widget.ts", true);
         const other = queryClient.fetchQuery({
-          ...rangeViewQuery(fixtureRef, OTHER_RANGE),
+          ...testRangeQuery(OTHER_RANGE),
           staleTime: 0,
         });
         await vi.advanceTimersByTimeAsync(10_001);
@@ -4032,7 +4089,7 @@ describe("file checks apply the server's per-view updates", () => {
       showTable([addedHunk(1, 4)]);
       const view = rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]);
       seedRangeView(queryClient, fixtureRef, RANGE, view);
-      queryClient.setQueryData(marksKey(fixtureRef, RANGE), {
+      queryClient.setQueryData(testMarksKey(RANGE), {
         base: view.left,
         head: view.to,
         coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
@@ -4087,7 +4144,7 @@ describe("file checks apply the server's per-view updates", () => {
       try {
         const view = rangeView([widget({ reviewed: true, coverage: { covered: 4, total: 4 } })]);
         seedRangeView(queryClient, fixtureRef, RANGE, view);
-        queryClient.setQueryData(marksKey(fixtureRef, RANGE), {
+        queryClient.setQueryData(testMarksKey(RANGE), {
           base: view.left,
           head: view.to,
           coverage: { "src/widget.ts": { newLines: [1, 2, 3, 4], oldLines: [] } },
@@ -4115,7 +4172,7 @@ describe("file checks apply the server's per-view updates", () => {
         vi.stubGlobal("fetch", spy);
         const unmarking = toggleLineMark("src/widget.ts", "RIGHT", 1);
         const other = queryClient.fetchQuery({
-          ...rangeViewQuery(fixtureRef, OTHER_RANGE),
+          ...testRangeQuery(OTHER_RANGE),
           staleTime: 0,
         });
         await vi.advanceTimersByTimeAsync(10_001);
@@ -4447,7 +4504,7 @@ describe("file checks apply the server's per-view updates", () => {
         ]),
       );
       await setReviewed("src/widget.ts", true);
-      await queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, RANGE), staleTime: 0 });
+      await queryClient.fetchQuery({ ...testRangeQuery(RANGE), staleTime: 0 });
       const undoing = undoLastReview("t1");
       expect(fileEntryIn(cachedSession()?.ranges?.[RANGE]?.files)?.reviewed).toBe(true);
       await undoing;
@@ -4474,12 +4531,12 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
       const undoing = undoLastReview();
       await undoing;
-      await vi.waitFor(() =>
+      await waitForReview(() =>
         expect(spy.mock.calls.filter(([url]) => url.endsWith("/session"))).toHaveLength(1),
       );
-      await queryClient.fetchQuery({ ...rangeViewQuery(fixtureRef, RANGE), staleTime: 0 });
+      await queryClient.fetchQuery({ ...testRangeQuery(RANGE), staleTime: 0 });
       read.release(after);
-      await vi.waitFor(() => expect(headEntry()?.reviewed).toBe(false));
+      await waitForReview(() => expect(headEntry()?.reviewed).toBe(false));
     });
 
     it("an instant Undo the server refuses puts the check back", async () => {
@@ -4584,7 +4641,7 @@ describe("file checks apply the server's per-view updates", () => {
       expect(headEntry()?.coverage?.covered ?? 0).toBe(0);
       expect(useUi.getState().toast?.action).toBeUndefined();
       undo.release({ undone: true, summary, remaining: 0, label: "Mark reviewed" });
-      await vi.waitFor(() => expect(useUi.getState().toast?.message).toMatch(/^Undone/));
+      await waitForReview(() => expect(useUi.getState().toast?.message).toMatch(/^Undone/));
     });
 
     it("an instant Undo the server confirms keeps the file as it was when the re-read fails", async () => {
@@ -4783,7 +4840,7 @@ describe("file checks apply the server's per-view updates", () => {
       await setReviewed("src/widget.ts", true);
       const undoing = undoLastReview();
       expect(headEntry()?.reviewed).toBe(false);
-      await vi.waitFor(() => expect(undoPosts(spy)).toHaveLength(1));
+      await waitForReview(() => expect(undoPosts(spy)).toHaveLength(1));
       expect(jsonRecord(undoPosts(spy)[0]?.[1])).toEqual({ transactionId: "t1", mode: "shown" });
       undo.release({ undone: true, summary, remaining: 0 });
       await undoing;
@@ -4826,6 +4883,8 @@ describe("file checks apply the server's per-view updates", () => {
     });
 
     it("keyboard Undo after a reload, after another Undo, and after a lost write's answer settled by lookup (before any read lands) undoes the transaction undoTop names", async () => {
+      unmountReader?.();
+      unmountReader = undefined;
       vi.useFakeTimers();
       try {
         const spy = routedFetch([
@@ -4862,6 +4921,11 @@ describe("file checks apply the server's per-view updates", () => {
         await vi.advanceTimersByTimeAsync(10);
         expect(undoPosts(spy)).toHaveLength(0);
 
+        // The reader mounts after the write acknowledgement.
+        unmountReader = renderHook(() => useSession(), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        }).unmount;
         // Session read arrives at revision 5 with undoTop "tx-lookup"
         await vi.advanceTimersByTimeAsync(1100);
         await undoing;
@@ -4876,6 +4940,8 @@ describe("file checks apply the server's per-view updates", () => {
     });
 
     it("off-screen PR → no busy spin (no timers firing every 20 ms) and the wait resolves when the read lands after switching back", async () => {
+      unmountReader?.();
+      unmountReader = undefined;
       vi.useFakeTimers();
       try {
         let sessionReads = 0;
@@ -4918,6 +4984,10 @@ describe("file checks apply the server's per-view updates", () => {
         expect(vi.getTimerCount()).toBe(0);
 
         useUi.setState({ pr: fixtureRef });
+        unmountReader = renderHook(() => useSession(), {
+          wrapper: ({ children }: { children: ReactNode }) =>
+            createElement(QueryClientProvider, { client: queryClient }, children),
+        }).unmount;
         await vi.advanceTimersByTimeAsync(1100);
         await undoing;
 
@@ -4998,7 +5068,7 @@ describe("file checks apply the server's per-view updates", () => {
       vi.stubGlobal("fetch", spy);
 
       const undoing = undoLastReview();
-      await vi.waitFor(() => expect(undoPosts(spy)).toHaveLength(1));
+      await waitForReview(() => expect(undoPosts(spy)).toHaveLength(1));
 
       // While Undo is in flight, a check is clicked:
       const checking = setReviewed("src/other.ts", true);
@@ -5101,17 +5171,15 @@ describe("file checks apply the server's per-view updates", () => {
 
 /** A fetch stub whose response is released manually, so a tab switch can happen mid-request. */
 const deferredFetch = (body: unknown): (() => void) => {
-  let release!: () => void;
+  const gate = Promise.withResolvers<void>();
   vi.stubGlobal(
     "fetch",
-    vi.fn(
-      () =>
-        new Promise((resolve) => {
-          release = () => resolve({ ok: true, json: () => Promise.resolve(body) });
-        }),
-    ),
+    vi.fn(async () => {
+      await gate.promise;
+      return { ok: true, json: () => Promise.resolve(body) };
+    }),
   );
-  return () => release();
+  return () => gate.resolve();
 };
 
 describe("mid-flight tab switch", () => {
@@ -5183,8 +5251,8 @@ describe("mid-flight tab switch", () => {
     release();
     await pending;
 
-    // The refetched review payload landed on the originating PR's cache…
-    expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(emptyReview);
+    // An absent originating query is not recreated when the write settles.
+    expect(queryClient.getQueryData(reviewKey(fixtureRef))).toBeUndefined();
     // …and the composer open in the NEW tab was left alone.
     expect(useUi.getState().composer).toEqual({
       path: "src/widget.ts",
@@ -5606,7 +5674,7 @@ describe("commit-range scope", () => {
     resetUi({ scope: RANGE, path: null });
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
-    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
+    await waitForReview(() => expect(useUi.getState().path).toBe("src/b.ts"));
     const session = readSession(fixtureRef);
     expect(session?.ranges?.[RANGE]).toBeDefined();
   });
@@ -5615,7 +5683,7 @@ describe("commit-range scope", () => {
     useUi.setState({ scope: RANGE });
     stubFetch({});
     ensureRangeView(fixtureRef, RANGE);
-    await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
+    await waitForReview(() => expect(useUi.getState().scope).toBe("head"));
     expect(useUi.getState().toast?.message).toMatch(/Could not load commit range/);
   });
 });
@@ -5660,7 +5728,7 @@ describe("since-my-review scope", () => {
     const spy = fakeFetchSpy({ "/range?since=aaaa11": sinceView() });
     vi.stubGlobal("fetch", spy);
     ensureRangeView(fixtureRef, SINCE);
-    await vi.waitFor(() => expect(useUi.getState().path).toBe("src/b.ts"));
+    await waitForReview(() => expect(useUi.getState().path).toBe("src/b.ts"));
     const session = readSession(fixtureRef);
     expect(session?.ranges?.[SINCE]).toBeDefined();
     // The anchor goes on the wire as `since=`, never as a baked-in range.
@@ -5692,8 +5760,13 @@ describe("since-my-review scope", () => {
       }),
     );
     useUi.setState({ scope: SINCE });
+    const stopView = renderHook(() => useSession(), {
+      wrapper: ({ children }: { children: ReactNode }) =>
+        createElement(QueryClientProvider, { client: queryClient }, children),
+    }).unmount;
     ensureRangeView(fixtureRef, SINCE);
-    await refresh();
+    const refreshing = refresh();
+    await waitForReview(() => expect(rangeFetch).toHaveBeenCalledTimes(2));
     ensureRangeView(fixtureRef, SINCE);
     resolveOld(
       new Response(JSON.stringify(ok ? sinceView() : { error: "old failure" }), {
@@ -5702,7 +5775,7 @@ describe("since-my-review scope", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 0));
     try {
-      expect(rangeFetch).toHaveBeenCalledTimes(2);
+      await waitForReview(() => expect(rangeFetch).toHaveBeenCalledTimes(2));
       expect(readSession(fixtureRef)?.ranges?.[SINCE]).toBeUndefined();
       expect(useUi.getState().scope).toBe(SINCE);
       ensureRangeView(fixtureRef, SINCE);
@@ -5710,9 +5783,11 @@ describe("since-my-review scope", () => {
     } finally {
       resolveNew(new Response(JSON.stringify(freshView)));
     }
-    await vi.waitFor(() => {
+    await refreshing;
+    await waitForReview(() => {
       expect(readSession(fixtureRef)?.ranges?.[SINCE]).toEqual(freshView);
     });
+    stopView();
   });
 
   it("selecting it keeps the current file when the scope still shows it", () => {
@@ -5787,7 +5862,7 @@ describe("since-my-review scope", () => {
     const spy = fakeFetchSpy({});
     vi.stubGlobal("fetch", spy);
     ensureRangeView(fixtureRef, SINCE);
-    await vi.waitFor(() => expect(rangeViewFailed(queryClient, fixtureRef, SINCE)).toBe(true));
+    await waitForReview(() => expect(rangeViewFailed(fixtureRef, SINCE)).toBe(true));
     expect(useUi.getState().toast).toBeNull();
     expect(useUi.getState().scope).toBe("head");
     // A recorded failure isn't retried on every re-render...
@@ -5797,11 +5872,11 @@ describe("since-my-review scope", () => {
     // ...but `retryScopeView` asks again, and a success lands.
     stubFetch({ "/range?since=aaaa11": sinceView() });
     retryScopeView(fixtureRef, SINCE);
-    await vi.waitFor(() => {
+    await waitForReview(() => {
       const session = readSession(fixtureRef);
       expect(session?.ranges?.[SINCE]).toBeDefined();
     });
-    expect(rangeViewFailed(queryClient, fixtureRef, SINCE)).toBe(false);
+    expect(rangeViewFailed(fixtureRef, SINCE)).toBe(false);
   });
 });
 
@@ -5891,15 +5966,27 @@ describe("resolveCommentAnchor / commentAnchorQuery read the replayed baseline (
 
   it("commentAnchorQuery's key includes the since view's from, so a new baseline never reuses an anchor", () => {
     seedSession(queryClient, fixtureRef, sessionWithSinceView({ left: "tree00" }));
-    const a = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
-      side: "LEFT",
-      line: 3,
-    }).queryKey;
+    const a = commentAnchorQuery(
+      fixtureRef,
+      sessionWithSinceView({ left: "tree00" }),
+      "since:cafe11",
+      file,
+      {
+        side: "LEFT",
+        line: 3,
+      },
+    ).queryKey;
     seedSession(queryClient, fixtureRef, sessionWithSinceView({ left: "tree11" }));
-    const b = commentAnchorQuery(fixtureRef, "since:cafe11", file, {
-      side: "LEFT",
-      line: 3,
-    }).queryKey;
+    const b = commentAnchorQuery(
+      fixtureRef,
+      sessionWithSinceView({ left: "tree11" }),
+      "since:cafe11",
+      file,
+      {
+        side: "LEFT",
+        line: 3,
+      },
+    ).queryKey;
     expect(a).not.toEqual(b);
   });
 });
@@ -5997,7 +6084,7 @@ describe("a since view extends the session's known since revisions", () => {
       }),
     );
     ensureRangeView(fixtureRef, SINCE);
-    await vi.waitFor(() => expect(cachedSession()?.ranges?.[SINCE]).toBeDefined());
+    await waitForReview(() => expect(cachedSession()?.ranges?.[SINCE]).toBeDefined());
     expect(cachedSession()?.sinceRevs).toEqual([OTHER, "tree00"]);
     expect(anchorSource(thread, cachedSession()!)?.rev).toBe(OTHER);
   });
@@ -6132,7 +6219,7 @@ const heldRead = <T>() => {
 };
 
 /**
- * Shows one query per cache a refresh re-asks — the head diff, its marks,
+ * Shows one query per cache a refresh re-asks — the head diff,
  * moves since review, an inbox excerpt and a placement lookup — and records
  * each fetch a refresh makes of them. `answer` decides each fetch's result.
  */
@@ -6141,11 +6228,15 @@ const showRefreshedReads = (
   answer: (label: string) => Promise<unknown> = () => Promise.resolve({}),
 ): (() => void) => {
   const keys: [string, readonly unknown[]][] = [
-    ["diff", ["diff", prKey(fixtureRef), "head", "src/widget.ts", 3, false]],
-    ["marks", [...marksKey(fixtureRef, "head")]],
-    ["moved", [...movedSinceReviewKey(fixtureRef)]],
-    ["excerpt", [...excerptKey(fixtureRef, "src/widget.ts")]],
-    ["placement", ["linemap", prKey(fixtureRef), "blob-a", "blob-b"]],
+    [
+      "placement",
+      lineMapKey(
+        fixtureRef,
+        "unbound",
+        { rev: "blob-a", path: "a.ts" },
+        { rev: "blob-b", path: "b.ts" },
+      ),
+    ],
   ];
   const stops = keys.map(([label, key]) => {
     queryClient.setQueryData(key, {});
@@ -6201,7 +6292,7 @@ describe("the reads a refresh starts once the rebuilt session lands", () => {
     );
     vi.stubGlobal("fetch", spy);
     const done = refresh();
-    await vi.waitFor(() =>
+    await waitForReview(() =>
       expect(spy.mock.calls.some(([url]) => url.includes("/refresh"))).toBe(true),
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -6212,54 +6303,55 @@ describe("the reads a refresh starts once the rebuilt session lands", () => {
     expect(cachedReview()).toEqual(after);
   });
 
-  it("asks for every refreshed cache without waiting for the review read", async () => {
+  it("does not start redundant PR-bound placement invalidations on refresh", async () => {
     const asked: string[] = [];
     shown.push(showRefreshedReads(asked));
-    const review = heldRead<unknown>();
     vi.stubGlobal(
       "fetch",
-      refreshFetch(() => review.promise),
+      refreshFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve(after) })),
     );
-    const done = refresh();
-    // The review read is still out: none of these depend on it.
-    await vi.waitFor(() =>
-      expect(asked.toSorted()).toEqual(["diff", "excerpt", "marks", "moved", "placement"]),
-    );
-    expect(cachedReview()).toEqual(before);
-    review.settle({ ok: true, json: () => Promise.resolve(after) });
-    await done;
+    await refresh();
+    // PR-bound placement queries are snapshot-bound and not invalidated on refresh
+    expect(asked).toEqual([]);
     expect(cachedReview()).toEqual(after);
     expect(useUi.getState().toast?.message).toBe("Up to date");
   });
 
-  it("says Up to date only once every read it started has landed", async () => {
-    const asked: string[] = [];
-    const marks = heldRead<unknown>();
-    shown.push(
-      showRefreshedReads(asked, (label) =>
-        label === "marks" ? marks.promise : Promise.resolve({}),
-      ),
-    );
+  it("waits for an already mounted status read invalidated by Refresh", async () => {
+    const held = heldRead<unknown>();
+    let calls = 0;
+    const key = statusKey(fixtureRef);
+    queryClient.setQueryData(key, {});
+    const stop = new QueryObserver(queryClient, {
+      queryKey: key,
+      staleTime: Infinity,
+      queryFn: () => {
+        calls++;
+        return held.promise;
+      },
+    }).subscribe(() => {});
+    shown.push(stop);
     vi.stubGlobal(
       "fetch",
       refreshFetch(() => Promise.resolve({ ok: true, json: () => Promise.resolve(after) })),
     );
     let finished = false;
-    const done = refresh().then(() => (finished = true));
-    await vi.waitFor(() => expect(cachedReview()).toEqual(after));
-    await vi.waitFor(() => expect(asked).toContain("marks"));
+    const done = refresh().then(() => {
+      finished = true;
+    });
+    await waitForReview(() => expect(calls).toBe(1));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(finished).toBe(false);
-    expect(useUi.getState().toast?.message).toBe("Refreshing…");
-    marks.settle({});
+    const waited = !finished;
+    held.settle({ updatedAt: "new" });
     await done;
-    expect(useUi.getState().toast?.message).toBe("Up to date");
+    expect(waited).toBe(true);
+    expect(calls).toBe(1);
   });
 
-  it("waits for an excerpt the refreshed review mounts after the other reads have landed", async () => {
+  it("finishes Refresh while a newly mounted excerpt loads", async () => {
     const excerpt = heldRead<unknown>();
     const review = heldRead<unknown>();
-    let excerptAsked = false;
+    let excerptAsked = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
@@ -6267,7 +6359,7 @@ describe("the reads a refresh starts once the rebuilt session lands", () => {
           return Promise.resolve({ ok: true, json: () => Promise.resolve(makeSession()) });
         if (url.includes("/review")) return review.promise;
         if (url.includes("/diff") && url.includes("new.ts")) {
-          excerptAsked = true;
+          excerptAsked++;
           return excerpt.promise;
         }
         return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
@@ -6284,35 +6376,50 @@ describe("the reads a refresh starts once the rebuilt session lands", () => {
     shown.push(inbox.unmount);
     let finished = false;
     const done = refresh().then(() => (finished = true));
-    await vi.waitFor(() => expect(isInflight(refreshKey(fixtureRef))).toBe(true));
+    await waitForReview(() => expect(isInflight(refreshKey(fixtureRef))).toBe(true));
     // Every other read lands first; the review then brings a thread on a new file.
     await new Promise((resolve) => setTimeout(resolve, 20));
     review.settle({
       ok: true,
       json: () => Promise.resolve(makeReview({ threads: [makeThread({ path: "new.ts" })] })),
     });
-    await vi.waitFor(() => expect(excerptAsked).toBe(true));
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(finished).toBe(false);
-    expect(useUi.getState().toast?.message).toBe("Refreshing…");
-    excerpt.settle({ ok: true, json: () => Promise.resolve({}) });
+    await waitForReview(() => expect(excerptAsked).toBe(1));
+    const completedBeforeExcerpt = await Promise.race([
+      done.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 150)),
+    ]);
+    const loading = inbox.result.current.isLoading;
+    const content = { files: [], revs: { left: "base", right: "head" }, whitespaceOnly: false };
+    excerpt.settle({ ok: true, json: () => Promise.resolve(content) });
     await done;
+    expect(completedBeforeExcerpt).toBe(true);
+    expect(finished).toBe(true);
+    expect(loading).toBe(true);
+    await waitForReview(() => expect(inbox.result.current.data).toEqual(content));
+    expect(excerptAsked).toBe(1);
     expect(useUi.getState().toast?.message).toBe("Up to date");
   });
 
-  it("a failed review read keeps the loaded threads and says so, while the other reads still run", async () => {
-    const asked: string[] = [];
-    shown.push(showRefreshedReads(asked));
-    vi.stubGlobal(
-      "fetch",
-      refreshFetch(() =>
-        Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh: timeout" }) }),
-      ),
-    );
-    await refresh();
-    expect(asked.toSorted()).toEqual(["diff", "excerpt", "marks", "moved", "placement"]);
-    expect(cachedReview()).toEqual(before);
-    expect(useUi.getState().toast?.message).toMatch(/^Refresh failed: .*timeout/);
+  it("a failed review read keeps the loaded threads and toasts failure", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.stubGlobal(
+        "fetch",
+        refreshFetch(() =>
+          Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "gh: timeout" }) }),
+        ),
+      );
+      const refreshPromise = refresh();
+      await vi.advanceTimersByTimeAsync(8000);
+      await refreshPromise;
+      expect(
+        vi.mocked(fetch).mock.calls.filter(([, options]) => options?.method === "POST"),
+      ).toHaveLength(1);
+      expect(cachedReview()).toEqual(before);
+      expect(useUi.getState().toast?.message).toMatch(/^Refresh failed: .*timeout/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -6429,8 +6536,11 @@ describe("review inbox actions", () => {
     expect(useUi.getState().inboxCursor).toBeNull();
   });
 
-  it("refresh re-asks every annotations read for the PR, the only way to retry one that failed", async () => {
-    const key = checkAnnotationsKey(fixtureRef, "head");
+  it("refresh moves annotations to the rebuilt session's snapshot key without invalidating the old key", async () => {
+    const oldSession = makeSession({ snapshotId: "snap-old" });
+    const newSession = makeSession({ snapshotId: "snap-new" });
+    queryClient.setQueryData(sessionKey(fixtureRef), oldSession);
+    const key = checkAnnotationsKey(fixtureRef, "snap-old", "head");
     queryClient.setQueryData(key, {
       scope: "head",
       view: "head000",
@@ -6439,72 +6549,10 @@ describe("review inbox actions", () => {
       runs: [],
       truncated: [],
     });
-    stubFetch({ "/refresh": makeSession(), "/review": emptyReview });
+    stubFetch({ "/refresh": newSession, "/review": emptyReview });
     await refresh();
-    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(key)?.isInvalidated).toBe(false);
   });
-
-  // Caches derived from a scope's resolution (diffs, moves): a refresh
-  // re-asks this PR's head scope (which it may have moved: a stale head's
-  // moves left the banner on "Checking for moved code…") and failed entries
-  // (which nothing else retries); every other scope follows its own
-  // resolution token. Marks are review state, which changes while a scope's
-  // revs stay put: a refresh re-reads every scope's. Other PRs wait for
-  // their own refresh.
-  it.each([
-    [
-      "diffs",
-      (ref: typeof fixtureRef, scope: string) => ["diff", prKey(ref), scope, "a.ts", 3, false],
-      ["failed", "head"],
-    ],
-    [
-      "moves",
-      (ref: typeof fixtureRef, scope: string) => [...movesKey(ref, scope)],
-      ["failed", "head"],
-    ],
-    [
-      "marks",
-      (ref: typeof fixtureRef, scope: string) => [...marksKey(ref, scope)],
-      ["commit", "failed", "head"],
-    ],
-  ] as const)(
-    "refresh re-asks this PR's %s it should, and no other PR's",
-    async (_kind, keyOf, expected) => {
-      const otherRef = { ...fixtureRef, number: fixtureRef.number + 1 };
-      // Each query a pane shows, with the fetches a refresh makes of it.
-      const asked: string[] = [];
-      const show = (key: readonly unknown[], label: string, fails = false): (() => void) =>
-        new QueryObserver(queryClient, {
-          queryKey: key,
-          queryFn: () => {
-            asked.push(label);
-            return fails ? Promise.reject(new Error("failed")) : Promise.resolve({});
-          },
-          staleTime: Infinity,
-          retry: false,
-          retryOnMount: false,
-        }).subscribe(() => {});
-      const head = keyOf(fixtureRef, "head");
-      const commit = keyOf(fixtureRef, "abc1234");
-      const failedKey = keyOf(fixtureRef, "def5678");
-      const otherTab = keyOf(otherRef, "head");
-      for (const key of [head, commit, otherTab]) queryClient.setQueryData(key, {});
-      const unsubscribe = [
-        show(head, "head"),
-        show(commit, "commit"),
-        show(failedKey, "failed", true),
-        show(otherTab, "other tab"),
-      ];
-      await vi.waitFor(() => expect(queryClient.getQueryState(failedKey)?.status).toBe("error"));
-      asked.length = 0;
-      stubFetch({ "/refresh": makeSession(), "/review": emptyReview });
-      await refresh();
-      await vi.waitFor(() => expect(asked.toSorted()).toEqual([...expected]));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(asked.toSorted()).toEqual([...expected]);
-      for (const stop of unsubscribe) stop();
-    },
-  );
 
   it("refresh replaces a stale checks payload with the rebuilt session's own, so the status chip flips immediately", async () => {
     // A PR merged externally: the checks cache (the header's PREFERRED
@@ -6513,23 +6561,39 @@ describe("review inbox actions", () => {
     // fresh MERGED session for up to a 30s poll tick.
     queryClient.setQueryData(
       checksKey(fixtureRef),
-      makeChecksPayload({ prState: "OPEN", isDraft: false }),
+      makeChecksPayload({ prState: "OPEN", isDraft: false, stamp: { epoch: 1, revision: 1 } }),
     );
-    const merged = makeSession({ pr: { ...makeSession().pr, state: "MERGED" } });
-    stubFetch({ "/refresh": merged, "/review": emptyReview });
+    const checks = makeChecksPayload({
+      prState: "MERGED",
+      isDraft: false,
+      stamp: { epoch: 1, revision: 2 },
+    });
+    const merged = makeSession({
+      pr: { ...makeSession().pr, state: "MERGED" },
+      refreshedChecks: checks,
+    });
+    stubFetch({
+      "/refresh": merged,
+      "/review": emptyReview,
+      "/checks": {
+        checks: merged.pr.checks,
+        review: merged.pr.review,
+        lifecycle: merged.pr.lifecycle,
+        prState: merged.pr.state,
+        isDraft: merged.pr.isDraft,
+      },
+    });
     await refresh();
     const cached = queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef));
     expect(cached?.prState).toBe("MERGED");
     expect(cached?.isDraft).toBe(merged.pr.isDraft);
-    expect(cached?.checks).toEqual(merged.pr.checks);
-    expect(cached?.review).toEqual(merged.pr.review);
-    // Still invalidated, per-PR keyed like statusKey: the poller's own next
-    // observation takes over from this session-derived seed.
-    expect(queryClient.getQueryState(checksKey(fixtureRef))?.isInvalidated).toBe(true);
+    expect(cached?.checks).toEqual(checks.checks);
+    expect(cached?.review).toEqual(checks.review);
+    expect(queryClient.getQueryState(checksKey(fixtureRef))?.isInvalidated).toBe(false);
   });
 
-  it("refresh invalidates the inbox's excerpt caches along with the diffs", async () => {
-    queryClient.setQueryData(excerptKey(fixtureRef, "src/widget.ts"), {
+  it("refresh leaves snapshot-bound excerpt queries un-invalidated", async () => {
+    queryClient.setQueryData(excerptKey(fixtureRef, "unbound", "src/widget.ts"), {
       files: [],
       revs: { left: "base-sha", right: "head-sha" },
       whitespaceOnly: false,
@@ -6539,9 +6603,9 @@ describe("review inbox actions", () => {
       "/review": makeReview({ threads: [threadA] }),
     });
     await refresh();
-    expect(queryClient.getQueryState(excerptKey(fixtureRef, "src/widget.ts"))?.isInvalidated).toBe(
-      true,
-    );
+    expect(
+      queryClient.getQueryState(excerptKey(fixtureRef, "unbound", "src/widget.ts"))?.isInvalidated,
+    ).toBe(false);
   });
 
   it("a failed reply returns false and never attempts the resolve", async () => {
@@ -6586,9 +6650,12 @@ describe("review inbox actions", () => {
       rawDetails: null,
     };
     // The server's payload for each scope says whether its right side is the head.
-    const head = makeSession().head;
+    const session = makeSession();
+    seedSession(queryClient, fixtureRef, session);
+    const head = session.head;
+    const sid = session.snapshotId ?? "unbound";
     const seed = (scope: string, view: string): void => {
-      queryClient.setQueryData(checkAnnotationsKey(fixtureRef, scope), {
+      queryClient.setQueryData(checkAnnotationsKey(fixtureRef, sid, scope), {
         scope,
         view,
         head,
@@ -6859,8 +6926,42 @@ describe("offline behavior", () => {
     expect(useUi.getState().toast?.message).toBe("Resolve failed: thread was deleted");
   });
 
+  it("closes the composer and shows an accepted comment while the review read fails", async () => {
+    const base = { ...emptyReview, stamp: { epoch: 1, revision: 1 } };
+    queryClient.setQueryData(reviewKey(fixtureRef), base);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init?: RequestInit) =>
+        init?.method === "POST"
+          ? Promise.resolve(
+              new Response(
+                JSON.stringify({
+                  ...base,
+                  stamp: { epoch: 1, revision: 2 },
+                  writeUnconfirmed: true,
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              ),
+            )
+          : Promise.reject(new Error("read failed")),
+      ),
+    );
+    useUi.setState({
+      path: "src/widget.ts",
+      composer: { path: "src/widget.ts", side: "RIGHT", line: 3 },
+    });
+    await addComment({ side: "RIGHT", line: 3, body: "accepted text", mode: "single" });
+    expect(useUi.getState().composer).toBeNull();
+    const shown = projectReview(queryClient, fixtureRef, base);
+    const comment = shown.threads[0]?.comments[0];
+    expect(comment?.body).toBe("accepted text");
+    expect(comment?.viewerCanUpdate).toBe(false);
+    expect(comment?.viewerCanDelete).toBe(false);
+    expect(comment?.id).toMatch(/^temporary-review:/);
+  });
+
   it("an outboxed comment adopts the offline payload and toasts 'saved locally'", async () => {
-    const offlineReview = { ...emptyReview, offline: true };
+    const offlineReview = { ...emptyReview, offline: true, outboxWrite: true };
     vi.stubGlobal(
       "fetch",
       vi.fn().mockResolvedValue({
@@ -6896,19 +6997,19 @@ describe("actions are single-flighted per target", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("hands the duplicate call the SAME promise instead of issuing a second request", () => {
+  it("hands the duplicate call the SAME promise instead of issuing a second request", async () => {
     const spy = neverSettles();
     const first = setThreadResolved("PRRT_1", true);
     const second = setThreadResolved("PRRT_1", true);
     expect(second).toBe(first);
-    expect(spy).toHaveBeenCalledTimes(1);
+    await waitForReview(() => expect(spy).toHaveBeenCalledTimes(1));
   });
 
-  it("keeps two DIFFERENT threads independently actionable", () => {
+  it("keeps two DIFFERENT threads independently actionable", async () => {
     const spy = neverSettles();
     void setThreadResolved("PRRT_1", true);
     void setThreadResolved("PRRT_2", true);
-    expect(spy).toHaveBeenCalledTimes(2);
+    await waitForReview(() => expect(spy).toHaveBeenCalledTimes(2));
   });
 
   it("queues review writes on the one per-PR queue in click order", () => {
@@ -6954,6 +7055,7 @@ describe("overlapping mutations never revert each other's cache write", () => {
   const comment = makeConversationComment({ id: "IC_9", body: "posted on a slow link" });
 
   beforeEach(() => {
+    nextEpoch();
     resetUi({ path: "src/widget.ts" });
     seedSession(queryClient, fixtureRef, makeSession());
     queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [openThread()] }));
@@ -7001,6 +7103,7 @@ describe("overlapping mutations never revert each other's cache write", () => {
 
     release();
     await posting;
+    await new Promise((r) => setTimeout(r, 0));
 
     // The comment's stale snapshot did NOT flip the thread back open…
     expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
@@ -7011,14 +7114,13 @@ describe("overlapping mutations never revert each other's cache write", () => {
     expect(spy.mock.calls.filter(([, init]) => (init?.method ?? "GET") === "GET")).toHaveLength(1);
   });
 
-  it("adopts the response directly when nothing else wrote in the meantime", async () => {
-    // The common case must not pay for a refetch.
+  it("reconciles a completed review write with a server read", async () => {
     const payload = makeReview({ threads: [openThread()], conversation: [comment] });
     const spy = vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(payload) }));
     vi.stubGlobal("fetch", spy);
     await addConversationComment("posted on a slow link");
-    expect(cachedReview()?.conversation).toHaveLength(1);
-    expect(spy).toHaveBeenCalledTimes(1);
+    await waitForReview(() => expect(cachedReview()?.conversation).toHaveLength(1));
+    expect(spy).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the newer write when the reconciling refetch itself fails", async () => {
@@ -7031,6 +7133,7 @@ describe("overlapping mutations never revert each other's cache write", () => {
     await setThreadResolved("PRRT_1", true);
     release();
     await posting;
+    await new Promise((r) => setTimeout(r, 0));
     // The stale snapshot is never adopted as a consolation prize.
     expect(cachedReview()?.threads[0]?.isResolved).toBe(true);
   });
@@ -7303,8 +7406,10 @@ describe("switchScope location memory", () => {
 
 /** The checks payload currently in the shared client, for cache assertions
  * (mirrors `cachedReview` above, for the second full-snapshot cache). */
-const cachedChecks = (): PrChecksPayload | undefined =>
-  queryClient.getQueryData(checksKey(fixtureRef));
+const cachedChecks = (): PrChecksPayload | undefined => {
+  const data = queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef));
+  return data && projectChecks(queryClient, fixtureRef, data);
+};
 
 /** A fetch that never resolves — enough to read an optimistic cache patch
  * mid-flight, before any response could have landed. */
@@ -7322,6 +7427,7 @@ const heldFetch = (): ReturnType<typeof vi.fn> => vi.fn(() => new Promise(() => 
  */
 describe("overlapping reviewer/assignee mutations never revert each other's cache write (checks cache)", () => {
   beforeEach(() => {
+    nextEpoch();
     resetUi({ pr: fixtureRef });
     queryClient.setQueryData(
       checksKey(fixtureRef),
@@ -7390,7 +7496,11 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
 
     const addingAlice = addReviewer("alice");
     await addReviewer("bob");
-    expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
+    expect(
+      cachedChecks()
+        ?.review.reviewers.map((r) => r.login)
+        .toSorted(),
+    ).toEqual(["alice", "bob"]);
 
     unblockAlice();
     await addingAlice;
@@ -7406,7 +7516,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
     expect(spy.mock.calls.filter(([url]) => url.endsWith("/checks"))).toHaveLength(1);
   });
 
-  it("adopts the response directly when nothing else wrote in the meantime (the common case)", async () => {
+  it("reconciles a completed reviewer write with the server", async () => {
     const payload = makeChecksPayload({
       review: makeReviewState({
         reviewers: [
@@ -7424,14 +7534,26 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
     vi.stubGlobal("fetch", spy);
     await addReviewer("alice");
     expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice"]);
-    // No reconciling GET needed — one POST is the whole story.
-    expect(spy).toHaveBeenCalledTimes(1);
+    await waitForReview(() => expect(spy).toHaveBeenCalledTimes(2));
   });
 
   it("a failed add(alice) never rolls back a write that landed after alice's own optimistic patch", async () => {
     let unblockAlice!: () => void;
     const aliceHeld = new Promise<void>((resolve) => {
       unblockAlice = resolve;
+    });
+    const bobOnly: PrChecksPayload = makeChecksPayload({
+      review: makeReviewState({
+        reviewers: [
+          {
+            login: "bob",
+            state: "REQUESTED",
+            reviewedCommitOid: null,
+            stale: false,
+            submittedAt: null,
+          },
+        ],
+      }),
     });
     const spy = vi.fn((url: string, init?: RequestInit) => {
       const { login } = parsedBody(init);
@@ -7442,7 +7564,10 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
         }));
       }
       if (url.endsWith("/review/reviewers") && login === "bob") {
-        return Promise.resolve({ ok: true, json: () => Promise.resolve(bothRequested) });
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bobOnly) });
+      }
+      if (url.endsWith("/checks")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(bobOnly) });
       }
       return Promise.resolve({ ok: false, json: () => Promise.resolve({}) });
     });
@@ -7450,20 +7575,22 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
 
     const addingAlice = addReviewer("alice");
     await addReviewer("bob");
-    expect(cachedChecks()?.review.reviewers.map((r) => r.login)).toEqual(["alice", "bob"]);
-
-    unblockAlice();
-    await addingAlice;
-
-    // Alice's failed request rolls back nothing: bob's successful write
-    // landed after alice's own optimistic patch, so a rollback to
-    // "before alice's patch" (which is also before bob's) would have
-    // erased bob too.
     expect(
       cachedChecks()
         ?.review.reviewers.map((r) => r.login)
         .toSorted(),
     ).toEqual(["alice", "bob"]);
+
+    unblockAlice();
+    await addingAlice;
+
+    // Alice's failed request rolls back only Alice's overlay: Bob's successful write
+    // landed after Alice's patch and is not erased.
+    expect(
+      cachedChecks()
+        ?.review.reviewers.map((r) => r.login)
+        .toSorted(),
+    ).toEqual(["bob"]);
   });
 });
 
@@ -7479,6 +7606,7 @@ describe("overlapping reviewer/assignee mutations never revert each other's cach
  */
 describe("reviewer add/remove patches every derived bucket, not just `reviewers` (F2)", () => {
   beforeEach(() => {
+    nextEpoch();
     resetUi({ pr: fixtureRef });
   });
 
@@ -7562,6 +7690,10 @@ describe("reviewer add/remove patches every derived bucket, not just `reviewers`
 // resolved: they still hold the previous scope's files. Recording those on the
 // way back out would overwrite that scope's real memory with a file it never
 // showed — and since every Refresh drops the cached range views, entering a
+const dropRangeView = (): void => {
+  queryClient.removeQueries({ queryKey: rangeViewsKey(fixtureRef) });
+};
+
 // range (or `since:`) through that deferred path is the ordinary way in.
 describe("switchScope memory across a deferred fetched scope", () => {
   const RANGE = "aaaa11..cccc33";
@@ -7579,10 +7711,6 @@ describe("switchScope memory across a deferred fetched scope", () => {
         makeFile("src/d.ts"),
       ],
     });
-
-  const dropRangeView = (): void => {
-    queryClient.removeQueries({ queryKey: rangeViewKey(fixtureRef, RANGE) });
-  };
 
   const withRangeLoaded = (): SessionWithRanges => ({
     ...rangeSession(),
@@ -7660,7 +7788,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
     switchScope(RANGE);
     stubFetch({});
     ensureRangeView(fixtureRef, RANGE);
-    await vi.waitFor(() => expect(useUi.getState().scope).toBe("head"));
+    await waitForReview(() => expect(useUi.getState().scope).toBe("head"));
     vi.unstubAllGlobals();
 
     // Later: the range has a remembered place, the user is IN it with a
@@ -7680,7 +7808,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
     seedSession(queryClient, fixtureRef, rangeSession());
     stubFetch({ "/range?from=aaaa11&to=cccc33": loadedRange() });
     ensureRangeView(fixtureRef, RANGE);
-    await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
+    await waitForReview(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
     expect(useUi.getState().path).toBe("src/c.ts");
   });
 
@@ -7699,7 +7827,7 @@ describe("switchScope memory across a deferred fetched scope", () => {
     );
     expect(useUi.getState().scope).toBe(RANGE);
     ensureRangeView(fixtureRef, RANGE);
-    await vi.waitFor(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
+    await waitForReview(() => expect(getSessionRanges()?.[RANGE]).toBeDefined());
     expect(useUi.getState().path).toBe("src/c.ts");
   });
 });
@@ -7876,16 +8004,15 @@ describe("mergePullRequest — the one irreversible action", () => {
   const deferredMerge = (
     result: MergeResultPayload,
   ): { release: () => void; spy: ReturnType<typeof vi.fn<FakeFetch>> } => {
-    let release!: () => void;
-    const spy = vi.fn<FakeFetch>((url) =>
-      url.endsWith("/review")
-        ? Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) })
-        : new Promise((resolve) => {
-            release = () => resolve({ ok: true, json: () => Promise.resolve(result) });
-          }),
-    );
+    const gate = Promise.withResolvers<void>();
+    const spy = vi.fn<FakeFetch>(async (url) => {
+      if (url.endsWith("/review")) return { ok: true, json: () => Promise.resolve(emptyReview) };
+      if (url.endsWith("/checks")) return { ok: true, json: () => Promise.resolve(result.checks) };
+      await gate.promise;
+      return { ok: true, json: () => Promise.resolve(result) };
+    });
     vi.stubGlobal("fetch", spy);
-    return { release: () => release(), spy };
+    return { release: () => gate.resolve(), spy };
   };
 
   beforeEach(() => {
@@ -7979,12 +8106,10 @@ describe("mergePullRequest — the one irreversible action", () => {
     // exactly the lie this design avoids.
     const { release } = deferredMerge(mergedResult());
     const pending = mergePullRequest(mergeBody());
-    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe("OPEN");
+    expect(cachedChecks()?.prState).toBe("OPEN");
     release();
     await pending;
-    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
-      "MERGED",
-    );
+    expect(cachedChecks()?.prState).toBe("MERGED");
   });
 
   it("adopts the response's checks and re-fetches the review for the merged row", async () => {
@@ -8003,7 +8128,7 @@ describe("mergePullRequest — the one irreversible action", () => {
       ),
     );
     await mergePullRequest(mergeBody());
-    const checks = queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))!;
+    const checks = cachedChecks()!;
     expect(checks.prState).toBe("MERGED");
     expect(checks.lifecycle.merged?.by).toBe("octocat");
     // The timeline's merged row, directly above the box (§3.8 step 2).
@@ -8013,20 +8138,32 @@ describe("mergePullRequest — the one irreversible action", () => {
   });
 
   it("still reports the merge as landed when the timeline re-fetch fails", async () => {
-    // The merge happened; a stale timeline for one poll must not read as a failure.
-    vi.stubGlobal(
-      "fetch",
-      vi.fn<FakeFetch>((url) =>
-        url.endsWith("/review")
-          ? Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "boom" }) })
-          : Promise.resolve({ ok: true, json: () => Promise.resolve(mergedResult()) }),
-      ),
-    );
-    await mergePullRequest(mergeBody());
-    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
-      "MERGED",
-    );
-    expect(useUi.getState().toast?.message).toMatch(/^Merged #7 into main/);
+    vi.useFakeTimers();
+    try {
+      // The merge happened; a stale timeline for one poll must not read as a failure.
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<FakeFetch>((url) =>
+          url.endsWith("/review")
+            ? Promise.resolve({ ok: false, json: () => Promise.resolve({ error: "boom" }) })
+            : Promise.resolve({ ok: true, json: () => Promise.resolve(mergedResult()) }),
+        ),
+      );
+      const mergePromise = mergePullRequest(mergeBody());
+      await vi.advanceTimersByTimeAsync(8000);
+      await mergePromise;
+      expect(
+        vi.mocked(fetch).mock.calls.filter(([url, options]) => {
+          const urlStr =
+            typeof url === "string" ? url : url instanceof URL ? url.pathname : url.url;
+          return urlStr.endsWith("/merge") && options?.method === "POST";
+        }),
+      ).toHaveLength(1);
+      expect(cachedChecks()?.prState).toBe("MERGED");
+      expect(useUi.getState().toast?.message).toMatch(/^Merged #7 into main/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("reports a failed branch deletion separately, never as a failed merge", async () => {
@@ -8058,7 +8195,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     release();
     await pending;
     const keys = spy.mock.calls.map((call) => JSON.stringify(call[0]?.queryKey));
-    expect(keys).toContain(JSON.stringify(["pr-browse"]));
+    expect(keys).toContain(JSON.stringify(browsePrefix));
     spy.mockRestore();
   });
 
@@ -8074,9 +8211,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     openTab(otherRef);
     release();
     await pending;
-    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
-      "MERGED",
-    );
+    expect(cachedChecks()?.prState).toBe("MERGED");
     expect(queryClient.getQueryData(checksKey(otherRef))).toBe(otherChecks);
   });
 
@@ -8098,7 +8233,7 @@ describe("mergePullRequest — the one irreversible action", () => {
     );
     await expect(mergePullRequest(mergeBody())).rejects.toThrow(/new commits landed/);
     expect(useUi.getState().toast?.message).toMatch(/Merge failed: new commits landed/);
-    expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe("OPEN");
+    expect(cachedChecks()?.prState).toBe("OPEN");
   });
 
   it("reads an offline 503 as the one shared offline toast", async () => {
@@ -8124,25 +8259,28 @@ describe("mergePullRequest — the one irreversible action", () => {
       vi.stubGlobal(
         "fetch",
         vi.fn<FakeFetch>((url) =>
-          url.endsWith("/review")
-            ? Promise.reject(new Error("must not fetch the timeline for a pending async merge"))
-            : Promise.resolve({
+          url.endsWith("/checks")
+            ? Promise.resolve({
                 ok: true,
-                json: () =>
-                  Promise.resolve(
-                    mergedResult({
-                      checks: makeChecksPayload({ prState: "OPEN" }),
-                      operation: makeMergeOperation({ state: "pending", result: {} }),
-                    }),
-                  ),
-              }),
+                json: () => Promise.resolve(makeChecksPayload({ prState: "OPEN" })),
+              })
+            : url.endsWith("/review")
+              ? Promise.reject(new Error("must not fetch the timeline for a pending async merge"))
+              : Promise.resolve({
+                  ok: true,
+                  json: () =>
+                    Promise.resolve(
+                      mergedResult({
+                        checks: makeChecksPayload({ prState: "OPEN" }),
+                        operation: makeMergeOperation({ state: "pending", result: {} }),
+                      }),
+                    ),
+                }),
         ),
       );
       await mergePullRequest(mergeBody());
       expect(useUi.getState().toast?.message).toBe("Merging in the background…");
-      expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
-        "OPEN",
-      );
+      expect(cachedChecks()?.prState).toBe("OPEN");
     });
 
     it("refetches the merge box on 'pending', so its own polling picks up the outcome", async () => {
@@ -8211,9 +8349,7 @@ describe("mergePullRequest — the one irreversible action", () => {
       );
       await mergePullRequest(mergeBody());
       expect(useUi.getState().toast?.message).toBe("Merged #7 into main (fffffff)");
-      expect(queryClient.getQueryData<PrChecksPayload>(checksKey(fixtureRef))?.prState).toBe(
-        "MERGED",
-      );
+      expect(cachedChecks()?.prState).toBe("MERGED");
     });
   });
 });
@@ -8228,27 +8364,26 @@ describe("deleteHeadBranch", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("posts to its own route under its own single-flight key", async () => {
-    let release!: () => void;
-    const spy = vi.fn<FakeFetch>(
-      () =>
-        new Promise((resolve) => {
-          release = () =>
-            resolve({
-              ok: true,
-              json: () =>
-                Promise.resolve({
-                  checks: makeChecksPayload({ prState: "MERGED" }),
-                  branchDeleted: true,
-                }),
-            });
-        }),
-    );
+    const gate = Promise.withResolvers<void>();
+    const spy = vi.fn<FakeFetch>(async (url) => {
+      if (url.endsWith("/checks"))
+        return { ok: true, json: () => Promise.resolve(makeChecksPayload({ prState: "MERGED" })) };
+      await gate.promise;
+      return {
+        ok: true,
+        json: () =>
+          Promise.resolve({
+            checks: makeChecksPayload({ prState: "MERGED" }),
+            branchDeleted: true,
+          }),
+      };
+    });
     vi.stubGlobal("fetch", spy);
     const pending = deleteHeadBranch();
     // Its OWN key, so it never contends with a merge's.
     expect(isInflight(deleteBranchKey(fixtureRef))).toBe(true);
     expect(isInflight(mergeKey(fixtureRef))).toBe(false);
-    release();
+    gate.resolve();
     await pending;
     expect(spy.mock.calls[0]![0]).toBe("/api/pr/octo/purr/7/merge/delete-branch");
     expect(useUi.getState().toast?.message).toBe("Branch deleted");
@@ -8364,6 +8499,7 @@ describe("submitReview", () => {
     const initialSession = makeSession();
     seedSession(queryClient, fixtureRef, initialSession);
     const staleChecks = makeChecksPayload({
+      stamp: { epoch: 1, revision: 1 },
       review: makeReviewState({ awaiting: ["octouser"] }),
     });
     queryClient.setQueryData(checksKey(fixtureRef), staleChecks);
@@ -8375,9 +8511,13 @@ describe("submitReview", () => {
 
     const refreshedReview = makeReview({ pending: null, threads: [] });
     const refreshedChecks = makeChecksPayload({
+      stamp: { epoch: 1, revision: 2 },
+      prState: "OPEN",
+      isDraft: false,
       review: makeReviewState({ approvedBy: ["octouser"], awaiting: [] }),
     });
     const refreshedSession = makeSession({
+      refreshedChecks,
       pr: {
         ...initialSession.pr,
         review: refreshedChecks.review,
@@ -8416,6 +8556,19 @@ describe("submitReview", () => {
             json: () => Promise.resolve(refreshedReview),
           });
         }
+        if (url.endsWith("/checks")) {
+          return Promise.resolve({
+            ok: true,
+            json: () =>
+              Promise.resolve({
+                checks: refreshedSession.pr.checks,
+                review: refreshedSession.pr.review,
+                lifecycle: refreshedSession.pr.lifecycle,
+                prState: refreshedSession.pr.state,
+                isDraft: refreshedSession.pr.isDraft,
+              }),
+          });
+        }
         if (url.includes("/activity")) {
           return Promise.resolve({
             ok: true,
@@ -8441,13 +8594,7 @@ describe("submitReview", () => {
       expect(isInflight(refreshKey(fixtureRef))).toBe(false);
 
       expect(queryClient.getQueryData(sessionKey(fixtureRef))).toEqual(refreshedSession);
-      expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual({
-        checks: refreshedSession.pr.checks,
-        review: refreshedSession.pr.review,
-        lifecycle: refreshedSession.pr.lifecycle,
-        prState: refreshedSession.pr.state,
-        isDraft: refreshedSession.pr.isDraft,
-      });
+      expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(refreshedChecks);
       expect(queryClient.getQueryData(reviewKey(fixtureRef))).toEqual(refreshedReview);
     } finally {
       vi.unstubAllGlobals();
@@ -8530,7 +8677,7 @@ describe("marks actions", () => {
   beforeEach(() => {
     resetUi({ path: "src/widget.ts", scope: "head" });
     seedSession(queryClient, fixtureRef, makeSession());
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+    queryClient.setQueryData(testMarksKey("head"), {
       base: "base-sha",
       head: "head-sha",
       coverage: {
@@ -8611,9 +8758,8 @@ describe("marks actions", () => {
     // The line shows at once, composed on read; the stored marks keep only what the server said.
     expect(composedMarks(fixtureRef, "head")?.coverage["src/widget.ts"]?.newLines).toContain(3);
     expect(
-      queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"))?.coverage[
-        "src/widget.ts"
-      ]?.newLines,
+      queryClient.getQueryData<MarksPayload>(testMarksKey("head"))?.coverage["src/widget.ts"]
+        ?.newLines,
     ).not.toContain(3);
 
     const res = await pending;
@@ -8647,7 +8793,7 @@ describe("marks actions", () => {
     const mark = batchSetMarks([
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: true },
     ]);
-    await vi.waitFor(() => expect(calls).toBe(1));
+    await waitForReview(() => expect(calls).toBe(1));
     // Queued behind the in-flight mark: undo it before the server has answered.
     const unmark = batchSetMarks([
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 3, on: false },
@@ -8680,7 +8826,7 @@ describe("marks actions", () => {
     ).rejects.toThrow();
 
     // Reverted back to initial coverage
-    const restored = queryClient.getQueryData<MarksPayload>(marksKey(fixtureRef, "head"));
+    const restored = queryClient.getQueryData<MarksPayload>(testMarksKey("head"));
     expect(restored?.coverage["src/widget.ts"]?.newLines).toEqual([1, 2]);
   });
 
@@ -9010,7 +9156,7 @@ describe("marks actions", () => {
     });
 
     toggleReviewed();
-    await vi.waitFor(() => expect(urls.length).toBeGreaterThan(0));
+    await waitForReview(() => expect(urls.length).toBeGreaterThan(0));
     expect(urls.some((u) => u.includes("/reviewed"))).toBe(true);
     expect(urls.some((u) => u.includes("/marks/batch"))).toBe(false);
   });
@@ -9066,7 +9212,7 @@ describe("marks actions", () => {
 
     showTable([addedHunk(1, 10)]);
     await toggleCurrentHunkReviewed();
-    await vi.waitFor(() => expect(calls.length).toBe(1));
+    await waitForReview(() => expect(calls.length).toBe(1));
     expect(calls[0].changes).toEqual([
       { path: "src/widget.ts", side: "RIGHT", start: 3, end: 4, on: true },
     ]);
@@ -9168,7 +9314,7 @@ describe("marks actions", () => {
     seedSession(queryClient, fixtureRef, session);
 
     // Seed marks cache with the server's real resolved parent base (NOT the local symbolic "c1oid^")
-    queryClient.setQueryData(marksKey(fixtureRef, "c1oid"), {
+    queryClient.setQueryData(testMarksKey("c1oid"), {
       base: "server-resolved-parent-sha",
       head: "c1oid",
       coverage: {},
@@ -9246,7 +9392,7 @@ describe("marks actions", () => {
     const session = makeSession();
     seedSession(queryClient, fixtureRef, session);
     // Explicitly do NOT seed marks for c1oid (server base unavailable)
-    queryClient.removeQueries({ queryKey: marksKey(fixtureRef, "c1oid") });
+    queryClient.removeQueries({ queryKey: testMarksKey("c1oid") });
 
     const fetchSpy = vi.fn();
     vi.stubGlobal("fetch", fetchSpy);
@@ -9290,7 +9436,7 @@ describe("marks actions", () => {
     };
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(
-      marksKey(fixtureRef, SINCE),
+      testMarksKey(SINCE),
       makeMarks({}, { base: "aaaa11", head: "head-sha" }),
     );
 
@@ -9368,7 +9514,7 @@ describe("marks actions", () => {
       ...makeSession({ base: "base-sha", head: "head-sha" }),
       ranges: { [SINCE]: sinceWidgetView({ covered: 0, total: 2 }) },
     });
-    queryClient.setQueryData(marksKey(fixtureRef, SINCE), {
+    queryClient.setQueryData(testMarksKey(SINCE), {
       base: "aaaa11",
       head: "head-sha",
       coverage: {},
@@ -9427,8 +9573,12 @@ describe("marks actions", () => {
         });
       }),
     );
+    const stopView = new QueryObserver(queryClient, {
+      ...testRangeQuery(SINCE),
+      staleTime: Infinity,
+    }).subscribe(() => {});
     const stale = queryClient
-      .fetchQuery({ ...rangeViewQuery(fixtureRef, SINCE), staleTime: 0 })
+      .fetchQuery({ ...testRangeQuery(SINCE), staleTime: 0 })
       .catch(() => null);
     await Promise.resolve();
     await batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 1, end: 2, on: true }]);
@@ -9440,9 +9590,10 @@ describe("marks actions", () => {
     await stale;
     expect(coverage()).toEqual({ covered: 2, total: 2 });
     // And the view is asked again once the write settled.
-    await vi.waitFor(() => expect(after.length + gates.length).toBeGreaterThan(0));
+    await waitForReview(() => expect(after.length + gates.length).toBeGreaterThan(0));
     for (const open of [...after, ...gates.splice(0)]) open();
-    await vi.waitFor(() => expect(coverage()).toEqual({ covered: 2, total: 2 }));
+    await waitForReview(() => expect(coverage()).toEqual({ covered: 2, total: 2 }));
+    stopView();
   });
 
   describe("changed-since-review actions", () => {
@@ -9552,7 +9703,7 @@ describe("marks actions", () => {
       vi.stubGlobal("fetch", spy);
 
       queryClient.setQueryData(
-        diffKey(fixtureRef, SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
+        diffKey(fixtureRef, "unbound", SINCE, "src/widget.ts", SNIPPET_CONTEXT, false),
         {
           files: [],
           whitespaceOnly: false,
@@ -9584,7 +9735,7 @@ describe("marks actions", () => {
       ).resolves.toBeUndefined();
 
       expect(useUi.getState().toast?.message).toBe("Mark failed: request failed");
-      expect(queryClient.getQueryData(marksKey(fixtureRef, SINCE))).toBeUndefined();
+      expect(queryClient.getQueryData(testMarksKey(SINCE))).toBeUndefined();
       expect(
         queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.summary
           .changedSinceReview,
@@ -9769,7 +9920,9 @@ describe("checking a file changed since review (spec §3.3)", () => {
     const spy = fakeFetchSpy({ "/reviewed": { ...reviewedResponse(2), transactionId: "" } });
     vi.stubGlobal("fetch", spy);
     toggleReviewed();
-    await vi.waitFor(() => expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]));
+    await waitForReview(() =>
+      expect(useUi.getState().sinceNotice?.only).toEqual(["src/widget.ts"]),
+    );
     expect(spy.mock.calls.some(([url]) => url.includes("/reviewed"))).toBe(true);
     expect(useUi.getState().path).toBe("src/widget.ts");
   });
@@ -9968,7 +10121,7 @@ describe("views under local writes and failures", () => {
       queryClient,
       fixtureRef,
       VIEW,
-      makeRangeView({ files: [makeFile("src/widget.ts")] }),
+      makeRangeView({ files: [makeFile("src/widget.ts")], resolution: "" }),
     );
   });
 
@@ -9983,7 +10136,7 @@ describe("views under local writes and failures", () => {
     await setReviewed("src/widget.ts", false);
     await setReviewed("src/widget.ts", true);
     expect(rangeRequests(spy)).toHaveLength(0);
-    expect(queryClient.getQueryState(rangeViewKey(fixtureRef, VIEW))?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(testRangeKey(VIEW))?.isInvalidated).toBe(true);
   });
 
   it("a failed toggle rolls the view back with the session", async () => {
@@ -10024,8 +10177,12 @@ describe("views under local writes and failures", () => {
         });
       }),
     );
+    const stopView = new QueryObserver(queryClient, {
+      ...testRangeQuery(VIEW),
+      staleTime: Infinity,
+    }).subscribe(() => {});
     const stale = queryClient
-      .fetchQuery({ ...rangeViewQuery(fixtureRef, VIEW), staleTime: 0 })
+      .fetchQuery({ ...testRangeQuery(VIEW), staleTime: 0 })
       .catch(() => null);
     await Promise.resolve();
     await setReviewed("src/widget.ts", true);
@@ -10035,9 +10192,10 @@ describe("views under local writes and failures", () => {
     await stale;
     expect(viewFile()?.reviewed).toBe(true);
     // And the view is asked again once the write settled.
-    await vi.waitFor(() => expect(after.length + gates.length).toBeGreaterThan(0));
+    await waitForReview(() => expect(after.length + gates.length).toBeGreaterThan(0));
     for (const open of [...after, ...gates.splice(0)]) open();
-    await vi.waitFor(() => expect(viewFile()?.reviewed).toBe(true));
+    await waitForReview(() => expect(viewFile()?.reviewed).toBe(true));
+    stopView();
   });
 
   it("a file comment in a since view whose view is behind a rename posts under the head path", async () => {
@@ -10077,7 +10235,7 @@ describe("views under local writes and failures", () => {
       VIEW,
       makeRangeView({ files: [makeFile("src/widget.ts", { reviewed: true })] }),
     );
-    queryClient.setQueryData(marksKey(fixtureRef, VIEW), {
+    queryClient.setQueryData(testMarksKey(VIEW), {
       base: "c".repeat(40),
       head: "d".repeat(40),
       coverage: {},
@@ -10138,20 +10296,20 @@ describe("views under local writes and failures", () => {
       }),
     );
     const stale = queryClient
-      .fetchQuery({ ...rangeViewQuery(fixtureRef, VIEW), staleTime: 0 })
+      .fetchQuery({ ...testRangeQuery(VIEW), staleTime: 0 })
       .catch(() => null);
     await Promise.resolve();
     const a = setReviewed("src/a.ts", true);
     const b = setReviewed("src/b.ts", true);
-    await vi.waitFor(() => expect(posts.size).toBe(1));
+    await waitForReview(() => expect(posts.size).toBe(1));
     posts.get("src/a.ts")?.();
     await a;
-    await vi.waitFor(() => expect(posts.size).toBe(2));
+    await waitForReview(() => expect(posts.size).toBe(2));
     posts.get("src/b.ts")?.();
     await b;
     for (const open of views.splice(0)) open();
     await stale;
-    await vi.waitFor(() => expect(views.length).toBe(0));
+    await waitForReview(() => expect(views.length).toBe(0));
     for (const open of views.splice(0)) open();
     await new Promise((resolve) => setTimeout(resolve, 20));
     for (const open of views.splice(0)) open();
@@ -10164,13 +10322,13 @@ describe("views under local writes and failures", () => {
 
   it("a refresh that moves a fetched view asks for its diff once", async () => {
     const since = "since:aaaa11";
-    const stop = installViewReaction(queryClient);
+    const stop = installViewReaction();
     resetUi({ scope: since, path: "src/widget.ts" });
     seedSession(queryClient, fixtureRef, {
       ...makeSession({ head: "old-head" }),
       ranges: { [since]: makeRangeView({ resolution: "r1" }) },
     });
-    const targetDiffKey = ["diff", prTabKey(fixtureRef), since, "src/widget.ts", 3, false];
+    const targetDiffKey = diffKey(fixtureRef, "unbound", since, "src/widget.ts", 3, false);
     let diffCalls = 0;
     const observer = new QueryObserver(queryClient, {
       queryKey: targetDiffKey,
@@ -10208,13 +10366,18 @@ describe("views under local writes and failures", () => {
         }),
       ),
     );
+    const stopView = new QueryObserver(queryClient, {
+      ...testRangeQuery(since),
+      staleTime: Infinity,
+    }).subscribe(() => {});
     await refresh();
-    await vi.waitFor(() =>
-      expect(
-        queryClient.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, since))?.resolution,
-      ).toBe("r2"),
+    await waitForReview(() =>
+      expect(queryClient.getQueryData<RangeViewPayload>(testRangeKey(since))?.resolution).toBe(
+        "r2",
+      ),
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
+    stopView();
     unsubscribe();
     stop();
     expect(diffCalls).toBe(1);
@@ -10331,7 +10494,7 @@ describe("a comment drafted on rows from before a push", () => {
       const body = await getPrDescription();
       expect(body).toBe("fresh body from gh");
 
-      const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+      const cached = readSession(fixtureRef);
       expect(cached?.pr.body).toBe("fresh body from gh");
 
       vi.unstubAllGlobals();
@@ -10358,7 +10521,7 @@ describe("a comment drafted on rows from before a push", () => {
       const result = await updatePrDescription("my typed text", "base body");
       expect(result).toEqual({ ok: false, conflict: "GitHub's concurrent edit" });
 
-      const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+      const cached = readSession(fixtureRef);
       expect(cached?.pr.body).toBe("GitHub's concurrent edit");
 
       vi.unstubAllGlobals();

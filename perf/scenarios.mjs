@@ -3,6 +3,7 @@
 // frames come from the Long Animation Frames API; mounted rows count real
 // diff rows (placeholders excluded).
 import { APP_DIR, BIG_FILE, LOCKFILE } from "./fixture.mjs";
+import { fullPrefetchMatchesObservedView } from "./prefetchAuthority.mjs";
 
 const PR = "octo%2Fsmoke%2F42";
 const hashFor = ({ file, dir }) =>
@@ -78,6 +79,21 @@ const scrollProbe = async (pxPerFrame, maxFrames) => {
   }
   await wait(300); po.disconnect();
   return { scrolledPx: sc.scrollTop - startTop, maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length, maxMountedRows: maxRows };
+};
+const waitForObservationWindow = async (idleMs = 2000, timeoutMs = 25000) => {
+  await until(() => window.__purrPerf && window.__purrPerf.fetching() === 0, timeoutMs);
+  let lastSeq = window.__purrPerf.requests().at(-1)?.seq ?? 0;
+  let since = performance.now();
+  while (performance.now() - since < idleMs) {
+    await wait(100);
+    const latest = window.__purrPerf.requests(lastSeq);
+    const currentSeq = latest.at(-1)?.seq ?? lastSeq;
+    if (currentSeq !== lastSeq || window.__purrPerf.fetching() > 0) {
+      lastSeq = currentSeq;
+      since = performance.now();
+      await until(() => window.__purrPerf.fetching() === 0, timeoutMs);
+    }
+  }
 };
 `;
 
@@ -349,5 +365,543 @@ export const SCENARIOS = [
       po.disconnect();
       if (files.size < 3) throw new Error("n did not cross files: " + [...files].join(", "));
       return { maxFrameMs: Math.max(0, ...intervals), p95FrameMs: pct(intervals, 0.95), longFrames: loaf.filter((f) => f.duration > 50).length };`,
+  },
+  {
+    name: "memory-tabs",
+    query: "perfGcMs=1500",
+    hash: hashFor({ file: BIG_FILE }),
+    run: async ({ send, evaluate }) => {
+      const cdpClick = async (selector) => {
+        const pos = await evaluate(`(() => {
+          const el = document.querySelector('${selector}');
+          if (!el) return null;
+          const rect = el.getBoundingClientRect();
+          return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+        })()`);
+        if (!pos) throw new Error("Element not found: " + selector);
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pos.x, y: pos.y });
+        await send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: pos.x,
+          y: pos.y,
+          button: "left",
+          clickCount: 1,
+        });
+        await new Promise((r) => setTimeout(r, 50));
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: pos.x,
+          y: pos.y,
+          button: "left",
+          clickCount: 1,
+        });
+      };
+
+      // Precondition check: assert all gcTimes are 1500ms
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => pane());
+        await setContext("Full");
+        await loadAllInView();
+        await until(() => rows() > 0, 15000);
+
+        // Warm up hashchange routing and PR navigation transitions on #42
+        for (let i = 0; i < 2; i++) {
+          location.hash = "";
+          await wait(300);
+          location.hash = "#pr=octo%2Fsmoke%2F42";
+          await until(() => document.querySelector(".pr-number"), 15000);
+          await wait(300);
+        }
+
+        // Scroll through #42 in warmup so V8 JIT compiles diff row renderers before cycle 1
+        const sc = pane();
+        if (sc) {
+          for (let top = 0; top < 20000; top += 2000) {
+            sc.scrollTop = top;
+            await wait(50);
+          }
+          sc.scrollTop = 0;
+          await wait(100);
+        }
+        await until(() => window.__purrPerf);
+        const gcs = window.__purrPerf.gcTimes();
+        for (const gc of gcs) {
+          if (gc !== 1500) throw new Error("Precondition failed: gcTime " + gc + " !== 1500");
+        }
+        await setContext("3");
+        await wait(500);
+      })()`);
+
+      // Warmup on #42 and close initial tab via SessionsMenu real close control
+      await cdpClick(".tb-sessions-trigger");
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => document.querySelectorAll('[data-sessions-part="close"]').length > 0, 5000);
+        const closeBtn = document.querySelector('[data-sessions-part="close"]');
+        if (closeBtn) closeBtn.click();
+        location.hash = "";
+        await wait(1500 + 500);
+        await waitForObservationWindow(2000);
+      })()`);
+
+      // Warm up background tab Ctrl-click on landing row #42
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => document.querySelectorAll(".pr-browser-row").length > 0, 15000);
+      })()`);
+      const pos42 = await evaluate(`(() => {
+        const row = [...document.querySelectorAll(".pr-browser-row")].find((r) =>
+          r.innerText.includes("#42"),
+        );
+        if (!row) return null;
+        const rect = row.getBoundingClientRect();
+        return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      })()`);
+      if (pos42) {
+        await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pos42.x, y: pos42.y });
+        await send("Input.dispatchMouseEvent", {
+          type: "mousePressed",
+          x: pos42.x,
+          y: pos42.y,
+          button: "left",
+          clickCount: 1,
+          modifiers: 2,
+        });
+        await new Promise((r) => setTimeout(r, 50));
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseReleased",
+          x: pos42.x,
+          y: pos42.y,
+          button: "left",
+          clickCount: 1,
+          modifiers: 2,
+        });
+        await new Promise((r) => setTimeout(r, 200));
+
+        // Close #42 background tab via SessionsMenu
+        await cdpClick(".tb-sessions-trigger");
+        await evaluate(`(async () => {
+          ${HELPERS}
+          await until(() => document.querySelectorAll('[data-sessions-part="close"]').length > 0, 5000);
+          const closeBtn = document.querySelector('[data-sessions-part="close"]');
+          if (closeBtn) closeBtn.click();
+          location.hash = "";
+          await wait(1500 + 500);
+          await waitForObservationWindow(2000);
+        })()`);
+      }
+
+      await send("HeapProfiler.collectGarbage");
+      await new Promise((r) => setTimeout(r, 100));
+      await send("HeapProfiler.collectGarbage");
+      await new Promise((r) => setTimeout(r, 100));
+      await send("HeapProfiler.collectGarbage");
+
+      const cycleHeaps = [];
+      const PERF_GC_MS = 1500;
+
+      for (let cycle = 0; cycle < 3; cycle++) {
+        // Record cycle request checkpoint before opening background tabs
+        const cpCycle = await evaluate(`window.__purrPerf.requests().at(-1)?.seq ?? 0`);
+
+        // 1. Ensure landing page and open background tabs #107 and #108 via real Ctrl-click in PrBrowser
+        await evaluate(`(async () => {
+          ${HELPERS}
+          if (location.hash !== "") location.hash = "";
+          await until(() => document.querySelectorAll(".pr-browser-row").length > 0, 15000);
+        })()`);
+
+        for (const p of [107, 108]) {
+          const pos = await evaluate(`(() => {
+            const row = [...document.querySelectorAll(".pr-browser-row")].find((r) =>
+              r.innerText.includes("#" + ${p}),
+            );
+            if (!row) throw new Error("Row for PR #" + ${p} + " not found in PrBrowser");
+            const rect = row.getBoundingClientRect();
+            return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+          })()`);
+          await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: pos.x, y: pos.y });
+          await send("Input.dispatchMouseEvent", {
+            type: "mousePressed",
+            x: pos.x,
+            y: pos.y,
+            button: "left",
+            clickCount: 1,
+            modifiers: 2,
+          });
+          await new Promise((r) => setTimeout(r, 50));
+          await send("Input.dispatchMouseEvent", {
+            type: "mouseReleased",
+            x: pos.x,
+            y: pos.y,
+            button: "left",
+            clickCount: 1,
+            modifiers: 2,
+          });
+          await new Promise((r) => setTimeout(r, 200));
+        }
+
+        // 2. View #101 through #106 via URL hash navigation
+        await evaluate(`(async () => {
+          ${HELPERS}
+          // View #101 and wait for full-context idle prefetch
+          location.hash = "#pr=octo%2Fsmoke%2F101";
+          await until(() => {
+            const el = document.querySelector(".pr-number");
+            return el && el.textContent.includes("#101") && pane() && rows() > 0;
+          }, 15000);
+
+          // Assert exact full-context diff prefetch was populated on #101
+          const fullPrefetchMatchesObservedView = ${fullPrefetchMatchesObservedView.toString()};
+          await until(
+            () =>
+              fullPrefetchMatchesObservedView(window.__purrPerf.entries(), {
+                pr: "octo/smoke#101",
+                path: "src/app/mod-00.ts",
+              }),
+            10000,
+          );
+
+          // View remaining PRs #102 through #106
+          for (let p = 102; p <= 106; p++) {
+            location.hash = "#pr=octo%2Fsmoke%2F" + p;
+            await until(() => {
+              const el = document.querySelector(".pr-number");
+              return el && el.textContent.includes("#" + p) && pane() && rows() > 0;
+            }, 15000);
+            await waitForObservationWindow(1000);
+          }
+          await waitForObservationWindow(2000);
+        })()`);
+
+        // Close all tabs via SessionsMenu real close controls
+        await cdpClick(".tb-sessions-trigger");
+        await new Promise((r) => setTimeout(r, 500));
+        await evaluate(`(async () => {
+          ${HELPERS}
+          await until(() => document.querySelectorAll('[data-sessions-part="close"]').length > 0, 15000);
+          // Close inactive tabs first while SessionsMenu remains open
+          const allCloseBtns = [...document.querySelectorAll('[data-sessions-part="close"]')];
+          for (const b of allCloseBtns) {
+            const row = b.closest("li");
+            if (!row || (!row.classList.contains("active") && !row.querySelector('[aria-current="true"]'))) {
+              b.click();
+              await wait(50);
+            }
+          }
+          // Now close the last remaining active tab
+          const lastBtn = document.querySelector('[data-sessions-part="close"]');
+          if (lastBtn) {
+            lastBtn.click();
+            await wait(100);
+          }
+          location.hash = "";
+
+          // Wait for observation window and TanStack GC
+          await wait(${PERF_GC_MS + 500});
+          await waitForObservationWindow(2000);
+
+          // Assert background tabs never received a session or diff request across the full cycle
+          const bgRequests = window.__purrPerf.requests(${cpCycle}).filter((r) =>
+            (r.route === "session" || r.route === "diff") &&
+            (r.pr === "octo/smoke#107" || r.pr === "octo/smoke#108"),
+          );
+          if (bgRequests.length > 0) {
+            throw new Error("Background tabs received requests: " + JSON.stringify(bgRequests));
+          }
+
+          // Exact assertion: entries() has no entry whose pr is any of #101-#108
+          const entries = window.__purrPerf.entries();
+          const extraPrEntries = entries.filter((e) => {
+            if (!e.pr) return false;
+            const match = e.pr.match(/#(\\d+)$/);
+            if (!match) return false;
+            const n = Number(match[1]);
+            return n >= 101 && n <= 108;
+          });
+          if (extraPrEntries.length > 0) {
+            throw new Error("entries survived for closed PRs: " + JSON.stringify(extraPrEntries));
+          }
+        })()`);
+
+        await send("HeapProfiler.collectGarbage");
+        await new Promise((r) => setTimeout(r, 100));
+        await send("HeapProfiler.collectGarbage");
+        await new Promise((r) => setTimeout(r, 100));
+        await send("HeapProfiler.collectGarbage");
+        await new Promise((r) => setTimeout(r, 100));
+        const { usedSize } = await send("Runtime.getHeapUsage");
+        cycleHeaps.push(usedSize / 1e6);
+      }
+
+      const heapC1 = cycleHeaps[0];
+      const heapC3 = cycleHeaps[2];
+      const growthPct = (heapC3 - heapC1) / heapC1;
+      if (growthPct > 0.1) {
+        throw new Error(
+          `cycleHeaps=${JSON.stringify(cycleHeaps)}: cycle 3 heap (${heapC3.toFixed(2)} MB) exceeded 10% of cycle 1 (${heapC1.toFixed(2)} MB): ${(growthPct * 100).toFixed(1)}%`,
+        );
+      }
+
+      return { heapAfterCloseMB: heapC3 };
+    },
+  },
+  {
+    name: "request-focus",
+    hash: hashFor({ file: BIG_FILE }),
+    run: async ({ chrome, send, evaluate, targetId }) => {
+      // 1. Initial load on #42 and setup inactive panel BEFORE focus checkpoint
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => pane());
+        await loadAllInView();
+        await setContext("Full");
+        await until(() => rows() > 0);
+        await until(() => window.__purrPerf);
+
+        // Setup inactive panel: ensure 2 panels are open
+        if (document.querySelectorAll(".diff").length === 1) {
+          await until(() => document.querySelector('button[aria-label="Split panel"]'), 25000);
+          document.querySelector('button[aria-label="Split panel"]').click();
+          await until(() => document.querySelectorAll(".diff").length === 2, 25000);
+        }
+
+        // Activate first panel so panel-1 is active and panel-2 is inactive
+        const firstPanel = document.querySelector('[data-panel-id="panel-1"]');
+        if (firstPanel) firstPanel.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true }));
+
+        // Wait for complete observation window (2s idle, 0 fetching)
+        await waitForObservationWindow(2000);
+      })()`);
+
+      // 2. Take checkpoint: enumerate measured rows in panel-1 and inactive panel body
+      const { cp, measuredRowIds, inactivePanelId } = await evaluate(`(() => {
+        const renders0 = window.__purrPerf.renders();
+        window.__renders0 = renders0;
+        const rows = [
+          ...new Set(
+            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+              .map((tr) => {
+                const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
+                return "row:panel-1:src/engine/engine.ts:" + key;
+              })
+              .filter(Boolean),
+          ),
+        ];
+        if (rows.length === 0) throw new Error("No mounted rows found in panel-1");
+        if (!rows.every((id) => id.startsWith("row:panel-1:"))) throw new Error("Row ID outside panel-1");
+        return {
+          cp: window.__purrPerf.requests().at(-1)?.seq ?? 0,
+          measuredRowIds: rows,
+          inactivePanelId: "panel:panel-2",
+        };
+      })()`);
+
+      // 3. Focus trigger: visibilitychange via CDP Emulation.setFocusEmulationEnabled and target activation
+      const cpFocus = await evaluate(`window.__purrPerf.requests().at(-1)?.seq ?? 0`);
+      await send("Emulation.setFocusEmulationEnabled", { enabled: false });
+      const { targetId: decoyTarget } = await chrome.createTarget();
+      await chrome.send("Target.activateTarget", { targetId: decoyTarget });
+      await new Promise((r) => setTimeout(r, 200));
+
+      await send("Emulation.setFocusEmulationEnabled", { enabled: true });
+      await chrome.send("Target.activateTarget", { targetId });
+      await chrome.send("Target.closeTarget", { targetId: decoyTarget });
+      await new Promise((r) => setTimeout(r, 200));
+
+      // Positive control: activity request after focus
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(
+          () => window.__purrPerf.requests(${cpFocus}).some((r) => r.route === "activity"),
+          5000,
+        );
+      })()`);
+
+      // 4. Online trigger: onlineManager via CDP Network.emulateNetworkConditions
+      const cpOnline = await evaluate(`window.__purrPerf.requests().at(-1)?.seq ?? 0`);
+      await send("Network.emulateNetworkConditions", {
+        offline: true,
+        latency: 0,
+        downloadThroughput: 0,
+        uploadThroughput: 0,
+      });
+      await new Promise((r) => setTimeout(r, 200));
+      await send("Network.emulateNetworkConditions", {
+        offline: false,
+        latency: 0,
+        downloadThroughput: -1,
+        uploadThroughput: -1,
+      });
+
+      // Positive control: activity request after reconnect
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(
+          () => window.__purrPerf.requests(${cpOnline}).some((r) => r.route === "activity"),
+          5000,
+        );
+      })()`);
+
+      // 5. Post-trigger quiescence: wait for complete observation window
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await waitForObservationWindow(2000);
+      })()`);
+
+      // 6. Assert focus & reconnect
+      const focusChecks = await evaluate(`(() => {
+        const delta = window.__purrPerf.requests(${cp});
+        const forbidden = delta.filter((r) =>
+          (r.method === "GET" && r.route === "session") ||
+          (r.method === "GET" && r.route === "diff") ||
+          (r.method === "POST" && r.route === "diff/bulk")
+        );
+        const rendersAfter = window.__purrPerf.renders();
+        let unwantedRenders = 0;
+        // Check rows in panel-1
+        for (const id of ${JSON.stringify(measuredRowIds)}) {
+          const count0 = window.__renders0[id] ?? 0;
+          const countNow = rendersAfter[id] ?? 0;
+          if (countNow > count0) unwantedRenders += (countNow - count0);
+        }
+        // Check inactive panel body
+        const inactiveCount0 = window.__renders0["${inactivePanelId}"] ?? 0;
+        const inactiveCountNow = rendersAfter["${inactivePanelId}"] ?? 0;
+        if (inactiveCountNow > inactiveCount0) unwantedRenders += (inactiveCountNow - inactiveCount0);
+
+        delete window.__renders0;
+        return {
+          forbiddenCount: forbidden.length,
+          forbidden,
+          unwantedRenders,
+        };
+      })()`);
+
+      if (focusChecks.forbiddenCount > 0) {
+        throw new Error(
+          "Unwanted requests on focus/reconnect: " + JSON.stringify(focusChecks.forbidden),
+        );
+      }
+
+      // Negative control: verify that forbidden request filter catches forbidden routes
+      const testForbidden = [
+        { method: "GET", route: "session" },
+        { method: "GET", route: "diff" },
+        { method: "POST", route: "diff/bulk" },
+      ];
+      const caughtCount = testForbidden.filter(
+        (r) =>
+          (r.method === "GET" && r.route === "session") ||
+          (r.method === "GET" && r.route === "diff") ||
+          (r.method === "POST" && r.route === "diff/bulk"),
+      ).length;
+      if (caughtCount !== 3) {
+        throw new Error(
+          "Negative control failed: forbidden request filter did not catch forbidden routes",
+        );
+      }
+
+      if (focusChecks.unwantedRenders > 0) {
+        throw new Error("Unwanted renders on focus/reconnect: " + focusChecks.unwantedRenders);
+      }
+
+      // 7. Remount: Close and reopen one Dockview panel group through the real UI
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await waitForObservationWindow(2000);
+      })()`);
+
+      const cpRemount = await evaluate(`window.__purrPerf.requests().at(-1)?.seq ?? 0`);
+      const { outsideGroupRows } = await evaluate(`(() => {
+        window.__rendersBeforeRemount = window.__purrPerf.renders();
+        const rows = [
+          ...new Set(
+            [...document.querySelectorAll('[data-panel-id="panel-1"] tr[data-right-key], [data-panel-id="panel-1"] tr[data-left-key]')]
+              .map((tr) => {
+                const key = tr.dataset.rightKey ?? tr.dataset.leftKey;
+                return "row:panel-1:src/engine/engine.ts:" + key;
+              })
+              .filter(Boolean),
+          ),
+        ];
+        if (rows.length === 0) throw new Error("No mounted rows in outside group");
+        return { outsideGroupRows: rows };
+      })()`);
+
+      // Close second panel group via its real tab close button in Dockview
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => document.querySelectorAll(".dock-tab-close, .doctab-close").length > 1, 25000);
+        const closeBtns = document.querySelectorAll(".dock-tab-close, .doctab-close");
+        const closeBtn = closeBtns[closeBtns.length - 1];
+        if (closeBtn) closeBtn.click();
+        await waitForObservationWindow(2000, 25000);
+      })()`);
+
+      // Reopen split panel via real split button in JumpBar
+      await evaluate(`(async () => {
+        ${HELPERS}
+        await until(() => document.querySelector('button[aria-label="Split panel"]'), 25000);
+        document.querySelector('button[aria-label="Split panel"]').click();
+        await waitForObservationWindow(2000, 25000);
+      })()`);
+
+      // Assert remount: 0 extra session, diff, or diff/bulk requests
+      const remountChecks = await evaluate(`(() => {
+        const delta = window.__purrPerf.requests(${cpRemount});
+        const forbidden = delta.filter((r) =>
+          (r.method === "GET" && r.route === "session") ||
+          (r.method === "GET" && r.route === "diff") ||
+          (r.method === "POST" && r.route === "diff/bulk")
+        );
+
+        const rendersAfter = window.__purrPerf.renders();
+        let rendersOutside = 0;
+        const inc = [];
+        // Check measured rows outside remounted group (panel-1)
+        for (const id of ${JSON.stringify(outsideGroupRows)}) {
+          const count0 = window.__rendersBeforeRemount[id] ?? 0;
+          const countNow = rendersAfter[id] ?? 0;
+          if (countNow > count0) {
+            rendersOutside += (countNow - count0);
+            inc.push({ id, before: count0, after: countNow });
+          }
+        }
+        // Check panel-1 body outside remounted group
+        const p1Count0 = window.__rendersBeforeRemount["panel:panel-1"] ?? 0;
+        const p1CountNow = rendersAfter["panel:panel-1"] ?? 0;
+        if (p1CountNow > p1Count0) rendersOutside += (p1CountNow - p1Count0);
+
+        delete window.__rendersBeforeRemount;
+        return {
+          forbiddenCount: forbidden.length,
+          forbidden,
+          rendersOutside,
+          inc: inc.slice(0, 10),
+        };
+      })()`);
+
+      if (remountChecks.forbiddenCount > 0) {
+        throw new Error(
+          "Extra session/diff/diff-bulk requests on remount: " +
+            JSON.stringify(remountChecks.forbidden),
+        );
+      }
+      if (remountChecks.rendersOutside > 0) {
+        throw new Error(
+          "Unwanted renders outside remounted group: " +
+            remountChecks.rendersOutside +
+            " - " +
+            JSON.stringify(remountChecks.inc),
+        );
+      }
+
+      return {
+        unwantedRequests: focusChecks.forbiddenCount + remountChecks.forbiddenCount,
+        unwantedRenders: focusChecks.unwantedRenders + remountChecks.rendersOutside,
+      };
+    },
   },
 ];

@@ -14,7 +14,11 @@ import { openPr } from "../actions.ts";
 import { cx } from "../lib/cx.ts";
 import { groupTabs, TAB_GROUP_COLORS, type TabGroupColor } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
-import { computeGroupStatusCounts } from "../lib/groupStatus.ts";
+import {
+  computeGroupStatusCounts,
+  useGroupStatusChecks,
+  useGroupStatusSessions,
+} from "../lib/groupStatus.ts";
 import { useListDrag } from "../lib/useListDrag.ts";
 import { Menu } from "../ui/Menu/Menu.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -82,6 +86,8 @@ export const SessionList = (): ReactNode => {
   const identities = useUi((state) => state.identities);
   const tabGroups = useUi((state) => state.tabGroups);
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
+  const checksMap = useGroupStatusChecks(tabs);
+  const sessionsMap = useGroupStatusSessions(tabs);
 
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
   const [lastSelectedKey, setLastSelectedKey] = useState<string | null>(null);
@@ -373,7 +379,7 @@ export const SessionList = (): ReactNode => {
 
       <div className="session-list-items" role="list" ref={containerRef}>
         {groups.map((group) => {
-          const counts = computeGroupStatusCounts(group.tabs, identities);
+          const counts = computeGroupStatusCounts(group.tabs, identities, checksMap, sessionsMap);
 
           return (
             <Fragment key={group.key}>

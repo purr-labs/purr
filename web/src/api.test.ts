@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
   DiscardedResponseError,
+  SnapshotChangedError,
   api,
   apiNdjson,
   send,
@@ -52,6 +53,21 @@ afterEach(() => {
 });
 
 describe("api transport", () => {
+  it("a cancelled auth response cannot adopt its revision", async () => {
+    await setAccountRevision("rev-1");
+    const response = Promise.withResolvers<Response>();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => response.promise),
+    );
+    const controller = new AbortController();
+    const read = api("/api/auth", { signal: controller.signal });
+    controller.abort();
+    response.resolve(respond(200, JSON.stringify({ revision: "rev-2" })));
+    await expect(read).rejects.toThrow();
+    expect(getAccountRevision()).toBe("rev-1");
+  });
+
   it("resolves a 204 with no body to undefined", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(204, null)));
     await expect(send("POST", "/api/x", {})).resolves.toBeUndefined();
@@ -69,6 +85,19 @@ describe("api transport", () => {
     if (!(error instanceof ApiError)) throw new Error("expected an ApiError");
     expect(error.code).toBe("confirm_changed");
     expect(error.payload).toEqual(body);
+  });
+
+  it("extracts SnapshotChangedError on 409 snapshot-changed", async () => {
+    const body = {
+      code: "snapshot-changed",
+      snapshotId: "snap-new",
+    };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(respond(409, JSON.stringify(body))));
+    const error = await api("/api/diff?snapshot=snap-old").catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(SnapshotChangedError);
+    if (!(error instanceof SnapshotChangedError)) throw new Error("expected SnapshotChangedError");
+    expect(error.requested).toBe("snap-old");
+    expect(error.current).toBe("snap-new");
   });
 
   it("normal boot sets the revision before the first mutation (spy order)", async () => {
@@ -411,15 +440,22 @@ describe("api transport", () => {
     });
 
     it("auth: adopts new revision differing from current", () => {
-      expect(adoptionOf("auth", null, "rev-2", "rev-2", "rev-1")).toEqual({
+      expect(adoptionOf("auth", "rev-1", "rev-2", "rev-2", "rev-1")).toEqual({
         decision: "adopt",
         revision: "rev-2",
       });
     });
 
     it("auth: passes when revision matches current", () => {
-      expect(adoptionOf("auth", null, "rev-1", "rev-1", "rev-1")).toEqual({
+      expect(adoptionOf("auth", "rev-1", "rev-1", "rev-1", "rev-1")).toEqual({
         decision: "pass",
+      });
+    });
+
+    it("auth mutation from an older account cannot adopt its response revision", () => {
+      expect(adoptionOf("authMutation", "rev-1", "rev-old", "rev-old", "rev-2")).toEqual({
+        decision: "discard",
+        message: "Response discarded: account changed during authentication",
       });
     });
 
@@ -428,11 +464,11 @@ describe("api transport", () => {
         decision: "discard",
         message: "Response discarded: account revision mismatch between header and payload",
       });
-      expect(adoptionOf("authMutation", null, "rev-2", "rev-2", "rev-1")).toEqual({
+      expect(adoptionOf("authMutation", "rev-1", "rev-2", "rev-2", "rev-1")).toEqual({
         decision: "adopt",
         revision: "rev-2",
       });
-      expect(adoptionOf("authMutation", null, "rev-1", "rev-1", "rev-1")).toEqual({
+      expect(adoptionOf("authMutation", "rev-1", "rev-1", "rev-1", "rev-1")).toEqual({
         decision: "pass",
       });
     });

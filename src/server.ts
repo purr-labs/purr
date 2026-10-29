@@ -1,3 +1,4 @@
+import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { isDeepStrictEqual } from "node:util";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
 import {
@@ -312,10 +313,12 @@ import {
   MAX_DIFF_BULK_PATHS,
   MAX_HIGHLIGHT_BULK_SIDES,
   SINGLE_WHILE_PENDING_REFUSAL,
+  SNAPSHOT_BOUND_ROUTES,
+  SNAPSHOT_SPECIAL_ROUTES,
   commentModes,
 } from "@purr/api-types";
 
-export { AuthAccountChangedError };
+export { AuthAccountChangedError, SNAPSHOT_SPECIAL_ROUTES };
 
 const WEB_ROOT = fileURLToPath(new URL("../web/dist/", import.meta.url));
 
@@ -1106,10 +1109,12 @@ export const asDescriptionBody = (body: unknown): DescriptionBody => {
 export class DescriptionConflictError extends Error {
   readonly current: string;
   readonly code = "description-changed";
-  constructor(current: string) {
+  readonly stamp?: { epoch: number; revision: number };
+  constructor(current: string, stamp?: { epoch: number; revision: number }) {
     super("description changed");
     this.name = "DescriptionConflictError";
     this.current = current;
+    this.stamp = stamp;
   }
 }
 
@@ -1887,8 +1892,11 @@ const outboxFor = (session: Session): outbox.Outbox | null =>
 export const offlineReviewPayload = (
   session: Session,
   lastReviews?: Cache<string, ReviewPayload>,
+  adopted?: ReviewPayload,
 ): ReviewPayload => {
-  const cached = lastReviews?.peek(prKey(session))?.value ?? EMPTY_REVIEW;
+  const cached = currentProcessReview(
+    adopted ?? lastReviews?.peek(prKey(session))?.value ?? EMPTY_REVIEW,
+  );
   const curState = session.account?.state();
   const currentPrincipal = curState?.kind === "signed-in" ? curState.principal : null;
   return { ...outbox.mergeOutbox(cached, outboxFor(session), currentPrincipal), offline: true };
@@ -1902,6 +1910,7 @@ export const reviewPayload = async (
     connectivity: Connectivity;
     lastReviewPayloads?: Cache<string, ReviewPayload>;
     pendingDiscards?: Map<string, number>;
+    mergeOutbox?: boolean;
   },
 ): Promise<ReviewPayload> => {
   const sDeps = session.deps;
@@ -1915,7 +1924,6 @@ export const reviewPayload = async (
   // three gh timeouts per read — the poller (and any other gh call) is the
   // reconnect probe that flips this back.
   if (!conn.isOnline()) return offlineReviewPayload(session, lastReviews);
-  const startGen = gh.account.generation();
   let payload: ReviewPayload;
   let timelineError: string | undefined;
   try {
@@ -1957,9 +1965,6 @@ export const reviewPayload = async (
     if (isNetworkError(error)) return offlineReviewPayload(session, lastReviews);
     throw error;
   }
-  if (gh.account.generation() === startGen) {
-    lastReviews?.put(prKey(session), { kind: "ok", value: payload });
-  }
   const reconciled = reconcile
     ? reconcilePendingComments(payload, prKey(session), undefined, discards)
     : payload;
@@ -1967,7 +1972,9 @@ export const reviewPayload = async (
   // syncError) stay visible as local comments even in a fresh online read.
   const curState = (session.account ?? gh.account).state();
   const currentPrincipal = curState.kind === "signed-in" ? curState.principal : null;
-  return outbox.mergeOutbox(reconciled, outboxFor(session), currentPrincipal);
+  return deps?.mergeOutbox === false
+    ? reconciled
+    : outbox.mergeOutbox(reconciled, outboxFor(session), currentPrincipal);
 };
 
 /**
@@ -2309,35 +2316,6 @@ const MUTATION_ROUTES = new Set([
  * PR-scoped routes bound to a specific session snapshot (matrix §2).
  * Only bound when the request carries `snapshot=<id>`.
  */
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: snapshot bound routes set
-const SNAPSHOT_BOUND_ROUTES = new Set([
-  "GET session",
-  "GET commit-checks",
-  "GET diff",
-  "POST diff/bulk",
-  "GET shape",
-  "GET moves",
-  "GET moves/compare",
-  "GET moves/since-review",
-  "GET moves/since-review/compare",
-  "GET range",
-  "GET marks",
-  "GET blame",
-  "GET linemap",
-  "GET lines",
-  "GET history",
-  "GET blob",
-  "GET highlight",
-  "POST highlight/bulk",
-  "GET commit",
-  "GET commit/next",
-  "GET commit/diff",
-  "GET search",
-  "GET notes",
-  "GET annotations",
-  "GET dependencies",
-]);
-
 interface OpenBody {
   ref: string;
 }
@@ -3352,6 +3330,13 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
   };
 };
 
+const acknowledgeReviewWrite = (entry: SessionEntry, ref: PrRef) => {
+  const stamp = { epoch: entry.reviewEpoch, revision: nextReviewRevision(ref) };
+  entry.reviewPayloadStale = true;
+  entry.reviewStaleGen++;
+  return stamp;
+};
+
 export type { ViewerRefreshOutcome };
 
 export type ReviewPayloadUpdateOutcome = "adopted" | "offline-fallback" | "superseded" | "failed";
@@ -3367,6 +3352,7 @@ export interface RefreshViewerStateDeps {
   sessionCacheDeps?: SessionCacheDeps;
   sessions: SessionManager;
   getReviewPayload: (s: Session, reconcile?: boolean) => Promise<ReviewPayload>;
+  onReviewAdopted?: (session: Session, payload: ReviewPayload) => void;
 }
 
 export const refreshViewerState = async (
@@ -3396,6 +3382,7 @@ export const refreshViewerState = async (
       return failureOutcome();
     }
 
+    const readSeq = nextReviewRevision(ref);
     const payload = await deps.getReviewPayload(session, true);
     if (payload.offline) {
       return failureOutcome();
@@ -3426,8 +3413,17 @@ export const refreshViewerState = async (
         session.lastReview = lastReview;
         session.reviewCommits = reviewCommits;
         session.reviewCommitsBefore = reviewCommitsBefore;
-        entry.reviewPayload = payload;
-        entry.reviewPayloadStale = false;
+        // A read begun before a newer adopted one (an own write's re-read)
+        // must not replace it: the latest-started read wins.
+        if (readSeq > entry.reviewAdoptedSeq) {
+          entry.reviewAdoptedSeq = readSeq;
+          entry.reviewPayload = {
+            ...payload,
+            stamp: { epoch: entry.reviewEpoch, revision: readSeq },
+          };
+          entry.reviewPayloadStale = false;
+          deps.onReviewAdopted?.(session, entry.reviewPayload);
+        }
         entry.viewerStale = false;
         installed = true;
       },
@@ -3580,8 +3576,18 @@ export const startServer = async ({
       connectivity,
       lastReviewPayloads,
       pendingDiscards,
+      mergeOutbox: false,
     });
-  const getOfflineReviewPayload = (s: Session) => offlineReviewPayload(s, lastReviewPayloads);
+  const getOfflineReviewPayload = (entry: SessionEntry) =>
+    offlineReviewPayload(entry.session, lastReviewPayloads, entry.reviewPayload);
+  const mergeReviewOutbox = (entry: SessionEntry, payload: ReviewPayload) => {
+    const state = (entry.session.account ?? account).state();
+    return outbox.mergeOutbox(
+      payload,
+      outboxFor(entry.session),
+      state.kind === "signed-in" ? state.principal : null,
+    );
+  };
   const hostStateDir = (sessionOrHost?: Session | string): string =>
     outboxStoreFor(sessionOrHost ?? account.host().host);
 
@@ -3679,6 +3685,8 @@ export const startServer = async ({
       useSessionCache,
       sessions,
       getReviewPayload,
+      onReviewAdopted: (session, payload) =>
+        lastReviewPayloads.put(prKey(session), { kind: "ok", value: payload }),
     });
   // A released PR drops its session here (spec §2.5 step 3): the next
   // request acquires it again.
@@ -4070,24 +4078,56 @@ export const startServer = async ({
   });
 
   /** The PR description as GitHub last told us, kept on the session and its disk copy. */
-  const adoptDescription = (session: Session, ref: PrRef, body: string): void => {
-    session.pr.body = body;
-    if (useSessionCache) {
-      const curState = account.state();
-      const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
-      const entry = sessions.peekEntry(ref);
-      sessionCache.saveSession(
-        ref,
-        session,
-        undefined,
-        account.host().host,
-        { ...sessionCache.defaultSessionCacheDeps, account },
-        {
-          principal: curPrincipal,
-          generation: account.generation(),
-          viewerStale: Boolean(entry?.viewerStale),
-        },
-      );
+  const adoptDescription = async (
+    session: Session,
+    ref: PrRef,
+    body: string,
+    generation: number,
+    expectedRevision?: number,
+  ): Promise<{ epoch: number; revision: number }> => {
+    const ledger = session.ledger;
+    for (;;) {
+      if (account.generation() !== generation) throw new AccountChangedError("account changed");
+      if (expectedRevision !== undefined && ledger.revision !== expectedRevision) {
+        return { epoch: ledger.epoch, revision: expectedRevision };
+      }
+      const current = ledger.session;
+      if (current.pr.body !== body) {
+        const result = await ledger.publish({
+          expectCurrent: current,
+          ...(expectedRevision !== undefined ? { expectRevision: expectedRevision } : {}),
+          stillCurrent: () => account.generation() === generation,
+          install: () => {
+            current.pr.body = body;
+          },
+        });
+        if (result.abandoned || account.generation() !== generation)
+          throw new AccountChangedError("account changed");
+        if (result.moved) {
+          if (expectedRevision !== undefined)
+            return { epoch: ledger.epoch, revision: expectedRevision };
+          continue;
+        }
+      }
+      const stamp = { epoch: ledger.epoch, revision: ledger.revision };
+      if (useSessionCache) {
+        const curState = account.state();
+        const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
+        const entry = sessions.peekEntry(ref);
+        sessionCache.saveSession(
+          ref,
+          current,
+          undefined,
+          account.host().host,
+          { ...sessionCache.defaultSessionCacheDeps, account },
+          {
+            principal: curPrincipal,
+            generation: account.generation(),
+            viewerStale: Boolean(entry?.viewerStale),
+          },
+        );
+      }
+      return stamp;
     }
   };
 
@@ -4175,6 +4215,12 @@ export const startServer = async ({
     } finally {
       poller.endOwnMutation(ref);
     }
+  };
+
+  const checksWriteStamp = (ref: PrRef, lease: Lease) => {
+    if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+    const handle = poller.beginObservation(ref);
+    return { epoch: handle.epoch, revision: handle.seq };
   };
 
   mergeService = createMergeService({
@@ -4670,7 +4716,11 @@ export const startServer = async ({
    * — the same shape a successful online mutation returns, so the client
    * needs no special casing beyond the `local` markers.
    */
-  const acceptIntoOutbox = (session: Session, entry: outbox.OutboxEntryInput): ReviewPayload => {
+  const acceptIntoOutbox = (
+    ownerEntry: SessionEntry,
+    entry: outbox.OutboxEntryInput,
+  ): ReviewPayload => {
+    const session = ownerEntry.session;
     const curState = (session.account ?? account).state();
     const owner = curState.kind === "signed-in" ? curState.principal : undefined;
     outbox.addEntry(
@@ -4681,7 +4731,10 @@ export const startServer = async ({
       owner,
       hostStateDir(session),
     );
-    return getOfflineReviewPayload(session);
+    return {
+      ...getOfflineReviewPayload(ownerEntry),
+      outboxWrite: true,
+    };
   };
 
   /**
@@ -4712,19 +4765,29 @@ export const startServer = async ({
     payload: ReviewPayload;
     outcome: "adopted" | "offline-fallback" | "superseded";
   }> => {
-    const readSeq = ++entry.reviewReadSeq;
+    const readSeq = nextReviewRevision(ref);
     const genAtStart = entry.reviewStaleGen;
     const accountGenAtStart = account.generation();
-    const payload = await getReviewPayload(entry.session, reconcile);
+    const read = await getReviewPayload(entry.session, reconcile);
+    const payload: ReviewPayload = read.offline
+      ? getOfflineReviewPayload(entry)
+      : { ...read, stamp: { epoch: entry.reviewEpoch, revision: readSeq } };
     if (readSeq < entry.reviewAdoptedSeq) {
-      return { payload, outcome: "superseded" };
+      return {
+        payload: read.offline ? payload : mergeReviewOutbox(entry, payload),
+        outcome: "superseded",
+      };
     }
-    if (account.generation() !== accountGenAtStart) {
-      return { payload, outcome: "superseded" };
+    if (account.generation() !== accountGenAtStart || sessions.peekEntry(ref) !== entry) {
+      return {
+        payload: read.offline ? payload : mergeReviewOutbox(entry, payload),
+        outcome: "superseded",
+      };
     }
     if (!payload.offline) {
       entry.reviewAdoptedSeq = readSeq;
       entry.reviewPayload = payload;
+      lastReviewPayloads.put(prKey(entry.session), { kind: "ok", value: payload });
       if (useSessionCache) {
         const curState = account.state();
         const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
@@ -4743,7 +4806,7 @@ export const startServer = async ({
       if (entry.reviewStaleGen === genAtStart) {
         entry.reviewPayloadStale = false;
       }
-      return { payload, outcome: "adopted" };
+      return { payload: mergeReviewOutbox(entry, payload), outcome: "adopted" };
     }
     return { payload, outcome: "offline-fallback" };
   };
@@ -4753,6 +4816,35 @@ export const startServer = async ({
     ref: PrRef,
     reconcile = false,
   ): Promise<ReviewPayload> => (await readAndAdoptReviewPayload(entry, ref, reconcile)).payload;
+
+  const acknowledgeAndReadReview = async (
+    entry: SessionEntry,
+    ref: PrRef,
+    lease: Lease,
+    reconcile = false,
+  ): Promise<ReviewPayload> => {
+    if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+    const current = sessions.peekEntry(ref) ?? entry;
+    const stamp = acknowledgeReviewWrite(current, ref);
+    try {
+      const payload = await updateReviewPayload(current, ref, reconcile);
+      if (!account.isCurrent(lease)) throw new AccountChangedError("account changed");
+      return {
+        ...payload,
+        ackStamp: stamp,
+        ...(payload.offline ? { writeUnconfirmed: true } : {}),
+      };
+    } catch (error) {
+      if (
+        !account.isCurrent(lease) ||
+        error instanceof AccountChangedError ||
+        error instanceof SignedOutError ||
+        error instanceof DisposedError
+      )
+        throw error;
+      return { ...getOfflineReviewPayload(current), ackStamp: stamp, writeUnconfirmed: true };
+    }
+  };
 
   const inFlightReviewRefreshes = new Map<string, Promise<void>>();
 
@@ -5497,11 +5589,11 @@ export const startServer = async ({
         // commit depends on the viewer's pending review at post time.
         requireOnline();
         await addReviewCommentAtCommit(session, anchorCommit, input, gh!);
-        return updateReviewPayload(entry, ref);
+        return acknowledgeAndReadReview(entry, ref, lease!);
       }
       if (!connectivity.isOnline()) {
         if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-        return acceptIntoOutbox(session, { kind: "comment", comment: input });
+        return acceptIntoOutbox(entry, { kind: "comment", comment: input });
       }
       try {
         if (mode === "single") {
@@ -5530,7 +5622,7 @@ export const startServer = async ({
         // We only just found out we're offline: keep the comment anyway.
         if (isNetworkError(error)) {
           if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-          return acceptIntoOutbox(session, { kind: "comment", comment: input });
+          return acceptIntoOutbox(entry, { kind: "comment", comment: input });
         }
         // The shared rule, in GitHub's words: no single comment while the
         // viewer has a pending review (the client withholds the button first).
@@ -5539,7 +5631,7 @@ export const startServer = async ({
         }
         throw error;
       }
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "PATCH review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
@@ -5549,18 +5641,18 @@ export const startServer = async ({
       // round-trip, so it works offline AND online (a kept syncError entry).
       if (outbox.isLocalId(id)) {
         if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-        if (
-          !outbox.updateEntryBody(
-            session.repo,
-            session.pr.number,
-            outbox.fromLocalId(id),
-            text,
-            hostStateDir(session),
-          )
-        ) {
-          throw new BadRequest(`no local comment with id ${id}`);
-        }
-        return getReviewPayload(session);
+        const updated = outbox.updateEntryBody(
+          session.repo,
+          session.pr.number,
+          outbox.fromLocalId(id),
+          text,
+          hostStateDir(session),
+        );
+        if (!updated) throw new BadRequest(`no local comment with id ${id}`);
+        const payload = await updateReviewPayload(entry, ref).catch(() => ({
+          ...getOfflineReviewPayload(entry),
+        }));
+        return { ...payload, outboxWrite: true };
       }
       requireOnline();
       // Works on pending AND published comments (verified live) — GitHub
@@ -5572,7 +5664,7 @@ export const startServer = async ({
         await gh!.updateReviewComment(id, text);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "DELETE review/comments": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
@@ -5592,18 +5684,20 @@ export const startServer = async ({
         ) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return getReviewPayload(session);
+        const payload = await updateReviewPayload(entry, ref).catch(() => ({
+          ...getOfflineReviewPayload(entry),
+        }));
+        return { ...payload, outboxWrite: true };
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
         await gh!.deleteReviewComment(id);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "POST review/replies": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
-      const session = entry.session;
       const { threadId, body: text } = asThreadReplyBody(body);
       // A local thread has no GitHub node id to anchor a reply to until its
       // own replay lands — replaying a reply before/without its thread would
@@ -5613,7 +5707,7 @@ export const startServer = async ({
       }
       if (!connectivity.isOnline()) {
         if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-        return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+        return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
       }
       return withOwnMutation(ref, async () => {
         try {
@@ -5626,12 +5720,12 @@ export const startServer = async ({
         } catch (error) {
           if (isNetworkError(error)) {
             if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-            return acceptIntoOutbox(session, { kind: "reply", threadId, body: text });
+            return acceptIntoOutbox(entry, { kind: "reply", threadId, body: text });
           }
           throw error;
         }
         await acknowledgeOwnUpdate(ref);
-        const payload = await updateReviewPayload(entry, ref);
+        const payload = await acknowledgeAndReadReview(entry, ref, lease!);
         // Posted immediately (no pending review to join), a reply is a
         // submitted review of its own on GitHub: it may now be the viewer's last.
         if (!payload.pending) await reviewPublished(ref, entry.session);
@@ -5639,29 +5733,28 @@ export const startServer = async ({
       });
     },
 
-    "POST review/resolve": async (entry, ref, url, body, _scopes, _op, req, gh) => {
+    "POST review/resolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
         await gh!.resolveReviewThread(asThreadBody(body).threadId);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
-    "POST review/unresolve": async (entry, ref, url, body, _scopes, _op, req, gh) => {
+    "POST review/unresolve": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       requireOnline();
       await withOwnMutation(ref, async () => {
         await gh!.unresolveReviewThread(asThreadBody(body).threadId);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "POST review/reactions": async (entry, ref, url, body, _scopes, _op, req, gh) => {
       requireOnline();
       const { subjectId, content, remove } = asReactionBody(body);
-      // The client updates its cache optimistically, so there is no payload to
-      // refetch — but the OWN-MUTATION WINDOW is still needed. A reaction bumps the
+      // The own-mutation window is needed because a reaction bumps the
       // PR's `updatedAt`, so a poll tick landing while this call is in flight diffs
       // it as upstream drift and logs an `activity` event: a tab dot, a feed line and
       // a TabCard row for the user's own thumbs-up.
@@ -5671,10 +5764,10 @@ export const startServer = async ({
           : gh!.addReaction(subjectId, content));
         await acknowledgeOwnUpdate(ref);
       });
-      return { ok: true };
+      return { ok: true, stamp: acknowledgeReviewWrite(entry, ref) };
     },
 
-    "POST review/body": async (entry, ref, url, body, _scopes, _op, req, gh) => {
+    "POST review/body": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       requireOnline();
       const text = asReviewBodyBody(body).body ?? "";
@@ -5702,11 +5795,11 @@ export const startServer = async ({
       if (!pending.created && pending.id !== null) {
         await setBody({ id: pending.id, body: pending.body });
       }
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "POST review/submit": async (
-      { session },
+      entry,
       ref,
       url,
       body,
@@ -5715,6 +5808,7 @@ export const startServer = async ({
       req,
       gh,
     ): Promise<SubmitResult> => {
+      const { session } = entry;
       requireOnline();
       const { event, body: text } = asSubmitBody(body);
       let viewer = session.viewerLogin;
@@ -5766,10 +5860,10 @@ export const startServer = async ({
       // it here (best-effort inside `attachLastReview`) rather than leaving
       // the rail entry pointing at the previous review until the next refresh.
       await reviewPublished(ref, session);
-      return { state: result.state, url: result.url };
+      return { state: result.state, url: result.url, stamp: acknowledgeReviewWrite(entry, ref) };
     },
 
-    "DELETE review": async (entry, ref, _url, _body, _scopes, _op, req, gh) => {
+    "DELETE review": async (entry, ref, _url, _body, _scopes, _op, req, gh, lease) => {
       const session = entry.session;
       requireOnline();
       const pending = await gh!.getPendingReview(session.repo, session.pr.number);
@@ -5780,7 +5874,7 @@ export const startServer = async ({
       // write lag, observed live) — without this evidence, a later plain GET
       // racing another client's pending review must not strip anything.
       recordPendingDiscard(prKey(session), undefined, pendingDiscards);
-      return updateReviewPayload(entry, ref, true);
+      return acknowledgeAndReadReview(entry, ref, lease!, true);
     },
 
     "POST review/conversation": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
@@ -5788,7 +5882,7 @@ export const startServer = async ({
       const { body: text } = asConversationBody(body);
       if (!connectivity.isOnline()) {
         if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-        return acceptIntoOutbox(session, { kind: "conversation", body: text });
+        return acceptIntoOutbox(entry, { kind: "conversation", body: text });
       }
       return withOwnMutation(ref, async () => {
         try {
@@ -5796,12 +5890,12 @@ export const startServer = async ({
         } catch (error) {
           if (isNetworkError(error)) {
             if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-            return acceptIntoOutbox(session, { kind: "conversation", body: text });
+            return acceptIntoOutbox(entry, { kind: "conversation", body: text });
           }
           throw error;
         }
         await acknowledgeOwnUpdate(ref);
-        return updateReviewPayload(entry, ref);
+        return acknowledgeAndReadReview(entry, ref, lease!);
       });
     },
 
@@ -5812,18 +5906,18 @@ export const startServer = async ({
       // local review comments do in PATCH review/comments above.
       if (outbox.isLocalId(id)) {
         if (!account.isCurrent(lease!)) throw new AccountChangedError("account changed");
-        if (
-          !outbox.updateEntryBody(
-            session.repo,
-            session.pr.number,
-            outbox.fromLocalId(id),
-            text,
-            hostStateDir(session),
-          )
-        ) {
-          throw new BadRequest(`no local comment with id ${id}`);
-        }
-        return getReviewPayload(session);
+        const updated = outbox.updateEntryBody(
+          session.repo,
+          session.pr.number,
+          outbox.fromLocalId(id),
+          text,
+          hostStateDir(session),
+        );
+        if (!updated) throw new BadRequest(`no local comment with id ${id}`);
+        const payload = await updateReviewPayload(entry, ref).catch(() => ({
+          ...getOfflineReviewPayload(entry),
+        }));
+        return { ...payload, outboxWrite: true };
       }
       requireOnline();
       // Same trust model as PATCH review/comments: GitHub enforces who may
@@ -5833,7 +5927,7 @@ export const startServer = async ({
         await gh!.updateIssueComment(id, text);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "DELETE review/conversation": async (entry, ref, url, body, _scopes, _op, req, gh, lease) => {
@@ -5851,14 +5945,17 @@ export const startServer = async ({
         ) {
           throw new BadRequest(`no local comment with id ${id}`);
         }
-        return getReviewPayload(session);
+        const payload = await updateReviewPayload(entry, ref).catch(() => ({
+          ...getOfflineReviewPayload(entry),
+        }));
+        return { ...payload, outboxWrite: true };
       }
       requireOnline();
       await withOwnMutation(ref, async () => {
         await gh!.deleteIssueComment(id);
         await acknowledgeOwnUpdate(ref);
       });
-      return updateReviewPayload(entry, ref);
+      return acknowledgeAndReadReview(entry, ref, lease!);
     },
 
     "POST outbox/adopt": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
@@ -5872,7 +5969,7 @@ export const startServer = async ({
       const stateDir = hostStateDir(entry.session);
       const outboxData = outbox.loadOutbox(entry.session.repo, entry.session.pr.number, stateDir);
       if (!outboxData) {
-        return updateReviewPayload(entry, ref);
+        return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
       }
       const idsSet = new Set(entryIds);
       const matched = outboxData.entries.filter((e) => idsSet.has(e.id));
@@ -5891,7 +5988,7 @@ export const startServer = async ({
       }
       outbox.saveOutbox(outboxData, stateDir);
       void runReplay();
-      return updateReviewPayload(entry, ref);
+      return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
     },
 
     "POST outbox/discard": async (entry, ref, _url, body, _scopes, _op, req, _gh, lease) => {
@@ -5901,14 +5998,16 @@ export const startServer = async ({
       for (const id of entryIds) {
         outbox.removeEntry(entry.session.repo, entry.session.pr.number, id, stateDir);
       }
-      return updateReviewPayload(entry, ref);
+      return { ...(await updateReviewPayload(entry, ref)), outboxWrite: true };
     },
 
     "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
       requireOnline();
+      const generation = account.generation();
+      const revision = session.ledger.revision;
       const body = await unadmittedRootGithub.getPullRequestBody(session.pr.id);
-      adoptDescription(session, ref, body);
-      return { body };
+      const stamp = await adoptDescription(session, ref, body, generation, revision);
+      return { body, stamp };
     },
 
     // The conflict check is best-effort: reading the current body and writing
@@ -5927,18 +6026,20 @@ export const startServer = async ({
       gh,
     ): Promise<DescriptionPatchResult> => {
       const { body: text, base } = asDescriptionBody(body);
+      const generation = account.generation();
       requireOnline();
       const current = await gh!.getPullRequestBody(session.pr.id);
       if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
-        adoptDescription(session, ref, current);
-        throw new DescriptionConflictError(current);
+        const stamp = await adoptDescription(session, ref, current, generation);
+        throw new DescriptionConflictError(current, stamp);
       }
-      await withOwnMutation(ref, async () => {
+      const stamp = await withOwnMutation(ref, async () => {
         await gh!.updatePullRequestBody(session.pr.id, text);
-        adoptDescription(session, ref, text);
+        const adoptedStamp = await adoptDescription(session, ref, text, generation);
         await acknowledgeOwnUpdate(ref);
+        return adoptedStamp;
       });
-      return { ok: true, body: text };
+      return { ok: true, body: text, stamp };
     },
 
     "POST refresh": async (entry, ref, _url, _body, _scopes, _op, _req, _gh, _lease, opts) => {
@@ -6001,7 +6102,8 @@ export const startServer = async ({
           mode,
         ),
       );
-      return { ...value, stamp };
+      const checks = poller.checks(ref);
+      return { ...value, stamp, ...(checks.stamp ? { refreshedChecks: checks } : {}) };
     },
 
     "GET status": async (entry, ref): Promise<PrStatusPayload> => {
@@ -6391,14 +6493,17 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      lease,
     ): Promise<PrChecksPayload> => {
       const { login } = asReviewerRequestBody(body);
       requireOnline();
+      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.requestReview(session.pr.id, login);
+        ackStamp = checksWriteStamp(ref, lease!);
         await acknowledgeOwnUpdate(ref);
       });
-      return poller.checks(ref);
+      return { ...poller.checks(ref), ackStamp };
     },
 
     /**
@@ -6420,14 +6525,17 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      lease,
     ): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
+      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.requestReview(session.pr.id, login);
+        ackStamp = checksWriteStamp(ref, lease!);
         await acknowledgeOwnUpdate(ref);
       });
-      return poller.checks(ref);
+      return { ...poller.checks(ref), ackStamp };
     },
 
     /**
@@ -6445,17 +6553,20 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      lease,
     ): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
+      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.removeReviewRequest(
           { repo: session.repo, number: session.pr.number, pullRequestId: session.pr.id },
           login,
         );
+        ackStamp = checksWriteStamp(ref, lease!);
         await acknowledgeOwnUpdate(ref);
       });
-      return poller.checks(ref);
+      return { ...poller.checks(ref), ackStamp };
     },
 
     /** Assigns `login` to the PR — independent of reviewers (see `github.addAssignee`). */
@@ -6468,14 +6579,17 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      lease,
     ): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
+      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.addAssignee(session.pr.id, login);
+        ackStamp = checksWriteStamp(ref, lease!);
         await acknowledgeOwnUpdate(ref);
       });
-      return poller.checks(ref);
+      return { ...poller.checks(ref), ackStamp };
     },
 
     /** Unassigns `login` from the PR. */
@@ -6488,14 +6602,17 @@ export const startServer = async ({
       _op,
       req,
       gh,
+      lease,
     ): Promise<PrChecksPayload> => {
       const { login } = asLoginBody(body);
       requireOnline();
+      let ackStamp!: NonNullable<PrChecksPayload["ackStamp"]>;
       await withOwnMutation(ref, async () => {
         await gh!.removeAssignee(session.pr.id, login);
+        ackStamp = checksWriteStamp(ref, lease!);
         await acknowledgeOwnUpdate(ref);
       });
-      return poller.checks(ref);
+      return { ...poller.checks(ref), ackStamp };
     },
 
     "GET mentionable": ({ session }, ref, url): Promise<MentionablePayload> =>
@@ -7733,7 +7850,12 @@ export const startServer = async ({
         return sendJson(res, 409, { error: message, code: "busy" });
       }
       if (error instanceof DescriptionConflictError) {
-        return sendJson(res, 409, { error: message, code: error.code, current: error.current });
+        return sendJson(res, 409, {
+          error: message,
+          code: error.code,
+          current: error.current,
+          ...(error.stamp ? { stamp: error.stamp } : {}),
+        });
       }
       if (error instanceof OutboxConflictError) {
         return sendJson(res, 409, { error: message, code: "outbox-conflict" });

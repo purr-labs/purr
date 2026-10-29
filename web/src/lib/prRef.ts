@@ -42,3 +42,6 @@ export const parsePrRefKey = (key: string): PrRefPayload | null => {
   if (!match?.[1] || !match[2] || !match[3]) return null;
   return makeRef(match[1], match[2], Number(match[3]));
 };
+
+export const prPath = ({ owner, repo, number }: PrRefPayload): string =>
+  `/api/pr/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${number}`;

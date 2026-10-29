@@ -286,9 +286,13 @@ void test("a first open builds a shallow cache clone, serves the shallow session
   const refreshedCommits = [...refreshed.commits];
   refreshedCommits.splice(mergeIndex, 1);
 
+  // A refresh also answers with the poller's stamped checks; the session read does not.
+  const { refreshedChecks, ...refreshedBody } = refreshed;
+  assert.ok(refreshedChecks?.stamp, "the refresh answer carries the poller's stamped checks");
+
   assert.deepEqual(
     {
-      ...refreshed,
+      ...refreshedBody,
       snapshotId: null,
       clone: null,
       pr: null,

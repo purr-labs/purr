@@ -3,7 +3,7 @@ import { act, cleanup, render } from "@testing-library/react";
 import { Profiler, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 
 /**
@@ -27,7 +27,6 @@ vi.mock("react", async (importOriginal) => {
 
 const { FileDiffBody } = await import("./DiffPane.tsx");
 
-const prKey = "octo/purr#7";
 const diff = {
   revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
@@ -65,8 +64,8 @@ describe("FileDiffBody deferRows", () => {
     resetUi({ scope: "head", path: "src/widget.ts", hideWhitespace: true, booted: true });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
   });
   afterEach(() => {
     deferred.lagging = false;
@@ -80,13 +79,11 @@ describe("FileDiffBody deferRows", () => {
     deferred.lagging = true;
     const loading = <div data-testid="loading" />;
     const { rerender } = render(
-      <FileDiffBody path="src/widget.ts" active={true} deferRows={false} loading={loading} />,
+      <FileDiffBody path="src/widget.ts" deferRows={false} loading={loading} />,
       { wrapper },
     );
     expect(document.querySelector("tr[data-right-key='RIGHT:1']")).toBeTruthy();
-    rerender(
-      <FileDiffBody path="src/widget.ts" active={false} deferRows={true} loading={loading} />,
-    );
+    rerender(<FileDiffBody path="src/widget.ts" deferRows={true} loading={loading} />);
     expect(document.querySelector("[data-testid='loading']")).toBeNull();
     expect(document.querySelector("tr[data-right-key='RIGHT:1']")).toBeTruthy();
   });
@@ -97,13 +94,13 @@ describe("FileDiffBody deferRows", () => {
     let commits = 0;
     render(
       <Profiler id="body" onRender={() => commits++}>
-        <FileDiffBody path="src/widget.ts" active={true} />
+        <FileDiffBody path="src/widget.ts" />
       </Profiler>,
       { wrapper },
     );
     commits = 0;
     await act(async () => {
-      client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], {
+      client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), {
         ...diff,
         files: [{ ...diff.files[0]!, additions: 2 }],
       });
@@ -115,12 +112,9 @@ describe("FileDiffBody deferRows", () => {
   it("still holds a deferred body's first rows until its deferred render", () => {
     deferred.lagging = true;
     const loading = <div data-testid="loading" />;
-    render(
-      <FileDiffBody path="src/widget.ts" active={false} deferRows={true} loading={loading} />,
-      {
-        wrapper,
-      },
-    );
+    render(<FileDiffBody path="src/widget.ts" deferRows={true} loading={loading} />, {
+      wrapper,
+    });
     expect(document.querySelector("[data-testid='loading']")).toBeTruthy();
   });
 });

@@ -57,18 +57,20 @@ const arg = (name, fallback) => {
 };
 
 /** One scenario run in a fresh tab; returns its metrics (and an allocation profile when asked). */
-const runScenario = async (chrome, url, scenario, { heap }) => {
+export const runScenario = async (chrome, url, scenario, { heap }) => {
   const { targetId, sessionId } = await chrome.createTarget();
   const send = (method, params) => chrome.send(method, params, sessionId);
   await send("Page.enable");
   await send("Runtime.enable");
+  await send("Network.enable");
   await send("Emulation.setDeviceMetricsOverride", {
     width: 1440,
     height: 900,
     deviceScaleFactor: 1,
     mobile: false,
   });
-  await send("Page.navigate", { url: url + scenario.hash });
+  const query = scenario.query ? `?${scenario.query}` : "";
+  await send("Page.navigate", { url: `${url}${query}${scenario.hash ?? ""}` });
   await new Promise((resolve) => setTimeout(resolve, 2500));
   const evaluate = async (expression) => {
     const res = await send("Runtime.evaluate", {
@@ -96,7 +98,12 @@ const runScenario = async (chrome, url, scenario, { heap }) => {
       includeObjectsCollectedByMinorGC: true,
     });
   }
-  const metrics = { ...(await evaluate(`(async () => { ${HELPERS}\n${scenario.body}\n})()`)) };
+  let metrics;
+  if (scenario.run) {
+    metrics = { ...(await scenario.run({ chrome, send, evaluate, url, targetId })) };
+  } else {
+    metrics = { ...(await evaluate(`(async () => { ${HELPERS}\n${scenario.body}\n})()`)) };
+  }
   if (scenario.heap && heap) {
     const { profile } = await send("HeapProfiler.stopSampling");
     const total = profile.samples.reduce((sum, sample) => sum + sample.size, 0);
@@ -367,7 +374,7 @@ const main = async () => {
   }
   await takeMachineLock();
   if (command === "check")
-    cp.execFileSync(process.execPath, ["--bun", "run", "build:web"], {
+    cp.execFileSync(process.execPath, ["--bun", "run", "build:web:perf"], {
       cwd: ROOT,
       stdio: "inherit",
     });

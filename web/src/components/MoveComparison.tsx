@@ -9,11 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import { isArea } from "../queries/keys.ts";
 import type {
   CodeMove,
+  DiffFile,
   DiffHunk,
   DiffLine,
-  DiffResponse,
   MarkChange,
   MovedSinceReview,
   Side,
@@ -22,6 +24,8 @@ import { ArrowRightLeft, Check } from "lucide-react";
 import { FoldIcon, UnfoldIcon } from "./icons.tsx";
 import { jumpToMoveLocation } from "../actions.ts";
 import * as actions from "../actions.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { highlight, languageFor } from "../highlight.ts";
 import { pushDismissible } from "../lib/dismissStack.ts";
 import { useFocusTrap } from "../lib/focusTrap.ts";
@@ -49,7 +53,8 @@ import { toggleOn } from "../lib/reviewProgress.ts";
 import { parseScope } from "../lib/scope.ts";
 import { renderPairHtml } from "../lib/pairHighlight.ts";
 import {
-  diffKey,
+  cachedDiff,
+  diffQuery,
   invalidateMovedSinceReview,
   SNIPPET_CONTEXT,
   useBlobLines,
@@ -60,7 +65,6 @@ import {
   useMoves,
   useSession,
 } from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
 import styles from "./MoveComparison.module.css";
@@ -177,6 +181,7 @@ export interface MoveComparisonProps {
  * Portaled to document.body to ensure valid DOM outside diff tables and virtualized rows.
  */
 export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
+  const client = useQueryClient();
   const { onClose, opener } = props;
   const isSinceReview = Boolean(props.witness || props.source?.kind === "sinceReview");
   const witnessData =
@@ -229,7 +234,7 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
       const is404 =
         typeof err === "object" && err !== null && "status" in err && err.status === 404;
       if (is404) {
-        if (pr) invalidateMovedSinceReview(pr);
+        if (pr) invalidateMovedSinceReview(pr, session?.snapshotId);
         onClose();
       }
     }
@@ -621,20 +626,22 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
   const handleMarkOldPlaceReviewed = async () => {
     if (!matchingGroup || !pr) return;
     try {
-      const diffData = queryClient.getQueryData<DiffResponse>(
-        diffKey(
-          pr,
-          matchingGroup.since,
-          matchingGroup.viewPath ?? matchingGroup.path,
-          SNIPPET_CONTEXT,
-          false,
-        ),
+      const snapshotId = session?.snapshotId ?? "unbound";
+      const def = diffQuery(
+        pr,
+        snapshotId,
+        matchingGroup.since,
+        matchingGroup.viewPath ?? matchingGroup.path,
+        SNIPPET_CONTEXT,
+        false,
       );
+      const cached = cachedDiff(def);
+      const diffData = cached?.response;
       const file = diffData?.files.find(
-        (f) => f.path === matchingGroup.viewPath || f.oldPath === matchingGroup.viewPath,
+        (f: DiffFile) => f.path === matchingGroup.viewPath || f.oldPath === matchingGroup.viewPath,
       );
-      const hunk = file?.hunks.find((h) =>
-        h.lines.some((l) =>
+      const hunk = file?.hunks.find((h: DiffHunk) =>
+        h.lines.some((l: DiffLine) =>
           matchingGroup.viewRows.some(
             (r) =>
               (r.side === "LEFT" &&
@@ -969,9 +976,9 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
                 type="button"
                 className="btn btn-sm"
                 onClick={() => {
-                  void queryClient.resetQueries({
-                    queryKey: ["lines"],
-                    predicate: (q) => q.state.status === "error",
+                  void client.resetQueries({
+                    predicate: (candidate) =>
+                      isArea(candidate.queryKey, "lines") && candidate.state.status === "error",
                   });
                 }}
               >
@@ -1046,12 +1053,14 @@ export const MoveComparison = (props: MoveComparisonProps): ReactNode => {
               <Spinner /> Loading comparison…
             </div>
           )}
-          {query.isError && (
+          {query.isError && (!isSnapshotChangedError(query.error) || !query.data) && (
             <div className="move-comparison-status error" role="alert">
-              Comparison is stale (revisions changed) or unavailable. Please refresh or close.
+              {isSnapshotChangedError(query.error)
+                ? SNAPSHOT_CHANGED_NOTICE
+                : "Comparison is stale (revisions changed) or unavailable. Please refresh or close."}
             </div>
           )}
-          {query.data && (
+          {(!query.isError || isSnapshotChangedError(query.error)) && query.data && (
             <div className="move-comparison-table-wrap">
               <table className="diff-table split move-comparison-table">
                 <colgroup>

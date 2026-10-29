@@ -14,7 +14,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -29,7 +29,6 @@ import {
 import { setCommentsMode, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const PATH = "src/widget.ts";
 const ROWS = 60;
 
@@ -167,8 +166,8 @@ const renderPane = (threads: ReturnType<typeof makeThread>[], focusLine: string 
   });
   queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, "head", PATH, 3, true], DIFF);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, true), DIFF);
   render(<DiffPane />, { wrapper });
   scroller = document.querySelector<HTMLElement>(".diff")!;
 };
@@ -310,9 +309,9 @@ const renderFolder = (threads: ReturnType<typeof makeThread>[]): void => {
     }),
   );
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   for (const path of [FILE_A, FILE_B]) {
-    queryClient.setQueryData(["diff", prKey, "head", path, 3, true], diffFor(path));
+    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, true), diffFor(path));
   }
   render(<DiffPane />, { wrapper });
   scroller = document.querySelector<HTMLElement>(".diff")!;

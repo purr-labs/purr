@@ -17,7 +17,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { queryClient } from "../queryClient.ts";
-import { reviewKey, sessionKey } from "../queries.ts";
+import { bootKey, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { loadUiState, readGlobal, readPr, resetUiState } from "../lib/uiState.ts";
 import { openPr } from "../actions.ts";
 import { setInspectorTab, useUi } from "../store.ts";
@@ -130,13 +130,13 @@ const renderAppInstance = (review: ReviewPayload = emptyReview) => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager" as const,
     initialPr: fixtureRef,
   });
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   queryClient.setQueryData(reviewKey(fixtureRef), review);

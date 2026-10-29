@@ -4,8 +4,7 @@
 import type { PrRefPayload } from "@purr/api-types";
 
 import { LANDING_DEADLINE_MS } from "../navTransaction.ts";
-import { queryClient } from "../queryClient.ts";
-import { prKey } from "../queries.ts";
+import { isArea, keyArea, keyPr, prKey } from "../queries.ts";
 import { effectiveContext, openSearchSheet, projectFind, useUi, type UiState } from "../store.ts";
 import { subscribeCollapsedSections } from "./collapsedSections.ts";
 import type { FindEnv } from "./findController.ts";
@@ -14,6 +13,7 @@ import { panelPlace, readFindSources } from "./findSources.ts";
 import { isGestureActive, onGestureIdle } from "./gesture.ts";
 import { readerAnchor } from "./readerAnchors.ts";
 import { subscribeReviewModels } from "./reviewModels.ts";
+import { queryClient } from "../queryClient.ts";
 
 /** A pane's document for find: the PR, the scope, and the file or folder it shows. */
 export const docIdOf = (
@@ -69,18 +69,16 @@ export const appFindEnv = (panelId: string): FindEnv => ({
       onChange();
     });
     const offQueries = queryClient.getQueryCache().subscribe((event) => {
+      const key = event.query.queryKey;
       const pr = useUi.getState().pr;
-      if (!pr) return;
+      if (!pr || keyPr(key) !== prKey(pr)) return;
       const relevant =
         event.type === "added" ||
         event.type === "removed" ||
         (event.type === "updated" && event.action.type === "success");
       if (!relevant) return;
-      const key = event.query.queryKey;
-      // `cachedSession` composes the session with the fetched scopes' range
-      // views, so a range view arriving or changing is a source change too.
-      if ((key[0] === "diff" || key[0] === "session" || key[0] === "range") && key[1] === prKey(pr))
-        onChange();
+      const area = keyArea(key);
+      if (area === "session" || area === "range" || isArea(key, "diff")) onChange();
     });
     const offModels = subscribeReviewModels(onChange);
     const offCollapsed = subscribeCollapsedSections(onChange);

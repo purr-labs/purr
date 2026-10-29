@@ -1333,6 +1333,11 @@ describe("SplitMoveMarkers", () => {
 });
 
 describe("MoveIndexStatusBanner", () => {
+  it("shows a failure instead of loading when both states are present", () => {
+    render(<MoveIndexStatusBanner isLoading={true} isError={true} />);
+    expect(screen.getByRole("status").textContent).toContain("Moved code detection unavailable");
+  });
+
   it("renders loading status when indexing is pending", () => {
     render(<MoveIndexStatusBanner isLoading={true} isError={false} />);
     expect(screen.getByRole("status").textContent).toContain("Checking for moved code…");

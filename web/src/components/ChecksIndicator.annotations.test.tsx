@@ -137,7 +137,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -192,7 +195,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const jumpSpy = vi.spyOn(actions, "jumpToAnnotation").mockImplementation(() => {});
 
@@ -258,7 +264,10 @@ describe("ChecksIndicator annotations", () => {
       ],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -316,7 +325,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -368,7 +380,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -416,7 +431,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -476,7 +494,10 @@ describe("ChecksIndicator annotations", () => {
       truncated: [],
     };
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      annotationsPayload,
+    );
 
     const { container } = renderWithData(
       <ChecksIndicator
@@ -520,7 +541,10 @@ describe("ChecksIndicator annotations", () => {
       runs: [],
       truncated: [],
     };
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), headAnnotations);
+    client.setQueryData(
+      checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", "head"),
+      headAnnotations,
+    );
 
     const { container } = renderWithData(<ChecksIndicator rollup={defaultRollup} />, {
       client,

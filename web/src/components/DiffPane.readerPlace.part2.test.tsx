@@ -11,7 +11,14 @@ import type { ReactElement, ReactNode } from "react";
 
 import * as panels from "../lib/panels.ts";
 
-import { checkAnnotationsKey, highlightKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  checkAnnotationsKey,
+  diffKey,
+  highlightKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { emptyNotes, fixtureRef, makeReview, makeSession, resetUi } from "../test/fixtures.tsx";
 import { setShowCiAnnotations, setWrap, useUi } from "../store.ts";
@@ -23,7 +30,6 @@ vi.mock("../lib/panels.ts", async (importOriginal) => {
   return { ...real, captureContextAnchors: vi.fn(real.captureContextAnchors) };
 });
 
-const prKey = "octo/purr#7";
 const ROWS = 60;
 
 const oldBlobOf = (path: string): string => `old-${path}`;
@@ -105,7 +111,10 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 /** Seeds a file's diff at every context the tests switch to. */
 const seed = (path: string, text?: (i: number) => string): void => {
   for (const context of [3, 12]) {
-    queryClient.setQueryData(["diff", prKey, "head", path, context, true], diffFor(path, text));
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", path, context, true),
+      diffFor(path, text),
+    );
   }
 };
 
@@ -126,7 +135,7 @@ const renderPane = (path: string, focusLine: string | null = null): void => {
     });
   }
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview());
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   render(<DiffPane />, { wrapper });
   scroller = document.querySelector<HTMLElement>(".diff")!;
 };
@@ -364,7 +373,10 @@ describe("reader place: data that arrives late", TIMEOUT, () => {
         },
       ],
     });
-    queryClient.setQueryData(["diff", prKey, "head", "src/a.ts", 3, true], diffWith(21));
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, true),
+      diffWith(21),
+    );
     const pending: { deliver?: (response: Response) => void } = {};
     vi.stubGlobal(
       "fetch",
@@ -427,7 +439,7 @@ describe("reader place: CI annotations shown or hidden", TIMEOUT, () => {
 
   it("hiding the annotations above the focused line holds it", async () => {
     seed("src/a.ts");
-    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), {
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), {
       scope: "head",
       view: "head-sha",
       head: "head-sha",

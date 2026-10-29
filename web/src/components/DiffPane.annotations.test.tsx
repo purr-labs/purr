@@ -14,8 +14,10 @@ import type {
 
 import {
   checkAnnotationsKey,
+  diffKey,
   lineMapKey,
   marksKey,
+  marksPrefix,
   movesKey,
   notesKey,
   reviewKey,
@@ -33,7 +35,8 @@ import {
 } from "../test/fixtures.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
+
 const HEAD = "head000000000000000000000000000000000000";
 
 const defaultRollup: ChecksRollupPayload = {
@@ -111,8 +114,8 @@ const renderDiff = ({
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -120,16 +123,16 @@ const renderDiff = ({
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-  client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+  client.setQueryData(testMarksKey("head"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
 
   // Both context 3 with hideWhitespace false and true, at the revs the
   // server answers the head scope with.
   const atHead = { ...diffResponse, revs: scopeDiffRevs(session, "head")! };
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, false], atHead);
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], atHead);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false), atHead);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), atHead);
 
-  client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), annotationsPayload);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), annotationsPayload);
 
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -652,16 +655,16 @@ describe("DiffPane CI check annotations rendering", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, C1), emptyMarks);
-    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey(C1), emptyMarks);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
 
-    client.setQueryData(["diff", prKey, C1, "src/widget.ts", 3, false], {
+    client.setQueryData(diffKey(fixtureRef, "unbound", C1, "src/widget.ts", 3, false), {
       files: [diffFile],
       revs: scopeDiffRevs(session, C1)!,
       whitespaceOnly: false,
     });
-    client.setQueryData(["diff", prKey, C1, "src/widget.ts", 3, true], {
+    client.setQueryData(diffKey(fixtureRef, "unbound", C1, "src/widget.ts", 3, true), {
       files: [diffFile],
       revs: scopeDiffRevs(session, C1)!,
       whitespaceOnly: false,
@@ -671,6 +674,7 @@ describe("DiffPane CI check annotations rendering", () => {
     client.setQueryData(
       lineMapKey(
         fixtureRef,
+        session.snapshotId ?? "unbound",
         { rev: HEAD, path: "src/widget.ts" },
         { rev: C1, path: "src/widget.ts" },
       ),
@@ -680,7 +684,7 @@ describe("DiffPane CI check annotations rendering", () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
 
-    client.setQueryData(checkAnnotationsKey(fixtureRef, C1), {
+    client.setQueryData(checkAnnotationsKey(fixtureRef, session.snapshotId ?? "unbound", C1), {
       scope: C1,
       view: C1,
       head: HEAD,

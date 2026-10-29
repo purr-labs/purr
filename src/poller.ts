@@ -694,6 +694,7 @@ export const createPoller = (deps: PollerDeps): Poller => {
       const status = rec?.value;
       return {
         checks: status?.checks ?? EMPTY_CHECKS,
+        ...(rec && { stamp: { epoch: rec.epoch, revision: rec.seq } }),
         ...(status && { headOid: status.headOid }),
         review: status?.review ?? EMPTY_REVIEW,
         lifecycle: status?.lifecycle ?? EMPTY_LIFECYCLE,
@@ -728,7 +729,6 @@ export const createPoller = (deps: PollerDeps): Poller => {
       unregisterScoped?.();
       unbindAccountChange?.();
       cleanupAccountState(new DisposedError("poller disposed"));
-      store.clearPerPrSeq();
       queueObserver.stop();
       for (const state of tracked.values()) {
         clearInterval(state.timer);

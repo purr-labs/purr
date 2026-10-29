@@ -81,6 +81,11 @@ const queuedFetch = (): {
   };
 };
 
+const checksWithoutStamp = (checks: ReturnType<ReturnType<typeof createPoller>["checks"]>) => {
+  const { stamp: _stamp, ...data } = checks;
+  return data;
+};
+
 const enableTimers = (t: TestContext): void => {
   t.mock.timers.enable({ apis: ["setInterval", "Date"] });
 };
@@ -486,7 +491,7 @@ void test("touch() preserves checks/review acknowledgeOwnUpdate just advanced, u
     review: emptyReview,
     lifecycle: emptyLifecycle,
   });
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),
@@ -590,7 +595,7 @@ void test("checks() reports an empty rollup and no reviewers for an untracked re
   const { fetchStatus } = queuedFetch();
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     checks: { overall: "none", checks: [] },
     review: emptyReview,
     lifecycle: emptyLifecycle,
@@ -612,7 +617,7 @@ void test("checks() reflects the checks/review a fresh track() baseline seeds", 
     },
   ]);
   poller.track(REF, { headOid: "aaa", updatedAt: "t0", checks, review, lifecycle: emptyLifecycle });
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     checks,
     review,
     lifecycle: emptyLifecycle,
@@ -644,7 +649,7 @@ void test("checks() picks up a poll tick's fresher rollup — the SAME poll loop
   await Promise.resolve();
   await Promise.resolve();
 
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     headOid: "aaa",
     checks: { overall: "success", checks: [] },
     review: reviewWith([requested("bob")]),
@@ -657,7 +662,7 @@ void test("acknowledgeOwnUpdate's checks/review update the poller's status recor
   const poller = createPoller({ fetchStatus, intervalMs: 1000 });
   t.after(() => poller.stop());
   poller.track(REF, { headOid: "aaa", updatedAt: "t0" });
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: emptyReview,
@@ -674,7 +679,7 @@ void test("acknowledgeOwnUpdate's checks/review update the poller's status recor
     review: reviewWith([requested("alice")]),
     lifecycle: emptyLifecycle,
   });
-  assert.deepEqual(poller.checks(REF), {
+  assert.deepEqual(checksWithoutStamp(poller.checks(REF)), {
     headOid: "aaa",
     checks: { overall: "none", checks: [] },
     review: reviewWith([requested("alice")]),

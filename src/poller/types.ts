@@ -37,6 +37,7 @@ export type IdentityObservationOutcome =
 export type ObservationOutcome = StatusObservationOutcome | IdentityObservationOutcome;
 
 export interface StatusRecord {
+  epoch: number;
   seq: number;
   observedAt: number;
   value: PrStatus;
@@ -51,6 +52,7 @@ export interface IdentityRecord {
 }
 
 export interface ObservationHandle {
+  readonly epoch: number;
   readonly seq: number;
   readonly currency: CurrencyCheck;
   readonly ref: PrRef;

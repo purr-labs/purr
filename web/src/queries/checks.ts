@@ -1,0 +1,85 @@
+import { useMemo } from "react";
+import {
+  useQuery,
+  useQueryClient,
+  type DefaultError,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { PrChecksPayload, PrRefPayload } from "@purr/api-types";
+import { api } from "../api.ts";
+import { prPath } from "../lib/prRef.ts";
+import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
+import { checksDisabledKey, checksKey } from "./keys.ts";
+import { useRoutedPr } from "./session.ts";
+import { STATUS_POLL_INTERVAL_MS } from "./status.ts";
+import { previousGithubData, useAccountRevision } from "./account.ts";
+import { useChecksProjection } from "./checksMutations.ts";
+
+const emptyRef: PrRefPayload = { owner: "", repo: "", number: 0 };
+
+// This answer uses opaque process stamps for mutation retirement.
+export const checksQuery = (
+  ref: PrRefPayload,
+): QueryDef<PrChecksPayload, DefaultError, ReturnType<typeof checksKey>> =>
+  defineQuery({
+    class: "live",
+    account: "github",
+    recoverOnReconnect: true,
+    queryKey: checksKey(ref),
+    refetchInterval: (q) => {
+      const meta = q.options?.meta;
+      const terminalFn =
+        typeof meta === "object" &&
+        meta !== null &&
+        "terminal" in meta &&
+        typeof meta.terminal === "function"
+          ? meta.terminal
+          : isTerminalError;
+      if (q.state.error !== null && terminalFn(q.state.error)) {
+        return false;
+      }
+      return STATUS_POLL_INTERVAL_MS;
+    },
+    queryFn: ({ signal }) => api<PrChecksPayload>(`${prPath(ref)}/checks`, { signal }),
+  });
+
+const checksDisabledQueryOptions = {
+  queryKey: checksDisabledKey(),
+  enabled: false,
+  staleTime: 0,
+  queryFn: (): Promise<PrChecksPayload> => Promise.reject(new Error("no PR open")),
+};
+
+export const useChecks = (): UseQueryResult<PrChecksPayload> => {
+  const pr = useRoutedPr();
+  const client = useQueryClient();
+  const account = useAccountRevision();
+  const options = useMemo(() => {
+    if (!pr) return checksDisabledQueryOptions;
+    const query = checksQuery(pr);
+    return {
+      ...query,
+      enabled: pr !== null,
+      placeholderData: () => previousGithubData<PrChecksPayload>(client, query.queryKey),
+    };
+  }, [pr, client, account]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const query = useQuery(options as UseQueryOptions<PrChecksPayload>);
+  const displayed = useChecksProjection(pr ?? emptyRef, query.data);
+  if (query.data !== undefined && displayed !== undefined) return { ...query, data: displayed };
+  if (displayed !== undefined)
+    return {
+      ...query,
+      data: displayed,
+      status: "success",
+      error: null,
+      isSuccess: true,
+      isPending: false,
+      isError: false,
+      isLoading: false,
+      isLoadingError: false,
+      isRefetchError: false,
+    };
+  return query;
+};

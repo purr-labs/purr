@@ -91,6 +91,7 @@ export interface AnchorCommit {
 /** The session facts the anchor rule needs. */
 export type AnchorSession = Pick<SessionPayload, "base" | "head" | "headFiles" | "sinceRevs"> & {
   commits: readonly AnchorCommit[];
+  snapshotId?: string;
 };
 
 const commitIndex = (session: AnchorSession, oid: string): number =>

@@ -63,6 +63,7 @@ const mergedResponse = {
   }),
   mergeCommitOid: "f".repeat(40),
   branchDeleted: false,
+  operation: makeMergeOperation({ state: "merged" }),
 };
 
 /**
@@ -213,7 +214,7 @@ describe("the arming window (§3.1)", () => {
     fireEvent.click(startButton());
     await armConfirm();
     fireEvent.click(confirmButton()!);
-    expect(mergeCalls()).toHaveLength(1);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
   });
 
   it("issues exactly ONE request under a rapid double-click on Confirm", async () => {
@@ -225,6 +226,11 @@ describe("the arming window (§3.1)", () => {
     const confirm = confirmButton()!;
     fireEvent.click(confirm);
     fireEvent.click(confirm);
+    await waitFor(() => expect(mergeCalls()).toHaveLength(1));
+    // Settle: a second request arriving after the first must still fail the test.
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
     expect(mergeCalls()).toHaveLength(1);
   });
 
@@ -233,7 +239,7 @@ describe("the arming window (§3.1)", () => {
     fireEvent.click(startButton());
     await armConfirm();
     fireEvent.click(confirmButton()!);
-    expect(mergeRequestBody().expectedHeadOid).toBe("b".repeat(40));
+    await waitFor(() => expect(mergeRequestBody().expectedHeadOid).toBe("b".repeat(40)));
   });
 });
 
@@ -583,7 +589,8 @@ describe("the post-merge state (§3.8)", () => {
   });
 
   it("flips to the post-merge state after a merge lands, without a session rebuild", async () => {
-    renderBox();
+    // The merge writes into the client that renders the box; read that one.
+    renderBox(makeMergeBox(), { client: queryClient });
     fireEvent.click(startButton());
     // Real timers here: this test awaits the merge's own promise chain (which
     // includes the timeline re-fetch), and `waitFor` under fake timers would need
@@ -591,12 +598,10 @@ describe("the post-merge state (§3.8)", () => {
     await new Promise((resolve) => setTimeout(resolve, MERGE_ARMING_MS + 20));
     await waitFor(() => expect(confirmButton()?.getAttribute("aria-disabled")).toBe("false"));
     fireEvent.click(confirmButton()!);
-    // The response's `adoptChecks` write is what the header chip and this box both
-    // read — `session.pr.state` is deliberately left OPEN (§5's accepted gap).
+    // The projected checks answer updates the box while the held session
+    // remains OPEN (§5's accepted gap).
     await waitFor(() =>
-      expect(queryClient.getQueryData(checksKey(fixtureRef))).toMatchObject({
-        prState: "MERGED",
-      }),
+      expect(screen.getByText("Pull request successfully merged and closed")).toBeTruthy(),
     );
     expect(queryClient.getQueryData(sessionKey(fixtureRef))).toMatchObject({
       pr: { state: "OPEN" },
@@ -675,7 +680,7 @@ describe("the delete-branch checkbox (§1.7)", () => {
     fireEvent.click(startButton());
     await armConfirm();
     fireEvent.click(confirmButton()!);
-    expect(mergeRequestBody().deleteBranch).toBe(true);
+    await waitFor(() => expect(mergeRequestBody().deleteBranch).toBe(true));
   });
 
   it("is a note, not a checkbox, when the repo deletes the branch itself", () => {

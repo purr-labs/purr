@@ -184,6 +184,15 @@ const scopedQuery = (scope: string, key: string): string =>
 export const scrollMemory = new Map<string, number>();
 export const panelAnchors = new Map<string, CapturedContext>();
 
+export const cleanPanelMemory = (prKeyStr: string): void => {
+  for (const k of scrollMemory.keys()) {
+    if (k.startsWith(`${prKeyStr}|`)) scrollMemory.delete(k);
+  }
+  for (const k of panelAnchors.keys()) {
+    if (k.startsWith(`${prKeyStr}|`)) panelAnchors.delete(k);
+  }
+};
+
 export const captureContextAnchors = (
   containerEl: HTMLElement,
   currentFocusLine: string | null,

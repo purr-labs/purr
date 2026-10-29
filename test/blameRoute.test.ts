@@ -156,7 +156,7 @@ void test("requireKnownPath: rejects a path this PR never touched", async () => 
     session,
     commitViews: async () => [],
     reviewStaleGen: 0,
-    reviewReadSeq: 0,
+    reviewEpoch: 1,
     reviewAdoptedSeq: 0,
   };
   await assert.rejects(requireKnownPath(entry, "nowhere.ts"), /not part of this pull request/);

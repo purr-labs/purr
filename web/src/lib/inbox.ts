@@ -60,10 +60,10 @@ const compareThreads = (a: ReviewThreadPayload, b: ReviewThreadPayload): number 
 
 /** The inbox queue: `threads` narrowed by `filter`, in queue order. */
 export const inboxItems = (
-  threads: ReviewThreadPayload[],
+  threads: readonly ReviewThreadPayload[] | undefined,
   filter: InboxFilter,
 ): ReviewThreadPayload[] =>
-  threads.filter((thread) => matchesFilter(thread, filter)).toSorted(compareThreads);
+  (threads ?? []).filter((thread) => matchesFilter(thread, filter)).toSorted(compareThreads);
 
 /** The progress header's numbers, always over ALL threads (filter-independent). */
 export interface InboxProgress {
@@ -72,9 +72,12 @@ export interface InboxProgress {
   unresolved: number;
 }
 
-export const inboxProgress = (threads: ReviewThreadPayload[]): InboxProgress => {
-  const resolved = threads.filter((thread) => thread.isResolved).length;
-  return { total: threads.length, resolved, unresolved: threads.length - resolved };
+export const inboxProgress = (
+  threads: readonly ReviewThreadPayload[] | undefined,
+): InboxProgress => {
+  const list = threads ?? [];
+  const resolved = list.filter((thread) => thread.isResolved).length;
+  return { total: list.length, resolved, unresolved: list.length - resolved };
 };
 
 /**

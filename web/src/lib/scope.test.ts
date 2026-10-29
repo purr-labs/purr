@@ -315,27 +315,27 @@ describe("the since scope (changes since my last review)", () => {
 describe("query keys (movesKey)", () => {
   it("query keys are stable across renders and distinct per scope", () => {
     const ref = { owner: "octo", repo: "purr", number: 7 };
-    const headKey1 = movesKey(ref, "head");
-    const headKey2 = movesKey(ref, "");
-    const headKey3 = movesKey(ref, "head");
+    const headKey1 = movesKey(ref, "snap-1", "head");
+    const headKey2 = movesKey(ref, "snap-1", "");
+    const headKey3 = movesKey(ref, "snap-1", "head");
 
     // Stable and canonicalized across renders
     expect(headKey1).toEqual(headKey2);
     expect(headKey1).toEqual(headKey3);
-    expect(headKey1).toEqual(["moves", "octo/purr#7", "head"]);
+    expect(headKey1).toEqual(["pr", "octo/purr#7", "moves", "snap-1", "head"]);
 
     // Distinct per scope
     const commitScope = "c".repeat(40);
     const rangeScope = `${"a".repeat(40)}..${"b".repeat(40)}`;
     const sinceScope = `since:${"s".repeat(40)}`;
 
-    const commitKey = movesKey(ref, commitScope);
-    const rangeKey = movesKey(ref, rangeScope);
-    const sinceKey = movesKey(ref, sinceScope);
+    const commitKey = movesKey(ref, "snap-1", commitScope);
+    const rangeKey = movesKey(ref, "snap-1", rangeScope);
+    const sinceKey = movesKey(ref, "snap-1", sinceScope);
 
-    expect(commitKey).toEqual(["moves", "octo/purr#7", commitScope]);
-    expect(rangeKey).toEqual(["moves", "octo/purr#7", rangeScope]);
-    expect(sinceKey).toEqual(["moves", "octo/purr#7", sinceScope]);
+    expect(commitKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", commitScope]);
+    expect(rangeKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", rangeScope]);
+    expect(sinceKey).toEqual(["pr", "octo/purr#7", "moves", "snap-1", sinceScope]);
 
     const allKeys = [headKey1, commitKey, rangeKey, sinceKey].map((k) => k.join("/"));
     const distinctKeys = new Set(allKeys);

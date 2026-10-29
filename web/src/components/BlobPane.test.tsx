@@ -379,7 +379,7 @@ describe("BlobPane blame", () => {
         <BlobPane panelId={one} />
         <BlobPane panelId={two} />
       </>,
-      { session },
+      { session, client: queryClient },
     );
     for (const toggle of await screen.findAllByRole("button", { name: "Blame" })) {
       fireEvent.click(toggle);
@@ -510,7 +510,7 @@ describe("BlobPane blame", () => {
     resetUi({ pr: { owner: "octo", repo: "purr", number: 1 } });
     const panelId = openBlobPanel("src/widget.ts", c1, 2);
     vi.stubGlobal("fetch", routed([], { kind: "none", reason: "created" }));
-    renderWithData(<BlobPane panelId={panelId} />, { session });
+    renderWithData(<BlobPane panelId={panelId} />, { session, client: queryClient });
     fireEvent.click(await screen.findByRole("button", { name: "Blame" }));
     await clickBefore();
     await waitFor(() =>

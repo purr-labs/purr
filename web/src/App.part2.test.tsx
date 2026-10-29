@@ -7,7 +7,7 @@ import { openPr } from "./actions.ts";
 import { emptyReview, fixtureRef, makeSession, mergeRead, resetUi } from "./test/fixtures.tsx";
 
 import { persistGlobal, readGlobal, resetUiState } from "./lib/uiState.ts";
-import { mergeBoxKey, reviewKey, sessionKey } from "./queries.ts";
+import { bootKey, mergeBoxKey, recentPrsKey, reviewKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 
@@ -47,13 +47,13 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
     ...boot,
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));

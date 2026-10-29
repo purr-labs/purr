@@ -1,0 +1,61 @@
+import { previousGithubData, useAccountRevision } from "./account.ts";
+import { useMemo } from "react";
+import {
+  useQuery,
+  useQueryClient,
+  type DefaultError,
+  type UseQueryOptions,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { PrRefPayload, PrStatusPayload } from "@purr/api-types";
+import { api, ApiError } from "../api.ts";
+import { prPath } from "../lib/prRef.ts";
+import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
+import { statusDisabledKey, statusKey } from "./keys.ts";
+import { useRoutedPr } from "./session.ts";
+
+export const STATUS_POLL_INTERVAL_MS = 30_000;
+
+export const statusQuery = (
+  ref: PrRefPayload,
+): QueryDef<PrStatusPayload, DefaultError, ReturnType<typeof statusKey>> =>
+  defineQuery({
+    class: "live",
+    account: "github",
+    recoverOnReconnect: true,
+    queryKey: statusKey(ref),
+    refetchInterval: STATUS_POLL_INTERVAL_MS,
+    staleTime: 0,
+    refetchOnWindowFocus: true,
+    terminal: (error: unknown) => {
+      if (error instanceof ApiError && error.status === 404) {
+        return false;
+      }
+      return isTerminalError(error);
+    },
+    queryFn: () => api<PrStatusPayload>(`${prPath(ref)}/status`),
+  });
+
+const statusDisabledQueryOptions = {
+  queryKey: statusDisabledKey(),
+  enabled: false,
+  staleTime: 0,
+  queryFn: (): Promise<PrStatusPayload> => Promise.reject(new Error("no PR open")),
+};
+
+export const useStatus = (): UseQueryResult<PrStatusPayload> => {
+  const pr = useRoutedPr();
+  const client = useQueryClient();
+  const account = useAccountRevision();
+  const options = useMemo(() => {
+    if (!pr) return statusDisabledQueryOptions;
+    const query = statusQuery(pr);
+    return {
+      ...query,
+      placeholderData: () => previousGithubData<PrStatusPayload>(client, query.queryKey),
+      enabled: pr !== null,
+    };
+  }, [pr, client, account]);
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(options as UseQueryOptions<PrStatusPayload>);
+};

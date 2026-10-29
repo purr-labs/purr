@@ -42,7 +42,7 @@ describe("SignIn", () => {
       appAvailable: true,
       ...authData,
     };
-    queryClient.setQueryData(authKey, fullAuth);
+    queryClient.setQueryData(authKey(), fullAuth);
 
     return render(
       <QueryClientProvider client={queryClient}>

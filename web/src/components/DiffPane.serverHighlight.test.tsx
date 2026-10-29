@@ -4,7 +4,15 @@ import hljs from "highlight.js/lib/core";
 import { Profiler, type ReactElement, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { highlightKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  diffKey,
+  diffPrefix,
+  highlightKey,
+  marksKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import {
   emptyNotes,
   emptyReview,
@@ -18,7 +26,7 @@ import {
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "hidden");
 
 const diff = {
   revs: { left: "base-sha", right: "head-sha" },
@@ -99,9 +107,9 @@ describe("server-side diff row highlighting", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession({ mode: "hidden" }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), makeMarks({}, { mode: "hidden" }));
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), makeMarks({}, { mode: "hidden" }));
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
   });
 
   afterEach(() => {
@@ -201,7 +209,7 @@ describe("server-side diff row highlighting", () => {
         },
       ],
     };
-    client.setQueryData(["diff", prKey, "head", "README.md", 3, true], readme);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "README.md", 3, true), readme);
     const highlight = (path: string, blob: string, rev: string, lines: string[]): void => {
       client.setQueryData(highlightKey(fixtureRef, blob, rev, path), {
         blob,
@@ -291,9 +299,12 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession({ mode: "hidden" }));
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), makeMarks({}, { mode: "hidden" }));
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], withBlobs);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), makeMarks({}, { mode: "hidden" }));
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      withBlobs,
+    );
   });
   afterEach(() => {
     cleanup();
@@ -346,7 +357,7 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     const since = `since:${"5e".repeat(20)}`;
     const view = makeRangeView({ from: "c1oid", to: "head-sha", left: "tree-t" });
     seedRangeView(client, fixtureRef, since, view);
-    client.setQueryData(["diff", prKey, since, "src/widget.ts", 3, true], {
+    client.setQueryData(diffKey(fixtureRef, "unbound", since, "src/widget.ts", 3, true), {
       ...withBlobs,
       revs: { left: "tree-t", right: "head-sha" },
     });
@@ -441,7 +452,7 @@ describe("server highlighting is used only for the blob the diff shows", () => {
     render(<DiffPane />, { wrapper });
     expect(codeOf("RIGHT:2").querySelector(".hljs-keyword")).toBeTruthy();
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["diff"] });
+      await client.invalidateQueries({ queryKey: diffPrefix(fixtureRef) });
       await new Promise((resolve) => setTimeout(resolve, 50));
     });
     // The new rows are up while their highlighting is still on its way.

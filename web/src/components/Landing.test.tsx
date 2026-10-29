@@ -3,6 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, fireEvent } from "@testing-library/react";
 import type { RecentPrsPayload } from "@purr/api-types";
 
+import { bootKey, browseKey, recentPrsKey } from "../queries.ts";
 import { fixtureRef, resetUi } from "../test/fixtures.tsx";
 import { Landing } from "./Landing.tsx";
 
@@ -15,14 +16,24 @@ const renderLanding = (payload: RecentPrsPayload, scope = "all"): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["recent-prs"], payload);
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: null });
-  client.setQueryData(["pr-browse", scope, "involves", "open", "updated-desc", false, false], {
-    rows: [],
-    total: 0,
-    viewer: null,
-    remote: { status: "ok" },
-  });
+  client.setQueryData(recentPrsKey(), payload);
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: null });
+  client.setQueryData(
+    browseKey({
+      scope,
+      filter: "involves",
+      state: "open",
+      sort: "updated-desc",
+      recentlyClosed: false,
+      unresolvedThreads: false,
+    }),
+    {
+      rows: [],
+      total: 0,
+      viewer: null,
+      remote: { status: "ok" },
+    },
+  );
   render(
     <QueryClientProvider client={client}>
       <Landing />

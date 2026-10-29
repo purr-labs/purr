@@ -525,7 +525,9 @@ describe("CommitRail since-my-review entry", () => {
       "fetch",
       vi.fn(() => Promise.resolve({ ok: false, json: () => Promise.resolve({}) })),
     );
-    await queryClient.fetchQuery(rangeViewQuery(fixtureRef, "since:aaaa11")).catch(() => null);
+    await queryClient
+      .fetchQuery(rangeViewQuery(fixtureRef, "unbound", "since:aaaa11", "shown"))
+      .catch(() => null);
     vi.unstubAllGlobals();
     const { container } = renderWithData(<CommitRail />, { session, client: queryClient });
     const row = sinceRow(container)!;
@@ -822,7 +824,6 @@ describe("CommitRail per-commit checks glyph", () => {
         number: fixtureRef.number,
         commit: c1,
       }),
-      queryClient,
     );
 
     // Wait for the checks chip to show the failure

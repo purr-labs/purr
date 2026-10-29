@@ -107,6 +107,7 @@ export const displayPrefsChange = (
     (settling) => settling !== null,
   );
   if (settlings.length === 0) return null;
+  // oxlint-disable-next-line purr/query-definitions -- DisplayPrefsChange layout settling metadata, not a query definition
   return {
     windowMs: settlings.every((settling) => settling === "relayout")
       ? LAYOUT_CORRECTION_MS

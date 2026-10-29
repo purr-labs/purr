@@ -1,17 +1,14 @@
-import { type ReactNode } from "react";
-import type {
-  PrActivityPayload,
-  PrChecksPayload,
-  PrRefPayload,
-  ReviewPayload,
-  SessionPayload,
-} from "@purr/api-types";
+import { useMemo, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
 
 import type { LastSeenMark } from "../lib/activity.ts";
 import { stackChipLabel } from "../lib/stackLayers.ts";
 import { buildTabCard, truncateBranchHead } from "../lib/tabCard.ts";
-import { useCachedQuery } from "../lib/useCachedQuery.ts";
-import { checksKey, reviewKey, sessionKey } from "../queries.ts";
+import { checksQuery } from "../queries/checks.ts";
+import { useChecksProjection } from "../queries/checksMutations.ts";
+import { useReviewProjection } from "../queries/reviewMutations.ts";
+import { reviewQuery, sessionQuery } from "../queries.ts";
 import { prTabKey, useUi } from "../store.ts";
 
 export interface TabCardProps {
@@ -38,18 +35,20 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
   // never has to say "open to load details" any more. A store read, not a
   // query: it was restored synchronously at boot (design §4.3).
   const identity = useUi((state) => state.identities[prTabKey(tab)]);
-  // Cache-only through `useCachedQuery`: none of these three registers an
-  // observer, so none can fire a request OR capture the shared query's
-  // `queryFn` (see `lib/useCachedQuery.ts`'s header — the `enabled: false`
-  // form this replaces did the latter, on every re-render of the card's own
-  // parent). They read whatever `useSession`/`useReview`/`useChecks` already
-  // put in the cache while this tab was actually active. The `Tooltip`
+  // Disabled observers: none of these three initiates a fetch. They read
+  // whatever `useSession`/`useReview`/`useChecks` already put in the cache
+  // while this tab was actually active. The `Tooltip`
   // primitive mounts `content` only while open, so these only run while the
   // card is on screen; there is no fetch here of any kind, not even the cheap
   // non-`gh` `checks` route (a hover must never be what starts a clone).
-  const sessionRead = useCachedQuery<SessionPayload>(sessionKey(tab));
-  const reviewRead = useCachedQuery<ReviewPayload>(reviewKey(tab));
-  const checksRead = useCachedQuery<PrChecksPayload>(checksKey(tab));
+  const sessionQueryOpts = useMemo(() => ({ ...sessionQuery(tab), enabled: false }), [tab]);
+  const sessionRead = useQuery(sessionQueryOpts);
+  const reviewQueryOpts = useMemo(() => ({ ...reviewQuery(tab), enabled: false }), [tab]);
+  const reviewRead = useQuery(reviewQueryOpts);
+  const checksQueryOpts = useMemo(() => ({ ...checksQuery(tab), enabled: false }), [tab]);
+  const checksRead = useQuery(checksQueryOpts);
+  const review = useReviewProjection(tab, reviewRead.data);
+  const checks = useChecksProjection(tab, checksRead.data);
 
   const model = buildTabCard({
     ref: tab,
@@ -59,9 +58,9 @@ export const TabCard = ({ tab, activity, mark, viewerLogin, active }: TabCardPro
     session: sessionRead.data,
     sessionAt: sessionRead.dataUpdatedAt,
     sessionErrored: sessionRead.isError,
-    review: reviewRead.data,
+    review,
     reviewAt: reviewRead.dataUpdatedAt,
-    checks: checksRead.data,
+    checks,
     checksAt: checksRead.dataUpdatedAt,
     viewerLogin,
     active,

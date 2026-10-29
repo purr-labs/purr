@@ -204,6 +204,12 @@ const makeThreadNode = (id: string, body: string) => ({
   },
 });
 
+/** The payload's read revision; every review answer carries a stamp. */
+const revisionOf = (payload: ReviewPayload): number => {
+  assert.ok(payload.stamp, "review payload carries a stamp");
+  return payload.stamp.revision;
+};
+
 void test("a GET after the poller observed a new updatedAt serves cached payload, kicks refresh, and next GET returns new thread", async (t) => {
   const root = tmpDir(t, "purr-cache-freshness-");
   const cacheDir = join(root, "cache");
@@ -702,6 +708,7 @@ void test("own write not reverted by older background refresh: latest-started re
     await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
     const r0 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     const p0 = await json<ReviewPayload>(r0);
+    assert.ok(Number.isSafeInteger(revisionOf(p0)));
     assert.equal(p0.threads[0]?.comments[0]?.body, "original comment text");
 
     const ref = { owner: "octo", repo: "freshness", number: 1 };
@@ -758,6 +765,7 @@ void test("own write not reverted by older background refresh: latest-started re
     }
     assert.equal(patchRes.status, 200);
     const patchPayload = await json<ReviewPayload>(patchRes);
+    assert.ok(revisionOf(patchPayload) > revisionOf(p0));
     assert.equal(patchPayload.threads[0]?.comments[0]?.body, "edited comment text");
 
     // Release the older background refresh
@@ -783,13 +791,169 @@ void test("own write not reverted by older background refresh: latest-started re
     const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
     assert.equal(getRes.status, 200);
     const getPayload = await json<ReviewPayload>(getRes);
+    assert.ok(revisionOf(getPayload) >= revisionOf(patchPayload));
+    assert.equal(
+      getPayload.threads[0]?.comments[0]?.body,
+      "edited comment text",
+      "GET review serves edited text",
+    );
+    reportGitHubFailure(new GitHubNetworkError("offline"));
+    const queuedResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
+      body: JSON.stringify({ body: "queued after the edit" }),
+    });
+    assert.equal(queuedResponse.status, 200);
+    const queued = await json<ReviewPayload>(queuedResponse);
+    assert.ok(revisionOf(queued) >= revisionOf(patchPayload));
+    assert.equal(queued.threads[0]?.comments[0]?.body, "edited comment text");
+    assert.ok(queued.conversation.some((comment) => comment.body === "queued after the edit"));
+    const offlineGet = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`),
+    );
+    assert.equal(offlineGet.threads[0]?.comments[0]?.body, "edited comment text");
+    assert.deepEqual(offlineGet.stamp, queued.stamp);
+    // A cold entry falls back to the separately retained adopted answer.
+    entry.reviewPayload = undefined;
+    const cold = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`),
+    );
+    assert.equal(cold.threads[0]?.comments[0]?.body, "edited comment text");
+    assert.deepEqual(cold.stamp, queued.stamp);
+    assert.ok(cold.conversation.some((comment) => comment.body === "queued after the edit"));
+  } finally {
+    sse.close();
+    await closeServer(run.server);
+  }
+});
+
+void test("a review read started before a write cannot claim its revision", async (t) => {
+  const root = tmpDir(t, "purr-cache-write-revert-");
+  const cacheDir = join(root, "cache");
+  const stateDir = join(root, "state");
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    resetConnectivity();
+    resetViewedSync();
+  });
+
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const fakeGh = fakeGitHub(t, { connectivity: defaultConnectivity });
+
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+
+  const originalThread = makeThreadNode("t1", "original comment text");
+  mockGhReviewResponses(fakeGh, headOid, [originalThread]);
+
+  const run = await startTestServer(fakeGh);
+
+  try {
+    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const r0 = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    const p0 = await json<ReviewPayload>(r0);
+    assert.ok(Number.isSafeInteger(revisionOf(p0)));
+    assert.equal(p0.threads[0]?.comments[0]?.body, "original comment text");
+
+    const ref = { owner: "octo", repo: "freshness", number: 1 };
+    const entry = sessionsOf(run.server)?.peekEntry(ref);
+    assert.ok(entry);
+
+    // Background refresh starts (readSeq 1), gated on reviewThreads
+    const gate = fakeGh.respondWhenGated(
+      "reviewThreads(first:50",
+      threadsResponse([originalThread]),
+    );
+    fakeGh.respondWhen(
+      "reviews(states:[PENDING]",
+      JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    );
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
+
+    // Force a read to start before the write and complete afterward.
+    const oldRead = fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+
+    // Wait until the background refresh is paused in flight
+    await gate.reached();
+
+    // While gated, user edits the comment (readSeq 2)
+    const editedThread = makeThreadNode("t1", "edited comment text");
+    fakeGh.respondWhen(
+      "updatePullRequestReviewComment",
+      JSON.stringify({
+        data: {
+          updatePullRequestReviewComment: { pullRequestReviewComment: { id: "c_t1" } },
+        },
+      }),
+    );
+    fakeGh.respondWhen("PurrPullRequestStatus", rawPrResponse(prJson(headOid)));
+    fakeGh.respondWhen(
+      "reviews(states:[PENDING]",
+      JSON.stringify({ data: { repository: { pullRequest: { reviews: { nodes: [] } } } } }),
+    );
+    fakeGh.respondWhen("reviewThreads(first:50", threadsResponse([editedThread]));
+    fakeGh.respondWhen("comments(first:100", emptyCommentsResponse);
+    fakeGh.respondWhen("timelineItems(first:100", emptyTimelineResponse);
+
+    const patchRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review/comments`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
+      body: JSON.stringify({ id: "c_t1", body: "edited comment text" }),
+    });
+    if (patchRes.status !== 200) {
+      console.error("PATCH ERROR:", patchRes.status, await patchRes.text());
+    }
+    assert.equal(patchRes.status, 200);
+    const patchPayload = await json<ReviewPayload>(patchRes);
+    assert.ok(revisionOf(patchPayload) > revisionOf(p0));
+    assert.equal(patchPayload.threads[0]?.comments[0]?.body, "edited comment text");
+
+    // Release the older background refresh
+    gate.release();
+
+    const oldResponse = await oldRead;
+    assert.equal(oldResponse.status, 200);
+    const oldPayload = await json<ReviewPayload>(oldResponse);
+    assert.ok(revisionOf(oldPayload) < revisionOf(patchPayload));
+
+    // The older background refresh must NOT have overwritten the edited text!
+    assert.equal(
+      entry.reviewPayload?.threads[0]?.comments[0]?.body,
+      "edited comment text",
+      "entry.reviewPayload must retain the post-edit body",
+    );
+
+    const diskCached = sessionCache.loadReviewPayload(ref);
+    assert.equal(
+      diskCached?.threads[0]?.comments[0]?.body,
+      "edited comment text",
+      "disk cache must retain the post-edit body",
+    );
+
+    const getRes = await fetch(`${run.url}/api/pr/octo/freshness/1/review`);
+    assert.equal(getRes.status, 200);
+    const getPayload = await json<ReviewPayload>(getRes);
+    assert.ok(revisionOf(getPayload) >= revisionOf(patchPayload));
     assert.equal(
       getPayload.threads[0]?.comments[0]?.body,
       "edited comment text",
       "GET review serves edited text",
     );
   } finally {
-    sse.close();
     await closeServer(run.server);
   }
 });
@@ -1106,6 +1270,41 @@ void test("offline: offline local-comment PATCH does not overwrite cached payloa
     assert.equal(patchRes.status, 200);
     const patchPayload = await json<ReviewPayload>(patchRes);
     assert.equal(patchPayload.offline, true, "PATCH response indicates offline");
+    assert.equal(patchPayload.outboxWrite, true);
+    assert.equal(
+      patchPayload.conversation.find((item) => item.id === localId)?.body,
+      "edited local body",
+    );
+    assert.deepEqual(patchPayload.stamp, entry.reviewPayload.stamp);
+    const another = outbox.addEntry(
+      "octo/freshness",
+      1,
+      "PR_smoke1",
+      { kind: "conversation", body: "delete me" },
+      localEntryOwner,
+      stateDir,
+    );
+    const deletedId = outbox.toLocalId(another.id);
+    const deleteResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json", "x-purr-account": fakeGh.account.revision() },
+      body: JSON.stringify({ id: deletedId }),
+    });
+    assert.equal(deleteResponse.status, 200);
+    const deleted = await json<ReviewPayload>(deleteResponse);
+    assert.equal(deleted.outboxWrite, true);
+    assert.equal(
+      deleted.conversation.some((item) => item.id === deletedId),
+      false,
+    );
+    assert.deepEqual(deleted.stamp, entry.reviewPayload.stamp);
+    const afterDelete = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.equal(
+      afterDelete.conversation.some((item) => item.id === deletedId),
+      false,
+    );
 
     assert.equal(
       entry.reviewPayload.offline,
@@ -1292,6 +1491,231 @@ void test("background review refresh does not publish an answer that stopped bei
     );
   } finally {
     sse.close();
+    await closeServer(run.server);
+  }
+});
+
+void test("reaction acknowledgement survives an unavailable reread and a later read includes it", async (t) => {
+  const root = tmpDir(t, "purr-reaction-stamp-");
+  const cacheDir = join(root, "cache");
+  const stateDir = join(root, "state");
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    resetConnectivity();
+    resetViewedSync();
+  });
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+  mockGhReviewResponses(gh, headOid, []);
+  gh.github.addReaction = async () => {};
+  const run = await startTestServer(gh);
+  try {
+    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const before = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.ok(before.stamp);
+    const originalRead = gh.github.listReviewThreads;
+    gh.github.listReviewThreads = async () => {
+      throw new Error("read unavailable");
+    };
+    const response = await fetch(`${run.url}/api/pr/octo/freshness/1/review/reactions`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ subjectId: "C", content: "HEART", remove: false }),
+    });
+    assert.equal(response.status, 200);
+    const ack = await json<{ stamp: { epoch: number; revision: number } }>(response);
+    assert.equal(ack.stamp.epoch, before.stamp.epoch);
+    assert.ok(ack.stamp.revision > before.stamp.revision);
+    mockGhReviewResponses(gh, headOid, []);
+    const failedRead = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    assert.equal(failedRead.status, 500);
+    reportGitHubFailure(new GitHubNetworkError("offline"));
+    const queuedResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ body: "queued offline" }),
+    });
+    assert.equal(queuedResponse.status, 200);
+    const queued = await json<ReviewPayload>(queuedResponse);
+    assert.equal(queued.outboxWrite, true);
+    const queuedComment = queued.conversation.find((item) => item.body === "queued offline");
+    assert.ok(queuedComment);
+    assert.deepEqual(queued.stamp, before.stamp);
+    const cached = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.deepEqual(cached.stamp, before.stamp);
+    assert.ok(cached.conversation.some((item) => item.id === queuedComment.id));
+    gh.github.listReviewThreads = originalRead;
+    mockGhReviewResponses(gh, headOid, []);
+    reportGitHubSuccess();
+    const afterResponse = await fetch(`${run.url}/api/pr/octo/freshness/1/review?refresh=1`);
+    assert.equal(afterResponse.status, 200, await afterResponse.clone().text());
+    const after = await json<ReviewPayload>(afterResponse);
+    assert.ok(after.stamp);
+    assert.equal(after.stamp.epoch, ack.stamp.epoch);
+    assert.ok(after.stamp.revision >= ack.stamp.revision);
+  } finally {
+    await closeServer(run.server);
+  }
+});
+
+void test("a successful resolve returns an acknowledgement even if its reread fails", async (t) => {
+  const root = tmpDir(t, "purr-resolve-stamp-");
+  const cacheDir = join(root, "cache");
+  const stateDir = join(root, "state");
+  mkdirSync(cacheDir, { recursive: true });
+  mkdirSync(stateDir, { recursive: true });
+  process.env.PURR_CACHE_DIR = cacheDir;
+  process.env.PURR_STATE_DIR = stateDir;
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    resetConnectivity();
+    resetViewedSync();
+  });
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+  mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
+  const run = await startTestServer(gh);
+  try {
+    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const before = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.ok(before.stamp);
+    const manager = sessionsOf(run.server)!;
+    const ref = { owner: "octo", repo: "freshness", number: 1 };
+    manager.drop(ref);
+    const restored = await manager.open(ref);
+    assert.equal(restored.reviewEpoch, before.stamp.epoch);
+    assert.deepEqual(restored.reviewPayload?.stamp, before.stamp);
+    restored.reviewPayload = undefined;
+    gh.respondWhen(
+      "resolveReviewThread",
+      JSON.stringify({ data: { resolveReviewThread: { thread: { id: "t1", isResolved: true } } } }),
+    );
+    gh.github.listReviewThreads = async () => {
+      throw new Error("read unavailable");
+    };
+    const response = await fetch(`${run.url}/api/pr/octo/freshness/1/review/resolve`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ threadId: "t1" }),
+    });
+    assert.equal(response.status, 200, await response.clone().text());
+    const ack = await json<ReviewPayload>(response);
+    assert.deepEqual(ack.stamp, before.stamp);
+    assert.ok(ack.ackStamp);
+    assert.equal(ack.ackStamp.epoch, restored.reviewEpoch);
+    assert.ok(ack.ackStamp.revision > before.stamp.revision);
+    assert.equal(ack.writeUnconfirmed, true);
+    restored.reviewPayload = before;
+    const gate = gh.respondWhenGated("addComment", "{}");
+    t.after(() => gate.release());
+    const commentRequest = fetch(`${run.url}/api/pr/octo/freshness/1/review/conversation`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-purr-account": gh.account.revision() },
+      body: JSON.stringify({ body: "accepted comment" }),
+    });
+    await gate.reached();
+    const during = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.deepEqual(during.stamp, before.stamp);
+    assert.equal(
+      during.conversation.some((comment) => comment.body === "accepted comment"),
+      false,
+    );
+    gate.release();
+    const commentResponse = await commentRequest;
+    assert.equal(commentResponse.status, 200, await commentResponse.clone().text());
+    const commentAck = await json<ReviewPayload>(commentResponse);
+    assert.equal(commentAck.writeUnconfirmed, true);
+    assert.deepEqual(commentAck.stamp, before.stamp);
+    assert.equal(commentAck.ackStamp?.epoch, ack.ackStamp.epoch);
+    assert.ok(commentAck.ackStamp && commentAck.ackStamp.revision > ack.ackStamp.revision);
+  } finally {
+    await closeServer(run.server);
+  }
+});
+
+void test("a review payload restored from another process has no stamp", async (t) => {
+  const root = tmpDir(t, "purr-review-foreign-epoch-");
+  process.env.PURR_CACHE_DIR = join(root, "cache");
+  process.env.PURR_STATE_DIR = join(root, "state");
+  mkdirSync(process.env.PURR_CACHE_DIR, { recursive: true });
+  mkdirSync(process.env.PURR_STATE_DIR, { recursive: true });
+  t.after(() => {
+    delete process.env.PURR_CACHE_DIR;
+    delete process.env.PURR_STATE_DIR;
+    resetConnectivity();
+    resetViewedSync();
+  });
+  const { cloneDir, headOid } = makeScratchRepos(root);
+  const gh = fakeGitHub(t, { connectivity: defaultConnectivity });
+  const store = await import("../src/state.ts");
+  store.save("octo/freshness", 1, {
+    collapsed: [],
+    notes: [],
+    marks: [],
+    acks: [],
+    repoPath: cloneDir,
+    title: "Smoke PR",
+  });
+  mockGhReviewResponses(gh, headOid, [makeThreadNode("t1", "body")]);
+  const run = await startTestServer(gh);
+  try {
+    await fetch(`${run.url}/api/pr/octo/freshness/1/session`);
+    const payload = await json<ReviewPayload>(
+      await fetch(`${run.url}/api/pr/octo/freshness/1/review`),
+    );
+    assert.ok(payload.stamp);
+    const ref = { owner: "octo", repo: "freshness", number: 1 };
+    const state = gh.account.state();
+    const result = sessionCache.saveReviewPayload(
+      ref,
+      { ...payload, stamp: { epoch: payload.stamp.epoch + 1, revision: 500 } },
+      gh.account.host().host,
+      { ...sessionCache.defaultSessionCacheDeps, account: gh.account },
+      {
+        principal: state.kind === "signed-in" ? state.principal : null,
+        generation: gh.account.generation(),
+        viewerStale: false,
+      },
+    );
+    assert.equal(result.outcome, "written");
+    const manager = sessionsOf(run.server)!;
+    manager.drop(ref);
+    const restored = await manager.open(ref);
+    assert.equal(restored.reviewPayload?.stamp, undefined);
+    assert.equal(restored.reviewPayload?.threads[0]?.comments[0]?.body, "body");
+  } finally {
     await closeServer(run.server);
   }
 });

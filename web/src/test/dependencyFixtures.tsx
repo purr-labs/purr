@@ -13,7 +13,9 @@ import type {
 } from "@purr/api-types";
 import {
   checkAnnotationsKey,
+  diffKey,
   marksKey,
+  marksPrefix,
   movesKey,
   notesKey,
   dependencyChangesKey,
@@ -36,7 +38,6 @@ import {
 import { DiffPane } from "../components/DiffPane.tsx";
 
 export const PKG_HEAD = "head000000000000000000000000000000000000";
-const prKey = "octo/purr#7";
 
 export const dependencyItem = (over: Partial<DependencyChangeItem> = {}): DependencyChangeItem => ({
   id: "pkg-1",
@@ -179,8 +180,9 @@ export const renderDependencyDiff = ({
     });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(movesKey(fixtureRef, scope, session.base, session.head), {
+  client.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), emptyNotes);
+  const sid = session.snapshotId ?? "unbound";
+  client.setQueryData(movesKey(fixtureRef, sid, scope), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -188,17 +190,17 @@ export const renderDependencyDiff = ({
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(marksKey(fixtureRef, scope), emptyMarks);
-  client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+  client.setQueryData(marksKey(fixtureRef, sid, scope, session.mode ?? "shown"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
   const atScope = {
     files: [diffFile],
     revs: scope === "head" ? scopeDiffRevs(session, "head")! : { left: "base", right: scope },
     whitespaceOnly: false,
   };
-  client.setQueryData(["diff", prKey, scope, path, 3, false], atScope);
-  client.setQueryData(["diff", prKey, scope, path, 3, true], atScope);
-  client.setQueryData(checkAnnotationsKey(fixtureRef, scope), annotations);
-  client.setQueryData(dependencyChangesKey(fixtureRef, scope, session.base, session.head), {
+  client.setQueryData(diffKey(fixtureRef, sid, scope, path, 3, false), atScope);
+  client.setQueryData(diffKey(fixtureRef, sid, scope, path, 3, true), atScope);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, sid, scope), annotations);
+  client.setQueryData(dependencyChangesKey(fixtureRef, sid, scope, session.base, session.head), {
     scope,
     view: PKG_HEAD,
     items,

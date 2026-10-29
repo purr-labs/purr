@@ -123,18 +123,20 @@ describe("readyScope", () => {
   });
 
   it("does not trust a view that errored while keeping its old data", async () => {
-    queryClient.setQueryData(rangeViewKey(pr, range.scope), makeRangeView());
+    queryClient.setQueryData(rangeViewKey(pr, "unbound", range.scope, "shown"), makeRangeView());
     route("/range", { status: 500, body: { error: "boom" } });
     await queryClient
       .fetchQuery({
-        queryKey: rangeViewKey(pr, range.scope),
+        queryKey: rangeViewKey(pr, "unbound", range.scope, "shown"),
         queryFn: () => Promise.reject(new Error("x")),
         staleTime: 0,
       })
       .catch(() => undefined);
-    expect(queryClient.getQueryState(rangeViewKey(pr, range.scope))?.status).toBe("error");
+    expect(
+      queryClient.getQueryState(rangeViewKey(pr, "unbound", range.scope, "shown"))?.status,
+    ).toBe("error");
     expect(await readyScope(range)).toEqual({ failed: "unavailable" });
-    expect(count("/range")).toBe(1);
+    expect(count("/range")).toBe(4);
   });
 
   it("calls a view the server refuses refused, with its status", async () => {
@@ -144,8 +146,8 @@ describe("readyScope", () => {
 });
 
 describe("fileData and readyFile", () => {
-  const diffKey = diffQueryOptions(pr, "head", "a.ts", 3, false).queryKey;
-  const marksKey = marksQueryOptions(pr, "head").queryKey;
+  const diffKey = diffQueryOptions(pr, "unbound", "head", "a.ts", 3, false).queryKey;
+  const marksKey = marksQueryOptions(pr, "unbound", "head", "shown").queryKey;
 
   it("is ready when the diff and marks agree on revisions", () => {
     queryClient.setQueryData(diffKey, diff());

@@ -21,7 +21,7 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { persistGlobal } from "../lib/uiState.ts";
-import { reviewKey, sessionKey } from "../queries.ts";
+import { bootKey, browsePrefix, recentPrsKey, reviewKey, sessionKey } from "../queries.ts";
 import { useUi } from "../store.ts";
 import { PrBrowser } from "./PrBrowser.tsx";
 
@@ -94,8 +94,8 @@ const renderBrowser = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer });
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
       <PrBrowser />
@@ -241,8 +241,8 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: "octo" });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
         <AppLike />
@@ -281,12 +281,12 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "faux-org/demo",
       viewer: "octo",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -364,7 +364,7 @@ describe("PrBrowser", () => {
     // click) degrades — this is the legitimate case `lastGoodRows` exists
     // for: purr already knows this row, show it rather than blank the
     // table on a transient failure.
-    await act(() => client.refetchQueries({ queryKey: ["pr-browse"] }));
+    await act(() => client.refetchQueries({ queryKey: browsePrefix }));
     await waitFor(() => expect(screen.getByRole("status")).toBeDefined());
     expect(calls).toHaveLength(2);
     expect(screen.getByText("Still here")).toBeDefined();
@@ -412,12 +412,12 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "faux-org/demo",
       viewer: "octo",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -435,12 +435,12 @@ describe("PrBrowser", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: "faux-org/demo",
       viewer: "octo",
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     render(
       <QueryClientProvider client={client}>
         <PrBrowser />
@@ -845,7 +845,7 @@ describe("PrBrowser toolbar refresh icon", () => {
     // exactly what the design's poll does every N seconds — it must not
     // animate chrome the user never asked to move, including WHILE its own
     // fetch is genuinely in flight, not just once it has already settled.
-    const backgroundRefetch = client.refetchQueries({ queryKey: ["pr-browse"] });
+    const backgroundRefetch = client.refetchQueries({ queryKey: browsePrefix });
     await waitFor(() => expect(calls).toBe(2)); // the poll's fetch actually dispatched, and hanging
     expect(refreshButton().className).not.toContain("btn-icon-spinning");
     expect(refreshButton().getAttribute("aria-label")).toBe("Refresh");

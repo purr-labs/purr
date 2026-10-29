@@ -51,7 +51,7 @@ const renderPane = (
   });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(notesKey(fixtureRef), notes);
+  client.setQueryData(notesKey(fixtureRef, session.snapshotId ?? "unbound"), notes);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

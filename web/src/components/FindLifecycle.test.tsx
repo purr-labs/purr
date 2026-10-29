@@ -104,7 +104,7 @@ function setup(extra: Parameters<typeof resetUi>[0] = {}) {
     fixtureRef,
     makeSession({ headFiles: [makeFile(path, { additions: 2 })] }),
   );
-  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff());
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), diff());
   act(() => {
     findController("main").open("needle");
   });
@@ -114,8 +114,8 @@ function seedAncillary(scope = "head") {
   const s = makeSession({ headFiles: [makeFile(path, { additions: 2 })] });
   seedSession(queryClient, fixtureRef, s);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(movesKey(fixtureRef, scope, s.base, s.head), {
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(movesKey(fixtureRef, "unbound", scope), {
     base: s.base,
     head: s.head,
     moves: [],
@@ -123,13 +123,13 @@ function seedAncillary(scope = "head") {
     skippedFiles: 0,
     skippedPaths: [],
   });
-  queryClient.setQueryData(movedSinceReviewKey(fixtureRef), {
+  queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
     moves: [],
     pending: false,
     incomplete: false,
   });
-  queryClient.setQueryData(marksKey(fixtureRef, scope), emptyMarks);
-  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, scope), emptyAnnotations);
+  queryClient.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), emptyMarks);
+  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", scope), emptyAnnotations);
 }
 
 function renderPane() {
@@ -148,9 +148,12 @@ const status = (): string =>
 
 function seedTwoDisplays() {
   setup({ hideWhitespace: false });
-  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff(path, [line(1)]));
   queryClient.setQueryData(
-    diffKey(fixtureRef, "head", path, 3, true),
+    diffKey(fixtureRef, "unbound", "head", path, 3, false),
+    diff(path, [line(1)]),
+  );
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", "head", path, 3, true),
     diff(path, [line(1), line(2)]),
   );
   render(<FindBar panelId="main" />);
@@ -202,7 +205,7 @@ describe("whole-branch adversarial regressions", () => {
         headFiles: [makeFile(path, { additions: 2 }), makeFile(b, { additions: 2 })],
       }),
     );
-    queryClient.setQueryData(diffKey(fixtureRef, "head", b, 3, false), diff(b));
+    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", b, 3, false), diff(b));
     await flushFrame();
     render(<FindBar panelId="main" />);
     expect(status()).toBe("1 of 2");
@@ -217,7 +220,7 @@ describe("whole-branch adversarial regressions", () => {
   it("next after a mounted model gains spliced rows must update count", () => {
     setup();
     const cachedResponse = queryClient.getQueryData<DiffResponse>(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
     )!;
     const makeModel = (lines: ReturnType<typeof line>[]) => ({
       path,
@@ -252,7 +255,7 @@ describe("whole-branch adversarial regressions", () => {
     });
     act(() => {
       queryClient.setQueryData(
-        diffKey(fixtureRef, "head", path, 3, false),
+        diffKey(fixtureRef, "unbound", "head", path, 3, false),
         diff(path, [line(1), line(2)]),
       );
     });
@@ -282,7 +285,7 @@ describe("whole-branch adversarial regressions", () => {
     vi.useFakeTimers();
     setup();
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
       diff(path, [line(1), line(2, "new")]),
     );
     render(<FindBar panelId="main" />);
@@ -298,10 +301,13 @@ describe("actual renderer and bar lifecycle", () => {
     setup({ booted: true });
     seedAncillary();
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
       diff(path, [line(1), line(2)]),
     );
-    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, true), diff(path, [line(2)]));
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", path, 3, true),
+      diff(path, [line(2)]),
+    );
     await flushFrame();
     const { container } = renderPane();
     expect(container.querySelectorAll("mark.find-match")).toHaveLength(2);
@@ -330,7 +336,7 @@ describe("actual renderer and bar lifecycle", () => {
     const before = findController("main").getSnapshot().reveal;
     act(() => {
       queryClient.setQueryData(
-        diffKey(fixtureRef, "abc123", path, 3, false),
+        diffKey(fixtureRef, "unbound", "abc123", path, 3, false),
         diff(path, [line(3)]),
       );
     });
@@ -345,7 +351,7 @@ describe("command and document transitions", () => {
   it("changing to a cached file starts at the new reader place, not old file ordinal", async () => {
     setup();
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
       diff(
         path,
         Array.from({ length: 210 }, (_, i) => line(i + 1, i === 199 ? "needle" : "hay")),
@@ -353,7 +359,7 @@ describe("command and document transitions", () => {
     );
     const b = "src/b.ts";
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", b, 3, false),
+      diffKey(fixtureRef, "unbound", "head", b, 3, false),
       diff(
         b,
         Array.from({ length: 210 }, (_, i) => line(i + 1, i === 9 || i === 199 ? "needle" : "hay")),
@@ -445,7 +451,7 @@ describe("geometry and cancellation", () => {
     Object.defineProperty(pane, "clientHeight", { value: 285, configurable: true });
     await act(async () => {
       queryClient.setQueryData(
-        diffKey(fixtureRef, "head", path, 3, false),
+        diffKey(fixtureRef, "unbound", "head", path, 3, false),
         diff(path, [line(1), line(2)]),
       );
       resized(pane); // the late rows bring the pane's horizontal scrollbar

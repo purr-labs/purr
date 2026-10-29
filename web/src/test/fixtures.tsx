@@ -3,7 +3,8 @@ import type { ReactElement, ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, type RenderResult } from "@testing-library/react";
 import { LucideProvider } from "lucide-react";
-import { vi } from "vitest";
+import { expect, vi } from "vitest";
+import { queryClient } from "../queryClient.ts";
 import type {
   CheckAnnotationsPayload,
   CheckStatusPayload,
@@ -40,11 +41,12 @@ import type {
 } from "@purr/api-types";
 
 import { defaultSortDirection } from "../lib/files.ts";
-import { scopeRevs } from "../lib/scope.ts";
+import { scopeRevs, sinceScopeOf } from "../lib/scope.ts";
+import { markPrefetchedRangeScope } from "../lib/reviewDemand.ts";
 import { resetActionLatches } from "../actions.ts";
 import { resetReviewOwners } from "../lib/reviewOwners.ts";
 import { resetReviewQueue } from "../lib/reviewQueue.ts";
-import { resetReviewReads } from "../lib/reviewReads.ts";
+import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 import { resetInflight } from "../lib/inflight.ts";
 import { initialMergeBoxUi, type MergeBoxUi } from "../lib/mergeBox.ts";
 import { clearPendingUiWrites } from "../lib/uiState.ts";
@@ -54,16 +56,17 @@ import {
   checksKey,
   connectivityKey,
   marksKey,
+  marksPrefix,
   notesKey,
   dependencyChangesKey,
   mentionableKey,
   mergeBoxKey,
   rangeViewKey,
-  resetTabIdentityAttempts,
   reviewKey,
   sessionKey,
   statusKey,
 } from "../queries.ts";
+import { rangeViewQuery, registerRequestedRangeScope } from "../queries/range.ts";
 import { useUi, type UiState } from "../store.ts";
 
 export const makeFile = (path: string, overrides: Partial<FileView> = {}): FileView => {
@@ -239,7 +242,7 @@ export const makeRangeView = (overrides: Partial<RangeViewPayload> = {}): RangeV
     stamp: { epoch: 1, revision: 1 },
     identity: "range-identity",
     complete: true,
-    mode: overrides.mode ?? "shown",
+    mode: overrides.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
     ...overrides,
   };
 };
@@ -296,7 +299,7 @@ export const makeSession = (overrides: Partial<SessionPayload> = {}): SessionPay
   identities: { head: "head-identity", commits: {} },
   complete: true,
   undoTop: null,
-  mode: overrides.mode ?? "shown",
+  mode: overrides.mode ?? (useUi.getState().hideWhitespace ? "hidden" : "shown"),
   ...overrides,
 });
 
@@ -362,10 +365,18 @@ export const seedRangeView = (
   ref: PrRefPayload,
   scope: string,
   view: RangeViewPayload,
+  snapshotId?: string,
 ): void => {
-  client.setQueryData(rangeViewKey(ref, scope), view);
+  registerRequestedRangeScope(ref, scope);
+  const sess = client.getQueryData<SessionPayload>(sessionKey(ref));
+  const sid = snapshotId ?? sess?.snapshotId ?? "unbound";
+  const ws = view.mode ?? sess?.mode ?? "shown";
+  const def = rangeViewQuery(ref, sid, scope, ws);
+  client.setQueryData(def.queryKey, view);
+  if (client !== queryClient) {
+    queryClient.setQueryData(def.queryKey, view);
+  }
 };
-
 /**
  * Seeds a session, moving any `ranges` a fixture spells inline into their own
  * view queries, so a fixture can still write `{ ...makeSession(), ranges }`.
@@ -377,11 +388,19 @@ export const seedSession = (
 ): void => {
   if (!("ranges" in session)) {
     client.setQueryData(sessionKey(ref), session);
+    if (client !== queryClient) {
+      queryClient.setQueryData(sessionKey(ref), session);
+    }
     return;
   }
   const { ranges, ...plain } = session;
   client.setQueryData(sessionKey(ref), plain);
-  for (const [scope, view] of Object.entries(ranges ?? {})) seedRangeView(client, ref, scope, view);
+  if (client !== queryClient) {
+    queryClient.setQueryData(sessionKey(ref), plain);
+  }
+  for (const [scope, view] of Object.entries(ranges ?? {})) {
+    seedRangeView(client, ref, scope, view, plain.snapshotId);
+  }
 };
 
 export const makeThread = (overrides: Partial<ReviewThreadPayload> = {}): ReviewThreadPayload => ({
@@ -785,12 +804,9 @@ export const resetUi = (overrides: Partial<UiState> = {}): void => {
   resetInflight();
   resetActionLatches();
   resetReviewOwners();
-  resetReviewReads();
+  resetReviewDemandForTests();
   resetReviewQueue();
-  // The identity hook's own page-session latch (`queries.ts`) is module state
-  // of exactly the same kind: without this, the FIRST test to render `PrTabs`
-  // marks the fixture refs "already asked about" for every test after it.
-  resetTabIdentityAttempts();
+  clearSeededReviews();
   const state = { ...initialUi(), ...overrides };
   // A test that overrides `fileSort` without also overriding `fileSortDirection` gets
   // that mode's own default direction, so it behaves like a real mode switch rather than
@@ -854,6 +870,111 @@ export const makeConnectivity = (
   overrides: Partial<ConnectivityPayload> = {},
 ): ConnectivityPayload => ({ ...onlineConnectivity, ...overrides });
 
+// oxlint-disable-next-line purr/no-adhoc-state -- test fixture: seeded review registry across renderWithData and test fetch routers
+const seededReviews = new Map<string, ReviewPayload>();
+
+export const prRefKey = (pr: PrRefPayload): string => `${pr.owner}/${pr.repo}/${pr.number}`;
+
+export const setSeededReview = (pr: PrRefPayload, review: ReviewPayload): void => {
+  seededReviews.set(prRefKey(pr), review);
+};
+
+export const getSeededReview = (pr: PrRefPayload): ReviewPayload | undefined => {
+  return seededReviews.get(prRefKey(pr));
+};
+
+export const clearSeededReviews = (): void => {
+  seededReviews.clear();
+};
+
+const REVIEW_PATH = /^\/api\/pr\/([^/]+)\/([^/]+)\/([1-9][0-9]*)\/review$/;
+
+/** The canonical review route's PR, matched against the whole parsed pathname. */
+const reviewRouteOf = (input: RequestInfo | URL): PrRefPayload | null => {
+  const raw =
+    typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+  const match = new URL(raw, "http://test.invalid").pathname.match(REVIEW_PATH);
+  if (!match) return null;
+  return {
+    owner: decodeURIComponent(match[1]!),
+    repo: decodeURIComponent(match[2]!),
+    number: Number(match[3]!),
+  };
+};
+
+export const isReviewUrl = (input: RequestInfo | URL): boolean => reviewRouteOf(input) !== null;
+
+export const parsePrFromReviewUrl = (input: RequestInfo | URL): PrRefPayload | null =>
+  reviewRouteOf(input);
+
+export const makeReviewResponse = (review: ReviewPayload = emptyReview): Response => {
+  return new Response(JSON.stringify(review), {
+    status: 200,
+    headers: { "content-type": "application/json" },
+  });
+};
+
+export const mutatingMethods = new Set(["POST", "PATCH", "PUT", "DELETE"]);
+
+export const isMutatingRequest = (input: unknown, init?: unknown): boolean => {
+  const method = (
+    typeof init === "object" && init !== null && "method" in init && typeof init.method === "string"
+      ? init.method
+      : input instanceof Request
+        ? input.method
+        : "GET"
+  ).toUpperCase();
+  return mutatingMethods.has(method);
+};
+
+export const getMutatingCalls = (fetchSpy: { mock: { calls: unknown[][] } }): unknown[][] => {
+  return fetchSpy.mock.calls.filter(([input, init]) => isMutatingRequest(input, init));
+};
+
+export const expectNoMutations = (fetchSpy: { mock: { calls: unknown[][] } }): void => {
+  const mutating = getMutatingCalls(fetchSpy);
+  expect(mutating).toEqual([]);
+};
+
+/**
+ * Exactly `expectedCount` writes happened, all with `method`: reads (such as a
+ * reader's mount refetch) are allowed, a write of any other method is not.
+ */
+export const expectMutationCount = (
+  fetchSpy: { mock: { calls: unknown[][] } },
+  method: "POST" | "PATCH" | "PUT" | "DELETE",
+  expectedCount: number,
+): void => {
+  const methods = getMutatingCalls(fetchSpy).map(([input, init]) =>
+    (typeof init === "object" &&
+    init !== null &&
+    "method" in init &&
+    typeof init.method === "string"
+      ? init.method
+      : input instanceof Request
+        ? input.method
+        : "GET"
+    ).toUpperCase(),
+  );
+  expect(methods).toEqual(Array.from({ length: expectedCount }, () => method));
+};
+
+export const stubReviewFetch = (
+  resolveReview: () => ReviewPayload = () =>
+    queryClient.getQueryData(reviewKey(fixtureRef)) ?? getSeededReview(fixtureRef) ?? emptyReview,
+): ReturnType<typeof vi.fn> => {
+  const fetchSpy = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    const isGet = method === "GET";
+    const payload = isGet ? resolveReview() : emptyReview;
+    return Promise.resolve(makeReviewResponse(payload));
+  });
+  vi.stubGlobal("fetch", fetchSpy);
+  return fetchSpy;
+};
+
 export const renderWithData = (
   ui: ReactElement,
   {
@@ -907,24 +1028,39 @@ export const renderWithData = (
     });
   // Online by default, so no component fires a real /api/connectivity fetch.
   client.setQueryData(connectivityKey, connectivity);
+  const targetPr = useUi.getState().pr;
+  if (targetPr) seedSession(client, targetPr, session);
   seedSession(client, fixtureRef, session);
+  const since = sinceScopeOf(session);
+  if (since) markPrefetchedRangeScope(fixtureRef, since);
+  setSeededReview(fixtureRef, review);
+  if (targetPr) setSeededReview(targetPr, review);
   client.setQueryData(reviewKey(fixtureRef), review);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
+  if (targetPr) {
+    client.setQueryData(reviewKey(targetPr), review);
+    queryClient.setQueryData(reviewKey(targetPr), review);
+  }
   client.setQueryData(statusKey(fixtureRef), status);
   if (checks) client.setQueryData(checksKey(fixtureRef), checks);
-  if (notes) client.setQueryData(notesKey(fixtureRef), notes);
-  client.setQueryData(marksKey(fixtureRef, "head"), marks);
-  client.setQueriesData({ queryKey: ["marks"] }, marks);
+  if (notes) client.setQueryData(notesKey(fixtureRef, session?.snapshotId ?? "unbound"), notes);
+  client.setQueryData(
+    marksKey(fixtureRef, session?.snapshotId ?? "unbound", "head", session?.mode ?? "shown"),
+    marks,
+  );
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
   if (mentionable) client.setQueryData(mentionableKey(fixtureRef, ""), mentionable);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
+  const sid = session?.snapshotId ?? "unbound";
   if (annotations) {
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), {
+    client.setQueryData(checkAnnotationsKey(fixtureRef, sid, "head"), {
       ...annotations,
       view: annotations.view === "head-sha" && session ? session.head : annotations.view,
       head: annotations.head === "head-sha" && session ? session.head : annotations.head,
     });
   }
   client.setQueryData(
-    dependencyChangesKey(fixtureRef, "head", session?.base, session?.head),
+    dependencyChangesKey(fixtureRef, sid, "head", session?.base, session?.head),
     emptyDependencyChanges,
   );
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -1099,7 +1235,9 @@ export const scopeDiffRevs = (
 export const diffAt = <D,>(client: QueryClient, scope: string, diff: D): D => {
   const session = client.getQueryData<SessionPayload>(sessionKey(fixtureRef));
   if (!session) return diff;
-  const view = client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, scope));
+  const sid = session.snapshotId ?? "unbound";
+  const ws = useUi.getState().hideWhitespace ? "hidden" : (session.mode ?? "shown");
+  const view = client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, sid, scope, ws));
   const revs = scopeDiffRevs({ ...session, ranges: view ? { [scope]: view } : {} }, scope);
   return revs ? { ...diff, revs } : diff;
 };

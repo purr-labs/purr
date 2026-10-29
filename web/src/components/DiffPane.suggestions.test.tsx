@@ -11,7 +11,7 @@ import { act, fireEvent, render, screen, type RenderResult } from "@testing-libr
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewPayload } from "@purr/api-types";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import {
   emptyNotes,
   emptyReview,
@@ -24,8 +24,6 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
-
-const prKey = "octo/purr#7";
 
 /** RIGHT 7 is a context line, RIGHT 8 an added line — a two-line range to suggest over. */
 const DIFF = {
@@ -90,8 +88,8 @@ const renderPane = (review: ReviewPayload = emptyReview, diff: unknown = DIFF): 
   });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diff);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

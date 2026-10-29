@@ -7,14 +7,27 @@
   "jsPlugins": ["@tanstack/eslint-plugin-query", "./lint/purr-plugin.mjs"],
   "rules": {
     "@tanstack/query/exhaustive-deps": "error",
-    "@tanstack/query/no-rest-destructuring": "warn",
+    "@tanstack/query/no-rest-destructuring": "error",
     "@tanstack/query/stable-query-client": "error",
     "@tanstack/query/no-unstable-deps": "error",
     "@tanstack/query/infinite-query-property-order": "error",
     "@tanstack/query/no-void-query-fn": "error",
     "@tanstack/query/mutation-property-order": "error",
     "typescript/no-misused-promises": "error",
-    "typescript/restrict-template-expressions": "error"
+    "typescript/restrict-template-expressions": "error",
+    "no-underscore-dangle": [
+      "error",
+      {
+        "allow": [
+          "__PURR_PERF__",
+          "__purrPerf",
+          "__purrStore",
+          "__purrPrefetchDiff",
+          "__typename",
+          "__perfPointer"
+        ]
+      }
+    ]
   },
   "ignorePatterns": ["web/dist", ".smoke/run", "desktop"],
   "overrides": [
@@ -65,6 +78,56 @@
             "message": "The server never blocks on a subprocess: use the async spawn/execFile (design 2026-10-03, Part 1)."
           }
         ]
+      }
+    },
+    {
+      "files": ["web/src/**"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["*useCachedQuery*", "**/useCachedQuery*"],
+                "message": "Use TanStack Query and canonical query definitions."
+              },
+              {
+                "group": [
+                  "web/src/lib/cache/*",
+                  "web/src/lib/cache/**",
+                  "**/lib/cache/*",
+                  "**/lib/cache/**",
+                  "*lib/cache/*",
+                  "*/lib/cache/*",
+                  "./cache/*",
+                  "./cache/**",
+                  "../lib/cache/*",
+                  "../lib/cache/**",
+                  "../../lib/cache/*",
+                  "../../lib/cache/**"
+                ],
+                "message": "Avoid importing internal cache modules."
+              }
+            ]
+          }
+        ],
+        "no-restricted-properties": [
+          "error",
+          {
+            "property": "setOptions",
+            "message": "Do not mutate query options; use canonical query definitions."
+          }
+        ],
+        "purr/query-definitions": "error"
+      }
+    },
+    {
+      "files": ["web/src/queries/**", "**/*.test.ts", "**/*.test.tsx", "web/src/test/**"],
+      "rules": {
+        "@tanstack/query/no-rest-destructuring": "off",
+        "no-restricted-imports": "off",
+        "no-restricted-properties": "off",
+        "purr/query-definitions": "off"
       }
     }
   ]

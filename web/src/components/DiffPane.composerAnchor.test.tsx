@@ -10,11 +10,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { LineMapPayload, MarksPayload, ReviewPayload } from "@purr/api-types";
+import type { LineMapPayload, MarksPayload, ReviewPayload, WhitespaceMode } from "@purr/api-types";
 import { MULTI_LINE_AT_COMMIT_REFUSAL, SINGLE_WHILE_PENDING_REFUSAL } from "@purr/api-types";
 
-import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST } from "../actions.ts";
-import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { NOT_AT_HEAD_FILE_TOAST, NOT_AT_HEAD_TOAST, SESSION_LOADING_TOAST } from "../actions.ts";
+import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -33,7 +33,11 @@ import {
 import { lineDraftKey, openFileComposer, openTab, prTabKey, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
+const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
+  const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  return marksKey(fixtureRef, "unbound", scope, mode);
+};
+
 const C1 = "c1oid";
 const PATH = "src/widget.ts";
 
@@ -183,8 +187,8 @@ const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
 const renderInCommitScope = (): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(marksKey(fixtureRef, C1), {
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(testMarksKey(C1), {
     base: "base-sha",
     head: "head-sha",
     coverage: {},
@@ -193,7 +197,10 @@ const renderInCommitScope = (): void => {
     complete: true,
     identity: "",
   });
-  queryClient.setQueryData(["diff", prKey, C1, PATH, 3, true], diffAt(queryClient, C1, C1_DIFF));
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", C1, PATH, 3, true),
+    diffAt(queryClient, C1, C1_DIFF),
+  );
   render(<DiffPane />, { wrapper });
 };
 
@@ -380,9 +387,12 @@ const renderDeleteScope = (
 ): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), deleteSession);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ pending }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(marksKey(fixtureRef, scope), hiddenMarks);
-  queryClient.setQueryData(["diff", prKey, scope, PATH, 3, true], diffAt(queryClient, scope, diff));
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(testMarksKey(scope), hiddenMarks);
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", scope, PATH, 3, true),
+    diffAt(queryClient, scope, diff),
+  );
   render(<DiffPane />, { wrapper });
 };
 
@@ -512,7 +522,7 @@ describe("composer on content a later commit deletes, head never has", () => {
     });
     act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    await waitFor(() => expect(useUi.getState().toast?.message).toBe(NOT_AT_HEAD_TOAST));
+    await waitFor(() => expect(useUi.getState().toast?.message).toBe(SESSION_LOADING_TOAST));
     expect(posted).toEqual([]);
   });
 });
@@ -605,10 +615,10 @@ const stubPostCapture = (posted: Posted[]): void => {
 const renderFileInC1 = (path: string): void => {
   queryClient.setQueryData(sessionKey(fixtureRef), renameSession);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(marksKey(fixtureRef, C1), hiddenMarks);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(testMarksKey(C1), hiddenMarks);
   queryClient.setQueryData(
-    ["diff", prKey, C1, path, 3, true],
+    diffKey(fixtureRef, "unbound", C1, path, 3, true),
     diffAt(queryClient, C1, c1DiffFor(path)),
   );
   render(<DiffPane />, { wrapper });
@@ -726,7 +736,7 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     });
     act(() => queryClient.removeQueries({ queryKey: sessionKey(fixtureRef) }));
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    expect((await screen.findByRole("alert")).textContent).toContain(NOT_AT_HEAD_TOAST);
+    expect((await screen.findByRole("alert")).textContent).toContain(SESSION_LOADING_TOAST);
     expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe(
       "refused but kept",
     );
@@ -795,10 +805,12 @@ describe("a comment that doesn't post stays a draft, and says why where the text
   it("a line map that fails to load is a failed post like any other: reason inline, draft kept", async () => {
     resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
     const posted: Posted[] = [];
+    let maps = 0;
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string, init?: RequestInit) => {
         if (url.includes("/linemap?")) {
+          maps++;
           return Promise.resolve({
             ok: false,
             status: 500,
@@ -817,9 +829,60 @@ describe("a comment that doesn't post stays a draft, and says why where the text
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
       target: { value: "map failed" },
     });
+    vi.useFakeTimers();
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(maps).toBe(1);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(posted).toEqual([]);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(6999);
+    });
+    expect(maps).toBe(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(10);
+    });
+    expect(maps).toBe(4);
+    vi.useRealTimers();
     expect((await screen.findByRole("alert")).textContent).toContain("linemap exploded");
     expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe("map failed");
+    expect(posted).toEqual([]);
+  });
+
+  it("a line map that fails with a terminal 422 fails immediately without transient retries: reason inline, draft kept", async () => {
+    resetUi({ scope: C2_LATER, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    const posted: Posted[] = [];
+    let maps = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("/linemap?")) {
+          maps++;
+          return Promise.resolve({
+            ok: false,
+            status: 422,
+            json: () => Promise.resolve({ error: "linemap unprocessable" }),
+          });
+        }
+        if (url.endsWith("/review/comments") && init?.method === "POST") {
+          posted.push({ url, body: parseBody(init) });
+        }
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }),
+    );
+    renderDeleteScope(C2_LATER, C2_DIFF, null);
+    await screen.findByText("only-at-c0");
+    fireEvent.click(await commentButtonOnLeftRow("LEFT:6"));
+    fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
+      target: { value: "map terminal" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("linemap unprocessable");
+    expect(maps).toBe(1);
+    expect(useUi.getState().drafts[lineDraftKey(PATH, "LEFT", 6, undefined)]).toBe("map terminal");
     expect(posted).toEqual([]);
   });
 
@@ -928,7 +991,14 @@ describe("a since scope's left-row composer", () => {
 
   it("resolves its anchor as soon as the since view is loaded, before any submit", async () => {
     const SINCE = "since:c1c1c1";
-    resetUi({ scope: SINCE, path: PATH, hideWhitespace: true, booted: true, view: "unified" });
+    resetUi({
+      pr: fixtureRef,
+      scope: SINCE,
+      path: PATH,
+      hideWhitespace: true,
+      booted: true,
+      view: "unified",
+    });
     const requests: string[] = [];
     vi.stubGlobal(
       "fetch",
@@ -942,8 +1012,8 @@ describe("a since scope's left-row composer", () => {
         return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
       }),
     );
-    queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, SINCE), hiddenMarks);
+    queryClient.setQueryData(sessionKey(fixtureRef), { ...session, mode: "hidden" });
+    queryClient.setQueryData(testMarksKey(SINCE), hiddenMarks);
     seedRangeView(
       queryClient,
       fixtureRef,
@@ -956,9 +1026,9 @@ describe("a since scope's left-row composer", () => {
       }),
     );
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     queryClient.setQueryData(
-      ["diff", prKey, SINCE, PATH, 3, true],
+      diffKey(fixtureRef, "unbound", SINCE, PATH, 3, true),
       diffAt(queryClient, SINCE, {
         revs: { left: "base-sha", right: "head-sha" },
         whitespaceOnly: false,

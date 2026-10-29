@@ -1,6 +1,45 @@
 const MESSAGE =
   "Long-lived maps of derived data go through createCache (src/cache.ts); see docs/superpowers/specs/2026-10-20-cache-discipline-design.md §4.3. If this is not a cache, disable inline with a category: constant:, registry:, controller: or index:.";
 
+const QUERY_DEFS_MESSAGE = "define queries with defineQuery() in web/src/queries";
+
+const QUERY_CLIENT_METHODS = new Set([
+  "invalidateQueries",
+  "refetchQueries",
+  "removeQueries",
+  "resetQueries",
+  "cancelQueries",
+  "fetchQuery",
+  "prefetchQuery",
+  "ensureQueryData",
+  "find",
+  "findAll",
+  "getQueriesData",
+]);
+
+const RESTRICTED_QUERY_KEYS = new Set([
+  "queryKey",
+  "queryFn",
+  "staleTime",
+  "gcTime",
+  "retry",
+  "retryOnMount",
+]);
+
+function isRestrictedQueryProperty(name) {
+  if (!name || typeof name !== "string") return false;
+  if (RESTRICTED_QUERY_KEYS.has(name)) return true;
+  if (name.startsWith("refetch")) return true;
+  return false;
+}
+
+function getObjectPropertyName(prop) {
+  if (prop.type !== "Property") return null;
+  if (!prop.computed && prop.key.type === "Identifier") return prop.key.name;
+  if (prop.key.type === "Literal" && typeof prop.key.value === "string") return prop.key.value;
+  return null;
+}
+
 function unwrap(node) {
   let curr = node;
   while (curr) {
@@ -142,6 +181,40 @@ export default {
                   }
                   curr = curr.parent;
                 }
+              }
+            }
+          },
+        };
+      },
+    },
+    "query-definitions": {
+      create(context) {
+        return {
+          ObjectExpression(node) {
+            // QueryClient methods accept standard filters and option overrides.
+            // Their arguments are not independent query definitions.
+            const call = node.parent;
+            if (
+              call?.type === "CallExpression" &&
+              call.callee?.type === "MemberExpression" &&
+              call.callee.property?.type === "Identifier" &&
+              QUERY_CLIENT_METHODS.has(call.callee.property.name)
+            )
+              return;
+            const names = node.properties.map(getObjectPropertyName);
+            for (const name of names) {
+              // A result or diagnostic may carry a key without defining a query.
+              if (
+                name === "queryKey" &&
+                !names.some((other) => other !== "queryKey" && isRestrictedQueryProperty(other))
+              )
+                continue;
+              if (isRestrictedQueryProperty(name)) {
+                context.report({
+                  node,
+                  message: QUERY_DEFS_MESSAGE,
+                });
+                return;
               }
             }
           },

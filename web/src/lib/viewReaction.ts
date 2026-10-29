@@ -5,14 +5,23 @@
 // refreshed in place, whatever brought the new data (an event, a reconnect, a
 // session refetch, a push). The token is the server's answer to "did it
 // move"; nothing here compares fields.
-import type { Query, QueryClient } from "@tanstack/react-query";
-import type { CommitView, RangeViewPayload, SessionPayload } from "@purr/api-types";
-
-/** Row decorations computed against a resolution: reset, never shown on new rows. */
-const DECORATIONS = new Set(["marks", "moves", "comment-anchor", "move-compare"]);
-
-const ofScope = (queryKey: readonly unknown[], prKey: string, scope: string): boolean =>
-  queryKey.includes(prKey) && queryKey.includes(scope);
+import type { CommitView } from "@purr/api-types";
+import { queryClient } from "../queryClient.ts";
+import { onTabOpen } from "../store.ts";
+import {
+  keyArea,
+  keyPr,
+  keyScope,
+  keySnapshotId,
+  keyWhitespace,
+  marksKey,
+  prKey as formatPrKey,
+  rangeViewQuery,
+  searchPrefix,
+} from "../queries.ts";
+import { sessionQuery } from "../queries/session.ts";
+import { getClientEpoch } from "../queries/clientEpoch.ts";
+import { parsePrRefKey } from "./prRef.ts";
 
 /**
  * A scope's resolution moved: its per-file diffs are invalidated (each stays
@@ -22,74 +31,202 @@ const ofScope = (queryKey: readonly unknown[], prKey: string, scope: string): bo
  * estimates re-measure), and decorations are reset. The view and the session
  * are never touched: they are what just changed.
  */
-export const refreshMovedScope = (client: QueryClient, prKey: string, scope: string): void => {
-  const derived = (query: Query): boolean =>
-    (query.queryKey[0] === "diff" || query.queryKey[0] === "shape") &&
-    ofScope(query.queryKey, prKey, scope);
-  // A fetch nobody observes that was asked under the old resolution would
-  // land as fresh data (clearing the invalidation below): cancel it, then
-  // mark it stale once it has reverted. An observed one is refetched by the
-  // invalidation itself, which cancels it first.
-  for (const query of client
-    .getQueryCache()
-    .findAll({ predicate: derived, fetchStatus: "fetching" })) {
-    if (query.getObserversCount() > 0) continue;
-    void query.cancel({ revert: true }).then(() => query.invalidate());
+export const refreshMovedScope = (prKey: string, scope: string, snapshotId?: string): void => {
+  const queries = (family: string) =>
+    queryClient.getQueryCache().findAll({
+      predicate: (query) =>
+        keyArea(query.queryKey) === family &&
+        keyPr(query.queryKey) === prKey &&
+        (keyScope(query.queryKey) === scope || query.queryKey.includes(scope)),
+    });
+  // An unobserved in-flight read for the old resolution must be cancelled
+  // before it is marked stale. Observed queries refetch through invalidation.
+  for (const family of ["diff", "shape"] as const) {
+    for (const query of queries(family)) {
+      if (query.state.fetchStatus === "fetching" && query.getObserversCount() === 0) {
+        void queryClient
+          .cancelQueries({ queryKey: query.queryKey })
+          .then(() =>
+            queryClient.invalidateQueries({ queryKey: query.queryKey, refetchType: "none" }),
+          );
+      }
+      void queryClient.invalidateQueries({ queryKey: query.queryKey });
+    }
   }
-  void client.invalidateQueries({ predicate: derived });
-  client.removeQueries({
-    predicate: (query) =>
-      query.queryKey[0] === "diff-bulk" && ofScope(query.queryKey, prKey, scope),
-  });
-  void client.resetQueries({
-    predicate: (query) =>
-      typeof query.queryKey[0] === "string" &&
-      DECORATIONS.has(query.queryKey[0]) &&
-      ofScope(query.queryKey, prKey, scope),
-  });
+  for (const query of queries("diff-bulk")) queryClient.removeQueries({ queryKey: query.queryKey });
+  for (const family of ["moves", "comment-anchor", "move-compare"] as const) {
+    for (const query of queries(family))
+      void queryClient.resetQueries({ queryKey: query.queryKey });
+  }
+  const ref = parsePrRefKey(prKey);
+  if (ref) {
+    const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
+    const effectiveSnapshotId = snapshotId ?? session?.snapshotId ?? "unbound";
+    void queryClient.invalidateQueries({
+      queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "shown").queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+    void queryClient.invalidateQueries({
+      queryKey: rangeViewQuery(ref, effectiveSnapshotId, scope, "hidden").queryKey,
+      exact: true,
+      refetchType: "none",
+    });
+    void queryClient.resetQueries({ queryKey: marksKey(ref, effectiveSnapshotId, scope, "shown") });
+    void queryClient.resetQueries({
+      queryKey: marksKey(ref, effectiveSnapshotId, scope, "hidden"),
+    });
+    void queryClient.invalidateQueries({ queryKey: searchPrefix(ref) });
+  }
+};
+
+interface ViewReactionState {
+  lastSeen: Map<string, string>;
+  tombstones: Map<string, number>;
+  openTokens: Map<string, number>;
+  dropTab: (prKeyStr: string) => void;
+  openTab: (prKeyStr: string) => void;
+  dispose: () => void;
+}
+
+let activeViewReaction: ViewReactionState | undefined;
+
+export const dropViewReactionTab = (prKeyStr: string): void => {
+  activeViewReaction?.dropTab(prKeyStr);
+};
+
+export const openViewReactionTab = (prKeyStr: string): void => {
+  activeViewReaction?.openTab(prKeyStr);
+};
+
+export const debugViewReaction = (
+  prKeyStr: string,
+): { lastSeenCount: number; hasTombstone: boolean; tombstoneEpoch: number | null } => {
+  const state = activeViewReaction;
+  if (!state) {
+    return { lastSeenCount: 0, hasTombstone: false, tombstoneEpoch: null };
+  }
+  let lastSeenCount = 0;
+  for (const key of state.lastSeen.keys()) {
+    if (key.startsWith(`${prKeyStr}\u0000`)) {
+      lastSeenCount++;
+    }
+  }
+  const hasTombstone = state.tombstones.has(prKeyStr);
+  return {
+    lastSeenCount,
+    hasTombstone,
+    tombstoneEpoch: hasTombstone ? getClientEpoch() : null,
+  };
 };
 
 /**
- * Installs the reaction on `client`'s query cache; returns its uninstall.
+ * Installs the reaction on the query cache; returns its uninstall.
  * `onMoved(prKey, scope)` runs after the refresh (the app re-applies the
  * active scope's file selection there, since the file set may have changed).
  */
 export const installViewReaction = (
-  client: QueryClient,
   onMoved: (prKey: string, scope: string) => void = () => {},
 ): (() => void) => {
+  activeViewReaction?.dispose();
   const lastSeen = new Map<string, string>();
+  const tombstones = new Map<string, number>();
+  const openTokens = new Map<string, number>();
+
+  const openTabHandler = (prKeyStr: string): void => {
+    const nextToken = (openTokens.get(prKeyStr) ?? 0) + 1;
+    openTokens.set(prKeyStr, nextToken);
+    tombstones.delete(prKeyStr);
+  };
+
+  const dropTabHandler = (prKeyStr: string): void => {
+    for (const key of lastSeen.keys()) {
+      if (key.startsWith(`${prKeyStr}\u0000`)) {
+        lastSeen.delete(key);
+      }
+    }
+    const currentToken = openTokens.get(prKeyStr) ?? 0;
+    tombstones.set(prKeyStr, currentToken);
+  };
+
+  const unsubTabOpen = onTabOpen((openedPr) => {
+    openTabHandler(formatPrKey(openedPr));
+  });
+
   const see = (
-    prKey: string,
+    prKeyStr: string,
+    snapshotId: string,
     scope: string,
     resolution: string | undefined,
     record = false,
   ): void => {
     if (resolution === undefined) return;
-    const key = `${prKey}\u0000${scope}`;
+    const tombstoneToken = tombstones.get(prKeyStr);
+    const currentToken = openTokens.get(prKeyStr) ?? 0;
+    if (tombstoneToken !== undefined && currentToken <= tombstoneToken) {
+      return;
+    }
+    // Scope-wide: a resolution change is one event for the scope, whichever
+    // whitespace variant reveals it, because its effects span every variant.
+    const key = `${prKeyStr}\u0000${snapshotId}\u0000${scope}`;
     const previous = lastSeen.get(key);
     lastSeen.set(key, resolution);
     // First sight only records: the view just loaded, nothing was derived yet.
     if (record || previous === undefined || previous === resolution) return;
-    refreshMovedScope(client, prKey, scope);
-    onMoved(prKey, scope);
+    const ref = parsePrRefKey(prKeyStr);
+    const session = ref ? queryClient.getQueryData(sessionQuery(ref).queryKey) : undefined;
+    const currentPin = session?.snapshotId ?? "unbound";
+    if (snapshotId !== currentPin) return;
+    refreshMovedScope(prKeyStr, scope, snapshotId);
+    onMoved(prKeyStr, scope);
   };
-  const seeQuery = (query: Query, record: boolean): void => {
-    const { queryKey, state } = query;
-    const [kind, prKey] = queryKey;
-    if (typeof prKey !== "string" || state.data === undefined) return;
-    if (kind === "range" && typeof queryKey[2] === "string") {
-      see(prKey, queryKey[2], client.getQueryData<RangeViewPayload>(queryKey)?.resolution, record);
-    } else if (kind === "session" && queryKey.length === 2) {
-      const commits: readonly CommitView[] =
-        client.getQueryData<SessionPayload>(queryKey)?.commits ?? [];
-      for (const commit of commits) see(prKey, commit.oid, commit.resolution, record);
+  const seeKey = (queryKey: readonly unknown[], record: boolean): void => {
+    const area = keyArea(queryKey);
+    const prKeyVal = keyPr(queryKey);
+    if (!area || !prKeyVal) return;
+    const pr = parsePrRefKey(prKeyVal);
+    if (!pr) return;
+    if (area === "range") {
+      const scope = keyScope(queryKey);
+      const snapshotId = keySnapshotId(queryKey) ?? "unbound";
+      const ws = keyWhitespace(queryKey) ?? "shown";
+      if (typeof scope === "string") {
+        const def = rangeViewQuery(pr, snapshotId, scope, ws);
+        const view = queryClient.getQueryData(def.queryKey);
+        see(prKeyVal, snapshotId, scope, view?.resolution, record);
+      }
+    } else if (area === "session") {
+      const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+      const snapshotId = session?.snapshotId ?? "unbound";
+      const commits: readonly CommitView[] = session?.commits ?? [];
+      for (const commit of commits) {
+        see(prKeyVal, snapshotId, commit.oid, commit.resolution, record);
+      }
     }
   };
-  // What the cache already holds is what everything derived so far was
-  // derived from (a remount mid-session, or a refetch in flight).
-  for (const query of client.getQueryCache().getAll()) seeQuery(query, true);
-  return client.getQueryCache().subscribe((event) => {
-    if (event.type === "updated") seeQuery(event.query, false);
+
+  for (const query of queryClient.getQueryCache().getAll()) seeKey(query.queryKey, true);
+  const unsubCache = queryClient.getQueryCache().subscribe((event) => {
+    if (event.type === "updated" && event.action.type === "success") {
+      seeKey(event.query.queryKey, false);
+    }
   });
+
+  const dispose = (): void => {
+    unsubCache();
+    unsubTabOpen();
+    if (activeViewReaction === state) activeViewReaction = undefined;
+  };
+
+  const state: ViewReactionState = {
+    lastSeen,
+    tombstones,
+    openTokens,
+    dropTab: dropTabHandler,
+    openTab: openTabHandler,
+    dispose,
+  };
+  activeViewReaction = state;
+
+  return dispose;
 };

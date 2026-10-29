@@ -59,6 +59,10 @@ Purr routinely handles PRs with 200+ files and 30,000+ lines (e.g. PR #153). Cod
 
 Derived data kept across requests goes through `createCache` (`src/cache.ts`); it is reset by the account and never stores an answer from an older account generation. Controllers holding account-dependent state register with `registerAccountScoped`. See `docs/superpowers/specs/2026-10-20-cache-discipline-design.md`.
 
+### 2.7 Client Cache Discipline: Canonical Query Definitions
+
+Every web query is defined once with `defineQuery()` in `web/src/queries/` (its class, account and policy); views read through those definitions and writes are `useMutation`. Code outside React uses the app's `queryClient` and its standard methods (reads, `invalidateQueries`, `resetQueries`, `removeQueries`, `cancelQueries`); components use `useQueryClient()`. Ad-hoc query option literals outside `web/src/queries/**`, `useCachedQuery` and `setOptions` are prohibited and enforced by lint (`purr/query-definitions`, `no-restricted-imports`, `no-restricted-properties`, `@tanstack/query/*`). Prefer the library's own features over custom cache code (§7).
+
 ---
 
 ## 3. Scroll Preservation & Viewport Invariants

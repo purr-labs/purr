@@ -2,6 +2,8 @@ import { useRef, useState, type ReactNode } from "react";
 import type { NotePayload } from "@purr/api-types";
 
 import { deleteNote, jumpToNote, renameNote } from "../actions.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { isMiddleClick, isSplitClick } from "../lib/clicks.ts";
 import { noteKey, useInflight } from "../lib/inflight.ts";
 import { useNotes } from "../queries.ts";
@@ -114,7 +116,7 @@ export const NotesPanel = ({
 } = {}): ReactNode => {
   const storeOpen = useUi((state) => state.notesPanelOpen);
   const open = openProp ?? storeOpen;
-  const { data, isPending, isError } = useNotes();
+  const { data, isPending, isError, error } = useNotes();
   const handleClose = onClose ?? (() => useUi.setState({ notesPanelOpen: false }));
   if (!open) return null;
   const notes = data?.notes ?? [];
@@ -127,15 +129,23 @@ export const NotesPanel = ({
         </button>
       </header>
       {isPending && <LoadingLine text="Loading…" className="empty" />}
-      {isError && <div className="empty">Could not load notes</div>}
-      {!isPending && !isError && notes.length === 0 && (
-        <div className="empty">No notes yet — note a line from the diff gutter.</div>
+      {isError && (!isSnapshotChangedError(error) || !data) && (
+        <div className="empty">
+          {isSnapshotChangedError(error) ? SNAPSHOT_CHANGED_NOTICE : "Could not load notes"}
+        </div>
       )}
-      <div className="note-list">
-        {notes.map((note) => (
-          <NoteRow key={note.id} note={note} />
-        ))}
-      </div>
+      {!isPending &&
+        (!isError || (isSnapshotChangedError(error) && Boolean(data))) &&
+        notes.length === 0 && (
+          <div className="empty">No notes yet — note a line from the diff gutter.</div>
+        )}
+      {(!isError || (isSnapshotChangedError(error) && Boolean(data))) && (
+        <div className="note-list">
+          {notes.map((note) => (
+            <NoteRow key={note.id} note={note} />
+          ))}
+        </div>
+      )}
     </div>
   );
 };

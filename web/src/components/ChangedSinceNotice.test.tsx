@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -125,12 +126,15 @@ const renderNotice = (
   client = testClient(),
 ) => {
   for (const [path, file] of diffs) {
-    client.setQueryData(diffKey(fixtureRef, SINCE, path, SNIPPET_CONTEXT, false), {
-      files: [file],
-      whitespaceOnly: false,
-      base: "aaaa11",
-      head: "head-sha",
-    });
+    client.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", SINCE, path, SNIPPET_CONTEXT, false),
+      {
+        files: [file],
+        whitespaceOnly: false,
+        base: "aaaa11",
+        head: "head-sha",
+      },
+    );
   }
   return renderWithData(<ChangedSinceNotice />, { session, client });
 };
@@ -655,7 +659,7 @@ describe("ChangedSinceNotice", () => {
       anchorLine: 50,
     };
 
-    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
       moves: [witness],
       pending: false,
       incomplete: false,
@@ -719,7 +723,7 @@ describe("ChangedSinceNotice", () => {
       anchorLine: 35,
     };
 
-    client.setQueryData(movedSinceReviewKey(fixtureRef), {
+    client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
       moves: [witness],
       pending: false,
       incomplete: false,
@@ -737,3 +741,7 @@ describe("ChangedSinceNotice", () => {
     ).toBeTruthy();
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

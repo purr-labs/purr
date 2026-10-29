@@ -21,7 +21,6 @@ import {
   moveFile,
   openPr,
   pruneScopeMemory,
-  refresh,
   switchScope,
   toggleFolderView,
   toggleReviewed,
@@ -38,7 +37,14 @@ import {
   isOwnershipError,
   isTransientError,
   DiscardedResponseError,
+  isSnapshotChangedError,
+  onAccountRevisionChange,
 } from "./api.ts";
+import { queryClient } from "./queryClient.ts";
+import {
+  SNAPSHOT_CHANGED_NOTICE,
+  SnapshotRefreshButton,
+} from "./components/SnapshotChangedNotice.tsx";
 import { JumpBar } from "./components/JumpBar.tsx";
 import { KrakenLoadingLine, KrakenSplash } from "./components/KrakenLoader.tsx";
 import { Inspector } from "./components/Inspector.tsx";
@@ -63,7 +69,7 @@ import { buildHash, parseHash, samePrRef } from "./lib/hash.ts";
 import { filesInScope, flatFileOrder, visibleFiles } from "./lib/files.ts";
 import { filesUnderDir, underDir } from "./lib/folderView.ts";
 import { usePurrEvents } from "./lib/events.ts";
-import { markPrefetchedRangeScope } from "./lib/reviewReads.ts";
+import { markPrefetchedRangeScope } from "./lib/reviewDemand.ts";
 import { usePaneResize, type UsePaneResizeResult } from "./lib/usePaneResize.ts";
 import { isTypingTarget } from "./lib/keyTarget.ts";
 import { findKey, selectionQuery } from "./lib/findKeys.ts";
@@ -73,19 +79,22 @@ import { isFetchedScope, rangeViewOf, sinceScopeOf } from "./lib/scope.ts";
 import { findController } from "./lib/findController.ts";
 import {
   cachedSession,
+  closeTab as closeTabCache,
+  prKey,
   useAuth,
   useBoot as useBootQuery,
   useClone,
   useReview,
+  handleAccountRevisionChange,
   useSession,
 } from "./queries.ts";
-import { queryClient } from "./queryClient.ts";
 import { persistGlobal, readGlobal } from "./lib/uiState.ts";
 import { patHintMessage } from "./lib/patHints.ts";
 import {
   closeTab,
   focusMergeBox,
   isSide,
+  onTabClose,
   openNoteForm,
   prTabKey,
   restoredActiveTab,
@@ -223,7 +232,7 @@ const useCloneBusyRetry = (): void => {
  *
  * A ref is also only ever escaped once, so a reopen that fails again cannot loop.
  */
-const useSessionErrorEscape = (): void => {
+export const useSessionErrorEscape = (): void => {
   const pr = useUi((state) => state.pr);
   const session = useSession();
   const failed = pr !== null && session.isError && session.data === undefined;
@@ -233,12 +242,26 @@ const useSessionErrorEscape = (): void => {
     isTransientError(session.error) ||
     isOwnershipError(session.error) ||
     session.error instanceof DiscardedResponseError ||
+    isSnapshotChangedError(session.error) ||
     (session.error instanceof ApiError &&
-      (session.error.code === "sso-required" ||
+      (session.error.status === 401 ||
+        session.error.code === "signed-out" ||
+        session.error.code === "account-changed" ||
+        session.error.code === "account-unverified" ||
+        session.error.code === "snapshot-changed" ||
+        session.error.code === "sso-required" ||
         session.error.code === "org-restricted" ||
         session.error.code === "not-found-or-inaccessible" ||
         session.error.code === "forbidden" ||
-        session.error.code === "local-copy-gone"));
+        session.error.code === "local-copy-gone")) ||
+    (typeof session.error === "object" &&
+      session.error !== null &&
+      (("code" in session.error &&
+        ((session.error as { code?: unknown }).code === "signed-out" ||
+          (session.error as { code?: unknown }).code === "account-changed" ||
+          (session.error as { code?: unknown }).code === "account-unverified" ||
+          (session.error as { code?: unknown }).code === "snapshot-changed")) ||
+        ("status" in session.error && (session.error as { status?: unknown }).status === 401)));
   const message = session.error?.message ?? "unknown error";
   const escaped = useRef(new Set<string>());
   const closedInPass = useRef(false);
@@ -1151,6 +1174,14 @@ export const SessionLoadingView = ({
 };
 
 export const App = (): ReactNode => {
+  useEffect(() => {
+    const offAccount = onAccountRevisionChange(() => handleAccountRevisionChange());
+    const offTabClose = onTabClose((closedPr) => closeTabCache(prKey(closedPr)));
+    return () => {
+      offAccount();
+      offTabClose();
+    };
+  }, []);
   const pr = useUi((state) => state.pr);
   const activeCommit = useUi((state) => state.activeCommit);
   const selectorOpen = useUi((state) => state.activeModal === "selector");
@@ -1268,6 +1299,8 @@ export const App = (): ReactNode => {
       <p className="pr-loading-hint">
         {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
           "purr's local copy of this PR is gone"
+        ) : isSnapshotChangedError(session.error) ? (
+          SNAPSHOT_CHANGED_NOTICE
         ) : isCloneBusyError(session.error) ? (
           // Not a failure and not an offline: this repo's history download is
           // in its final fetch and holds the clone. `useCloneBusyRetry`
@@ -1311,10 +1344,9 @@ export const App = (): ReactNode => {
         typeof session.error.payload.hint === "string" && (
           <p className="pr-loading-hint">{patHintMessage(session.error.payload.hint)}</p>
         )}
-      {session.error instanceof ApiError && session.error.code === "local-copy-gone" ? (
-        <button type="button" className="btn" onClick={() => void refresh()}>
-          Refresh
-        </button>
+      {(session.error instanceof ApiError && session.error.code === "local-copy-gone") ||
+      isSnapshotChangedError(session.error) ? (
+        <SnapshotRefreshButton className="btn" />
       ) : (
         <button type="button" className="btn" onClick={() => void session.refetch()}>
           Try again

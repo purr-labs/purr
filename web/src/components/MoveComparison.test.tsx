@@ -20,7 +20,15 @@ import type {
 import { MoveComparison } from "./MoveComparison.tsx";
 import * as actions from "../actions.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
-import { marksKey, sessionKey, useMoveComparison } from "../queries.ts";
+import {
+  blobLinesKey,
+  blobLinesPrefix,
+  marksKey,
+  marksPrefix,
+  moveComparisonKey,
+  sessionKey,
+  useMoveComparison,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { beginLineSelection, clearLineSelection, dragLineSelection, useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeMarks, makeSession, resetUi } from "../test/fixtures.tsx";
@@ -49,15 +57,22 @@ const renderComparison = (
   queryClient.setQueryData(sessionKey(fixtureRef), session);
 
   if (marksData) {
-    client.setQueryData(marksKey(fixtureRef, "head"), marksData);
-    client.setQueriesData({ queryKey: ["marks"] }, marksData);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksData);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, marksData);
+    client.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), marksData);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marksData);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), marksData);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marksData);
   }
 
   if (linesData) {
     for (const item of linesData) {
-      const key = ["lines", "octo/purr#7", item.rev, item.path, item.from, item.to];
+      const key = blobLinesKey(
+        fixtureRef,
+        session.snapshotId ?? "unbound",
+        item.rev,
+        item.path,
+        item.from,
+        item.to,
+      );
       const payload: BlobLinesPayload = {
         rev: item.rev,
         path: item.path,
@@ -72,12 +87,12 @@ const renderComparison = (
 
   if (comparisonData) {
     client.setQueryData(
-      ["move-compare", "octo/purr#7", move.id, "head", expectedBase, expectedHead],
+      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead),
       comparisonData,
     );
   } else if (isError) {
     client.setQueryDefaults(
-      ["move-compare", "octo/purr#7", move.id, "head", expectedBase, expectedHead],
+      moveComparisonKey(fixtureRef, "unbound", move.id, "head", expectedBase, expectedHead),
       {
         queryFn: () => Promise.reject(new Error("Stale revisions")),
         retry: false,
@@ -1013,11 +1028,11 @@ describe("MoveComparison", () => {
 
       // Simulate a failed line query
       act(() => {
-        client.setQueryDefaults(["lines"], {
+        client.setQueryDefaults(blobLinesPrefix(fixtureRef), {
           queryFn: () => Promise.reject(new Error("Network error")),
           retry: false,
         });
-        client.setQueriesData({ queryKey: ["lines"] }, undefined);
+        client.setQueriesData({ queryKey: blobLinesPrefix(fixtureRef) }, undefined);
       });
 
       // Moved block remains visible
@@ -1140,11 +1155,10 @@ describe("MoveComparison", () => {
             { status: 200, headers: { "content-type": "application/json" } },
           ),
         );
-        await new Promise((r) => setTimeout(r, 10));
       });
 
       // Scroll position must adjust exactly +60px to preserve code reading position (100 + 60 = 160)
-      expect(body.scrollTop).toBe(160);
+      await waitFor(() => expect(body.scrollTop).toBe(160));
 
       bodySpy.mockRestore();
       fetchSpy.mockRestore();
@@ -2126,7 +2140,7 @@ describe("MoveComparison", () => {
       const session = makeSession();
       client.setQueryData(sessionKey(fixtureRef), session);
       client.setQueryData(
-        ["move-compare", "octo/purr#7", dragMove.id, "head", "base1", "head1"],
+        moveComparisonKey(fixtureRef, "unbound", dragMove.id, "head", "base1", "head1"),
         dragComparison,
       );
 

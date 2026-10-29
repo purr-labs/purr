@@ -1,0 +1,175 @@
+import { previousGithubData, useAccountRevision } from "./account.ts";
+import { useEffect, useMemo, useRef } from "react";
+import { useQueries, useQuery, useQueryClient, type DefaultError } from "@tanstack/react-query";
+import type { PrIdentitiesPayload, PrRefPayload } from "@purr/api-types";
+import { api } from "../api.ts";
+import { parsePrRefKey } from "../lib/prRef.ts";
+import { upsertTabIdentity } from "../store.ts";
+import { defaultRefetchInterval, defineQuery, type QueryDef } from "./define.ts";
+import { identityQueryKey, prKey } from "./keys.ts";
+import { useSession } from "./session.ts";
+import { useReview } from "./review.ts";
+
+export const MAX_IDENTITY_KEYS_PER_REQUEST = 64;
+
+export const identityRequestParam = (keys: readonly string[]): string => keys.toSorted().join(",");
+
+export interface QueryIntervalContext {
+  state: {
+    status: string;
+    error?: unknown;
+    errorUpdateCount: number;
+  };
+  options?: {
+    meta?: {
+      terminal?: (error: unknown) => boolean;
+    };
+  };
+}
+
+export const computeIdentityInterval = (
+  data: PrIdentitiesPayload | undefined,
+  _query?: QueryIntervalContext,
+  now = Date.now,
+): number | false => {
+  if (data !== undefined) {
+    const raw = data.nextAttemptAt !== undefined ? data.nextAttemptAt : data.remote?.nextAttemptAt;
+    if (raw === null) return false;
+    if (typeof raw === "string") {
+      const parsed = Date.parse(raw);
+      if (!Number.isNaN(parsed)) {
+        return Math.max(1_000, parsed - now());
+      }
+    }
+    return false;
+  }
+  return false;
+};
+
+export const identityQuery = (
+  requestedPrs: string,
+): QueryDef<PrIdentitiesPayload, DefaultError, ReturnType<typeof identityQueryKey>> =>
+  defineQuery({
+    class: "live",
+    account: "github",
+    queryKey: identityQueryKey(requestedPrs),
+    refetchInterval: (q) =>
+      q.state.status === "success"
+        ? computeIdentityInterval(q.state.data, q)
+        : defaultRefetchInterval(q),
+    queryFn: () =>
+      api<PrIdentitiesPayload>(`/api/prs/identity?prs=${encodeURIComponent(requestedPrs)}`),
+  });
+
+const CROSS_REPO_REFERENCE = /(?:^|[^\w/])([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)#(\d+)(?!\w)/g;
+const OWN_REPO_REFERENCE = /(?:^|[^\w/])(?:#|GH-|gh-)(\d+)(?!\w)/g;
+
+export const collectReferenceKeys = (
+  bodies: readonly (string | null | undefined)[],
+  repo: { owner: string; repo: string } | undefined,
+): string[] => {
+  const keys = new Set<string>();
+  const add = (owner: string, name: string, raw: string): void => {
+    const value = Number(raw);
+    if (Number.isSafeInteger(value) && value > 0) {
+      keys.add(`${owner.toLowerCase()}/${name.toLowerCase()}#${String(value)}`);
+    }
+  };
+  for (const body of bodies) {
+    if (!body) continue;
+    for (const match of body.matchAll(CROSS_REPO_REFERENCE)) {
+      add(match[1]!, match[2]!, match[3]!);
+    }
+    if (repo) {
+      for (const match of body.matchAll(OWN_REPO_REFERENCE)) {
+        add(repo.owner, repo.repo, match[1]!);
+      }
+    }
+  }
+  return [...keys].toSorted();
+};
+
+export const useConfirmedPulls = (
+  repo: { owner: string; repo: string } | undefined,
+): ReadonlySet<string> => {
+  const client = useQueryClient();
+  useAccountRevision();
+  const { data: sessionData } = useSession();
+  const { data: reviewData } = useReview();
+  const keys = useMemo(
+    () =>
+      collectReferenceKeys(
+        [
+          sessionData?.pr.body,
+          ...(reviewData?.threads?.flatMap((thread) => thread.comments.map((c) => c.body)) ?? []),
+          ...(reviewData?.conversation?.map((comment) => comment.body) ?? []),
+        ],
+        repo,
+      ).slice(0, MAX_IDENTITY_KEYS_PER_REQUEST),
+    [sessionData?.pr.body, reviewData?.threads, reviewData?.conversation, repo?.owner, repo?.repo],
+  );
+  const requested = identityRequestParam(keys);
+  const def = identityQuery(requested);
+  const query = useQuery({
+    ...def,
+    enabled: keys.length > 0,
+    placeholderData: () => previousGithubData<PrIdentitiesPayload>(client, def.queryKey),
+  });
+  const { data } = query;
+  return useMemo(() => {
+    if (data?.remote.status !== "ok") return new Set<string>();
+    return new Set(Object.keys(data.identities));
+  }, [data]);
+};
+
+/* oxlint-disable @tanstack/query/no-unstable-deps */
+export const useTabIdentities = (tabs: readonly PrRefPayload[]): void => {
+  const client = useQueryClient();
+  const account = useAccountRevision();
+  const allKeys = useMemo(() => tabs.map(prKey), [tabs]);
+  const chunks = useMemo(() => {
+    if (allKeys.length === 0) return [];
+    const res: string[] = [];
+    for (let i = 0; i < allKeys.length; i += MAX_IDENTITY_KEYS_PER_REQUEST) {
+      res.push(identityRequestParam(allKeys.slice(i, i + MAX_IDENTITY_KEYS_PER_REQUEST)));
+    }
+    return res;
+  }, [allKeys]);
+
+  const queries = useMemo(
+    () =>
+      chunks.map((chunk) => {
+        const def = identityQuery(chunk);
+        return {
+          ...def,
+          enabled: chunk !== "",
+          placeholderData: () => previousGithubData<PrIdentitiesPayload>(client, def.queryKey),
+        };
+      }),
+    [chunks, client, account],
+  );
+  const results = useQueries({ queries });
+  for (const res of results) {
+    void res.data;
+  }
+  const lastAccepted = useRef<Map<string, PrIdentitiesPayload>>(new Map());
+
+  useEffect(() => {
+    const chunkSet = new Set(chunks);
+    for (const k of lastAccepted.current.keys()) {
+      if (!chunkSet.has(k)) lastAccepted.current.delete(k);
+    }
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i]!;
+      const res = results[i];
+      if (!res?.data?.identities) continue;
+      if (lastAccepted.current.get(chunk) !== res.data) {
+        lastAccepted.current.set(chunk, res.data);
+        for (const [key, identity] of Object.entries(res.data.identities)) {
+          const ref = parsePrRefKey(key);
+          if (ref) upsertTabIdentity(ref, identity);
+        }
+      }
+    }
+  }, [results, chunks]);
+};

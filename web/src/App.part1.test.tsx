@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -27,9 +28,11 @@ import { resetDismissStackForTests } from "./lib/dismissStack.ts";
 import { parseHash } from "./lib/hash.ts";
 import { resetUiState, restoreUiStateTransport } from "./lib/uiState.ts";
 import {
+  bootKey,
   connectivityKey,
   notesKey,
   mergeBoxKey,
+  recentPrsKey,
   reviewKey,
   sessionKey,
   statusKey,
@@ -82,13 +85,13 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
     ...boot,
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), makeSession());
   client.setQueryData(reviewKey(fixtureRef), review);
   if (mergeBox) client.setQueryData(mergeBoxKey(fixtureRef), mergeRead(mergeBox));
@@ -114,17 +117,17 @@ const renderAppNoSessions = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     initialPr: null,
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(connectivityKey, onlineConnectivity);
   for (const ref of [fixtureRef, otherRef]) {
     client.setQueryData(reviewKey(ref), emptyReview);
-    client.setQueryData(notesKey(ref), { notes: [] } satisfies NotesPayload);
+    client.setQueryData(notesKey(ref, "unbound"), { notes: [] } satisfies NotesPayload);
     client.setQueryData(statusKey(ref), unchangedStatus);
   }
   render(
@@ -214,7 +217,7 @@ const renderLoading = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     initialPr: null,
     currentRepo: null,
     viewer: null,
@@ -312,7 +315,7 @@ describe("SessionLoadingView (the cold-clone hint)", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], {
+    client.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: null,
       viewer: null,
@@ -1318,3 +1321,7 @@ describe("an unreachable GitHub never destroys the tab strip", () => {
     }
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

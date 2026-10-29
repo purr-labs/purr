@@ -3,19 +3,30 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach } from "vitest";
+import { afterEach, beforeEach, vi } from "vitest";
 import { cleanup } from "@testing-library/react";
 
+import {
+  clearSeededReviews,
+  emptyReview,
+  fixtureRef,
+  getSeededReview,
+  isReviewUrl,
+  makeReviewResponse,
+  parsePrFromReviewUrl,
+} from "./fixtures.tsx";
+import { reviewKey } from "../queries.ts";
 import { resetLandingScope } from "../lib/landingScope.ts";
 import { resetReviewOwners } from "../lib/reviewOwners.ts";
 import { resetReviewQueue } from "../lib/reviewQueue.ts";
-import { resetReviewReads } from "../lib/reviewReads.ts";
+import { resetReviewDemandForTests } from "../lib/reviewDemand.ts";
 import { resetUndoIntentToken } from "../lib/undoToken.ts";
 import { resetUiState, setUiStateTransport } from "../lib/uiState.ts";
 import { resetGestureTrackingForTests } from "../lib/gesture.ts";
 import { resetEventsCoalescingForTests } from "../lib/events.ts";
 import { resetMovesSequenceForTests } from "../lib/moveContext.ts";
 import { queryClient } from "../queryClient.ts";
+import { nextEpochSnapshot } from "../queries/snapshot.ts";
 import * as streams from "node:stream/web";
 
 // Pin the test runner's timezone before anything touches Date/Intl — several
@@ -39,13 +50,18 @@ if (!process.env.PURR_STATE_DIR || !process.env.PURR_CACHE_DIR) {
   });
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  queryClient.clear();
+  nextEpochSnapshot();
+  vi.unstubAllGlobals();
+});
 
 // Fetched views are their own queries (design 2026-09-29 §1): a session seeded
 // by the next test no longer replaces them, so one test's views are removed
 // before the next runs, as re-seeding the session used to do.
 beforeEach(() => {
-  queryClient.removeQueries({ queryKey: ["range"] });
+  queryClient.clear();
 });
 
 // The durable UI-state store (lib/uiState.ts) is a module-level BACKGROUND
@@ -72,6 +88,22 @@ beforeEach(() => {
 // suite that isn't about the pane doesn't have to think about it, and
 // `App.part*.test.tsx` covers the shipped default.
 beforeEach(() => {
+  clearSeededReviews();
+  const originalFetch = globalThis.fetch;
+  vi.stubGlobal("fetch", (input: RequestInfo | URL, init?: RequestInit) => {
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    if (method === "GET" && isReviewUrl(input)) {
+      const pr = parsePrFromReviewUrl(input);
+      const review =
+        (pr && getSeededReview(pr)) ??
+        queryClient.getQueryData(reviewKey(pr ?? fixtureRef)) ??
+        emptyReview;
+      return Promise.resolve(makeReviewResponse(review));
+    }
+    return originalFetch(input, init);
+  });
   resetUiState();
   setUiStateTransport(null);
   resetGestureTrackingForTests();
@@ -84,7 +116,7 @@ beforeEach(() => {
   // hypothetical, it is what the first version of this change did.
   resetLandingScope();
   resetReviewOwners();
-  resetReviewReads();
+  resetReviewDemandForTests();
   resetReviewQueue();
   resetUndoIntentToken();
 });

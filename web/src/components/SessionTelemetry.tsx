@@ -1,12 +1,13 @@
-import { useEffect, useRef, useSyncExternalStore, type ReactNode } from "react";
+import { useEffect, useRef, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { eventLine } from "../lib/activity.ts";
 import { identityAddsNothing, identityFromActivity } from "../lib/tabIdentity.ts";
 import { useFocusGrace } from "../lib/useFocusGrace.ts";
+import { identityPrefix, keyPr, prKey } from "../queries/keys.ts";
 import {
   useActivity,
   useSessionIdentities,
-  useStackIdentityRefresh,
   useStripViewerLogin,
   useTabIdentities,
 } from "../queries.ts";
@@ -16,29 +17,52 @@ import { markSeen, prTabKey, toast, upsertTabIdentity, useUi } from "../store.ts
  * advance resumes — design §4.3's "coming back to the window" guard. */
 export const FOCUS_GRACE_MS = 5000;
 
-const subscribeVisibility = (onStoreChange: () => void): (() => void) => {
-  if (typeof document === "undefined") return () => {};
-  document.addEventListener("visibilitychange", onStoreChange);
-  return () => document.removeEventListener("visibilitychange", onStoreChange);
-};
-
-const getVisibility = (): boolean =>
-  typeof document === "undefined" || document.visibilityState === "visible";
-
 export const SessionTelemetry = (): ReactNode => {
+  const client = useQueryClient();
   const tabs = useUi((state) => state.tabs);
   const pr = useUi((state) => state.pr);
-  const visible = useSyncExternalStore(subscribeVisibility, getVisibility, () => true);
 
   useTabIdentities(tabs);
   useSessionIdentities(tabs);
-  useStackIdentityRefresh();
-  const activityQuery = useActivity(tabs, pr, visible);
+  const activityQuery = useActivity(tabs);
   const activity = activityQuery.data;
   const activityFetchedAt = activityQuery.dataUpdatedAt;
   const settled = useFocusGrace(FOCUS_GRACE_MS);
   const activeKey = pr ? prTabKey(pr) : null;
   useStripViewerLogin(tabs, activeKey);
+
+  // Activity-ring events use class-filtered invalidate. A `stack` event invalidates identity.
+  const activityEventCursor = useRef<Map<string, string>>(new Map());
+  useEffect(() => {
+    if (!activity) return;
+    const tabKeys = new Set(tabs.map(prTabKey));
+    for (const key of activityEventCursor.current.keys()) {
+      if (!tabKeys.has(key)) activityEventCursor.current.delete(key);
+    }
+    for (const tab of tabs) {
+      const key = prTabKey(tab);
+      const payload = activity[key];
+      if (!payload) continue;
+      const seen = activityEventCursor.current.get(key);
+      const newest = payload.events[0]?.at ?? "";
+      if (seen === undefined) {
+        activityEventCursor.current.set(key, newest);
+        continue;
+      }
+      const fresh = payload.events.filter((event) => event.at > seen);
+      if (fresh.length > 0) {
+        activityEventCursor.current.set(key, newest);
+        void client.invalidateQueries({
+          predicate: (query) =>
+            keyPr(query.queryKey) === prKey(tab) &&
+            (query.meta?.class === "live" || query.meta?.class === "on-demand"),
+        });
+        if (fresh.some((e) => e.type === "stack")) {
+          void client.invalidateQueries({ queryKey: identityPrefix });
+        }
+      }
+    }
+  }, [activity, tabs, client]);
 
   const markSeenFromPayload = (
     key: string,
@@ -100,10 +124,14 @@ export const SessionTelemetry = (): ReactNode => {
   const toastCursor = useRef<Map<string, string>>(new Map());
   useEffect(() => {
     if (!activeKey || !activity) return;
+    const tabKeys = new Set(tabs.map(prTabKey));
+    for (const key of toastCursor.current.keys()) {
+      if (!tabKeys.has(key)) toastCursor.current.delete(key);
+    }
     const payload = activity[activeKey];
     if (!payload) return;
     const cursor = toastCursor.current.get(activeKey);
-    const newest = payload.events[0]?.at ?? new Date(activityFetchedAt).toISOString();
+    const newest = payload.events[0]?.at ?? "";
     if (cursor === undefined) {
       toastCursor.current.set(activeKey, newest);
       return;
@@ -111,7 +139,7 @@ export const SessionTelemetry = (): ReactNode => {
     const fresh = payload.events.filter((event) => event.at > cursor && event.type !== "activity");
     for (const event of fresh.toReversed()) toast(eventLine(event));
     toastCursor.current.set(activeKey, newest);
-  }, [activeKey, activity, activityFetchedAt]);
+  }, [activeKey, activity, tabs]);
 
   return null;
 };

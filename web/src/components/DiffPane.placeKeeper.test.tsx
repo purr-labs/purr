@@ -11,7 +11,9 @@ import type { CarryOverEntry, ReviewPayload, SessionPayload } from "@purr/api-ty
 import type { PlaceBlockOptions } from "../lib/placeKeeper.ts";
 import {
   checkAnnotationsKey,
+  diffKey,
   marksKey,
+  marksPrefix,
   movesKey,
   notesKey,
   reviewKey,
@@ -81,8 +83,6 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
   };
 });
 
-const prKey = "octo/purr#7";
-
 const diffFor = (path: string) => ({
   revs: { left: "base-sha", right: "head-sha" },
   whitespaceOnly: false,
@@ -133,8 +133,8 @@ const renderPane = (
   const payload = session();
   client.setQueryData(sessionKey(fixtureRef), payload);
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(movesKey(fixtureRef, scope, payload.base, payload.head), {
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(movesKey(fixtureRef, "unbound", scope), {
     base: payload.base,
     head: payload.head,
     moves: [],
@@ -142,11 +142,14 @@ const renderPane = (
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(marksKey(fixtureRef, scope), emptyMarks);
-  client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-  client.setQueryData(checkAnnotationsKey(fixtureRef, scope), emptyAnnotations);
+  client.setQueryData(marksKey(fixtureRef, "unbound", scope, "shown"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", scope), emptyAnnotations);
   for (const path of ["src/widget.ts", "src/other.ts"]) {
-    client.setQueryData(["diff", prKey, scope, path, 3, true], diffs[path] ?? diffFor(path));
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", scope, path, 3, true),
+      diffs[path] ?? diffFor(path),
+    );
   }
   lastClient = client;
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -639,6 +642,8 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
     at: Box,
     blocks: { root: Element; wrap: Element; chunk: Element },
   ) => {
+    // Let the mount refetch settle before simulating a new thread arrival
+    await new Promise((resolve) => setTimeout(resolve, 0));
     act(() => {
       lastClient!.setQueryData(reviewKey(fixtureRef), makeReview({ threads: [lineThread] }));
     });
@@ -690,7 +695,7 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
           ...fresh,
           summary: { ...fresh.summary, carryOver: carried },
         });
-        lastClient!.setQueryData(marksKey(fixtureRef, "head"), {
+        lastClient!.setQueryData(marksKey(fixtureRef, "unbound", "head", "hidden"), {
           base: "base-sha",
           head: "head-sha",
           coverage: { "src/widget.ts": { newLines: [7, 8], oldLines: [4, 5] } },
@@ -712,7 +717,7 @@ describe("DiffPane and the place keeper: rows inside the straddling chunk", () =
     const blocks = straddling("unified");
     const revs = makeSession();
     act(() => {
-      lastClient!.setQueryData(movesKey(fixtureRef, "head", revs.base, revs.head), {
+      lastClient!.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
         base: revs.base,
         head: revs.head,
         moves: [

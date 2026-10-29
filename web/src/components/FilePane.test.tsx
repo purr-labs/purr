@@ -411,7 +411,7 @@ describe("FilePane", () => {
           }),
         });
         vi.stubGlobal("fetch", spy);
-        renderWithData(<FilePane />, { session: nested });
+        renderWithData(<FilePane />, { session: nested, client: queryClient });
         const box = checkboxFor("src");
         expect(box.indeterminate).toBe(true);
         await act(async () => {
@@ -467,7 +467,7 @@ describe("FilePane", () => {
           }),
         });
         vi.stubGlobal("fetch", spy);
-        renderWithData(<FilePane />, { session: allReviewed });
+        renderWithData(<FilePane />, { session: allReviewed, client: queryClient });
         const box = checkboxFor("src");
         expect(box.checked).toBe(true);
         await act(async () => {
@@ -513,7 +513,7 @@ describe("FilePane", () => {
             },
           }),
         });
-        renderWithData(<FilePane />, { session });
+        renderWithData(<FilePane />, { session, client: queryClient });
         const box = checkboxFor("src");
         await act(async () => {
           fireEvent.click(box);

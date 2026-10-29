@@ -36,7 +36,7 @@ describe("adopts truth table", () => {
 
       expect(adopts(pr, current, next)).toBe(true);
       expect(listener).toHaveBeenCalledTimes(1);
-      expect(listener).toHaveBeenCalledWith(pr);
+      expect(listener).toHaveBeenCalledWith(pr, undefined);
 
       // A second adoption at the same new epoch does not notify again
       const nextAgain: Stamped = { stamp: { epoch: 2, revision: 2 } };

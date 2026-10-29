@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import type { DiffResponse, SessionPayload } from "@purr/api-types";
 
-import { notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -17,7 +17,6 @@ import {
 import { setSvgMode, toggleSvgMode, useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const SVG_PATH = "assets/logo.svg";
 
 const SVG_DIFF: DiffResponse = {
@@ -75,8 +74,8 @@ const wrapper = ({ children }: { children: ReactNode }) => (
 const renderPane = (session: SessionPayload = makeSvgSession()): ReturnType<typeof render> => {
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(["diff", prKey, "head", SVG_PATH, 3, false], SVG_DIFF);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", SVG_PATH, 3, false), SVG_DIFF);
 
   return render(<DiffPane />, { wrapper });
 };
@@ -229,8 +228,11 @@ describe("DiffPane SVG rendering and raw/rendered toggle", () => {
 
     queryClient.setQueryData(sessionKey(fixtureRef), renamedSession);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(["diff", prKey, "head", RENAMED_PATH, 3, false], renamedDiff);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", RENAMED_PATH, 3, false),
+      renamedDiff,
+    );
 
     resetUi({
       booted: true,

@@ -1,21 +1,28 @@
+import { runSessionRefresh } from "../queries/sessionMutations.ts";
 // Range and since views are their own queries (design 2026-09-29 §1): a
 // session refetch refreshes them and never drops them, and readers see the
 // session and its views composed.
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createElement, type ReactNode } from "react";
 import { renderHook, waitFor, act } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "../queryClient.ts";
 
 import {
-  adoptServerSession,
   cachedRangeViews,
   composeSession,
-  fetchSession,
-  rangeViewKey,
+  rangeViewQuery,
   sessionKey,
+  sessionQuery,
   useSession,
 } from "../queries.ts";
-import { fixtureRef, makeRangeView, makeSession, resetUi } from "../test/fixtures.tsx";
+import {
+  fixtureRef,
+  makeRangeView,
+  makeSession,
+  resetUi,
+  seedRangeView,
+} from "../test/fixtures.tsx";
 import { scopeRevs } from "./scope.ts";
 
 const RANGE = `${"c".repeat(40)}..${"d".repeat(40)}`;
@@ -42,6 +49,10 @@ const stubFetch = (routes: Record<string, unknown>) => {
   return calls;
 };
 
+beforeEach(() => {
+  queryClient.clear();
+});
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -58,12 +69,11 @@ describe("range views as queries", () => {
     const client = newClient();
     const old = makeRangeView({ left: "old-left" });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
-    client.setQueryData(rangeViewKey(fixtureRef, RANGE), old);
+    seedRangeView(client, fixtureRef, RANGE, old);
     const fresh = makeRangeView({ left: "new-left" });
     const calls = stubFetch({ "/session": makeSession(), "/range?": fresh });
     const refetch = client.fetchQuery({
-      queryKey: sessionKey(fixtureRef),
-      queryFn: () => fetchSession(fixtureRef, client),
+      ...sessionQuery(fixtureRef),
       staleTime: 0,
     });
     // During the refetch the view is still readable.
@@ -73,16 +83,33 @@ describe("range views as queries", () => {
     expect(calls.some((url) => url.includes("/range?"))).toBe(false);
   });
 
-  it("adoptServerSession marks every cached view of the PR invalidated without refetching", async () => {
-    const client = newClient();
-    client.setQueryData(rangeViewKey(fixtureRef, RANGE), makeRangeView());
-    client.setQueryData(rangeViewKey(fixtureRef, SINCE), makeRangeView());
+  it("session adoption marks every cached view of the PR invalidated without refetching", async () => {
+    queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
+    seedRangeView(queryClient, fixtureRef, RANGE, makeRangeView({ resolution: "" }));
+    seedRangeView(queryClient, fixtureRef, SINCE, makeRangeView({ resolution: "" }));
     const calls = stubFetch({ "/range?": makeRangeView() });
-    adoptServerSession(client, fixtureRef, makeSession());
+    const sessionPayload = makeSession({ pr: { ...makeSession().pr, number: fixtureRef.number } });
+    await runSessionRefresh(queryClient, fixtureRef, async () => sessionPayload);
     expect(calls.filter((url) => url.includes("/range?"))).toHaveLength(0);
-    expect(client.getQueryState(rangeViewKey(fixtureRef, RANGE))?.isInvalidated).toBe(true);
-    expect(client.getQueryState(rangeViewKey(fixtureRef, SINCE))?.isInvalidated).toBe(true);
-    expect(client.getQueryData(sessionKey(fixtureRef))).toEqual(makeSession());
+    expect(
+      queryClient.getQueryState(rangeViewQuery(fixtureRef, "unbound", RANGE, "shown").queryKey)
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(
+      queryClient.getQueryState(rangeViewQuery(fixtureRef, "unbound", SINCE, "shown").queryKey)
+        ?.isInvalidated,
+    ).toBe(true);
+    expect(queryClient.getQueryData(sessionKey(fixtureRef))).toEqual(sessionPayload);
+  });
+
+  it("refresh without a cached session does not recreate it or invalidate views", async () => {
+    seedRangeView(queryClient, fixtureRef, RANGE, makeRangeView({ resolution: "old" }));
+    await runSessionRefresh(queryClient, fixtureRef, async () => makeSession());
+    expect(queryClient.getQueryData(sessionKey(fixtureRef))).toBeUndefined();
+    expect(
+      queryClient.getQueryState(rangeViewQuery(fixtureRef, "unbound", RANGE, "shown").queryKey)
+        ?.isInvalidated,
+    ).toBe(false);
   });
 
   it("scopeRevs reads a fetched scope's two sides from its own view", () => {
@@ -93,7 +120,7 @@ describe("range views as queries", () => {
   });
 
   it("the session a component reads changes when one of its views lands", async () => {
-    resetUi({ pr: fixtureRef });
+    resetUi({ pr: fixtureRef, scope: RANGE });
     const client = newClient();
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     const wrapper = ({ children }: { children: ReactNode }) =>
@@ -102,7 +129,7 @@ describe("range views as queries", () => {
     const before = result.current;
     expect(before?.ranges?.[RANGE]).toBeUndefined();
     act(() => {
-      client.setQueryData(rangeViewKey(fixtureRef, RANGE), makeRangeView());
+      seedRangeView(client, fixtureRef, RANGE, makeRangeView({ resolution: "" }));
     });
     await waitFor(() => expect(result.current?.ranges?.[RANGE]).toBeDefined());
     expect(result.current).not.toBe(before);

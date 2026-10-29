@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { SessionPayload } from "@purr/api-types";
 
-import { searchKey, sessionKey } from "../queries.ts";
+import { searchKey, searchPrefix, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { scopeCrumbLabel } from "../lib/scope.ts";
 import { readGlobal } from "../lib/uiState.ts";
@@ -144,7 +144,7 @@ describe("SearchPanel", () => {
     });
     // View changes while closed
     useUi.setState({ scope: "head", dir: "lib", path: null });
-    client.removeQueries({ queryKey: ["search"] });
+    client.removeQueries({ queryKey: searchPrefix(fixtureRef) });
     // Reopen panel
     act(() => {
       useUi.setState({ searchPanelOpen: true });
@@ -173,7 +173,7 @@ describe("SearchPanel", () => {
     });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "query",
         mode: "diff",
         ctx: 3,
@@ -311,7 +311,7 @@ describe("SearchPanel", () => {
 
     // 1 match, diff mode, head, null path
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "test",
         mode: "diff",
         ctx: 3,
@@ -341,7 +341,7 @@ describe("SearchPanel", () => {
     });
     const client2 = renderPanel(session);
     client2.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "test",
         mode: "context",
         ctx: 3,
@@ -363,7 +363,7 @@ describe("SearchPanel", () => {
     resetUi({ searchPanelOpen: true, scope: "head", path: null, searchMode: "diff" });
     const client3 = renderPanel(session);
     client3.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "test",
         mode: "diff",
         ctx: 3,
@@ -390,7 +390,7 @@ describe("SearchPanel", () => {
     });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "nomatch",
         mode: "diff",
         ctx: 3,
@@ -401,7 +401,7 @@ describe("SearchPanel", () => {
       makeSearchResponse([]),
     );
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "nomatch",
         mode: "diff",
         ctx: 3,
@@ -412,7 +412,7 @@ describe("SearchPanel", () => {
       makeSearchResponse([]),
     );
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "nomatch",
         mode: "diff",
         ctx: 3,
@@ -459,7 +459,7 @@ describe("SearchPanel", () => {
     fireEvent.click(screen.getByRole("menuitem", { name: "1 · c1" }));
 
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "widget",
         mode: "diff",
         ctx: 3,
@@ -529,7 +529,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "widget",
         mode: "diff",
         ctx: 3,
@@ -569,7 +569,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "x",
         mode: "diff",
         ctx: 3,
@@ -612,7 +612,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "x",
         mode: "diff",
         ctx: 3,
@@ -658,7 +658,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "x",
         mode: "diff",
         ctx: 3,
@@ -693,7 +693,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("a.ts"), makeFile("b.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "x",
         mode: "diff",
         ctx: 3,
@@ -738,7 +738,7 @@ describe("SearchPanel", () => {
     const session = makeSession({ headFiles: [makeFile("a.ts")] });
     const client = renderPanel(session);
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "nomatch",
         mode: "diff",
         ctx: 3,
@@ -869,7 +869,7 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     // Seed results for key A (head scope)
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "widget",
         mode: "diff",
         ctx: 3,
@@ -937,7 +937,7 @@ describe("SearchPanel", () => {
     const client = renderPanel(session);
     // Seed EMPTY results for key A (head scope)
     client.setQueryData(
-      searchKey(fixtureRef, {
+      searchKey(fixtureRef, "unbound", {
         q: "nomatch",
         mode: "diff",
         ctx: 3,
@@ -969,7 +969,7 @@ describe("SearchPanel", () => {
     resetUi({ pr: fixtureRef, searchPanelOpen: true, scope: "head", path: null });
     const session = makeSession({ headFiles: [makeFile("src/widget.ts")] });
     const client = renderPanel(session);
-    const key = searchKey(fixtureRef, {
+    const key = searchKey(fixtureRef, "unbound", {
       q: "widget",
       mode: "diff",
       ctx: 3,
@@ -1006,7 +1006,9 @@ describe("SearchPanel", () => {
 
     // Invalidate the query to trigger a refetch
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["search"] });
+      const refreshing = client.invalidateQueries({ queryKey: searchPrefix(fixtureRef) });
+      await vi.advanceTimersByTimeAsync(7_001);
+      await refreshing;
     });
     settle();
     // Assert that "Search failed" shows and the result buttons are disabled

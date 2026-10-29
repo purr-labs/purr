@@ -1,3 +1,4 @@
+import { configure } from "@testing-library/react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beginNav, openRequest } from "../navTransaction.ts";
 import { paneApi, paneKey } from "../navRegistry.ts";
@@ -5,12 +6,12 @@ import type { ReactElement, ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
-import type { DiffResponse, MarksPayload, SessionPayload } from "@purr/api-types";
+import type { DiffResponse, MarksPayload, SessionPayload, WhitespaceMode } from "@purr/api-types";
 import { cleanupGutterDrag, DiffPane } from "./DiffPane.tsx";
 import { FilePane } from "./FilePane.tsx";
 import { Toolbar } from "./Toolbar.tsx";
 import { useUi } from "../store.ts";
-import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, marksKey, marksPrefix, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyChurn,
@@ -23,11 +24,14 @@ import {
   resetUi,
 } from "../test/fixtures.tsx";
 import { batchSetMarks, resetActionLatches } from "../actions.ts";
+
+const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
+  const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  return marksKey(fixtureRef, "unbound", scope, mode);
+};
 import { isInflight, marksWriteKey } from "../lib/inflight.ts";
 import { busy } from "../lib/reviewQueue.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
-
-const prKey = "octo/purr#7";
 
 const frame = (): Promise<void> =>
   act(async () => {
@@ -112,18 +116,20 @@ const renderWithMarks = (
   lastClient = client;
   const session = customSession ?? makeSession();
   const marksPayload: MarksPayload = { ...emptyMarks, ...marks };
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(marksKey(fixtureRef, "head"), marksPayload);
-  client.setQueriesData({ queryKey: ["marks"] }, marksPayload);
-  client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(testMarksKey("head"), marksPayload);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marksPayload);
+  const sid = session.snapshotId ?? "unbound";
+  client.setQueryData(diffKey(fixtureRef, sid, "head", "src/widget.ts", 3, true), diffData);
 
   // Also seed singleton for actions
   queryClient.setQueryData(sessionKey(fixtureRef), session);
-  queryClient.setQueryData(marksKey(fixtureRef, "head"), marks);
-  queryClient.setQueriesData({ queryKey: ["marks"] }, marks);
-  queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
+  queryClient.setQueryData(testMarksKey("head"), marks);
+  queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, marks);
+  queryClient.setQueryData(diffKey(fixtureRef, sid, "head", "src/widget.ts", 3, true), diffData);
 
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -319,8 +325,13 @@ describe("DiffPane marks shading & interactions", () => {
     expect(await start).toBe("ok");
   });
 
-  it("carries out a Back/Forward restore for its document and acknowledges it once the anchor holds", async () => {
+  it("carries out a Back/Forward restore using its provider and acknowledges it once the anchor holds", async () => {
     renderWithMarks(SAMPLE_DIFF, { base: "base-sha", head: "head-sha", coverage: {} }, "unified");
+    // The app singleton has no matching diff: this pane must use its provider.
+    queryClient.removeQueries({
+      queryKey: diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      exact: true,
+    });
     const tx = beginNav("history", { record: false, departure: null });
     const { id: restoredId, outcome: restored } = openRequest(tx, "restore");
     const context = {
@@ -350,7 +361,12 @@ describe("DiffPane marks shading & interactions", () => {
         },
       });
     });
-    expect(await restored).toBe("ok");
+    expect(
+      await Promise.race([
+        restored,
+        new Promise((resolve) => setTimeout(() => resolve("unanswered"), 1000)),
+      ]),
+    ).toBe("ok");
   });
 
   it("stops holding a restore once a newer command drops it", async () => {
@@ -488,7 +504,7 @@ describe("DiffPane marks shading & interactions", () => {
       coverage: { "src/widget.ts": { newLines: [2, 3, 4], oldLines: [2] } },
     };
     act(() => {
-      lastClient!.setQueriesData({ queryKey: ["marks"] }, full);
+      lastClient!.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, full);
     });
     // The query cache notifies on its own tick.
     await waitFor(() =>
@@ -566,27 +582,30 @@ describe("DiffPane marks shading & interactions", () => {
     // One client for the component and the actions, as in the app.
     queryClient.setQueryData(sessionKey(fixtureRef), session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     // All changes was loaded earlier, before the commit view's write.
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), allOnly);
-    queryClient.setQueryData(marksKey(fixtureRef, c1), { ...allOnly, base: c0, head: c1 });
+    queryClient.setQueryData(testMarksKey("head"), allOnly);
+    queryClient.setQueryData(testMarksKey(c1), { ...allOnly, base: c0, head: c1 });
     const diff = { ...SAMPLE_DIFF, revs: { left: c0, right: c1 } };
-    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diff);
-    queryClient.setQueryData(["diff", prKey, c1, "src/widget.ts", 3, true], diff);
+    const sid = session.snapshotId ?? "unbound";
+    queryClient.setQueryData(diffKey(fixtureRef, sid, "head", "src/widget.ts", 3, true), diff);
+    queryClient.setQueryData(diffKey(fixtureRef, sid, c1, "src/widget.ts", 3, true), diff);
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
-        const body = url.includes("/marks/batch")
-          ? {
-              ...withCommit,
-              files: [],
-              summary: session.summary,
-              views: [],
-              transactionId: "t1",
-            }
-          : url.endsWith("/marks")
-            ? withCommit
-            : {};
+        const body = url.includes("/session")
+          ? session
+          : url.includes("/marks/batch")
+            ? {
+                ...withCommit,
+                files: [],
+                summary: session.summary,
+                views: [],
+                transactionId: "t1",
+              }
+            : url.includes("/marks")
+              ? withCommit
+              : {};
         return Promise.resolve({ ok: true, json: () => Promise.resolve(body) });
       }),
     );
@@ -1264,10 +1283,13 @@ describe("DiffPane marks shading & interactions", () => {
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-    client.setQueryData(["diff", prKey, "head", "src/new-widget.ts", 3, true], renamedDiff);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), emptyMarks);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+    client.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", "head", "src/new-widget.ts", 3, true),
+      renamedDiff,
+    );
 
     const wrapper = withSharedClient;
     render(<DiffPane />, { wrapper });
@@ -1308,14 +1330,14 @@ describe("DiffPane marks shading & interactions", () => {
     });
 
     // 3. When line 1 is marked, clicking LEFT mark button unmarks it (sends on: false)
-    client.setQueryData(marksKey(fixtureRef, "head"), {
+    client.setQueryData(testMarksKey("head"), {
       base: session.base,
       head: session.head,
       coverage: {
         "src/new-widget.ts": { newLines: [], oldLines: [1] },
       },
     });
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+    queryClient.setQueryData(testMarksKey("head"), {
       base: session.base,
       head: session.head,
       coverage: {
@@ -1357,10 +1379,13 @@ describe("DiffPane marks shading & interactions", () => {
 
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, rangeScope), emptyMarks);
-    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-    client.setQueryData(["diff", prKey, rangeScope, "src/widget.ts", 3, true], SAMPLE_DIFF);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey(rangeScope), emptyMarks);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+    client.setQueryData(
+      diffKey(fixtureRef, session.snapshotId ?? "unbound", rangeScope, "src/widget.ts", 3, true),
+      SAMPLE_DIFF,
+    );
 
     resetUi({ scope: rangeScope, path: "src/widget.ts", booted: true });
 
@@ -1513,13 +1538,16 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), marksA);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diffB);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    queryClient.setQueryData(testMarksKey("head"), marksA);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      diffB,
+    );
 
     render(
       <QueryClientProvider client={client}>
@@ -1548,8 +1576,8 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
 
     // 2. Marks payload for revs B lands
     act(() => {
-      client.setQueryData(marksKey(fixtureRef, "head"), marksB);
-      queryClient.setQueryData(marksKey(fixtureRef, "head"), marksB);
+      client.setQueryData(testMarksKey("head"), marksB);
+      queryClient.setQueryData(testMarksKey("head"), marksB);
     });
 
     // Coverage now shows on rows
@@ -1604,13 +1632,16 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), marksA);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diffB);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    queryClient.setQueryData(testMarksKey("head"), marksA);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      diffB,
+    );
 
     render(
       <QueryClientProvider client={client}>
@@ -1673,13 +1704,16 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), marksA);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diffB);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    queryClient.setQueryData(testMarksKey("head"), marksA);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      diffB,
+    );
 
     render(
       <QueryClientProvider client={client}>
@@ -1741,13 +1775,16 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
     const session = makeSession();
     client.setQueryData(sessionKey(fixtureRef), session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), marksA);
+    client.setQueryData(diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true), diffB);
 
     queryClient.setQueryData(sessionKey(fixtureRef), session);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), marksA);
-    queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffB);
+    queryClient.setQueryData(testMarksKey("head"), marksA);
+    queryClient.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      diffB,
+    );
 
     render(
       <QueryClientProvider client={client}>
@@ -1777,3 +1814,7 @@ describe("review state on rows follows rows revisions (refresh window & writes)"
     ]);
   });
 });
+
+// Transient query failures settle after the native quick retries.
+configure({ asyncUtilTimeout: 9000 });
+vi.setConfig({ testTimeout: 15000 });

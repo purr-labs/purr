@@ -8,6 +8,7 @@ import {
   diffKey,
   highlightKey,
   marksKey,
+  marksPrefix,
   movedSinceReviewKey,
   movesKey,
   notesKey,
@@ -22,6 +23,7 @@ import {
   emptyReview,
   fixtureRef,
   makeFile,
+  makeRangeView,
   makeSession,
   resetUi,
   seedSession as seedSessionFixture,
@@ -80,7 +82,6 @@ vi.mock("../lib/placeKeeper.ts", async (importOriginal) => {
   };
 });
 
-const prKey = "octo/purr#7";
 const PATH = "src/widget.ts";
 
 const sampleDiff = {
@@ -186,10 +187,8 @@ const seedDiff = (path: string = PATH, texts?: string[], opts?: { scope?: string
       },
     ],
   };
-  queryClient.setQueryData(diffKey(fixtureRef, scope, path, 3, false), diff);
-  queryClient.setQueryData(diffKey(fixtureRef, scope, path, 3, true), diff);
-  queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diff);
-  queryClient.setQueryData(["diff", prKey, scope, path, 3, false], diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", scope, path, 3, false), diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", scope, path, 3, true), diff);
   return diff;
 };
 
@@ -203,16 +202,21 @@ const seedSession = () => {
 };
 
 const seedRangeView = (scope: string, files: string[]) => {
-  queryClient.setQueryData(rangeViewKey(fixtureRef, scope), {
-    files: files.map((f) => ({
-      path: f,
-      oldPath: f,
-      status: "modified",
-      additions: 1,
-      deletions: 0,
-      binary: false,
-    })),
-  });
+  const mode = useUi.getState().hideWhitespace ? "hidden" : "shown";
+  queryClient.setQueryData(
+    rangeViewKey(fixtureRef, "unbound", scope, mode),
+    makeRangeView({
+      files: files.map((f) =>
+        makeFile(f, {
+          status: "modified",
+          additions: 1,
+          deletions: 0,
+        }),
+      ),
+      resolution: "",
+      mode,
+    }),
+  );
   for (const f of files) {
     seedDiff(f, ["needle"], { scope });
   }
@@ -294,8 +298,8 @@ const setupClient = (diffData: unknown = sampleDiff) => {
   });
   seedSessionFixture(queryClient, fixtureRef, session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -303,17 +307,22 @@ const setupClient = (diffData: unknown = sampleDiff) => {
     skippedFiles: 0,
     skippedPaths: [],
   });
-  queryClient.setQueryData(movedSinceReviewKey(fixtureRef), {
+  queryClient.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
     moves: [],
     pending: false,
     incomplete: false,
   });
-  queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-  queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
-  queryClient.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], diffData);
-  queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, true), diffData);
-  queryClient.setQueryData(diffKey(fixtureRef, "head", "src/widget.ts", 3, false), diffData);
+  queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), emptyMarks);
+  queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+    diffData,
+  );
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, false),
+    diffData,
+  );
 };
 
 describe("DiffPane find in pane", () => {

@@ -1,3 +1,5 @@
+import { QueryObserver } from "@tanstack/react-query";
+import { sessionQuery } from "./queries/session.ts";
 // What the client does when the server rewrote a PR's review records on its
 // own (a carry-over across a rebase, rebase carry-over spec §4.6, §6): the
 // session and marks are re-read, the Undo on screen is withdrawn (the server
@@ -15,7 +17,7 @@ import { marksKey, sessionKey } from "./queries.ts";
 import { queryClient } from "./queryClient.ts";
 import { useUi } from "./store.ts";
 import { seeEpoch } from "./lib/reviewOwners.ts";
-import { resetReviewReads } from "./lib/reviewReads.ts";
+import { resetReviewDemandForTests } from "./lib/reviewDemand.ts";
 import { fixtureRef, makeMarks, makeSession, resetUi } from "./test/fixtures.tsx";
 
 const CARRIED: CarryOverEntry = {
@@ -113,17 +115,22 @@ const settle = async (): Promise<void> => {
   await vi.advanceTimersByTimeAsync(100);
 };
 
+let offSession: (() => void) | undefined;
+
 describe("the server rewrote the review records (review-records-updated)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetReviewReads();
+    resetReviewDemandForTests();
     seeEpoch(fixtureRef, 1);
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
     queryClient.setQueryData(sessionKey(fixtureRef), withCarryOver(null));
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
+    offSession = new QueryObserver(queryClient, sessionQuery(fixtureRef)).subscribe(() => {});
   });
 
   afterEach(() => {
+    offSession?.();
+    offSession = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -137,7 +144,9 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     expect(sessionReads(spy)).toBe(1);
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toEqual(CARRIED);
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(marksKey(fixtureRef, "unbound", "head", "shown"))?.isInvalidated,
+    ).toBe(true);
     expect(useUi.getState().toast?.message).toBe(CARRIED_LINE);
   });
 
@@ -193,13 +202,15 @@ describe("the server rewrote the review records (review-records-updated)", () =>
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toBeNull();
     expect(useUi.getState().toast).toBeNull();
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(marksKey(fixtureRef, "unbound", "head", "shown"))?.isInvalidated,
+    ).toBe(true);
   });
 
   it("a review write that lands during the re-read keeps its toast and Undo", async () => {
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = reviewRecordsUpdated(fixtureRef);
-    await vi.advanceTimersByTimeAsync(550);
+    await vi.advanceTimersByTimeAsync(1_050);
     await setReviewed("src/widget.ts", true);
     release();
     await reading;
@@ -213,14 +224,17 @@ describe("the server rewrote the review records (review-records-updated)", () =>
 describe("after the event stream reconnects (recheckReviewRecords)", () => {
   beforeEach(() => {
     vi.useFakeTimers();
-    resetReviewReads();
+    resetReviewDemandForTests();
     seeEpoch(fixtureRef, 1);
     resetUi({ scope: "head", path: "src/widget.ts", booted: true });
     queryClient.setQueryData(sessionKey(fixtureRef), withCarryOver(null));
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
+    offSession = new QueryObserver(queryClient, sessionQuery(fixtureRef)).subscribe(() => {});
   });
 
   afterEach(() => {
+    offSession?.();
+    offSession = undefined;
     vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
@@ -229,24 +243,28 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
 
   it("a carry-over the stream missed is finished as the event would have", async () => {
     await offerAnUndo();
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
     stubFetch({ "/session": withCarryOver(CARRIED) });
     await recheckReviewRecords(fixtureRef);
     await vi.advanceTimersByTimeAsync(1100);
     const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
     expect(cached?.summary.carryOver).toEqual(CARRIED);
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(marksKey(fixtureRef, "unbound", "head", "shown"))?.isInvalidated,
+    ).toBe(true);
     expect(useUi.getState().toast?.message).toBe(CARRIED_LINE);
   });
 
   it("with nothing carried meanwhile, the Undo on screen stays and marks are only marked stale", async () => {
     await offerAnUndo();
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
     stubFetch({ "/session": withCarryOver(null) });
     await recheckReviewRecords(fixtureRef);
     await vi.advanceTimersByTimeAsync(1100);
     expect(useUi.getState().toast?.action?.label).toBe("Undo");
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(marksKey(fixtureRef, "unbound", "head", "shown"))?.isInvalidated,
+    ).toBe(true);
   });
 
   it("a PR with no session cached reads nothing", async () => {
@@ -259,10 +277,10 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
 
   it("a review write that lands during the recheck keeps its toast and Undo", async () => {
     await offerAnUndo();
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = recheckReviewRecords(fixtureRef);
-    await vi.advanceTimersByTimeAsync(550);
+    await vi.advanceTimersByTimeAsync(1_050);
     await setReviewed("src/widget.ts", true);
     release();
     await reading;
@@ -274,16 +292,18 @@ describe("after the event stream reconnects (recheckReviewRecords)", () => {
 
   it("a review write that starts during the recheck still ends the Undo offered before it", async () => {
     await offerAnUndo();
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), staleMarks);
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), staleMarks);
     const release = stubSlowSession(withCarryOver(CARRIED), "tx-2");
     const reading = recheckReviewRecords(fixtureRef);
-    await vi.advanceTimersByTimeAsync(550);
+    await vi.advanceTimersByTimeAsync(1_050);
     bumpReviewWriteGenForTests();
     release();
     await reading;
     await vi.advanceTimersByTimeAsync(1100);
     await settle();
     expect(useUi.getState().toast).toBeNull();
-    expect(queryClient.getQueryState(marksKey(fixtureRef, "head"))?.isInvalidated).toBe(true);
+    expect(
+      queryClient.getQueryState(marksKey(fixtureRef, "unbound", "head", "shown"))?.isInvalidated,
+    ).toBe(true);
   });
 });

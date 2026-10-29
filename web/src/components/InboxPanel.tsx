@@ -286,6 +286,7 @@ const ThreadDetail = ({ thread }: { thread: ReviewThreadPayload }): ReactNode =>
     "head",
     excerpt.data?.revs ?? null,
     false,
+    session ?? undefined,
   );
   // Gated per THREAD: a slow map for some other thread of this file must not
   // hold this excerpt back.

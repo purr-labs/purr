@@ -1,11 +1,18 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { render, screen, fireEvent } from "@testing-library/react";
+import { render as rtlRender, screen, fireEvent } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
+import { queryClient } from "../queryClient.ts";
 import type { PrRefPayload } from "@purr/api-types";
 
 import { resetUi } from "../test/fixtures.tsx";
 import { stackGroupKey } from "../lib/tabGroups.ts";
 import { useUi } from "../store.ts";
 import { SessionList } from "./SessionList.tsx";
+
+// SessionList observes group status through the rendering QueryClient.
+const render = (ui: ReactElement) =>
+  rtlRender(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 7 };
 const prA2: PrRefPayload = { owner: "octo", repo: "purr", number: 8 };

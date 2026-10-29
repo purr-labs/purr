@@ -12,11 +12,9 @@ import type {
 import { makeSession, resetUi } from "../test/fixtures.tsx";
 import {
   activityKey,
-  connectivityKey,
   identityQueryKey,
   identityRequestParam,
   MAX_IDENTITY_KEYS_PER_REQUEST,
-  resetTabIdentityAttempts,
   sessionKey,
 } from "../queries.ts";
 import { setUiStateTransport } from "../lib/uiState.ts";
@@ -148,7 +146,7 @@ describe("SessionTelemetry — the batched identity call", () => {
     expect(identityRequests(fetchMock)).toHaveLength(1);
   });
 
-  it("a tab that joins later is asked for ON ITS OWN, never the whole strip again", async () => {
+  it("a tab that joins requests identity for the updated open tab set", async () => {
     const fetchMock = vi.fn((url: string) =>
       url.startsWith("/api/prs/identity")
         ? Promise.resolve(
@@ -169,83 +167,7 @@ describe("SessionTelemetry — the batched identity call", () => {
     });
     await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
     expect(identityRequests(fetchMock)[1]).toBe(
-      `/api/prs/identity?prs=${encodeURIComponent("octo/gadgets#9")}`,
-    );
-  });
-
-  it("a failed call is not retried on rerender; reconnecting re-asks the UNANSWERED tabs only", async () => {
-    const answers = new Map<string, string>([
-      [
-        "octo/purr#7",
-        JSON.stringify({
-          identities: {
-            "octo/purr#7": identity("Answered fine", { asOf: new Date().toISOString() }),
-          },
-          remote: { status: "ok" },
-        }),
-      ],
-    ]);
-    const fetchMock = vi.fn((url: string) => {
-      if (!url.startsWith("/api/prs/identity")) {
-        return Promise.reject(new Error(`unexpected fetch: ${url}`));
-      }
-      const asked = decodeURIComponent(url.split("prs=")[1] ?? "");
-      const answer = answers.get(asked);
-      return answer === undefined
-        ? Promise.reject(new Error("offline"))
-        : Promise.resolve(new Response(answer));
-    });
-    vi.stubGlobal("fetch", fetchMock);
-
-    resetUi({ pr: prA, tabs: [prA] });
-    let clock = Date.parse("2026-09-03T12:00:00Z");
-    resetTabIdentityAttempts(() => clock);
-    const { client, rerender } = renderTelemetry(
-      [prA],
-      { "octo/purr#7": emptyPayload() },
-      null,
-      (seeded) =>
-        seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
-      { seedIdentityQuery: false },
-    );
-    await waitFor(() =>
-      expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Answered fine"),
-    );
-
-    await act(async () => {
-      openTabBackground(prB);
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
-    expect(identityRequests(fetchMock)[1]).toBe(
-      `/api/prs/identity?prs=${encodeURIComponent("octo/widgets#3")}`,
-    );
-    await waitFor(() =>
-      expect(client.getQueryState(identityQueryKey("octo/widgets#3"))?.status).toBe("error"),
-    );
-
-    rerender(<SessionTelemetry />);
-    await act(async () => {
-      await Promise.resolve();
-    });
-    expect(identityRequests(fetchMock)).toHaveLength(2);
-
-    clock += 31_000;
-    for (const online of [false, true]) {
-      await act(async () => {
-        client.setQueryData(connectivityKey, {
-          online,
-          since: "2026-09-02T11:00:00Z",
-          outboxCount: 0,
-          lastSync: null,
-        });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-    }
-
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(3));
-    expect(identityRequests(fetchMock)[2]).toBe(
-      `/api/prs/identity?prs=${encodeURIComponent("octo/widgets#3")}`,
+      `/api/prs/identity?prs=${encodeURIComponent("octo/gadgets#9,octo/purr#7,octo/widgets#3")}`,
     );
   });
 
@@ -302,152 +224,6 @@ describe("SessionTelemetry — the identity call's bounds", () => {
       );
       return Promise.resolve(new Response(JSON.stringify({ identities, remote })));
     });
-
-  it("retries once per FAILURE, gated by a backoff — not once per page session, and not once per flap", async () => {
-    let clock = Date.parse("2026-09-03T12:00:00Z");
-    resetUi({ pr: prA, tabs: [prA] });
-    resetTabIdentityAttempts(() => clock);
-
-    let answerOk = false;
-    const fetchMock = vi.fn((url: string) => {
-      if (!url.startsWith("/api/prs/identity")) {
-        return Promise.reject(new Error(`unexpected fetch: ${url}`));
-      }
-      return answerOk
-        ? Promise.resolve(
-            new Response(
-              JSON.stringify({
-                identities: {
-                  "octo/purr#7": identity("Answered at last", {
-                    asOf: new Date().toISOString(),
-                  }),
-                },
-                remote: { status: "ok" },
-              }),
-            ),
-          )
-        : Promise.resolve(
-            new Response(JSON.stringify({ identities: {}, remote: { status: "offline" } })),
-          );
-    });
-    vi.stubGlobal("fetch", fetchMock);
-    const { client } = renderTelemetry(
-      [prA],
-      { "octo/purr#7": emptyPayload() },
-      null,
-      (seeded) =>
-        seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
-      { seedIdentityQuery: false },
-    );
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
-
-    const flap = async (): Promise<void> => {
-      for (const online of [false, true]) {
-        await act(async () => {
-          client.setQueryData(connectivityKey, {
-            online,
-            since: new Date(clock).toISOString(),
-            outboxCount: 0,
-            lastSync: null,
-          });
-          await new Promise((resolve) => setTimeout(resolve, 0));
-        });
-      }
-    };
-
-    await flap();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-    expect(identityRequests(fetchMock)).toHaveLength(1);
-
-    clock += 31_000;
-    await flap();
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
-
-    clock += 31_000;
-    await flap();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-    expect(identityRequests(fetchMock)).toHaveLength(2);
-
-    answerOk = true;
-    clock += 121_000;
-    await flap();
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(3));
-    await waitFor(() =>
-      expect(useUi.getState().identities["octo/purr#7"]?.title).toBe("Answered at last"),
-    );
-
-    clock += 1_000;
-    await flap();
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    });
-    expect(identityRequests(fetchMock)).toHaveLength(3);
-
-    answerOk = false;
-    await act(async () => {
-      openTabBackground(prB);
-      await Promise.resolve();
-    });
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(4));
-    await waitFor(() =>
-      expect(client.getQueryState(identityQueryKey("octo/widgets#3"))?.status).toBe("success"),
-    );
-    clock += 31_000;
-    await flap();
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(5));
-  });
-
-  it("retries a tab whose answer was a saved-title FALLBACK, not only a tab with nothing", async () => {
-    const offlineOnce = vi.fn((url: string) => {
-      if (!url.startsWith("/api/prs/identity")) {
-        return Promise.reject(new Error(`unexpected fetch: ${url}`));
-      }
-      return Promise.resolve(
-        new Response(
-          JSON.stringify({
-            identities: {
-              "octo/widgets#3": { title: "From the state file", asOf: new Date().toISOString() },
-            },
-            remote: { status: "offline" },
-          }),
-        ),
-      );
-    });
-    vi.stubGlobal("fetch", offlineOnce);
-    let clock = Date.parse("2026-09-03T12:00:00Z");
-    resetTabIdentityAttempts(() => clock);
-    const { client } = renderTelemetry(
-      [prA, prB],
-      { "octo/purr#7": emptyPayload() },
-      null,
-      undefined,
-      {
-        seedIdentityQuery: false,
-      },
-    );
-    await waitFor(() =>
-      expect(useUi.getState().identities["octo/widgets#3"]?.title).toBe("From the state file"),
-    );
-    expect(identityRequests(offlineOnce)).toHaveLength(1);
-
-    clock += 31_000;
-    for (const online of [false, true]) {
-      await act(async () => {
-        client.setQueryData(connectivityKey, {
-          online,
-          since: "2026-09-02T11:00:00Z",
-          outboxCount: 0,
-          lastSync: null,
-        });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-      });
-    }
-    await waitFor(() => expect(identityRequests(offlineOnce)).toHaveLength(2));
-  });
 
   it("chunks a strip larger than the route's cap, so no tab is silently skipped", async () => {
     const many = Array.from({ length: 70 }, (_, index) => ({

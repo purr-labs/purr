@@ -16,7 +16,9 @@ import { resetGestureTrackingForTests, setGestureActiveForTesting } from "../lib
 import { scrollMemory } from "../lib/panels.ts";
 import {
   checkAnnotationsKey,
+  diffKey,
   marksKey,
+  marksPrefix,
   movesKey,
   notesKey,
   reviewKey,
@@ -35,7 +37,6 @@ import {
 } from "../test/fixtures.tsx";
 import { DiffPane, ReaderPlaceContext, RowModelHold } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const PATH = "src/widget.ts";
 const ROW = 20;
 const PANE = { width: 800, height: 500 };
@@ -173,8 +174,8 @@ const open = async (threadLine: number, reading: number): Promise<void> => {
     reviewKey(fixtureRef),
     makeReview({ threads: [makeThread({ id: "T", path: PATH, line: threadLine, side: "RIGHT" })] }),
   );
-  client.setQueryData(notesKey(fixtureRef), emptyNotes);
-  client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+  client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -182,10 +183,10 @@ const open = async (threadLine: number, reading: number): Promise<void> => {
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-  client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-  client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
-  client.setQueryData(["diff", prKey, "head", PATH, 3, true], DIFF);
+  client.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", PATH, 3, true), DIFF);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );

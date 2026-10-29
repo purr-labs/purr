@@ -839,7 +839,7 @@ export interface RangeViewPayload {
    * review it names without resolving the abbreviation itself.
    */
   reviewed?: string;
-  stamp: Stamp;
+  stamp: LedgerStamp;
   identity: string;
   complete: boolean;
   mode: WhitespaceMode;
@@ -1203,8 +1203,25 @@ export interface Stamp {
   revision: number;
 }
 
+/** Owner-ledger epochs are ordered; they are not GitHub observation epochs. */
+declare const stampDomain: unique symbol;
+export interface LedgerStamp extends Stamp {
+  readonly [stampDomain]?: "ledger";
+}
+/** Process epochs are opaque and compared only for equality. */
+export interface ProcessStamp extends Stamp {
+  readonly [stampDomain]?: "process";
+}
+
+export const stampSchema: z.ZodType<Stamp> = z.object({
+  epoch: z.number().int().nonnegative(),
+  revision: z.number().int().nonnegative(),
+});
+
 /** The GET /api/session (and POST /api/refresh) response. */
 export interface SessionPayload {
+  /** The poller's current checks answer, included on a successful refresh when available. */
+  refreshedChecks?: PrChecksPayload;
   snapshotId?: string;
   repo: string;
   base: string;
@@ -1234,12 +1251,29 @@ export interface SessionPayload {
    * the client's `isPrRev` without re-fetching the session.
    */
   sinceRevs: string[];
-  stamp: Stamp;
+  stamp: LedgerStamp;
   identities: { head: string; commits: Record<string, string> };
   complete: boolean;
   undoTop: UndoTop | null;
   mode: WhitespaceMode;
 }
+
+/**
+ * Session fields owned by the authenticated viewer/account rather than the PR's
+ * local git snapshot. Cleared when a session crosses a principal/account
+ * boundary on the server (`dropSessionViewerState`) or is projected as a
+ * transitional placeholder on the client (`previousGithubData`).
+ */
+export const SESSION_VIEWER_FIELDS = [
+  "viewerLogin",
+  "lastReview",
+  "refreshedChecks",
+  "principal",
+  "reviewCommits",
+  "reviewCommitsBefore",
+  "commitChecks",
+  "commitChecksGeneration",
+] as const;
 
 /**
  * One review comment as GitHub holds it — inside a thread, pending (part of
@@ -1534,6 +1568,18 @@ export interface HeldOutboxGroup {
 }
 
 export interface ReviewPayload {
+  /**
+   * Which read this answer came from. `epoch` names the server process and
+   * `revision` is its per-PR read sequence. A same-epoch answer at or above
+   * a write acknowledgement includes it. Epochs are compared only for equality.
+   */
+  stamp?: ProcessStamp;
+  /** The server sequence allocated after an accepted write. */
+  ackStamp?: ProcessStamp;
+  /** This response is the server's merged result of an outbox write. */
+  outboxWrite?: boolean;
+  /** GitHub accepted the write, but its follow-up review read failed. */
+  writeUnconfirmed?: boolean;
   pending: PendingReviewPayload | null;
   threads: ReviewThreadPayload[];
   conversation: ConversationCommentPayload[];
@@ -1687,6 +1733,7 @@ export interface SyncStatusPayload {
 
 /** The POST /api/pr/.../review/submit response. */
 export interface SubmitResult {
+  stamp?: ProcessStamp;
   url?: string;
   state?: string;
   ok?: boolean;
@@ -1694,6 +1741,7 @@ export interface SubmitResult {
 
 /** The GET /api/pr/.../review/description response. */
 export interface DescriptionPayload {
+  stamp?: LedgerStamp;
   body: string;
 }
 
@@ -1705,12 +1753,14 @@ export interface DescriptionPatchBody {
 
 /** The PATCH /api/pr/.../review/description response. */
 export interface DescriptionPatchResult {
+  stamp?: LedgerStamp;
   ok: boolean;
   body: string;
 }
 
 /** The 409 conflict payload returned when PATCH /api/pr/.../review/description encounters a modified body on GitHub. */
 export interface DescriptionConflictPayload {
+  stamp?: LedgerStamp;
   error?: string;
   code: "description-changed";
   current: string;
@@ -2338,6 +2388,10 @@ export interface CommitChecksPayload {
 }
 
 export interface PrChecksPayload {
+  /** Server-owned identity and sequence of the status observation. */
+  stamp?: ProcessStamp;
+  /** Sequence reserved after this write succeeded; absent on reads. */
+  ackStamp?: ProcessStamp;
   checks: ChecksRollupPayload;
   /**
    * The head `checks` was observed on. After a push it is the NEW head while
@@ -3301,17 +3355,14 @@ export interface ReviewPublishedEvent {
   owner: string;
   repo: string;
   number: number;
-  stamp: Stamp;
+  stamp: LedgerStamp;
 }
 
 export const reviewPublishedEventSchema: z.ZodType<ReviewPublishedEvent> = z.object({
   owner: z.string(),
   repo: z.string(),
   number: z.number(),
-  stamp: z.object({
-    epoch: z.number(),
-    revision: z.number(),
-  }),
+  stamp: stampSchema,
 });
 
 export type OperationLookup =
@@ -3668,7 +3719,7 @@ export interface MarksPayload {
   base: string;
   head: string;
   coverage: Record<string, FileCoveragePayload>;
-  stamp: Stamp;
+  stamp: LedgerStamp;
   identity: string;
   complete: boolean;
   mode: WhitespaceMode;
@@ -3837,3 +3888,50 @@ export interface DependencyScreenRequestItem {
 export interface DependencyScreenPayload {
   screens: DependencyScreen[];
 }
+
+/**
+ * Generic-dispatch routes that require a matching snapshotId when sent,
+ * validated by the server dispatch wrapper.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: snapshot bound routes set
+export const SNAPSHOT_BOUND_ROUTES: ReadonlySet<string> = new Set([
+  "GET session",
+  "GET commit-checks",
+  "GET diff",
+  "POST diff/bulk",
+  "GET shape",
+  "GET moves",
+  "GET moves/compare",
+  "GET moves/since-review",
+  "GET moves/since-review/compare",
+  "GET range",
+  "GET marks",
+  "GET blame",
+  "GET linemap",
+  "GET lines",
+  "GET history",
+  "GET blob",
+  "GET highlight",
+  "POST highlight/bulk",
+  "GET commit",
+  "GET commit/next",
+  "GET commit/diff",
+  "GET search",
+  "GET notes",
+  "GET annotations",
+  "GET dependencies",
+]);
+
+/**
+ * Special routes that check snapshot binding inside their own handlers.
+ */
+export const SNAPSHOT_SPECIAL_ROUTES = ["GET line-history", "GET raw"] as const;
+
+/**
+ * All routes that accept or bind a snapshot parameter on the client.
+ */
+// oxlint-disable-next-line purr/no-adhoc-state -- constant: snapshot binding routes set
+export const SNAPSHOT_BINDING_ROUTES: ReadonlySet<string> = new Set([
+  ...SNAPSHOT_BOUND_ROUTES,
+  ...SNAPSHOT_SPECIAL_ROUTES,
+]);

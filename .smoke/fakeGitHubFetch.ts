@@ -83,10 +83,12 @@ const jsonResponse = (data: unknown, status = 200): Response =>
 function buildRawPr(
   st: Record<string, any>,
   isStatusOnly = false,
+  prNumber = 42,
 ): { data: { repository: { pullRequest: Record<string, any> } } } {
-  const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
+  const prInfo = st.extraPrs?.[prNumber] ?? st.prs?.[prNumber];
+  const HEAD = prInfo?.head ?? st.headOid ?? "0000000000000000000000000000000000000000";
   const merged = Boolean(st.merged);
-  const title = st.title ?? "Teach the widget to purr";
+  const title = prInfo?.title ?? st.title ?? "Teach the widget to purr";
   const assignees = (st.assignees ?? []).map((a: any) => ({
     id: a.id ?? `U_${a.login ?? "assignee"}`,
     login: a.login ?? "",
@@ -172,8 +174,8 @@ function buildRawPr(
   };
 
   const basePr: Record<string, any> = {
-    id: "PR_smoke",
-    number: 42,
+    id: `PR_${prNumber}`,
+    number: prNumber,
     headRefOid: HEAD,
     updatedAt: st.updatedAt ?? (merged ? "2026-09-02T12:00:00Z" : "2026-09-01T00:00:00Z"),
     statusCheckRollup,
@@ -201,41 +203,52 @@ function buildRawPr(
     return { data: { repository: { pullRequest: basePr } } };
   }
 
-  const rawCommits = st.commits
-    ? JSON.parse(
-        JSON.stringify(st.commits)
-          .replaceAll('"HEAD"', `"${HEAD}"`)
-          .replaceAll('"C1"', `"${st.c1Oid ?? ""}"`),
-      )
-    : st.c1Oid
-      ? [
-          {
-            oid: st.c1Oid,
-            messageHeadline: "Teach the widget to purr",
-            messageBody: "",
-            authoredDate: "2026-09-01T00:00:00Z",
-            committedDate: "2026-09-01T00:00:00Z",
-            authors: [{ login: "octocat" }],
-          },
-          {
-            oid: HEAD,
-            messageHeadline: title,
-            messageBody: "",
-            authoredDate: "2026-09-01T01:00:00Z",
-            committedDate: "2026-09-01T01:00:00Z",
-            authors: [{ login: "octocat" }],
-          },
-        ]
-      : [
-          {
-            oid: HEAD,
-            messageHeadline: title,
-            messageBody: "",
-            authoredDate: "2026-09-01T00:00:00Z",
-            committedDate: "2026-09-01T00:00:00Z",
-            authors: [{ login: "octocat" }],
-          },
-        ];
+  const rawCommits = prInfo
+    ? [
+        {
+          oid: HEAD,
+          messageHeadline: title,
+          messageBody: "",
+          authoredDate: "2026-09-01T00:00:00Z",
+          committedDate: "2026-09-01T00:00:00Z",
+          authors: [{ login: "octocat" }],
+        },
+      ]
+    : st.commits
+      ? JSON.parse(
+          JSON.stringify(st.commits)
+            .replaceAll('"HEAD"', `"${HEAD}"`)
+            .replaceAll('"C1"', `"${st.c1Oid ?? ""}"`),
+        )
+      : st.c1Oid
+        ? [
+            {
+              oid: st.c1Oid,
+              messageHeadline: "Teach the widget to purr",
+              messageBody: "",
+              authoredDate: "2026-09-01T00:00:00Z",
+              committedDate: "2026-09-01T00:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+            {
+              oid: HEAD,
+              messageHeadline: title,
+              messageBody: "",
+              authoredDate: "2026-09-01T01:00:00Z",
+              committedDate: "2026-09-01T01:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+          ]
+        : [
+            {
+              oid: HEAD,
+              messageHeadline: title,
+              messageBody: "",
+              authoredDate: "2026-09-01T00:00:00Z",
+              committedDate: "2026-09-01T00:00:00Z",
+              authors: [{ login: "octocat" }],
+            },
+          ];
 
   const commitsNodes = rawCommits.map((c: any) => ({
     commit: {
@@ -254,7 +267,8 @@ function buildRawPr(
     },
   }));
 
-  const rawFiles = st.files ?? [{ path: "widget.txt", additions: 12, deletions: 2 }];
+  const rawFiles = prInfo?.files ??
+    st.files ?? [{ path: "widget.txt", additions: 12, deletions: 2 }];
   const filesNodes = rawFiles.map((f: any) => ({
     path: f.path,
     additions: f.additions ?? 0,
@@ -266,12 +280,12 @@ function buildRawPr(
     ...basePr,
     title,
     body: "Adds a **purring** mode to the widget, plus a regression test.",
-    url: "https://github.com/octo/smoke/pull/42",
+    url: `https://github.com/octo/smoke/pull/${prNumber}`,
     author: { login: "octocat", id: "U_octocat", name: "The Octocat" },
-    headRefName: "widget-purr",
+    headRefName: `widget-purr-${prNumber}`,
     additions: st.additions ?? 12,
     deletions: st.deletions ?? 2,
-    changedFiles: st.changedFiles ?? rawFiles.length,
+    changedFiles: prInfo?.changedFiles ?? st.changedFiles ?? rawFiles.length,
     commits: { nodes: commitsNodes },
     files: { nodes: filesNodes },
   };
@@ -279,7 +293,10 @@ function buildRawPr(
   return { data: { repository: { pullRequest: fullPr } } };
 }
 
-function buildMergeBox(st: Record<string, any>): { data: { repository: Record<string, any> } } {
+function buildMergeBox(
+  st: Record<string, any>,
+  prNumber = 42,
+): { data: { repository: Record<string, any> } } {
   const HEAD = st.headOid ?? "0000000000000000000000000000000000000000";
   return {
     data: {
@@ -295,15 +312,20 @@ function buildMergeBox(st: Record<string, any>): { data: { repository: Record<st
         defaultBranchRef: { name: "main" },
         mergeQueue: null,
         pullRequest: {
-          id: "PR_smoke",
-          number: 42,
+          id: `PR_${prNumber}`,
+          number: prNumber,
           state: st.merged ? "MERGED" : "OPEN",
           isDraft: st.isDraft ?? false,
           headRefOid: HEAD,
           baseRefName: "main",
           mergeStateStatus: st.mergeStateStatus ?? "CLEAN",
           mergeable: st.mergeable ?? "MERGEABLE",
-          headRef: st.headRefDeleted ? null : { id: "REF_widget", name: "widget-purr" },
+          headRef: st.headRefDeleted
+            ? null
+            : {
+                id: "REF_widget",
+                name: prNumber === 42 ? "widget-purr" : `widget-purr-${prNumber}`,
+              },
           headRepository: { id: "R_smoke" },
           baseRepository: { id: "R_smoke" },
           autoMergeRequest: st.autoMergeRequest ?? null,
@@ -317,9 +339,9 @@ function buildMergeBox(st: Record<string, any>): { data: { repository: Record<st
               requiresStatusChecks: true,
             },
           },
-          mergeHeadline: "Merge pull request #42 from octo/widget-purr",
+          mergeHeadline: `Merge pull request #${prNumber} from octo/widget-purr`,
           mergeBody: "Adds a **purring** mode to the widget, plus a regression test.",
-          squashHeadline: "Teach the widget to purr (#42)",
+          squashHeadline: `Teach the widget to purr (#${prNumber})`,
           squashBody: "Co-authored-by: reviewer1 <reviewer1@example.com>",
           stackEntry: null,
           stack: null,
@@ -466,11 +488,12 @@ export const createFakeFetch = (dir: string): typeof fetch => {
         } catch {}
         st.merged = true;
         writeState(st);
+        const prId = variables.input?.pullRequestId ?? "PR_42";
         return jsonResponse({
           data: {
             mergePullRequest: {
               pullRequest: {
-                id: "PR_smoke",
+                id: prId,
                 state: "MERGED",
                 mergedAt: "2026-09-02T12:00:00Z",
                 mergeCommit: { oid: MERGE_OID },
@@ -556,7 +579,8 @@ export const createFakeFetch = (dir: string): typeof fetch => {
 
       // 3. Merge Box
       if (query.includes("viewerMergeHeadlineText") || query.includes("query MergeBox(")) {
-        return jsonResponse(buildMergeBox(st));
+        const prNum = variables.number ?? 42;
+        return jsonResponse(buildMergeBox(st, prNum));
       }
       if (query.includes("MergeBoxStackPage")) {
         return jsonResponse({
@@ -648,30 +672,97 @@ export const createFakeFetch = (dir: string): typeof fetch => {
           },
         });
       }
+      // Scenario search fixture: returns smoke PRs (42 and extra PRs 101-108) for
+      // repo:octo/smoke is:pr queries (used by PrBrowser in the memory-tabs perf scenario).
+      if (
+        query.includes("search(") &&
+        query.includes("type:ISSUE") &&
+        typeof variables.q === "string" &&
+        variables.q.includes("repo:octo/smoke") &&
+        variables.q.includes("is:pr")
+      ) {
+        const prNums = [42, ...Object.keys(st.extraPrs ?? {}).map(Number)];
+        const nodes = prNums.map((prNum) => {
+          const prInfo = st.extraPrs?.[prNum];
+          return {
+            __typename: "PullRequest",
+            number: prNum,
+            title: prInfo?.title ?? (prNum === 42 ? "Rework the engine" : `PR ${prNum}`),
+            isDraft: false,
+            createdAt: "2026-09-01T00:00:00Z",
+            updatedAt: "2026-09-01T00:00:00Z",
+            headRefName: prNum === 42 ? "widget-purr" : `widget-purr-${prNum}`,
+            baseRefName: "main",
+            reviewDecision: null,
+            mergeable: "MERGEABLE",
+            state: "OPEN",
+            closedAt: null,
+            mergedAt: null,
+            mergedBy: null,
+            author: { login: "octocat", avatarUrl: "" },
+            repository: { nameWithOwner: "octo/smoke" },
+            comments: { totalCount: 0 },
+            labels: { nodes: [] },
+            reviewRequests: { nodes: [] },
+            latestReviews: { nodes: [] },
+            commits: {
+              nodes: [
+                {
+                  commit: {
+                    committedDate: "2026-09-01T00:00:00Z",
+                    statusCheckRollup: null,
+                  },
+                },
+              ],
+            },
+            stackEntry: null,
+            stack: null,
+          };
+        });
+        return jsonResponse({
+          data: {
+            search: {
+              issueCount: nodes.length,
+              pageInfo: { hasNextPage: false, endCursor: null },
+              nodes,
+            },
+            rateLimit: { cost: 1, remaining: 4999, resetAt: "2026-09-01T01:00:00Z" },
+          },
+        });
+      }
       if (query.includes("PurrPullRequestStatus")) {
-        return jsonResponse(buildRawPr(st, true));
+        const prNum = variables.number ?? 42;
+        return jsonResponse(buildRawPr(st, true, prNum));
       }
       if (query.includes("PurrPullRequest")) {
-        return jsonResponse(buildRawPr(st, false));
+        const prNum = variables.number ?? 42;
+        return jsonResponse(buildRawPr(st, false, prNum));
       }
 
       // 6. Subqueries & fields
       if (query.includes("HeadRefOid") || query.includes("target { oid }")) {
-        return jsonResponse({ data: { node: { target: { oid: HEAD } } } });
+        const prNum = variables.number ?? 42;
+        const prInfo = st.extraPrs?.[prNum] ?? st.prs?.[prNum];
+        const prHead = prInfo?.head ?? HEAD;
+        return jsonResponse({ data: { node: { target: { oid: prHead } } } });
       }
       if (query.includes("MergeLayers")) {
+        const prNum = variables.number ?? 42;
         return jsonResponse({
           data: {
-            nodes: [{ number: 42, state: st.merged ? "MERGED" : "OPEN" }],
+            nodes: [{ number: prNum, state: st.merged ? "MERGED" : "OPEN" }],
           },
         });
       }
       if (query.includes("node(id:") || query.includes("... on PullRequest")) {
+        const id = variables.id ?? "PR_42";
+        const numMatch = typeof id === "string" ? /^PR_(\d+)$/.exec(id) : null;
+        const num = numMatch ? Number(numMatch[1]) : 42;
         return jsonResponse({
           data: {
             node: {
-              id: variables.id ?? "PR_smoke",
-              number: 42,
+              id,
+              number: num,
               state: st.merged ? "MERGED" : "OPEN",
               repository: { nameWithOwner: "octo/smoke" },
             },

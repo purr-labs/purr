@@ -43,7 +43,16 @@ import {
   renderWithData,
   resetUi,
 } from "../test/fixtures.tsx";
-import { diffQueryOptions, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  bootKey,
+  diffKey,
+  diffQueryOptions,
+  marksKey,
+  notesKey,
+  recentPrsKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { prTabKey, setActivePanelPath, useUi } from "../store.ts";
 import { App } from "../App.tsx";
@@ -139,13 +148,13 @@ const renderApp = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
     ...boot,
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   client.setQueryData(sessionKey(fixtureRef), session);
   client.setQueryData(reviewKey(fixtureRef), emptyReview);
   // `actions.ts` resolves the session/review off its OWN query-client
@@ -413,9 +422,12 @@ describe("Navigation bindings", () => {
     );
     await bootApp(makeSession({ headFiles: [makeFile("a.ts", { additions: 2 })] }), (client) => {
       for (const ws of [true, false]) {
-        client.setQueryData(diffQueryOptions(fixtureRef, "head", "a.ts", 3, ws).queryKey, diff);
+        client.setQueryData(
+          diffQueryOptions(fixtureRef, "unbound", "head", "a.ts", 3, ws).queryKey,
+          diff,
+        );
       }
-      client.setQueryData(marksKey(fixtureRef, "head"), marks);
+      client.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), marks);
     });
     act(() => setActivePanelPath("a.ts"));
     const slot = await screen.findByRole("button", {
@@ -728,8 +740,11 @@ describe("Files & diff bindings", () => {
     });
     client.setQueryData(sessionKey(fixtureRef), makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", "octo/purr#7", "head", "src/widget.ts", 3, true], RANGE_DIFF);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(
+      diffKey("octo/purr#7", "unbound", "head", "src/widget.ts", 3, true),
+      RANGE_DIFF,
+    );
     render(
       <QueryClientProvider client={client}>
         <DiffPane />
@@ -919,8 +934,8 @@ const renderFinder = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["recent-prs"], { prs: finderRecents });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: "faux-org/demo" });
+  client.setQueryData(recentPrsKey(), { prs: finderRecents });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
   render(
     <QueryClientProvider client={client}>
       <PrSelector variant="inline" />
@@ -1010,8 +1025,8 @@ const renderBrowser = (): { container: HTMLElement } => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: "octo" });
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   const { container } = render(
     <QueryClientProvider client={client}>
       <PrBrowser />

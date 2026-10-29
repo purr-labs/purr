@@ -10,13 +10,12 @@ import type { ReactElement, ReactNode } from "react";
 import { cycleContext } from "../actions.ts";
 import { CHUNK_ROWS, COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import { captureContextAnchors } from "../lib/panels.ts";
+import { diffKey } from "../queries.ts";
 import * as queries from "../queries.ts";
 import { emptyNotes, emptyReview, fixtureRef, makeSession, resetUi } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import * as MoveUI from "./MoveMarkers.tsx";
-
-const prKey = "octo/purr#7";
 
 class InertObserver {
   observe(): void {}
@@ -120,7 +119,7 @@ describe("Diff performance invariants", () => {
     });
     client.setQueryData(queries.sessionKey(fixtureRef), makeSession());
     client.setQueryData(queries.reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(queries.notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(queries.notesKey(fixtureRef, "unbound"), emptyNotes);
   });
 
   afterEach(() => {
@@ -174,7 +173,7 @@ describe("Diff performance invariants", () => {
       });
     }
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       tallDiff("src/widget.ts"),
     );
     act(() => useUi.setState({ view: "split" }));
@@ -187,7 +186,7 @@ describe("Diff performance invariants", () => {
     // `{ __html }` literal re-sets innerHTML (tearing down and re-parsing every
     // token span) on every render of the cell, even for identical markup.
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       tallDiff("src/widget.ts"),
     );
     act(() => useUi.setState({ view: "split" }));
@@ -201,7 +200,7 @@ describe("Diff performance invariants", () => {
 
   it("a focus change re-renders only the row it focuses, not every mounted row", () => {
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       tallDiff("src/widget.ts"),
     );
     act(() => useUi.setState({ view: "split" }));
@@ -301,8 +300,14 @@ describe("Diff performance invariants", () => {
       ],
     };
 
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], simpleDiff);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 12, true], simpleDiff);
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      simpleDiff,
+    );
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 12, true),
+      simpleDiff,
+    );
     render(<DiffPane />, { wrapper });
     observeSpy.mockClear();
 
@@ -327,7 +332,7 @@ describe("Diff performance invariants", () => {
     expect(useUi.getState().context).toBe(12);
 
     // Prefetch for full diff (100k) should have been triggered
-    expect(prefetchSpy).toHaveBeenCalledWith(fixtureRef, "head", "src/widget.ts", true);
+    expect(prefetchSpy).toHaveBeenCalledWith(fixtureRef, "unbound", "head", "src/widget.ts", true);
   });
 
   it("force-mounts the off-screen chunk holding targetAnchor immediately on render", () => {
@@ -338,7 +343,7 @@ describe("Diff performance invariants", () => {
     // placeholders. With focusLine="RIGHT:820", the last chunk (801-850) is
     // force-mounted immediately.
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       tallDiff("src/widget.ts"),
     );
 
@@ -364,7 +369,7 @@ describe("Diff performance invariants", () => {
       // and rightly keeps its state, so no span here matches a Full-context one.
       vi.stubGlobal("IntersectionObserver", EverythingVisibleObserver);
       client.setQueryData(
-        ["diff", prKey, "head", "src/widget.ts", 3, true],
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
         diffWithHunks(
           "src/widget.ts",
           Array.from({ length: 10 }, (_, i) => addedHunk(i * 200 + 8, 85)),
@@ -372,7 +377,7 @@ describe("Diff performance invariants", () => {
       );
       // Full context: one 2000-line hunk, 40 chunks of 50 rows.
       client.setQueryData(
-        ["diff", prKey, "head", "src/widget.ts", 100_000, true],
+        diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 100_000, true),
         diffWithHunks("src/widget.ts", [addedHunk(1, 2000)]),
       );
       act(() => useUi.setState({ view }));
@@ -399,7 +404,7 @@ describe("Diff performance invariants", () => {
 
   it("preserves exact visible line offset in split view when toggling sidebar without double-jumping", () => {
     client.setQueryData(
-      ["diff", prKey, "head", "src/widget.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
       tallDiff("src/widget.ts"),
     );
     act(() => useUi.setState({ view: "split", sidebarOpen: true, focusLine: null }));
@@ -444,7 +449,7 @@ describe("Diff performance invariants", () => {
     expect(useUi.getState().context).toBe(12);
 
     // Should fetch bulk diff for the narrow context, not Full
-    expect(bulkSpy).toHaveBeenCalledWith(fixtureRef, "head", 12, true);
+    expect(bulkSpy).toHaveBeenCalledWith(fixtureRef, "unbound", "head", 12, true);
     expect(bulkSpy).not.toHaveBeenCalledWith(fixtureRef, "head", 100000, expect.anything());
 
     bulkSpy.mockClear();

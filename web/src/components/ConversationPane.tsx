@@ -1,3 +1,4 @@
+import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
 // The PR's Conversation surface: the description, the issue comments and the
 // GitHub timeline interleaved chronologically, and the reply composer.
 //
@@ -106,7 +107,9 @@ const ConversationComment = ({ comment }: { comment: ConversationCommentPayload 
         <>
           <CommentBody text={comment.body} url={comment.url} />
           {/* A local comment has no GitHub node id to react to yet. */}
-          {!comment.local && <Reactions subjectId={comment.id} reactions={comment.reactions} />}
+          {!comment.local && !isTemporaryReviewComment(comment.id) && (
+            <Reactions subjectId={comment.id} reactions={comment.reactions} />
+          )}
         </>
       )}
     </div>
@@ -957,7 +960,7 @@ export const conversationAriaLabel = (commentCount: number): string =>
  */
 export const ConversationToggle = (): ReactNode => {
   const open = useUi((state) => state.conversationOpen);
-  const count = useReview().data?.conversation.length ?? 0;
+  const count = useReview().data?.conversation?.length ?? 0;
   return (
     <Tooltip
       // "and merge" earns its place in an already-long tooltip because the merge

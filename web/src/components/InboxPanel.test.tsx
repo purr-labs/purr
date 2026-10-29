@@ -1,3 +1,4 @@
+import { projectReview } from "../queries/reviewMutations.ts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -473,7 +474,18 @@ describe("InboxPanel excerpt", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                    makeReview({ threads: threads() }))
+                : response,
+            ),
+        }),
+      ),
     );
     const result = openInbox({ inboxCursor: "T_a" });
     await screen.findByText("const anchor = 1;");
@@ -503,7 +515,17 @@ describe("InboxPanel excerpt", () => {
     };
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(response) }),
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ?? makeReview())
+                : response,
+            ),
+        }),
+      ),
     );
     openInbox({ inboxCursor: "T_a" }, [
       makeThread({
@@ -559,7 +581,18 @@ describe("InboxPanel suggestion blocks", () => {
   const stubDiff = (): void => {
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue({ ok: true, json: () => Promise.resolve(suggestionDiff) }),
+      vi.fn((url: string) =>
+        Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve(
+              url.includes("/review")
+                ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                    makeReview({ threads: threads() }))
+                : suggestionDiff,
+            ),
+        }),
+      ),
     );
   };
 
@@ -658,7 +691,7 @@ describe("InboxPanel in-flight guard", () => {
     fireEvent.click(done);
     // The second click of the double-click: the reply is still in flight.
     fireEvent.click(done);
-    expect(countOf(urls(), "/review/replies")).toBe(1);
+    await waitFor(() => expect(countOf(urls(), "/review/replies")).toBe(1));
     release();
     await waitFor(() => expect(countOf(urls(), "/review/resolve")).toBe(1));
     expect(countOf(urls(), "/review/replies")).toBe(1);
@@ -683,7 +716,7 @@ describe("InboxPanel in-flight guard", () => {
     const result = openInbox({ inboxCursor: "T_a" });
     fireEvent.keyDown(panelOf(result), { key: "e" });
     fireEvent.keyDown(panelOf(result), { key: "e" });
-    expect(countOf(urls(), "/review/resolve")).toBe(1);
+    await waitFor(() => expect(countOf(urls(), "/review/resolve")).toBe(1));
     release();
     await waitFor(() => expect(useUi.getState().inboxCursor).not.toBe("T_a"));
     expect(countOf(urls(), "/review/resolve")).toBe(1);
@@ -694,10 +727,15 @@ describe("InboxPanel in-flight guard", () => {
     vi.stubGlobal("fetch", spy);
     openInbox({ inboxCursor: "T_a" });
     fireEvent.click(screen.getByRole("button", { name: "Resolve" }));
-    // No await: the cache already says resolved, which is what re-sorts the
-    // queue and lets the inbox feel instant on a slow API.
-    const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef));
-    expect(cached?.threads.find((thread) => thread.id === "T_a")?.isResolved).toBe(true);
+    // The projected review resolves while the request remains held, so the
+    // inbox can reorder immediately without waiting for the server.
+    const cached = queryClient.getQueryData<ReturnType<typeof makeReview>>(reviewKey(fixtureRef))!;
+    await waitFor(() =>
+      expect(
+        projectReview(queryClient, fixtureRef, cached).threads.find((thread) => thread.id === "T_a")
+          ?.isResolved,
+      ).toBe(true),
+    );
     release();
     await waitFor(() => expect(useUi.getState().inboxCursor).not.toBe("T_a"));
   });

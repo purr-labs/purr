@@ -1246,3 +1246,39 @@ for (const ownCommit of [null, "OUR_DIFFERENT_COMMIT"]) {
     );
   });
 }
+
+void test("checks stamp retains the process epoch and sequence across accounts", async (t) => {
+  const gh = fakeGitHub(t);
+  await gh.account.lease();
+  const poller = createPoller({ account: gh.account, fetchStatus: async () => baselineStatusA });
+  t.after(() => poller.stop());
+  const first = poller.beginObservation(refA);
+  poller.observe(first, "status", { kind: "ok", value: baselineStatusA });
+  const before = poller.checks(refA).stamp;
+  assert.ok(before);
+  assert.equal(before.revision, first.seq);
+  const ack = poller.beginObservation(refA);
+  assert.deepEqual(poller.checks(refA).stamp, before);
+  const later = poller.beginObservation(refA);
+  poller.observe(later, "status", { kind: "ok", value: baselineStatusA });
+  const after = poller.checks(refA).stamp;
+  assert.ok(after);
+  assert.equal(after.epoch, before.epoch);
+  assert.ok(after.revision > ack.seq);
+  await switchAccount(gh);
+  const next = poller.beginObservation(refA);
+  poller.observe(next, "status", { kind: "ok", value: baselineStatusA });
+  const changed = poller.checks(refA).stamp;
+  assert.ok(changed);
+  assert.equal(changed.epoch, before.epoch);
+  assert.ok(changed.revision > after.revision);
+  poller.stop();
+  const reopened = createPoller({ account: gh.account, fetchStatus: async () => baselineStatusA });
+  t.after(() => reopened.stop());
+  const observation = reopened.beginObservation(refA);
+  reopened.observe(observation, "status", { kind: "ok", value: baselineStatusA });
+  const restored = reopened.checks(refA).stamp;
+  assert.ok(restored);
+  assert.equal(restored.epoch, before.epoch);
+  assert.ok(restored.revision > changed.revision);
+});

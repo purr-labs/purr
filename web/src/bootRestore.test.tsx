@@ -78,17 +78,17 @@ const bootApp = async (
   const store = await bootStore(served, options.hash);
   const { App } = await import("./App.tsx");
   const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
-  const { reviewKey, sessionKey } = await import("./queries.ts");
+  const { bootKey, recentPrsKey, reviewKey, sessionKey } = await import("./queries.ts");
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], {
+  client.setQueryData(bootKey(), {
     initialPr: options.initialPr ?? null,
     currentRepo: null,
     viewer: null,
     historyPolicy: "eager",
   } satisfies BootPayload);
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   if (options.seedSessions !== false) {
     for (const ref of [prA, prB, prC]) {
       client.setQueryData(sessionKey(ref), makeSession({ repo: `${ref.owner}/${ref.repo}` }));
@@ -414,11 +414,11 @@ describe("what wins the active tab", () => {
 
       const { App } = await import("./App.tsx");
       const { emptyReview, makeSession } = await import("./test/fixtures.tsx");
-      const { reviewKey } = await import("./queries.ts");
+      const { recentPrsKey, reviewKey } = await import("./queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(["recent-prs"], { prs: [] });
+      client.setQueryData(recentPrsKey(), { prs: [] });
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
       vi.stubGlobal(
         "fetch",
@@ -454,11 +454,11 @@ describe("what wins the active tab", () => {
       await bootStore(savedTwoTabs);
       const { App } = await import("./App.tsx");
       const { emptyReview } = await import("./test/fixtures.tsx");
-      const { reviewKey } = await import("./queries.ts");
+      const { recentPrsKey, reviewKey } = await import("./queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
       });
-      client.setQueryData(["recent-prs"], { prs: [] });
+      client.setQueryData(recentPrsKey(), { prs: [] });
       for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
       vi.stubGlobal(
         "fetch",
@@ -493,7 +493,7 @@ describe("what wins the active tab", () => {
 
     const { App } = await import("./App.tsx");
     const { makeSession } = await import("./test/fixtures.tsx");
-    const { reviewKey } = await import("./queries.ts");
+    const { recentPrsKey, reviewKey } = await import("./queries.ts");
     const { emptyReview } = await import("./test/fixtures.tsx");
 
     // The boot query is answered manually, so the gap between "restored" and
@@ -501,7 +501,7 @@ describe("what wins the active tab", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     for (const ref of [prA, prB, prC]) client.setQueryData(reviewKey(ref), emptyReview);
     vi.stubGlobal(
       "fetch",

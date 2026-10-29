@@ -13,6 +13,8 @@ import {
   statSync,
 } from "node:fs";
 import { isAbsolute, join, relative } from "node:path";
+import { currentProcessReview, processEpoch, refKey } from "./processStamps.ts";
+export { refKey } from "./processStamps.ts";
 
 import * as git from "./git.ts";
 import type { GitHub } from "./github.ts";
@@ -114,8 +116,8 @@ export type PrRef = PrRefPayload;
  * key (and the state filename derived from `owner/repo`) must never split by
  * case. `refKey` lowercases defensively in case a ref bypassed `makePrRef`.
  */
-export const refKey = ({ owner, repo, number }: PrRef): string =>
-  `${owner}/${repo}#${number}`.toLowerCase();
+/** The review epoch is shared by all entries in this process. */
+export const nextReviewEpoch = (): number => processEpoch;
 
 /**
  * Re-exported from `@purr/github-refs`. Callers keep importing them from sessions.
@@ -406,7 +408,11 @@ export interface SessionEntry {
   reviewPayloadStale?: boolean;
   viewerStale?: boolean;
   reviewStaleGen: number;
-  reviewReadSeq: number;
+  /**
+   * The epoch names the process. The per-PR sequence is allocated at read
+   * or acknowledgement time; this entry tracks the last answer it adopted.
+   */
+  reviewEpoch: number;
   reviewAdoptedSeq: number;
   viewerRefresh?: {
     generation: number;
@@ -718,6 +724,7 @@ const build = (
   reviewPayloadStale?: boolean,
   viewerStale?: boolean,
 ): ManagedEntry => {
+  const adopted = reviewPayload && currentProcessReview(reviewPayload);
   return {
     entry: {
       session,
@@ -735,12 +742,12 @@ const build = (
         if (!answer.value.complete) recordReadIncomplete();
         return answer.value.views;
       },
-      ...(reviewPayload ? { reviewPayload } : {}),
+      ...(adopted ? { reviewPayload: adopted } : {}),
       ...(reviewPayloadStale !== undefined ? { reviewPayloadStale } : {}),
       ...(viewerStale !== undefined ? { viewerStale } : {}),
       reviewStaleGen: reviewPayloadStale ? 1 : 0,
-      reviewReadSeq: 0,
-      reviewAdoptedSeq: 0,
+      reviewEpoch: nextReviewEpoch(),
+      reviewAdoptedSeq: adopted?.stamp?.revision ?? 0,
     },
     resetViews: () => {
       commitViewsCache.delete(session);

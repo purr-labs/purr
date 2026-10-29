@@ -1,3 +1,5 @@
+import { recordRequest } from "./perfInstrumentation.ts";
+
 /**
  * The server's "GitHub is unreachable" rejection (HTTP 503 with an `offline`
  * marker) — distinguished so mutation failure toasts can say "you're
@@ -19,6 +21,32 @@ export const isNetworkError = (error: unknown): error is NetworkError =>
  * Error, and callers that react by discarding state need to tell them apart.
  */
 export class NetworkError extends Error {}
+
+/**
+ * A terminal 409 response for a snapshot-bound route when the requested snapshot
+ * differs from the server's currently pinned snapshot.
+ */
+export class SnapshotChangedError extends Error {
+  readonly requested: string | undefined;
+  readonly current: string | undefined;
+  readonly code: string = "snapshot-changed";
+
+  constructor(requested?: string, current?: string) {
+    super(`Snapshot changed from ${requested ?? "none"} to ${current ?? "none"}`);
+    this.name = "SnapshotChangedError";
+    this.requested = requested;
+    this.current = current;
+  }
+}
+
+export const isSnapshotChangedError = (error: unknown): boolean =>
+  error instanceof SnapshotChangedError ||
+  (error instanceof ApiError && error.code === "snapshot-changed") ||
+  (typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "snapshot-changed") ||
+  (error instanceof Error && error.name === "SnapshotChangedError");
 
 /**
  * A non-ok response from purr's own server, with the status kept so callers can
@@ -162,6 +190,12 @@ export const adoptionOf = (
   }
 
   if (kind === "auth" || kind === "authMutation") {
+    if (requestRev !== currentRev) {
+      return {
+        decision: "discard",
+        message: "Response discarded: account changed during authentication",
+      };
+    }
     if (responseRev !== null && payloadRev !== null && responseRev !== payloadRev) {
       return {
         decision: "discard",
@@ -198,12 +232,21 @@ export const adoptionOf = (
 };
 
 let currentRevision: string | null = null;
+let previousRevision: string | null = null;
 let inFlightAuth: Promise<unknown> | null = null;
 
 export const getAccountRevision = (): string | null => currentRevision;
+export const getPreviousAccountRevision = (): string | null => previousRevision;
 
 type RevisionListener = (rev: string) => void | Promise<void>;
 const revisionListeners = new Set<RevisionListener>();
+const revisionObservers = new Set<() => void>();
+
+/** Subscribe React views to the current account identity. */
+export const subscribeAccountRevision = (listener: () => void): (() => void) => {
+  revisionObservers.add(listener);
+  return () => revisionObservers.delete(listener);
+};
 
 export const onAccountRevisionChange = (listener: RevisionListener): (() => void) => {
   revisionListeners.add(listener);
@@ -214,7 +257,9 @@ export const onAccountRevisionChange = (listener: RevisionListener): (() => void
 
 export const setAccountRevision = async (rev: string | null): Promise<void> => {
   const previous = currentRevision;
+  if (rev !== previous) previousRevision = previous;
   currentRevision = rev;
+  if (previous !== null && rev !== previous) for (const listener of revisionObservers) listener();
   if (rev !== null && previous !== null && rev !== previous) {
     for (const listener of revisionListeners) {
       await listener(rev);
@@ -224,6 +269,7 @@ export const setAccountRevision = async (rev: string | null): Promise<void> => {
 
 export const resetAccountRevisionForTests = (): void => {
   currentRevision = null;
+  previousRevision = null;
   inFlightAuth = null;
 };
 
@@ -299,6 +345,9 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
 
   let response: Response;
   try {
+    if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+      recordRequest(options?.method ?? "GET", path);
+    }
     response = await fetch(path, {
       ...options,
       headers: Object.keys(headers).length > 0 ? headers : undefined,
@@ -312,6 +361,7 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
   // A 204 carries nothing to parse — an acknowledgement, say.
   const rawPayload: unknown = response.status === 204 ? undefined : await response.json();
   const payload = isRecord(rawPayload) ? rawPayload : undefined;
+  options?.signal?.throwIfAborted();
 
   const payloadRev = typeof payload?.revision === "string" ? payload.revision : null;
   const adoption = adoptionOf(
@@ -333,7 +383,7 @@ export const api = async <T = unknown>(path: string, options?: RequestInit): Pro
 
   if (!response.ok) {
     if (payload === undefined) throw new ApiError("request failed", response.status);
-    throw failureOf(response.status, payload);
+    throw failureOf(response.status, payload, path);
   }
 
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion
@@ -344,10 +394,22 @@ const text = (value: unknown): string | undefined =>
   typeof value === "string" ? value : undefined;
 
 /** The error a non-ok response stands for. */
-const failureOf = (status: number, payload: Record<string, unknown>): Error => {
+const failureOf = (status: number, payload: Record<string, unknown>, path?: string): Error => {
   const actualStatus = typeof status === "number" ? status : 500;
   if (actualStatus === 503 && payload.offline === true) {
     return new OfflineError(text(payload.error) ?? "You're offline");
+  }
+  if (actualStatus === 409 && payload.code === "snapshot-changed") {
+    let requested: string | undefined;
+    if (path) {
+      const qIdx = path.indexOf("?");
+      if (qIdx !== -1) {
+        const params = new URLSearchParams(path.slice(qIdx + 1));
+        requested = params.get("snapshot") ?? undefined;
+      }
+    }
+    const current = text(payload.snapshotId);
+    return new SnapshotChangedError(requested, current);
   }
   const committed = typeof payload.committed === "number" ? payload.committed : undefined;
   const epoch = typeof payload.epoch === "number" ? payload.epoch : undefined;
@@ -382,6 +444,9 @@ export async function* apiNdjson<T extends { kind: string }>(
   const requestRevision = currentRevision;
   let response: Response;
   try {
+    if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+      recordRequest("GET", path);
+    }
     response = await fetch(path, { signal });
   } catch (cause) {
     if (signal.aborted) throw cause;
@@ -397,7 +462,7 @@ export async function* apiNdjson<T extends { kind: string }>(
   } else if (adoption.decision === "discard") {
     throw new DiscardedResponseError(adoption.message);
   }
-  if (!response.ok) throw failureOf(response.status, await response.json());
+  if (!response.ok) throw failureOf(response.status, await response.json(), path);
   if (!response.body) throw new StreamEndedError("the response had no body");
   const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
   let buffered = "";

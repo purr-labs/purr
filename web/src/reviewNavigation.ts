@@ -1,10 +1,11 @@
+import { queryClient } from "./queryClient.ts";
 // Review navigation's controller: `n` / `p` (next / previous unreviewed
 // change, across files) and the hunk's "N left" button, as transactions
 // (navTransaction.ts) over ready data (navReady.ts) and the pure walk
 // (lib/reviewNav.ts). Landing goes through the existing jump plumbing.
 // See docs/superpowers/specs/2026-10-05-review-navigation-design.md §2–§3.
 
-import type { DiffHunk, DiffResponse, FileView, SessionPayload, Side } from "@purr/api-types";
+import type { DiffHunk, FileView, Side } from "@purr/api-types";
 
 import { flashLine, getSessionNow, navOrderFiles, selectFile, switchScope } from "./actions.ts";
 import { filesInScope, visibleFiles } from "./lib/files.ts";
@@ -37,9 +38,9 @@ import {
   type NavOutcome,
   type NavTx,
 } from "./navTransaction.ts";
-import { composedMarks, diffQueryOptions, sessionKey } from "./queries.ts";
+import { composedMarks, diffQuery } from "./queries.ts";
+import { sessionQuery } from "./queries/session.ts";
 import { lineWritesIn, pendingFor } from "./lib/pendingReview.ts";
-import { queryClient } from "./queryClient.ts";
 import {
   effectiveContext,
   prTabKey,
@@ -349,8 +350,10 @@ export const navigateHunk = async (
   const i = inputs();
   if (!i) return;
   const tx = beginNav("jump", { record: true, departure: capturePlace() });
-  const diff = queryClient.getQueryData<DiffResponse>(
-    diffQueryOptions(i.pr, i.scope, path, i.context, i.hideWhitespace).queryKey,
+  const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const diff = queryClient.getQueryData(
+    diffQuery(i.pr, snapshotId, i.scope, path, i.context, i.hideWhitespace).queryKey,
   );
   const marks = composedMarks(i.pr, i.scope);
   const shown = diff?.files.find((f) => (f.path ?? f.oldPath) === path) ?? diff?.files[0];
@@ -388,7 +391,7 @@ const placeValid = async (place: Place): Promise<Validity> => {
   if (!state.pr) return "failed";
   const parsed = parseScope(place.scope);
   if (!parsed) return "gone-scope";
-  const session = queryClient.getQueryData<SessionPayload>(sessionKey(state.pr));
+  const session = queryClient.getQueryData(sessionQuery(state.pr).queryKey);
   if (!session) return "failed";
   if (parsed.kind === "commit" && !session.commits.some((commit) => commit.oid === parsed.oid)) {
     return "gone-scope";
@@ -437,8 +440,10 @@ const restorePlace = async (tx: NavTx, place: Place): Promise<AckOutcome> => {
     return isCurrent(tx) ? "failed" : "cancelled";
   }
   if (!isCurrent(tx)) return "cancelled";
-  const shown = queryClient.getQueryData<DiffResponse>(
-    diffQueryOptions(i.pr, i.scope, place.path, i.context, i.hideWhitespace).queryKey,
+  const session = queryClient.getQueryData(sessionQuery(i.pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const shown = queryClient.getQueryData(
+    diffQuery(i.pr, snapshotId, i.scope, place.path, i.context, i.hideWhitespace).queryKey,
   );
   if (!shown || shown.revs.left !== place.revs.left || shown.revs.right !== place.revs.right) {
     toast("The file changed since — showing its start");

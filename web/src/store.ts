@@ -60,6 +60,7 @@ import {
   activatePanel,
   activePanelDir,
   activePanelPath,
+  cleanPanelMemory,
   closePanel,
   copyPanelScrollMemory,
   initialLayout,
@@ -454,7 +455,22 @@ export interface FindPanelState {
   current: FindCurrent | null;
 }
 
+/** Window-local snapshot notice and an in-flight Refresh's held notices. */
+export interface SnapshotUiRecord {
+  notice?: { pinned?: string };
+  hadSession?: boolean;
+  refresh?: {
+    token: unknown;
+    held: readonly (
+      | { kind: "event"; snapshotId: string }
+      | { kind: "conflict"; requested?: string }
+    )[];
+  };
+}
+
 export interface UiState extends PrSnapshot {
+  /** Ephemeral snapshot notices and in-progress Refresh holds per PR key. */
+  snapshotUi: Readonly<Record<string, SnapshotUiRecord>>;
   /** Per-panel find state, keyed by panel id ("main" when none). */
   find: Record<string, FindPanelState>;
   /** One-shot search-sheet prefill consumed on the open edge. */
@@ -830,6 +846,7 @@ const initialIdentities = (): Readonly<Record<string, PrIdentity>> => {
 };
 
 export const useUi = create<UiState>(() => ({
+  snapshotUi: {},
   pr: initialPr,
   lightboxImage: null,
   tabs: initialTabs,
@@ -997,7 +1014,19 @@ export const upsertTabIdentity = (ref: PrRefPayload, next: PrIdentity): void => 
   });
 };
 
+type TabOpenListener = (pr: PrRefPayload) => void;
+const tabOpenListeners = new Set<TabOpenListener>();
+export const onTabOpen = (listener: TabOpenListener): (() => void) => {
+  tabOpenListeners.add(listener);
+  return () => {
+    tabOpenListeners.delete(listener);
+  };
+};
+
 export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  for (const listener of tabOpenListeners) {
+    listener(ref);
+  }
   useUi.setState((state) => {
     if (state.pr && sameKey(state.pr, ref)) {
       return {
@@ -1058,6 +1087,9 @@ export const openTab = (ref: PrRefPayload, identity?: PrIdentity): void => {
  * tab) or anyone's stash, unlike `openTab`, which always activates.
  */
 export const openTabBackground = (ref: PrRefPayload, identity?: PrIdentity): void => {
+  for (const listener of tabOpenListeners) {
+    listener(ref);
+  }
   useUi.setState((state) => {
     const patch = identityPatch(state, ref, identity);
     const identities = { ...state.identities, ...patch.identities };
@@ -1114,6 +1146,7 @@ const closeTabsInternal = (
   for (const key of closeKeys) {
     delete stash[key];
     delete identities[key];
+    cleanPanelMemory(key);
   }
 
   const nextTabGroups: TabGroupRecord[] = [];
@@ -1151,6 +1184,7 @@ const closeTabsInternal = (
       pr: null,
       lastReviewRef: null,
       find: {},
+      sessionsMenuOpen: false,
       ...freshSnapshot(),
     };
   }
@@ -1789,7 +1823,13 @@ export const showLanding = (): void => {
   useUi.setState((state) =>
     state.pr === null
       ? state
-      : { stash: stashActive(state), pr: null, find: {}, ...freshSnapshot() },
+      : {
+          stash: stashActive(state),
+          pr: null,
+          find: {},
+          sessionsMenuOpen: false,
+          ...freshSnapshot(),
+        },
   );
 };
 

@@ -20,7 +20,7 @@ import {
   MoreHorizontal,
 } from "lucide-react";
 import type { PrActivityPayload, PrRefPayload } from "@purr/api-types";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 
 import { activateCommitTab, closeCommitSession, openPr } from "../actions.ts";
 import { tabActivity, type LastSeenMark } from "../lib/activity.ts";
@@ -45,9 +45,13 @@ import {
   type TabGroupRecord,
 } from "../lib/tabGroups.ts";
 import { TAB_GROUP_COLOR_CONFIG } from "../lib/tabGroupColors.ts";
-import { computeGroupStatusCounts } from "../lib/groupStatus.ts";
-import { useCachedQuery } from "../lib/useCachedQuery.ts";
-import { activityKey, useStripViewerLogin } from "../queries.ts";
+import {
+  computeGroupStatusCounts,
+  useGroupStatusChecks,
+  useGroupStatusSessions,
+} from "../lib/groupStatus.ts";
+import { activityQuery } from "../queries/activity.ts";
+import { useStripViewerLogin } from "../queries.ts";
 import {
   addTabsToGroup,
   autoGroupNow,
@@ -450,9 +454,11 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
   const collapsedStackKeys = useUi((state) => state.collapsedStackKeys);
   const activeKey = pr ? prTabKey(pr) : null;
   const viewerLogin = useStripViewerLogin(tabs, activeKey);
-  const activityQuery = useCachedQuery<Record<string, PrActivityPayload>>(activityKey(tabs));
-  const activity = activityQuery.data;
-  const queryClient = useQueryClient();
+  const activityQueryOpts = useMemo(() => ({ ...activityQuery(tabs), enabled: false }), [tabs]);
+  const activityQueryRes = useQuery(activityQueryOpts);
+  const activity = activityQueryRes.data;
+  const checksMap = useGroupStatusChecks(tabs);
+  const sessionsMap = useGroupStatusSessions(tabs);
 
   const [editingGroupId, setEditingGroupId] = useState<string | null>(null);
 
@@ -1025,7 +1031,8 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                             const counts = computeGroupStatusCounts(
                               group.tabs,
                               identities,
-                              queryClient,
+                              checksMap,
+                              sessionsMap,
                               activity,
                             );
                             return (
@@ -1278,7 +1285,8 @@ export const SessionsMenu = ({ variant, onOpen, actionsRef }: SessionsMenuProps)
                             const counts = computeGroupStatusCounts(
                               group.tabs,
                               identities,
-                              queryClient,
+                              checksMap,
+                              sessionsMap,
                               activity,
                             );
                             return (

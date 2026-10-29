@@ -1,3 +1,4 @@
+import { isTemporaryReviewComment } from "../lib/reviewEdits.ts";
 /**
  * DiffPane — Main diff viewer for single-file and folder views.
  *
@@ -48,8 +49,8 @@ import type {
   DiffLine,
   DiffResponse,
   FileView,
+  MarksPayload,
   NotePayload,
-  PrRefPayload,
   ReactionGroup,
   ReviewCommentPayload,
   ReviewThreadPayload,
@@ -58,18 +59,22 @@ import type {
   ScopeBaseline,
   ScopeBaselineReason,
   MovedSinceReview,
+  MovedSinceReviewPayload,
+  MovesResponse,
   DependencyChangeItem,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
-import { useQuery } from "@tanstack/react-query";
+import {
+  useQueryClient,
+  type DefaultError,
+  type FetchStatus,
+  type QueryStatus,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 
 import {
   addCommentAt,
-  awaitsSinceBaseline,
-  rowsAtHead,
-  commentAnchorQuery,
   commentRefusal,
-  type CommentAnchor,
   addFileComment,
   closeBlame,
   createNote,
@@ -83,7 +88,6 @@ import {
   goToFileLine,
   openPr,
   openPrBackground,
-  refresh,
   renameNote,
   replyToThread,
   retryThreadPlacement,
@@ -129,7 +133,8 @@ import { useMentionHovercards, UserHoverTrigger, type MentionHovercards } from "
 import { MarkdownEditor } from "./MarkdownEditor.tsx";
 import { useMentionAutocomplete } from "./MentionAutocomplete.tsx";
 import { useAttachmentPaste } from "../lib/useAttachmentPaste.ts";
-import { ApiError, DiscardedResponseError } from "../api.ts";
+import { ApiError, DiscardedResponseError, isSnapshotChangedError } from "../api.ts";
+import { SnapshotNoticeContent, SnapshotRefreshButton } from "./SnapshotChangedNotice.tsx";
 import {
   ImageDiffView,
   isImageFilename,
@@ -274,6 +279,7 @@ import {
 } from "../lib/scope.ts";
 import { exactTime, relativeTime, relativeTimeLong } from "../lib/time.ts";
 import { activatePanel, setLocation, setActiveLocation } from "../lib/panels.ts";
+import { recordRender } from "../perfInstrumentation.ts";
 import {
   asHtmlElement,
   cleanupGutterDrag,
@@ -286,9 +292,9 @@ import {
 } from "../lib/gutterDrag.ts";
 import {
   cachedSession,
-  useCachedSession,
   prefetchDiff,
   useBlobLines,
+  useCommentAnchor,
   useDiff,
   useFileBlame,
   useLineMaps,
@@ -301,12 +307,16 @@ import {
   useMovedSinceReview,
   useNotes,
   useReview,
+  useConsumerSession,
   useSession,
+  SessionContext,
+  ReviewContext,
+  type SessionWithRanges,
   type BlobLinesRequest,
-  diffQueryOptions,
+  diffQuery,
+  prKey,
 } from "../queries.ts";
 import { paneApi } from "../navRegistry.ts";
-import { queryClient } from "../queryClient.ts";
 import { prefetchable } from "../lib/prefetch.ts";
 import { PrefetchContext } from "../lib/prefetchContext.ts";
 import { PaneErrorBoundary } from "./PaneErrorBoundary.tsx";
@@ -440,6 +450,45 @@ const NO_COVERAGE: MarksCoverageState = {
 };
 
 export const MarksCoverageContext = createContext<MarksCoverageState>(NO_COVERAGE);
+
+export type MovesQueryProjection<TData, TError = DefaultError> = Readonly<{
+  data: TData | undefined;
+  error: TError | null;
+  isError: boolean;
+  isPending: boolean;
+  isLoading: boolean;
+  isSuccess: boolean;
+  status: QueryStatus;
+  fetchStatus: FetchStatus;
+  refetch: () => Promise<UseQueryResult<TData, TError>>;
+}>;
+
+export interface FolderMovesContextValue {
+  movesQuery: MovesQueryProjection<MovesResponse>;
+  movedSinceReviewQuery: MovesQueryProjection<MovedSinceReviewPayload>;
+}
+
+/* oxlint-disable typescript/no-unsafe-type-assertion */
+// oxlint-disable-next-line purr/query-definitions -- default empty query result for FolderMovesContext, not a query definition
+const defaultEmptyQuery = {
+  data: undefined,
+  error: null,
+  isError: false,
+  isPending: false,
+  isLoading: false,
+  isSuccess: false,
+  status: "pending",
+  fetchStatus: "idle",
+  refetch: () => Promise.resolve({ data: undefined } as unknown as UseQueryResult<any>),
+} as unknown as MovesQueryProjection<any>;
+
+const defaultEmptyMoves: FolderMovesContextValue = {
+  movesQuery: defaultEmptyQuery,
+  movedSinceReviewQuery: defaultEmptyQuery,
+};
+/* oxlint-enable typescript/no-unsafe-type-assertion */
+
+export const FolderMovesContext = createContext<FolderMovesContextValue>(defaultEmptyMoves);
 
 /**
  * One side's provenance hovers, from a marks payload's parallel line/owner
@@ -1160,7 +1209,7 @@ export const ThreadComment = ({
           {/* GitHub rejects reactions on pending comments, and a local
               (outbox) comment has no GitHub node id to react to — queued
               REPLIES synthesize pending: false, so both must be checked. */}
-          {!comment.pending && !comment.local && (
+          {!comment.pending && !comment.local && !isTemporaryReviewComment(comment.id) && (
             <Reactions subjectId={comment.id} reactions={comment.reactions} />
           )}
         </>
@@ -1590,37 +1639,6 @@ export const useComposerDraft = (
 };
 
 /**
- * Where a composer target will be posted: synchronous in the head scope,
- * otherwise the shared `commentAnchorQuery` — resolved once, and read again
- * by the submit. Undefined while resolving (or after a failed line map).
- */
-const useCommentAnchor = (
-  pr: PrRefPayload | null,
-  scope: string,
-  file: Pick<DiffFile, "path" | "oldPath" | "displayPath">,
-  target: ComposerTarget,
-): CommentAnchor | null | undefined => {
-  // A since scope's LEFT rows have no anchor until its baseline loads (see
-  // `awaitsSinceBaseline`); the query waits rather than failing, and its key
-  // changes once the baseline is in. Cache-only: the composer must not become
-  // the session's observer (and so its fetcher).
-  const session = useCachedSession(pr);
-  const isHead = rowsAtHead(session, scope, target);
-  const pending = awaitsSinceBaseline(session, scope, target.side);
-  const query = useQuery({
-    ...commentAnchorQuery(pr ?? NO_PR, scope, file, target),
-    enabled: pr !== null && !isHead && !pending,
-  });
-  if (!isHead) return query.data;
-  return {
-    path: file.displayPath ?? "",
-    side: target.side,
-    line: target.line,
-    ...(target.startLine === undefined ? {} : { startLine: target.startLine }),
-  };
-};
-
-/**
  * Whether a comment's editor is open, starting open when an edit draft exists:
  * an editor that unmounted mid-edit (its thread collapsed, its row scrolled out
  * of a virtualized diff) comes back as it was left. `CommentEditor` keeps the
@@ -1628,9 +1646,6 @@ const useCommentAnchor = (
  */
 export const useEditing = (commentId: string): [boolean, (editing: boolean) => void] =>
   useState(() => Boolean(useUi.getState().drafts[editDraftKey(commentId)]));
-
-/** `useCommentAnchor`'s stand-in ref while no PR is routed (its query is disabled then). */
-const NO_PR: PrRefPayload = { owner: "", repo: "", number: 0 };
 
 /** The line composer's full-width row (unified view; split view uses `SplitCommentRow`). */
 const ComposerRow = ({
@@ -1977,7 +1992,7 @@ const FileComposer = ({ path }: { path: string }): ReactNode => {
  */
 export const FileThreadsBlock = ({ path }: { path: string }): ReactNode => {
   const review = useReview().data;
-  const session = useSession().data;
+  const session = useConsumerSession();
   const scope = useUi((state) => state.scope);
   // Same scope-aware path match as `useThreadPlacements`: a file-level thread
   // on a later-renamed file belongs to the old-named section of an earlier scope.
@@ -2029,9 +2044,11 @@ export const useThreadPlacements = <F extends PlacementFile>(
    * expanded file. Off for the inbox, whose excerpt is already full-context.
    */
   expand = true,
+  sessionProp?: SessionPayload,
 ): { placements: ThreadPlacements; file: F } => {
   const review = useReview().data;
-  const session = useSession().data;
+  const consumerSession = useConsumerSession();
+  const session = sessionProp ?? consumerSession;
   const path = file.displayPath ?? "";
   const hunks = file.hunks;
   const present = useMemo(() => presentRows(hunks ?? []), [hunks]);
@@ -2164,7 +2181,7 @@ export const useAnnotationPlacements = (
   /** As `useThreadPlacements`'s. */
   revs: DiffResponse["revs"] | null,
 ): AnnotationPlacements => {
-  const session = useSession().data;
+  const session = useConsumerSession();
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const path = file.displayPath ?? "";
   const hunks = file.hunks;
@@ -2319,7 +2336,7 @@ const PlaceItem = ({
  */
 export const useBlockScope = (): string => {
   const scope = useUi((state) => state.scope);
-  const session = useSession().data;
+  const session = useConsumerSession();
   const revs = session ? scopeRevs(session, scope) : null;
   return blockScope(scope, revs?.base, revs?.head);
 };
@@ -2539,7 +2556,7 @@ const UnplacedThreadsBlock = ({
   placements: ThreadPlacements;
   scope: string;
 }): ReactNode => {
-  const session = useSession().data;
+  const session = useConsumerSession();
   const count = placements.unplaced.length;
   const pending = placements.pending.length;
   const failed = placements.unplaced.filter((thread) => {
@@ -2679,7 +2696,7 @@ const UnplacedAnnotationsBlock = ({
   scope: string;
   shown?: PlacementFile;
 }): ReactNode => {
-  const session = useSession().data;
+  const session = useConsumerSession();
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
   const path = shown?.displayPath ?? "";
@@ -3050,19 +3067,25 @@ const BlameButton = ({
  * so keying chip visibility off it would make the note vanish from every
  * other scope showing that same blob.
  */
-const useNoteGroups = (path: string): Map<string, NotePayload[]> => {
-  const notes = useNotes().data?.notes;
-  const session = useSession().data;
+const EMPTY_NOTE_GROUPS = new Map<string, NotePayload[]>();
+
+const useNoteGroups = (path: string, session?: SessionWithRanges): Map<string, NotePayload[]> => {
+  const notesOptions = useMemo(
+    () => (session?.snapshotId ? { snapshotId: session.snapshotId } : undefined),
+    [session?.snapshotId],
+  );
+  const notes = useNotes(notesOptions).data?.notes;
   const scope = useUi((state) => state.scope);
   const blob = useMemo(() => {
     if (!session) return null;
     return fileInScope(session, scope, path)?.blob ?? null;
   }, [session, scope, path]);
   return useMemo(() => {
+    if (!blob) return EMPTY_NOTE_GROUPS;
+    const matching = (notes ?? []).filter((note) => note.blobSha === blob);
+    if (matching.length === 0) return EMPTY_NOTE_GROUPS;
     const groups = new Map<string, NotePayload[]>();
-    if (!blob) return groups;
-    for (const note of notes ?? []) {
-      if (note.blobSha !== blob) continue;
+    for (const note of matching) {
       const key = `${note.side}:${note.line}`;
       const group = groups.get(key) ?? [];
       group.push(note);
@@ -3872,7 +3895,6 @@ const UnifiedRow = memo(function UnifiedRow({
   line,
   prevLine,
   marks,
-  active,
   placements,
   annotationPlacements,
   noteGroups,
@@ -3882,7 +3904,6 @@ const UnifiedRow = memo(function UnifiedRow({
   prevLine?: DiffLine;
   /** The line's intraline marks, from its hunk's layout (`hunkLayout`). */
   marks: readonly Segment[] | undefined;
-  active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
@@ -3891,6 +3912,10 @@ const UnifiedRow = memo(function UnifiedRow({
   const pane = panelId ?? "main";
   const side: Side = line.type === "del" ? "LEFT" : "RIGHT";
   const number = line.type === "del" ? line.oldNumber : line.newNumber;
+  if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+    const rowKey = number !== null ? `${side}:${number}` : `line:${line.type}`;
+    recordRender(`row:${pane}:${path}:${rowKey}`);
+  }
   const findQuery = useUi((s) => (s.find[pane]?.open ? s.find[pane].query : ""));
   const findStart = useUi((s) =>
     number !== null ? findCurrentStart(s, pane, path, side, number) : -1,
@@ -3913,27 +3938,43 @@ const UnifiedRow = memo(function UnifiedRow({
   // Line focus and the composer belong to the ACTIVE panel; an inactive
   // panel showing the same file must not mirror them.
   const focused = useUi(
-    (state) => active && number !== null && state.focusLine === `${side}:${number}`,
+    (state) =>
+      (panelId ? state.panels.active === panelId : true) &&
+      (state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+      number !== null &&
+      state.focusLine === `${side}:${number}`,
   );
   const flashed = useUi(
     (state) =>
-      active &&
+      (panelId ? state.panels.active === panelId : true) &&
+      (state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
       state.flashLine !== null &&
       (state.flashLine === leftKey || state.flashLine === rightKey),
   );
   // Returns the (reference-stable) target only to the row it anchors to, so
   // opening/closing the composer re-renders just that row.
   const composer = useUi((state) => {
-    if (!active || state.composer === null) return null;
+    if (
+      (panelId ? state.panels.active !== panelId : false) ||
+      (state.dir !== null &&
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) !== path) ||
+      state.composer === null
+    )
+      return null;
     const target = state.composer;
     const anchored =
-      (rightAnchor !== null && target.side === "RIGHT" && target.line === rightAnchor) ||
-      (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor);
+      (state.dir === null || target.path === undefined || target.path === path) &&
+      ((rightAnchor !== null && target.side === "RIGHT" && target.line === rightAnchor) ||
+        (leftAnchor !== null && target.side === "LEFT" && target.line === leftAnchor));
     return anchored ? target : null;
   });
   const noteFormOpen = useUi(
     (state) =>
-      active &&
+      (panelId ? state.panels.active === panelId : true) &&
+      (state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
       state.noteForm !== null &&
       number !== null &&
       state.noteForm.side === side &&
@@ -4195,14 +4236,13 @@ const NO_SPLIT_RATIO = 0;
  * lib/chunkRecycler.ts). A focus/flash/composer/note-form target inside its
  * ranges force-mounts it synchronously, in the same render as the jump.
  */
-const RowChunk = ({
+export const RowChunk = ({
   path,
   columns,
   estimate,
   ranges,
   id,
   layout,
-  active,
   initiallyMounted,
   targetAnchor,
   render,
@@ -4216,7 +4256,6 @@ const RowChunk = ({
   id: string;
   /** The pane's current prefs key (`lib/blockHeights.ts`'s `prefsKey`); the width is the pane's own. */
   layout: string;
-  active: boolean;
   initiallyMounted: boolean;
   targetAnchor?: string | null;
   /** The chunk's real rows — a callback so unmounted chunks never even build elements. */
@@ -4256,7 +4295,12 @@ const RowChunk = ({
       keyInRanges(`${f.current.side}:${f.current.line}`, ranges)
     )
       return true;
-    if (!active) return false;
+    if (
+      !panelActive ||
+      (state.dir !== null &&
+        (state.panels.panels.find((p) => p.id === chunkPanelId)?.path ?? state.path) !== path)
+    )
+      return false;
     if (isTarget) return true;
     if (keyInRanges(state.focusLine, ranges) || keyInRanges(state.flashLine, ranges)) return true;
     // A Back/Forward restore pins its anchor's chunk (spec 2026-10-05 §3.7).
@@ -4341,22 +4385,21 @@ const RowChunk = ({
 
 const UnifiedRows = memo(function UnifiedRows({
   file,
-  active,
   targetAnchor,
   placeholder,
+  noteGroups,
 }: {
   file: DiffFile;
-  active: boolean;
   targetAnchor?: string | null;
   /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
   placeholder: boolean;
+  noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
-  const noteGroups = useNoteGroups(path);
   // Each line's intraline marks, from the same per-hunk layout split view
   // reads, so both views mark the same text. `hunkLayout` caches per hunk, so
   // re-renders hand every row its previous `marks` reference (the rows' memo
@@ -4389,7 +4432,6 @@ const UnifiedRows = memo(function UnifiedRows({
       line={line}
       prevLine={prevLine}
       marks={marksByHunk[hunkIndex]?.get(line)}
-      active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
@@ -4412,7 +4454,6 @@ const UnifiedRows = memo(function UnifiedRows({
           ranges={chunk.ranges}
           id={chunkId(heightScope, path, chunk.key)}
           layout={blockLayout}
-          active={active}
           initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
           targetAnchor={targetAnchor}
           render={() => (
@@ -4568,7 +4609,6 @@ const SplitRow = memo(function SplitRow({
   prevRight,
   leftMarks,
   rightMarks,
-  active,
   placements,
   annotationPlacements,
   noteGroups,
@@ -4580,7 +4620,6 @@ const SplitRow = memo(function SplitRow({
   /** Each side's intraline marks, from the hunk's layout (`hunkLayout`). */
   leftMarks?: readonly Segment[];
   rightMarks?: readonly Segment[];
-  active: boolean;
   placements: ThreadPlacements;
   annotationPlacements: AnnotationPlacements;
   noteGroups: Map<string, NotePayload[]>;
@@ -4601,22 +4640,42 @@ const SplitRow = memo(function SplitRow({
   // tones each cell instead.
   const anchor = right?.newNumber ?? null;
   const leftAnchor = left?.oldNumber ?? null;
+  if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+    const rowKey =
+      anchor !== null ? `RIGHT:${anchor}` : leftAnchor !== null ? `LEFT:${leftAnchor}` : "none";
+    recordRender(`row:${pane}:${path}:${rowKey}`);
+  }
   const focused = useUi(
     (state) =>
-      active &&
+      (panelId ? state.panels.active === panelId : true) &&
+      (state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
       ((anchor !== null && state.focusLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.focusLine === `LEFT:${leftAnchor}`)),
   );
   const flashed = useUi(
     (state) =>
-      active &&
+      (panelId ? state.panels.active === panelId : true) &&
+      (state.dir === null ||
+        (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
       state.flashLine !== null &&
       ((anchor !== null && state.flashLine === `RIGHT:${anchor}`) ||
         (leftAnchor !== null && state.flashLine === `LEFT:${leftAnchor}`)),
   );
-  const open = useUi((state) => (active ? composerInPair(state.composer, left, right) : null));
+  const open = useUi((state) =>
+    (panelId ? state.panels.active === panelId : true) &&
+    (state.dir === null ||
+      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path) &&
+    (state.dir === null || state.composer?.path === undefined || state.composer.path === path)
+      ? composerInPair(state.composer, left, right)
+      : null,
+  );
   const noteFormTarget = useUi((state) =>
-    active ? noteFormInPair(state.noteForm, left, right) : null,
+    (panelId ? state.panels.active === panelId : true) &&
+    (state.dir === null ||
+      (state.panels.panels.find((p) => p.id === pane)?.path ?? state.path) === path)
+      ? noteFormInPair(state.noteForm, left, right)
+      : null,
   );
   // Per PLACED side, never `thread.side` (see `SplitCommentRow`).
   const leftThreads = leftAnchor === null ? [] : threadsAt(placements.groups, "LEFT", leftAnchor);
@@ -4698,25 +4757,24 @@ const SplitRow = memo(function SplitRow({
 
 const SplitRows = memo(function SplitRows({
   file,
-  active,
   targetAnchor,
   placeholder,
   splitRatio,
+  noteGroups,
 }: {
   file: DiffFile;
-  active: boolean;
   targetAnchor?: string | null;
   /** The diff is keepPreviousData's placeholder: rows show it unhighlighted (see `useFileHighlight`). */
   placeholder: boolean;
   /** The split divider's ratio (0-100): part of the height registry's layout key. */
   splitRatio: number;
+  noteGroups: Map<string, NotePayload[]>;
 }): ReactNode {
   const path = file.displayPath ?? "";
   // The revs of the diff these rows came from (see `RowRevsContext`).
   const highlighted = useFileHighlight(file, useContext(RowRevsContext), placeholder);
   const placements = useContext(PlacementsContext);
   const annotationPlacements = useContext(AnnotationsContext);
-  const noteGroups = useNoteGroups(path);
   const { active: blameGutterOpen } = useContext(BlameGutterContext);
   const layout = splitColumnLayout(blameGutterOpen);
   const totalCols = layout.left.length + layout.right.length;
@@ -4756,7 +4814,6 @@ const SplitRows = memo(function SplitRows({
       prevRight={prevRight}
       leftMarks={pair.left ? marksByHunk[hunkIndex]?.get(pair.left) : undefined}
       rightMarks={pair.right ? marksByHunk[hunkIndex]?.get(pair.right) : undefined}
-      active={active}
       placements={placements}
       annotationPlacements={annotationPlacements}
       noteGroups={noteGroups}
@@ -4779,7 +4836,6 @@ const SplitRows = memo(function SplitRows({
           ranges={chunk.ranges}
           id={chunkId(heightScope, path, chunk.key)}
           layout={blockLayout}
-          active={active}
           initiallyMounted={chunk.startRow * ROW_HEIGHT < seedPx}
           targetAnchor={targetAnchor}
           render={() => (
@@ -5216,8 +5272,10 @@ const SplitResizeHandle = ({
  */
 export const useLargeDiffGate = (
   path: string | null,
+  sessionProp?: SessionPayload,
 ): { reason: CollapseReason; collapsed: boolean } => {
-  const session = useSession().data;
+  const consumerSession = useConsumerSession();
+  const session = sessionProp ?? consumerSession;
   const scope = useUi((state) => state.scope);
   const loadedLargeDiffs = useUi((state) => state.loadedLargeDiffs);
   const file = useMemo(
@@ -5343,6 +5401,7 @@ const LargeDiffGate = ({
   const alerts = counts.alerts;
   const isPending = counts.pending;
 
+  const queryClient = useQueryClient();
   let countsText = "";
   if (isPending) {
     countsText = " · checking dependencies…";
@@ -5369,8 +5428,17 @@ const LargeDiffGate = ({
         onClick={() => loadLargeDiff(path)}
         onMouseEnter={() => {
           const { pr, scope, hideWhitespace } = useUi.getState();
-          if (pr)
-            void prefetchDiff(pr, scope, path, effectiveContext(useUi.getState()), hideWhitespace);
+          if (pr) {
+            const session = cachedSession(queryClient, pr);
+            void prefetchDiff(
+              pr,
+              session?.snapshotId ?? "unbound",
+              scope,
+              path,
+              effectiveContext(useUi.getState()),
+              hideWhitespace,
+            );
+          }
         }}
       >
         Load diff
@@ -5386,8 +5454,13 @@ const LargeDiffGate = ({
  * render with no memo of any kind — O(sections x files) per render pass, and in
  * "View all" the list is the entire PR.
  */
-const RevertedFileBanner = memo(function RevertedFileBanner({ path }: { path: string }): ReactNode {
-  const session = useSession().data;
+const RevertedFileBanner = memo(function RevertedFileBanner({
+  path,
+  session,
+}: {
+  path: string;
+  session?: SessionWithRanges;
+}): ReactNode {
   const scope = useUi((state) => state.scope);
   const file = session ? fileInScope(session, scope, path) : null;
   if (file?.survivesToHead !== false) return null;
@@ -5440,15 +5513,15 @@ export const ModeChangedNote = ({
  * design 2026-10-01): its left side is the scope's own version of the file,
  * so it may show base changes the author merged. Other files merged cleanly.
  */
-const ReplayConflictNote = (): ReactNode => {
-  const session = useSession().data;
+const ReplayConflictNote = ({ session }: { session?: SessionWithRanges }): ReactNode => {
   const scope = useUi((state) => state.scope);
   const base = session?.pr?.baseRefName ?? "the base branch";
   const kind = parseScope(scope)?.kind;
   const version =
     kind === "since"
       ? "your reviewed version"
-      : kind === "commit" || session?.commits.some((commit) => commit.oid === scope)
+      : kind === "commit" ||
+          session?.commits.some((commit: { oid: string }) => commit.oid === scope)
         ? "its version before this commit"
         : "its version before this range";
   return (
@@ -5471,14 +5544,12 @@ const ReplayConflictNote = (): ReactNode => {
  */
 export const FileDiffBody = memo(function FileDiffBody({
   path,
-  active,
   targetAnchor,
   loading = null,
   suppressMoveStatusBanner = false,
   deferRows = false,
 }: {
   path: string;
-  active: boolean;
   targetAnchor?: string | null;
   /** Rendered while the diff is in flight (folder sections show a skeleton). */
   loading?: ReactNode;
@@ -5671,10 +5742,13 @@ export const FileDiffBody = memo(function FileDiffBody({
     },
     [wrapRef],
   );
+  const pr = useUi((state) => state.pr);
+  const session = useConsumerSession(pr);
   // A gated (collapsed) file never even fetches its diff — the fetch, parse,
   // and render all wait for an explicit "Load diff" (or a jump into the file).
-  const gate = useLargeDiffGate(path);
-  const diff = useDiff(gate.collapsed ? null : path);
+  const gate = useLargeDiffGate(path, session);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const diff = useDiff(gate.collapsed ? null : path, snapshotId);
   // Null until a deferred render has seen this body's diff (see `deferRows`).
   // Only a deferring body feeds its diff through: a body that does not defer
   // (single-file view, the active section) would otherwise pay a second,
@@ -5688,8 +5762,6 @@ export const FileDiffBody = memo(function FileDiffBody({
   useLayoutEffect(() => {
     if (diff.data !== undefined && !holdRows) shownRows.current = true;
   });
-  const pr = useUi((state) => state.pr);
-  const session = useSession().data;
   const scope = useUi((state) => state.scope);
   // The revs of the diff these rows come from: everything drawn on them (the
   // blame gutter, move markers, placements, highlighting) is read at these,
@@ -5710,11 +5782,10 @@ export const FileDiffBody = memo(function FileDiffBody({
     [blameMap, blameGutterOpen],
   );
 
-  const movesQuery = useMoves({ enabled: !gate.collapsed });
   const isHeadScope = !scope || scope === "head";
-  const movedSinceReviewQuery = useMovedSinceReview(pr, {
-    enabled: !gate.collapsed && isHeadScope,
-  });
+  const folderMoves = useContext(FolderMovesContext);
+  const movesQuery = folderMoves.movesQuery;
+  const movedSinceReviewQuery = folderMoves.movedSinceReviewQuery;
   const [activeComparison, setActiveComparison] = useState<
     | {
         kind?: "move";
@@ -5788,8 +5859,8 @@ export const FileDiffBody = memo(function FileDiffBody({
   // (keepPreviousData). Rendering that under the new file's header would show
   // the wrong hunks, so mismatched placeholder data never falls back to [0].
   const file =
-    diff.data?.files.find((entry) => entry.displayPath === path) ??
-    (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+    diff.data?.files?.find((entry) => entry.displayPath === path) ??
+    (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
   const diffSource = useMemo(
     () => (diff.data && file ? { response: diff.data, file } : null),
     [diff.data, file],
@@ -5814,7 +5885,15 @@ export const FileDiffBody = memo(function FileDiffBody({
     [appliedMoves?.moves, file?.path, file?.oldPath, file?.displayPath, file?.status, path],
   );
 
-  const { data: marksPayload } = useMarks(scope ?? "head", { enabled: !gate.collapsed });
+  const marksOptions = useMemo(
+    () => ({
+      enabled: !gate.collapsed,
+      session: session ?? undefined,
+    }),
+    [gate.collapsed, session],
+  );
+  const { data: marksPayload } = useMarks(scope ?? "head", marksOptions);
+  const noteGroups = useNoteGroups(path, session ?? undefined);
   const coverageCache = useMemo(
     () => new Map<string, MoveCoverageInfo>(),
     [session, marksPayload, scope],
@@ -6025,11 +6104,11 @@ export const FileDiffBody = memo(function FileDiffBody({
   const banner = (
     <>
       <PlaceBlock>
-        <RevertedFileBanner path={path} />
+        <RevertedFileBanner path={path} session={session ?? undefined} />
       </PlaceBlock>
       {replayConflict && (
         <PlaceBlock>
-          <ReplayConflictNote />
+          <ReplayConflictNote session={session ?? undefined} />
         </PlaceBlock>
       )}
     </>
@@ -6053,7 +6132,8 @@ export const FileDiffBody = memo(function FileDiffBody({
       </>
     );
   if (diff.isPending || holdRows || (diff.isPlaceholderData && !file)) return loading;
-  if (diff.isError && !diff.isPlaceholderData) {
+  const isSnapshotChanged = isSnapshotChangedError(diff.error);
+  if (diff.isError && !diff.isPlaceholderData && !(isSnapshotChanged && file && diff.data)) {
     const isLocalCopyGone = diff.error instanceof ApiError && diff.error.code === "local-copy-gone";
     return (
       <PlacementsProvider file={bareFile} revs={rowRevs}>
@@ -6061,25 +6141,29 @@ export const FileDiffBody = memo(function FileDiffBody({
         {moveStatusBanner}
         {fileThreads}
         <Notice>
-          <span>
-            {isLocalCopyGone
-              ? "purr's local copy of this PR is gone"
-              : `Couldn't load this diff: ${
-                  diff.error instanceof Error ? diff.error.message : String(diff.error)
-                }`}
-          </span>{" "}
-          {isLocalCopyGone ? (
-            <button type="button" className="btn btn-xs btn-ghost" onClick={() => void refresh()}>
-              Refresh
-            </button>
+          {isSnapshotChanged ? (
+            <SnapshotNoticeContent action />
           ) : (
-            <button
-              type="button"
-              className="btn btn-xs btn-ghost"
-              onClick={() => void diff.refetch()}
-            >
-              Retry
-            </button>
+            <>
+              <span>
+                {isLocalCopyGone
+                  ? "purr's local copy of this PR is gone"
+                  : `Couldn't load this diff: ${
+                      diff.error instanceof Error ? diff.error.message : String(diff.error)
+                    }`}
+              </span>{" "}
+              {isLocalCopyGone ? (
+                <SnapshotRefreshButton />
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn-xs btn-ghost"
+                  onClick={() => void diff.refetch()}
+                >
+                  Retry
+                </button>
+              )}
+            </>
           )}
         </Notice>
       </PlacementsProvider>
@@ -6259,6 +6343,7 @@ export const FileDiffBody = memo(function FileDiffBody({
                       tablePath={path}
                       revs={rowIdentity ?? undefined}
                       source={diffSource}
+                      marksPayload={marksPayload}
                     >
                       <table
                         ref={splitTableRef}
@@ -6284,17 +6369,17 @@ export const FileDiffBody = memo(function FileDiffBody({
                           {view === "split" ? (
                             <SplitRows
                               file={shown}
-                              active={active}
                               targetAnchor={targetAnchor}
                               placeholder={diff.isPlaceholderData}
                               splitRatio={splitRatio}
+                              noteGroups={noteGroups}
                             />
                           ) : (
                             <UnifiedRows
                               file={shown}
-                              active={active}
                               targetAnchor={targetAnchor}
                               placeholder={diff.isPlaceholderData}
+                              noteGroups={noteGroups}
                             />
                           )}
                         </WrapCharsContext.Provider>
@@ -6548,6 +6633,7 @@ const DiffTableWithMarks = ({
   tablePath,
   revs: propRevs,
   source,
+  marksPayload: propMarksPayload,
   children,
 }: {
   shown: DiffFile;
@@ -6557,12 +6643,17 @@ const DiffTableWithMarks = ({
   revs?: { left: string; right: string };
   /** The cached response and file the table started from (find's model provenance). */
   source: { response: DiffResponse; file: DiffFile } | null;
+  marksPayload?: MarksPayload;
   children: ReactNode;
 }): ReactNode => {
   const rowRevs = useContext(RowRevsContext);
   const revs = propRevs ?? rowRevs;
-  const { data: marksPayload } = useMarks(scope);
   const session = useSession().data;
+  const marksQuery = useMarks(scope, {
+    enabled: propMarksPayload === undefined,
+    session: session ?? undefined,
+  });
+  const marksPayload = propMarksPayload ?? marksQuery.data;
   const targetPath = shown.path ?? shown.oldPath ?? "";
 
   const revsMatch = Boolean(
@@ -6649,6 +6740,8 @@ const DiffTableWithMarks = ({
   );
 };
 
+const DEFAULT_DIFF_LOADING = <KrakenLoadingLine text="Loading diff…" className="empty" />;
+
 export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const session = useSession();
   const pr = useUi((state) => state.pr);
@@ -6664,7 +6757,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   const active = useUi((state) => (panelId ? state.panels.active === panelId : true));
   const pane = panelId ?? "main";
   // The tab's collapse overrides stay bounded by the threads its review has.
-  const reviewThreads = useReview().data?.threads;
+  const review = useReview();
+  const reviewThreads = review.data?.threads;
   useEffect(() => {
     if (reviewThreads) pruneThreadCollapse(reviewThreads.map((thread) => thread.id));
   }, [reviewThreads]);
@@ -6675,13 +6769,84 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // In folder view the sections fetch their own diffs; this query only feeds
   // the single-file scroll gating below. A gated (collapsed) large diff is
   // not fetched here either — FileDiffBody shows its "Load diff" bar instead.
-  const gate = useLargeDiffGate(dir === null ? path : null);
+  const gate = useLargeDiffGate(dir === null ? path : null, session.data);
   const diff = useDiff(dir === null && !gate.collapsed ? path : null);
+  const isHeadScope = !scope || scope === "head";
+  const movesQuery = useMoves({ enabled: dir === null && !gate.collapsed });
+  const movedSinceReviewQuery = useMovedSinceReview(pr, {
+    enabled: dir === null && !gate.collapsed && isHeadScope,
+  });
+  const movesRefetchRef = useRef(movesQuery.refetch);
+  movesRefetchRef.current = movesQuery.refetch;
+  const stableMovesRefetch = useCallback(
+    (...args: Parameters<typeof movesQuery.refetch>) => movesRefetchRef.current(...args),
+    [],
+  );
+  const movedSinceReviewRefetchRef = useRef(movedSinceReviewQuery.refetch);
+  movedSinceReviewRefetchRef.current = movedSinceReviewQuery.refetch;
+  const stableMovedSinceReviewRefetch = useCallback(
+    (...args: Parameters<typeof movedSinceReviewQuery.refetch>) =>
+      movedSinceReviewRefetchRef.current(...args),
+    [],
+  );
+  const movesContextValue = useMemo(
+    () => ({
+      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
+      movesQuery: {
+        data: movesQuery.data,
+        error: movesQuery.error,
+        isError: movesQuery.isError,
+        isPending: movesQuery.isPending,
+        isLoading: movesQuery.isLoading,
+        isSuccess: movesQuery.isSuccess,
+        status: movesQuery.status,
+        fetchStatus: movesQuery.fetchStatus,
+        refetch: stableMovesRefetch,
+      },
+      // oxlint-disable-next-line purr/query-definitions -- query result projection for FolderMovesContext, not a query definition
+      movedSinceReviewQuery: {
+        data: movedSinceReviewQuery.data,
+        error: movedSinceReviewQuery.error,
+        isError: movedSinceReviewQuery.isError,
+        isPending: movedSinceReviewQuery.isPending,
+        isLoading: movedSinceReviewQuery.isLoading,
+        isSuccess: movedSinceReviewQuery.isSuccess,
+        status: movedSinceReviewQuery.status,
+        fetchStatus: movedSinceReviewQuery.fetchStatus,
+        refetch: stableMovedSinceReviewRefetch,
+      },
+    }),
+    [
+      movesQuery.data,
+      movesQuery.error,
+      movesQuery.isError,
+      movesQuery.isPending,
+      movesQuery.isLoading,
+      movesQuery.isSuccess,
+      movesQuery.status,
+      movesQuery.fetchStatus,
+      stableMovesRefetch,
+      movedSinceReviewQuery.data,
+      movedSinceReviewQuery.error,
+      movedSinceReviewQuery.isError,
+      movedSinceReviewQuery.isPending,
+      movedSinceReviewQuery.isLoading,
+      movedSinceReviewQuery.isSuccess,
+      movedSinceReviewQuery.status,
+      movedSinceReviewQuery.fetchStatus,
+      stableMovedSinceReviewRefetch,
+    ],
+  );
+  const sessionContextValue = useMemo(
+    () => (session.data && pr ? { prKey: prKey(pr), session: session.data } : undefined),
+    [session.data, pr?.owner, pr?.repo, pr?.number],
+  );
   // One queue for every pane of this PR tab (lib/fullPrefetch.ts); this pane
   // contributes its in-view files as one owner, and takes them back on unmount.
   const prefetchOwner = useId();
   const prefetchQueue = useMemo(() => (pr ? fullPrefetchQueueFor(prTabKey(pr)) : null), [pr]);
   useEffect(() => () => prefetchQueue?.release(prefetchOwner), [prefetchQueue, prefetchOwner]);
+  const queryClient = useQueryClient();
   const prefetchFiles = useCallback(
     (files: readonly FileView[]): void => {
       const uiState = useUi.getState();
@@ -6702,7 +6867,7 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
           ),
       );
     },
-    [prefetchQueue, prefetchOwner],
+    [prefetchQueue, prefetchOwner, queryClient],
   );
 
   const hideWhitespace = useUi((state) => state.hideWhitespace);
@@ -6723,8 +6888,8 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
   // Same mismatched-placeholder guard as FileDiffBody: keepPreviousData holds
   // the previous file's payload while a new file loads.
   const file =
-    diff.data?.files.find((entry) => entry.displayPath === path) ??
-    (diff.isPlaceholderData ? null : (diff.data?.files[0] ?? null));
+    diff.data?.files?.find((entry) => entry.displayPath === path) ??
+    (diff.isPlaceholderData ? null : (diff.data?.files?.[0] ?? null));
   // What this pane is showing, as far as scroll position cares: the folder
   // document (section switches within it must NOT reset the scroll) or the
   // single file.
@@ -6937,9 +7102,10 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     const state = useUi.getState();
     if (!state.pr || place.scope !== state.scope || place.dir !== dir) return;
     if (dir === null && place.path !== path) return;
-    const shown = queryClient.getQueryData<DiffResponse>(
-      diffQueryOptions(
+    const shown = queryClient.getQueryData(
+      diffQuery(
         state.pr,
+        session.data?.snapshotId ?? "unbound",
         state.scope,
         place.path,
         effectiveContext(state),
@@ -7177,15 +7343,12 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
     if (!path) return <div className="empty">Select a file</div>;
     return (
       <FileAnnotationsProvider scope={scope}>
-        <PlaceBlock>
-          <ScopeContextBanner scope={scope} />
-        </PlaceBlock>
-        <FileDiffBody
-          path={path}
-          active={active}
-          targetAnchor={targetAnchor}
-          loading={<KrakenLoadingLine text="Loading diff…" className="empty" />}
-        />
+        <FolderMovesContext.Provider value={movesContextValue}>
+          <PlaceBlock>
+            <ScopeContextBanner scope={scope} />
+          </PlaceBlock>
+          <FileDiffBody path={path} targetAnchor={targetAnchor} loading={DEFAULT_DIFF_LOADING} />
+        </FolderMovesContext.Provider>
       </FileAnnotationsProvider>
     );
   };
@@ -7237,7 +7400,11 @@ export const DiffPane = ({ panelId }: { panelId?: string } = {}): ReactNode => {
                   <PlaceKeeperContext.Provider value={placeKeeper}>
                     <ChunkRecyclerContext.Provider value={recycler}>
                       <PrefetchContext.Provider value={prefetchFiles}>
-                        <DocumentRoot>{body()}</DocumentRoot>
+                        <SessionContext.Provider value={sessionContextValue}>
+                          <ReviewContext.Provider value={review.data}>
+                            <DocumentRoot>{body()}</DocumentRoot>
+                          </ReviewContext.Provider>
+                        </SessionContext.Provider>
                       </PrefetchContext.Provider>
                     </ChunkRecyclerContext.Provider>
                   </PlaceKeeperContext.Provider>

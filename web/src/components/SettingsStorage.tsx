@@ -8,24 +8,15 @@
 // "the query is enabled only while the modal is open" — there is no separate
 // flag to thread through.
 import { useState, type ReactNode } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type {
-  GcResult,
-  HistoryPolicy,
-  StoragePayload,
-  StoragePolicy,
-  StorageRepoStatus,
-} from "@purr/api-types";
+import { useQueryClient } from "@tanstack/react-query";
+import type { GcResult, HistoryPolicy, StoragePolicy, StorageRepoStatus } from "@purr/api-types";
 
-import { api, post, send } from "../api.ts";
+import { post, send } from "../api.ts";
 import { failureToast } from "../actions.ts";
 import { relativeTime } from "../lib/time.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
+import { storageQuery, useStorage } from "../queries/storage.ts";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
-
-export const storageKey = ["storage"] as const;
-
-const fetchStorage = (): Promise<StoragePayload> => api<StoragePayload>("/api/storage");
 
 const IDLE_DAYS_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 7, label: "7 days" },
@@ -40,15 +31,6 @@ const HISTORY_OPTIONS: Array<{ value: HistoryPolicy; label: string }> = [
   { value: "on-demand", label: "When needed" },
   { value: "never", label: "Never automatically" },
 ];
-
-/**
- * How often the inventory refetches while ANY repo is downloading history —
- * and only then, and only while this modal is mounted (`SettingsModal` renders
- * nothing when closed, which is what makes "only while open" true with no flag
- * to thread through). 2 s, not the panel's 1 s: this payload walks the cache
- * tree, so it is the expensive one.
- */
-const DEEPENING_POLL_INTERVAL_MS = 2_000;
 
 const GB = 1024 * 1024 * 1024;
 const MAX_BYTES_OPTIONS: Array<{ value: number; label: string }> = [
@@ -222,21 +204,14 @@ const RepoRow = ({
 
 export const SettingsStorage = (): ReactNode => {
   const client = useQueryClient();
-  const { data, isPending, isError } = useQuery({
-    queryKey: storageKey,
-    queryFn: fetchStorage,
-    refetchInterval: (query) =>
-      query.state.data?.repos.some((repo) => repo.history === "deepening")
-        ? DEEPENING_POLL_INTERVAL_MS
-        : false,
-  });
+  const refetch = (): Promise<void> =>
+    client.invalidateQueries({ queryKey: storageQuery().queryKey, exact: true });
+  const { data, isPending, isError } = useStorage();
   const [cleaning, setCleaning] = useState(false);
   const [importing, setImporting] = useState(false);
   const [importResult, setImportResult] = useState<{ copied: string[]; kept: string[] } | null>(
     null,
   );
-
-  const refetch = (): Promise<unknown> => client.invalidateQueries({ queryKey: storageKey });
 
   const setPolicy = async (policy: StoragePolicy): Promise<void> => {
     await send<StoragePolicy>("PUT", "/api/storage/policy", policy);

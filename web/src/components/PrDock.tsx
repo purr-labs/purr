@@ -38,6 +38,7 @@ import type { PanelLayout, PanelState } from "../lib/panels.ts";
 import { parsePrRefKey } from "../lib/prRef.ts";
 import { persistPr, readPr } from "../lib/uiState.ts";
 import { closePanelById, prTabKey, setActivePanel, useUi } from "../store.ts";
+import { recordRender } from "../perfInstrumentation.ts";
 import { DiffPane } from "./DiffPane.tsx";
 import { BlobPane } from "./BlobPane.tsx";
 import { FindBar } from "./FindBar.tsx";
@@ -48,6 +49,9 @@ const purrTheme: DockviewTheme = { name: "purr", className: "dockview-theme-purr
 
 const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
   const panelId = props.api.id;
+  if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+    recordRender(`panel:${panelId}`);
+  }
   const findOpen = useUi((state) => !!state.find[panelId]?.open);
   return (
     <div
@@ -64,18 +68,23 @@ const DiffPanel = (props: IDockviewPanelProps): ReactNode => {
     </div>
   );
 };
-const BlobPanel = (props: IDockviewPanelProps): ReactNode => (
-  <div
-    style={{ height: "100%", width: "100%" }}
-    onPointerDownCapture={() => {
-      if (props.api.id && useUi.getState().panels.active !== props.api.id) {
-        setActivePanel(props.api.id);
-      }
-    }}
-  >
-    <BlobPane panelId={props.api.id} />
-  </div>
-);
+const BlobPanel = (props: IDockviewPanelProps): ReactNode => {
+  if (typeof __PURR_PERF__ !== "undefined" && __PURR_PERF__) {
+    recordRender(`panel:${props.api.id}`);
+  }
+  return (
+    <div
+      style={{ height: "100%", width: "100%" }}
+      onPointerDownCapture={() => {
+        if (props.api.id && useUi.getState().panels.active !== props.api.id) {
+          setActivePanel(props.api.id);
+        }
+      }}
+    >
+      <BlobPane panelId={props.api.id} />
+    </div>
+  );
+};
 
 const components = { diff: DiffPanel, blob: BlobPanel };
 
@@ -368,7 +377,7 @@ export const PrDock = ({ prKey }: { prKey: string }): ReactNode => {
             // panel dockview no longer has, which throws and aborts the
             // reconcile before this panel (often the layout's only one) is
             // ever added. Confirm the candidate still exists first.
-            const activeId = api.activePanel?.id;
+            const activeId = api.activePanel?.id ?? api.panels.at(-1)?.id;
             const reference = activeId && api.getPanel(activeId) ? activeId : undefined;
             const component = panel.kind === "blob" ? "blob" : "diff";
             if (reference) {

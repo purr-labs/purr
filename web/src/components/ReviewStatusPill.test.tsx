@@ -16,6 +16,7 @@ import * as actions from "../actions.ts";
 import { exactTime } from "../lib/time.ts";
 import { checksKey, mentionableKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
+import { projectChecks } from "../queries/checksMutations.ts";
 import { useUi } from "../store.ts";
 import { ReviewStatusPill } from "./ReviewStatusPill.tsx";
 
@@ -554,7 +555,7 @@ describe("ReviewStatusPill", () => {
       // guarantee this test is named for.
       fireEvent.click(button);
       fireEvent.click(button);
-      expect(posts()).toBe(1);
+      await waitFor(() => expect(posts()).toBe(1));
       release();
       await waitFor(() => expect(button.disabled).toBe(false));
       expect(posts()).toBe(1);
@@ -593,11 +594,11 @@ describe("ReviewStatusPill", () => {
       useUi.setState({ pr: { owner: "octo", repo: "purr", number: 8 } });
       await waitFor(() => expect(requestButton(container).disabled).toBe(false));
       fireEvent.click(requestButton(container));
-      expect(posts()).toBe(2);
+      await waitFor(() => expect(posts()).toBe(2));
       release();
     });
 
-    it("writes the refreshed checks payload into the cache and toasts on success", async () => {
+    it("projects the refreshed checks payload and toasts on success", async () => {
       const payload: PrChecksPayload = {
         ...emptyChecksPayload,
         review: reviewWith([reviewer({ login: "alice", state: "REQUESTED" })], {
@@ -614,7 +615,11 @@ describe("ReviewStatusPill", () => {
         "octouser",
       );
       fireEvent.click(requestButton(container));
-      await waitFor(() => expect(queryClient.getQueryData(checksKey(fixtureRef))).toEqual(payload));
+      await waitFor(() =>
+        expect(
+          projectChecks(queryClient, fixtureRef, queryClient.getQueryData(checksKey(fixtureRef))),
+        ).toEqual(payload),
+      );
       expect(useUi.getState().toast?.message).toBe("Review re-requested from alice");
     });
 

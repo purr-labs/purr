@@ -66,8 +66,14 @@ import {
   MERGE_METHOD_COPY,
   RESET_TO_DEFAULT,
 } from "../lib/mergeCopy.ts";
-import { mergeBoxKey, useMergeBox, useMergeOperations, useSession, useStatus } from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
+import {
+  mergeBoxKey,
+  useChecks,
+  useMergeBox,
+  useMergeOperations,
+  useSession,
+  useStatus,
+} from "../queries.ts";
 import { useUi } from "../store.ts";
 import { useGithubReachable } from "./OfflineIndicator.tsx";
 import { ButtonProgress } from "./Spinner.tsx";
@@ -276,6 +282,7 @@ const useMergeBoxUi = (
   };
 
   return {
+    // oxlint-disable-next-line purr/query-definitions -- MergeBoxUi component state, not a query definition
     ui: { ...own, busy, online, headMoved, refetching },
     set: (patch) => setOwn((current) => ({ ...current, ...patch })),
     expand,
@@ -355,6 +362,7 @@ export const MergeBox = (): ReactNode => {
   const drawerOpen = useUi((state) => state.drawerOpen);
   const session = useSession().data;
   const status = useStatus().data;
+  const checks = useChecks().data;
   const deleting = useInflight(pr ? deleteBranchKey(pr) : null);
   const autoMergeBusy = useInflight(pr ? autoMergeKey(pr) : null);
   const dequeueBusy = useInflight(pr ? dequeueKey(pr) : null);
@@ -368,7 +376,14 @@ export const MergeBox = (): ReactNode => {
   }, [focusNonce]);
 
   const query = useMergeBox({ open: conversationOpen });
-  const payload = query.data?.box ?? undefined;
+  const box = query.data?.box ?? undefined;
+  const payload = useMemo(
+    () =>
+      box && checks?.prState === "MERGED"
+        ? { ...box, prState: "MERGED" as const, gate: "merged" as const }
+        : box,
+    [box, checks?.prState],
+  );
   const operations = query.data?.operations ?? NO_OPERATIONS;
   // `isFetching`, not `isLoading`: a REFETCH of an already-loaded box is exactly
   // the case Confirm must not be live through (§4.3).
@@ -377,15 +392,16 @@ export const MergeBox = (): ReactNode => {
   // Refetch when the poller's `updatedAt` moves: a push, a check, a base merge,
   // anything that could change mergeability. Never on the 30s loop itself — the
   // box read costs a real GraphQL call (§4.1).
+  const boxClient = useQueryClient();
   const updatedAt = status?.updatedAt;
   const lastSeen = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (updatedAt === undefined || pr === null) return;
     if (lastSeen.current !== undefined && lastSeen.current !== updatedAt) {
-      void queryClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
+      void boxClient.invalidateQueries({ queryKey: mergeBoxKey(pr) });
     }
     lastSeen.current = updatedAt;
-  }, [updatedAt, pr]);
+  }, [updatedAt, pr, boxClient]);
 
   // The merge queue and auto-merge move without touching `updatedAt` (a position
   // change, an ejection, auto-merge cancelled elsewhere): the poller reports
@@ -395,7 +411,6 @@ export const MergeBox = (): ReactNode => {
   // `null` = a status with no revision yet; the first revision after it is a
   // change too (the box may have been read before the first queue batch).
   const queueKey = status === undefined ? undefined : (status.queueRevision ?? null);
-  const boxClient = useQueryClient();
   /** `undefined` until the first status is seen: that one is the baseline. */
   const lastQueueKey = useRef<string | null | undefined>(undefined);
   useEffect(() => {

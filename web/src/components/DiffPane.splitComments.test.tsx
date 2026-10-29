@@ -12,7 +12,7 @@ import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
 import type { ReviewThreadPayload, SessionPayload } from "@purr/api-types";
 
-import { marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import { diffKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -31,7 +31,6 @@ import {
 import { openNoteForm, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const PATH = "src/widget.ts";
 
 type Line = { type: string; oldNumber: number | null; newNumber: number | null; text: string };
@@ -86,10 +85,13 @@ const renderPane = (
     options.session ?? makeSession({ mode: "hidden" }),
   );
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(marksKey(fixtureRef, scope), makeMarks({}, { mode: "hidden" }));
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   queryClient.setQueryData(
-    ["diff", prKey, scope, PATH, 3, true],
+    marksKey(fixtureRef, "unbound", scope, "hidden"),
+    makeMarks({}, { mode: "hidden" }),
+  );
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", scope, PATH, 3, true),
     diffAt(queryClient, scope, options.diff ?? DIFF),
   );
   render(<DiffPane />, { wrapper });
@@ -373,6 +375,12 @@ describe("split view: a RIGHT GitHub thread placed on a deleted row", () => {
     vi.stubGlobal(
       "fetch",
       vi.fn((url: string) => {
+        if (url.includes("/review")) {
+          return Promise.resolve({
+            ok: true,
+            json: () => Promise.resolve(makeReview({ threads: [onDeleted] })),
+          });
+        }
         if (url.includes("/marks")) {
           return Promise.resolve({
             ok: true,

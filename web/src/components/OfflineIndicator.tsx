@@ -9,9 +9,10 @@
 // failure count) and refetches review data so the local chips resolve.
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { isArea } from "../queries/keys.ts";
 
-import { CONNECTIVITY_DEPENDENT_KEYS, connectivityKey, useConnectivity } from "../queries.ts";
-import { queryClient } from "../queryClient.ts";
+import { connectivityKey, useConnectivity } from "../queries.ts";
 import { toast, useUi } from "../store.ts";
 import { useWaitingForServer } from "../lib/reviewQueue.ts";
 import { Tooltip } from "./Tooltip.tsx";
@@ -37,13 +38,14 @@ export const CloudOffIcon = (): ReactNode => (
 
 /** `navigator.onLine`, live — plus an immediate server re-check on each flip. */
 export const useBrowserOnline = (): boolean => {
+  const client = useQueryClient();
   const [online, setOnline] = useState(() => navigator.onLine);
   useEffect(() => {
     const update = (): void => {
       setOnline(navigator.onLine);
       // The browser's word is a hint; the server's gh-based verdict is the
       // truth — ask it right away rather than waiting out the poll interval.
-      void queryClient.invalidateQueries({ queryKey: connectivityKey });
+      void client.invalidateQueries({ queryKey: connectivityKey });
     };
     window.addEventListener("online", update);
     window.addEventListener("offline", update);
@@ -51,7 +53,7 @@ export const useBrowserOnline = (): boolean => {
       window.removeEventListener("online", update);
       window.removeEventListener("offline", update);
     };
-  }, []);
+  }, [client]);
   return online;
 };
 
@@ -85,6 +87,7 @@ export const OfflineIndicator = ({
 }: {
   variant?: "pr" | "landing";
 } = {}): ReactNode => {
+  const client = useQueryClient();
   const connectivity = useConnectivity().data;
   // No data yet (first load) counts as online — no flash of a false chip. The
   // same verdict the merge box reads (see `useGithubReachable`).
@@ -105,11 +108,11 @@ export const OfflineIndicator = ({
       // Re-ask everything whose answer depended on GitHub being reachable. Without
       // this the landing's table and search box kept their offline results for
       // their full 60s staleTime after purr was demonstrably back.
-      for (const queryKey of CONNECTIVITY_DEPENDENT_KEYS) {
-        void queryClient.invalidateQueries({ queryKey });
-      }
+      void client.invalidateQueries({
+        predicate: (query) => query.meta?.recoverOnReconnect === true,
+      });
     }
-  }, [offline, outboxCount]);
+  }, [offline, outboxCount, client]);
 
   // A NEW completed replay (a lastSync we haven't seen this page load —
   // `undefined` start, so a stale result from before a reload never toasts)
@@ -130,7 +133,7 @@ export const OfflineIndicator = ({
     } else if (synced > 0) {
       toast(`Synced ${synced} pending comment${plural(synced)}`);
     }
-    void queryClient.invalidateQueries({ queryKey: ["review"] });
+    void client.invalidateQueries({ predicate: (query) => isArea(query.queryKey, "review") });
   }, [lastSync]);
 
   const pr = useUi((s) => s.pr);

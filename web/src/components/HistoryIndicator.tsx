@@ -20,18 +20,12 @@
 // invalidated and repaints exact data the moment the download completes.
 
 import { useEffect, useRef, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { ClonePayload, SessionClonePayload } from "@purr/api-types";
 
-import {
-  cancelCloneDeepen,
-  cloneKey,
-  invalidateHistoryDependentQueries,
-  startCloneDeepen,
-  useClone,
-  useSession,
-} from "../queries.ts";
+import { cancelCloneDeepen, cloneKey, startCloneDeepen, useClone, useSession } from "../queries.ts";
 import { formatBytes } from "../lib/storageFormat.ts";
-import { queryClient } from "../queryClient.ts";
+import { keyPr, prKey } from "../queries/keys.ts";
 import { useUi } from "../store.ts";
 import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
@@ -142,6 +136,7 @@ const shallowTooltip = (managed: boolean): string =>
     : "This clone is shallow; blame and file history may be incomplete.";
 
 export const HistoryIndicator = (): ReactNode => {
+  const client = useQueryClient();
   const pr = useUi((state) => state.pr);
   // THE polling observer for the clone route (see `useCloneHistory`): this chip
   // is mounted whenever a PR is open, which is also whenever any other view of
@@ -170,8 +165,8 @@ export const HistoryIndicator = (): ReactNode => {
   // "a session payload arrived" is both necessary and sufficient.
   useEffect(() => {
     if (repo === null || clone?.managed !== true || clone.history !== "shallow") return;
-    void queryClient.invalidateQueries({ queryKey: cloneKey(repo) });
-  }, [sessionUpdatedAt, repo, clone?.managed, clone?.history]);
+    void client.invalidateQueries({ queryKey: cloneKey(repo) });
+  }, [sessionUpdatedAt, repo, clone?.managed, clone?.history, client]);
 
   // Repaint annotated blame/history the moment the download finishes.
   const previous = useRef<string | null>(null);
@@ -179,9 +174,16 @@ export const HistoryIndicator = (): ReactNode => {
     const was = previous.current;
     previous.current = state;
     if (pr && was !== null && was !== "full" && state === "full") {
-      void invalidateHistoryDependentQueries(pr);
+      void client.invalidateQueries({
+        predicate: (query) =>
+          query.meta?.historyDependent === true &&
+          (keyPr(query.queryKey) === prKey(pr) ||
+            (query.queryKey[0] === "repo" &&
+              query.queryKey[1] === pr.owner &&
+              query.queryKey[2] === pr.repo)),
+      });
     }
-  }, [state, pr]);
+  }, [state, pr, client]);
 
   // The session's snapshot is from BUILD time; the clone route is live. Either
   // saying `full` hides the chip — otherwise a clone that finished while the

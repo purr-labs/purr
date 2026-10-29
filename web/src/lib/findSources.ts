@@ -3,8 +3,8 @@
 
 import type { DiffFile, DiffHunk, DiffResponse, FileView } from "@purr/api-types";
 
+import { cachedDiff, cachedSession, diffQuery } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
-import { cachedDiff, cachedSession } from "../queries.ts";
 import { effectiveContext, useUi, type UiState } from "../store.ts";
 import { collapsedSections } from "./collapsedSections.ts";
 import { cellText, findSegments, type FindFile } from "./find.ts";
@@ -57,6 +57,7 @@ export const readFindSources = (panelId: string): FindSources => {
   if (!pr) return { view, files: [] };
   const { path, dir } = panelPlace(state, panelId);
   const session = cachedSession(queryClient, pr);
+  const snapshotId = session?.snapshotId ?? "unbound";
   let shown: { path: string; fileView: FileView | null }[] = [];
   if (dir !== null) {
     if (session) {
@@ -78,7 +79,8 @@ export const readFindSources = (panelId: string): FindSources => {
   const files = shown.map(({ path: p, fileView }): FindSource => {
     if (collapsed?.has(p)) return none(p, "collapsed");
     if (fileView !== null && isGated(fileView, state.loadedLargeDiffs)) return none(p, "gated");
-    const cached = cachedDiff(pr, state.scope, p, context, state.hideWhitespace);
+    const def = diffQuery(pr, snapshotId, state.scope, p, context, state.hideWhitespace);
+    const cached = cachedDiff(def);
     if (!cached) return none(p, "missing");
     const model =
       reviewModel(panelId, p) ?? (panelId === "main" ? reviewModel(undefined, p) : undefined);

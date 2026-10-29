@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { RecentPr, SearchPrsPayload } from "@purr/api-types";
 
+import { bootKey, prSearchKey, recentPrsKey } from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { resetUi } from "../test/fixtures.tsx";
 import { openExclusiveModal, toggleExclusiveModal, useUi } from "../store.ts";
@@ -70,14 +71,14 @@ const renderSelector = ({
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["recent-prs"], { prs: recentPrs });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo });
+  client.setQueryData(recentPrsKey(), { prs: recentPrs });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo });
   for (const [key, payload] of Object.entries(searchPayloads)) {
     const spaceAt = key.indexOf(" ");
     const scope = spaceAt === -1 ? key : key.slice(0, spaceAt);
     const query = spaceAt === -1 ? "" : key.slice(spaceAt + 1);
     const full: SearchPrsPayload = { remote: { status: "ok" }, ...payload };
-    client.setQueryData(["pr-search", scope, query], full);
+    client.setQueryData(prSearchKey(scope, query), full);
   }
   render(
     <QueryClientProvider client={client}>
@@ -131,8 +132,8 @@ const renderDialogHarness = (): void => {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["recent-prs"], { prs: recents });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo: "faux-org/demo" });
+  client.setQueryData(recentPrsKey(), { prs: recents });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo: "faux-org/demo" });
   render(
     <QueryClientProvider client={client}>
       <DialogHarness />

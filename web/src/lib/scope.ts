@@ -92,6 +92,23 @@ export const rangeViewOf = (
   scope: string,
 ): RangeViewPayload | undefined => session?.ranges?.[scope];
 
+/** The server-owned resolution token for a scope, from the session or cached range view. */
+export const scopeResolutionOf = (
+  session: SessionPayload | SessionWithRanges | undefined,
+  scope: string,
+): string => {
+  if (!session) return "";
+  const parsed = parseScope(scope);
+  if (!parsed || parsed.kind === "head") return "";
+  if (parsed.kind === "commit") {
+    return session.commits?.find((c) => c.oid === parsed.oid)?.resolution ?? "";
+  }
+  if ("ranges" in session && session.ranges?.[scope]) {
+    return session.ranges[scope].resolution ?? "";
+  }
+  return "";
+};
+
 /** The files a range scope shows — empty until its view has been fetched. */
 export const rangeFilesOf = (session: SessionWithRanges, scope: string): FileView[] =>
   rangeViewOf(session, scope)?.files ?? [];

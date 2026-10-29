@@ -13,6 +13,7 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import {
+  useBoot,
   useCheckAnnotations,
   useChecks,
   useCommitDetail,
@@ -53,6 +54,8 @@ import { PrDetailsPopover } from "./PrDetailsPopover.tsx";
 import { SessionsMenu } from "./SessionsMenu.tsx";
 import { Spinner } from "./Spinner.tsx";
 import { Tooltip } from "./Tooltip.tsx";
+import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
+import { useElsewhere, type ElsewhereNotice } from "../queries/snapshot.ts";
 import { cx } from "../lib/cx.ts";
 import styles from "./Toolbar.module.css";
 
@@ -61,9 +64,11 @@ import styles from "./Toolbar.module.css";
  * activity. The button's accessible name stays the short "Refresh" /
  * "Refreshing…" — this longer, situational message lives in the tooltip only.
  */
-const refreshTitle = (
+export const refreshTitle = (
   status: { changed: boolean; headMoved: boolean; baseMoved: boolean } | undefined,
+  elsewhereNotice?: ElsewhereNotice | null,
 ): string => {
+  if (elsewhereNotice) return SNAPSHOT_CHANGED_NOTICE;
   if (status?.headMoved) return "New commits upstream — click to refresh (R)";
   if (status?.baseMoved) return "PR retargeted upstream — click to refresh (R)";
   if (status?.changed) return "PR updated upstream — click to refresh (R)";
@@ -128,6 +133,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const status = useStatus().data;
   const checks = useChecks().data;
   const activeRef = useUi((state) => state.pr);
+  const elsewhereNotice = useElsewhere(activeRef);
   const sidebarOpen = useUi((state) => state.sidebarOpen);
   const view = useUi((state) => state.view);
   const conversationOpen = useUi((state) => state.conversationOpen);
@@ -140,8 +146,8 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   const refreshing = useInflight(activeRef ? refreshKey(activeRef) : null);
   const pr = session?.pr;
   const summary = session?.summary;
-  const pendingCount = review ? pendingCommentCount(review.threads) : 0;
-  const conversationCount = review?.conversation.length ?? 0;
+  const pendingCount = review?.threads ? pendingCommentCount(review.threads) : 0;
+  const conversationCount = review?.conversation?.length ?? 0;
 
   // Progress computation
   let progressTooltip = "Files reviewed at head";
@@ -180,30 +186,46 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     toast(status.headMoved ? "New commits on this PR — refresh" : "PR retargeted — refresh");
   }, [activeRef, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
-  const stateChip = pr
-    ? prStatusChip(checks?.prState ?? pr.state, checks?.isDraft ?? pr.isDraft)
-    : null;
+  const boot = useBoot(false).data;
+  const host =
+    (activeRef && "host" in activeRef && typeof activeRef.host === "string"
+      ? activeRef.host
+      : undefined) ??
+    boot?.host ??
+    null;
+  const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
+  const effectivePrState = checks?.prState ?? activeIdentity?.state ?? pr?.state ?? null;
+  const effectiveIsDraft = checks?.isDraft ?? activeIdentity?.isDraft ?? pr?.isDraft ?? false;
+  const effectiveTitle = activeIdentity?.title ?? pr?.title ?? null;
+  const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
+  const repoUrl =
+    pr?.url.replace(/\/pull\/\d+.*$/, "") ??
+    (host && activeRef ? `https://${host}/${activeRef.owner}/${activeRef.repo}` : null);
+  const prUrl =
+    pr?.url ??
+    (host && activeRef
+      ? `https://${host}/${activeRef.owner}/${activeRef.repo}/pull/${activeRef.number}`
+      : null);
+  const displayNumber = pr?.number ?? (effectiveTitle ? activeRef?.number : null);
+
+  const stateChip = effectivePrState ? prStatusChip(effectivePrState, effectiveIsDraft) : null;
 
   const viewerLogin = session?.viewerLogin ?? null;
-  const effectivePrState = pr ? (checks?.prState ?? pr.state) : null;
   const reviewManagementLocked =
     viewerLogin === null || effectivePrState === "MERGED" || effectivePrState === "CLOSED";
-  const effectiveIsDraft = pr ? (checks?.isDraft ?? pr.isDraft) : false;
   const reviewRequiredApplies =
     effectivePrState !== "MERGED" && effectivePrState !== "CLOSED" && !effectiveIsDraft;
   const refreshLabel = refreshing ? "Refreshing…" : "Refresh";
 
   const [titleRef, titleTruncated] = useIsTruncated();
-  const repoLabel = session?.repo ?? (activeRef ? `${activeRef.owner}/${activeRef.repo}` : "");
-  const repoUrl = pr?.url.replace(/\/pull\/\d+.*$/, "") ?? null;
-  const activeIdentity = activeRef ? identities[prTabKey(activeRef)] : undefined;
+  const lifecycle = checks?.lifecycle ?? pr?.lifecycle;
   const stateChipTooltip =
-    pr && stateChip
+    stateChip && lifecycle
       ? lifecycleTooltip(
-          checks?.lifecycle ?? pr.lifecycle,
+          lifecycle,
           stateChip.kind,
           repoUrl,
-          mergedIntoLabel(checks?.lifecycle ?? pr.lifecycle, activeIdentity?.stack),
+          mergedIntoLabel(lifecycle, activeIdentity?.stack),
         )
       : null;
 
@@ -535,13 +557,33 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             </button>
           )}
 
-          {pr ? (
-            titleTruncated ? (
-              <Tooltip content={pr.title}>
+          {effectiveTitle ? (
+            prUrl ? (
+              titleTruncated ? (
+                <Tooltip content={effectiveTitle}>
+                  <a
+                    ref={titleRef}
+                    className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
+                    href={prUrl}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {repoLabel ? (
+                      <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>
+                        {repoLabel}{" "}
+                      </span>
+                    ) : null}
+                    <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
+                    <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                      {effectiveTitle}
+                    </span>
+                  </a>
+                </Tooltip>
+              ) : (
                 <a
                   ref={titleRef}
                   className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
-                  href={pr.url}
+                  href={prUrl}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -550,24 +592,25 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
                       {repoLabel}{" "}
                     </span>
                   ) : null}
-                  <span className={cx("pr-number", styles["pr-number"])}>#{pr.number}</span>
-                  <span className={cx("pr-title-text", styles["pr-title-text"])}>{pr.title}</span>
+                  <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
+                  <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                    {effectiveTitle}
+                  </span>
                 </a>
-              </Tooltip>
+              )
             ) : (
-              <a
+              <span
                 ref={titleRef}
                 className={cx("pr-title tb-title", styles["pr-title"], styles["tb-title"])}
-                href={pr.url}
-                target="_blank"
-                rel="noreferrer"
               >
                 {repoLabel ? (
                   <span className={cx("pr-repo-muted", styles["pr-repo-muted"])}>{repoLabel} </span>
                 ) : null}
-                <span className={cx("pr-number", styles["pr-number"])}>#{pr.number}</span>
-                <span className={cx("pr-title-text", styles["pr-title-text"])}>{pr.title}</span>
-              </a>
+                <span className={cx("pr-number", styles["pr-number"])}>#{displayNumber}</span>
+                <span className={cx("pr-title-text", styles["pr-title-text"])}>
+                  {effectiveTitle}
+                </span>
+              </span>
             )
           ) : (
             <span
@@ -575,7 +618,9 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
               role="status"
               aria-live="polite"
             >
-              <span className={cx("pr-number", styles["pr-number"])}>#—</span>
+              <span className={cx("pr-number", styles["pr-number"])}>
+                #{displayNumber !== null ? displayNumber : "—"}
+              </span>
               <span className={cx("pr-title-text", styles["pr-title-text"])}>
                 <Spinner size="sm" />
                 Loading…
@@ -661,7 +706,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
         </Tooltip>
 
         {/* Refresh with drift dot (R) */}
-        <Tooltip content={refreshTitle(status)}>
+        <Tooltip content={refreshTitle(status, elsewhereNotice)}>
           <button
             type="button"
             className={cx(
@@ -672,10 +717,11 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
             disabled={refreshing}
             aria-busy={refreshing || undefined}
             aria-label={refreshLabel}
+            title={refreshTitle(status, elsewhereNotice)}
             onClick={() => void refresh()}
           >
             <SyncIcon />
-            {status?.changed && (
+            {(status?.changed || Boolean(elsewhereNotice)) && (
               <span className={cx("refresh-dot", styles["refresh-dot"])} aria-hidden="true" />
             )}
           </button>

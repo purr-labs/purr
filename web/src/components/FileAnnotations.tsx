@@ -8,12 +8,11 @@ import type {
 } from "@purr/api-types";
 import { useUi } from "../store.ts";
 import {
-  fetchDependencyInsight,
-  dependencyInsightKey,
+  dependencyInsightQuery,
   useCheckAnnotations,
+  useConsumerSession,
   useDependencyChanges,
   useDependencyScreens,
-  useSession,
 } from "../queries.ts";
 import { annotationPathInView } from "../lib/threadPlacement.ts";
 import {
@@ -54,6 +53,8 @@ const EMPTY_COUNTS: FileAnnotationCounts = {
   hasSummary: false,
 };
 
+const EMPTY_INSIGHT_MAP = new Map<string, DependencyInsightPayload>();
+
 export const FileAnnotationsProvider = ({
   scope,
   children,
@@ -62,7 +63,7 @@ export const FileAnnotationsProvider = ({
   children: ReactNode;
 }): ReactNode => {
   const pr = useUi((state) => state.pr);
-  const session = useSession().data;
+  const session = useConsumerSession(pr);
   const showCiAnnotations = useUi((state) => state.showCiAnnotations);
   const showDependencyInsights = useUi((state) => state.showDependencyInsights);
 
@@ -80,15 +81,17 @@ export const FileAnnotationsProvider = ({
   }, [showDependencyInsights, depItems]);
 
   /* oxlint-disable @tanstack/query/exhaustive-deps */
-  const manifestInsightMap = useQueries({
-    queries: manifestItems.map((item) => ({
-      queryKey: dependencyInsightKey(item.lookup!, item.previousLookup),
-      enabled: showDependencyInsights && pr !== null,
-      queryFn: () => fetchDependencyInsight(pr!, item.lookup!, item.previousLookup),
-      retry: false,
-      staleTime: 10 * 60 * 1000,
-    })),
-    combine: (results) => {
+  const manifestQueries = useMemo(
+    () =>
+      manifestItems.map((item) => ({
+        ...dependencyInsightQuery(item.lookup!, item.previousLookup, { ref: pr }),
+        enabled: showDependencyInsights && pr !== null,
+      })),
+    [manifestItems, showDependencyInsights, pr?.owner, pr?.repo, pr?.number],
+  );
+  const combineManifestInsights = useCallback(
+    (results: readonly { data: DependencyInsightPayload | undefined }[]) => {
+      if (manifestItems.length === 0) return EMPTY_INSIGHT_MAP;
       const map = new Map<string, DependencyInsightPayload>();
       for (let i = 0; i < manifestItems.length; i++) {
         const item = manifestItems[i]!;
@@ -97,8 +100,14 @@ export const FileAnnotationsProvider = ({
           map.set(item.id, data);
         }
       }
-      return map;
+      return map.size === 0 ? EMPTY_INSIGHT_MAP : map;
     },
+    [manifestItems],
+  );
+  const manifestInsightMap = useQueries({
+    queries: manifestQueries,
+    combine: combineManifestInsights,
+    subscribed: showDependencyInsights && pr !== null && manifestQueries.length > 0,
   });
   /* oxlint-enable @tanstack/query/exhaustive-deps */
 
@@ -223,9 +232,11 @@ export const useFileAnnotations = (
   };
 };
 
+const EMPTY_COUNTS_MAP = new Map<string, FileAnnotationCounts>();
+
 export const useFileAnnotationCounts = (): ReadonlyMap<string, FileAnnotationCounts> => {
   const ctx = useContext(FileAnnotationsContext);
-  return ctx?.countsByPath ?? new Map();
+  return ctx?.countsByPath ?? EMPTY_COUNTS_MAP;
 };
 
 export const useDependencyScreenFor = (item: DependencyChangeItem): DependencyScreen | null => {

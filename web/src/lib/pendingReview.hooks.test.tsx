@@ -68,14 +68,15 @@ describe("useMarks with pending line writes", () => {
   it("a check elsewhere keeps the same marks object, and a file the line write did not touch keeps its own", () => {
     resetUi({ pr: fixtureRef, routeSettled: true, scope: "head" });
     const untouched = { newLines: [7], oldLines: [] };
+    const session = makeSession();
+    queryClient.setQueryData(sessionKey(fixtureRef), session);
     queryClient.setQueryData<MarksPayload>(
-      marksKey(fixtureRef, "head"),
+      marksKey(fixtureRef, "unbound", "head", "shown"),
       makeMarks(
         { "a.ts": { newLines: [1], oldLines: [] }, "b.ts": untouched },
         { base: "base-sha", head: "head-sha" },
       ),
     );
-    const session = makeSession();
     addPending(fixtureRef, {
       scope: "head",
       revs: scopeRevs(session, "head"),

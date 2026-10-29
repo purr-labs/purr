@@ -1,0 +1,96 @@
+import { createContext, useContext, useMemo } from "react";
+import {
+  useQuery,
+  type DefaultError,
+  type NotifyOnChangeProps,
+  type UseQueryResult,
+} from "@tanstack/react-query";
+import type { PrRefPayload, ReviewPayload } from "@purr/api-types";
+import { api } from "../api.ts";
+import { prPath } from "../lib/prRef.ts";
+import { defineQuery, type QueryDef } from "./define.ts";
+import { reviewDisabledKey, reviewKey } from "./keys.ts";
+import { useRoutedPr } from "./session.ts";
+import { useAccountRevision } from "./account.ts";
+import { useReviewProjection } from "./reviewMutations.ts";
+
+export const ReviewContext = createContext<ReviewPayload | undefined>(undefined);
+const emptyRef: PrRefPayload = { owner: "", repo: "", number: 0 };
+const emptyReview: ReviewPayload = { pending: null, threads: [], conversation: [], timeline: [] };
+
+/* oxlint-disable typescript/no-unsafe-type-assertion */
+const reviewSuccessQuery = (review: ReviewPayload): UseQueryResult<ReviewPayload> =>
+  ({
+    data: review,
+    status: "success",
+    fetchStatus: "idle",
+    isSuccess: true,
+    isPending: false,
+    isLoading: false,
+    isError: false,
+    error: null,
+    refetch: () => Promise.resolve({ data: review } as unknown as UseQueryResult<ReviewPayload>),
+  }) as unknown as UseQueryResult<ReviewPayload>;
+/* oxlint-enable typescript/no-unsafe-type-assertion */
+
+/**
+ * The PR's native review data: pending review, threads, conversation. A
+ * failure surfaces as the query's error state — components must show it
+ * rather than pretend the PR has no threads (an empty payload would hide a
+ * real pending review, and submitting against it could split the review).
+ * Big payloads stay in React Query's in-memory cache only; nothing here is
+ * persisted client-side.
+ */
+// This answer uses opaque process stamps for mutation retirement.
+export const reviewQuery = (
+  ref: PrRefPayload,
+): QueryDef<ReviewPayload, DefaultError, ReturnType<typeof reviewKey>> =>
+  defineQuery({
+    class: "on-demand",
+    account: "viewer",
+    recoverOnReconnect: true,
+    route: "GET review",
+    queryKey: reviewKey(ref),
+    queryFn: ({ signal }): Promise<ReviewPayload> =>
+      api<ReviewPayload>(`${prPath(ref)}/review`, { signal }),
+  });
+
+const NO_NOTIFY_PROPS: NotifyOnChangeProps = [];
+const DISABLED_REVIEW_QUERY_OPTIONS = {
+  queryKey: reviewDisabledKey(),
+  queryFn: (): Promise<ReviewPayload> => Promise.reject(new Error("no PR open")),
+  enabled: false,
+  subscribed: false,
+  notifyOnChangeProps: NO_NOTIFY_PROPS,
+};
+
+/* oxlint-disable @tanstack/query/no-rest-destructuring */
+export const useReview = (): UseQueryResult<ReviewPayload> => {
+  const reviewFromContext = useContext(ReviewContext);
+  const account = useAccountRevision();
+  const pr = useRoutedPr();
+  const isEnabled = pr !== null && reviewFromContext === undefined;
+  const queryOptions = useMemo(
+    () =>
+      isEnabled && pr
+        ? {
+            ...reviewQuery(pr),
+            enabled: true,
+          }
+        : DISABLED_REVIEW_QUERY_OPTIONS,
+    [isEnabled, pr?.owner, pr?.repo, pr?.number, account],
+  );
+  const queryResult = useQuery(queryOptions);
+  const displayed = useReviewProjection(
+    pr ?? emptyRef,
+    queryResult.data ?? emptyReview,
+    reviewFromContext === undefined,
+  );
+  const contextResult = useMemo(
+    () => (reviewFromContext !== undefined ? reviewSuccessQuery(reviewFromContext) : undefined),
+    [reviewFromContext],
+  );
+  if (contextResult) return contextResult;
+  if (queryResult.data !== undefined) return { ...queryResult, data: displayed };
+  return queryResult;
+};

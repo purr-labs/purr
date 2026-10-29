@@ -1,3 +1,4 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -9,13 +10,14 @@ import {
   waitFor,
   type RenderResult,
 } from "@testing-library/react";
-import type { ReactElement, ReactNode } from "react";
+import { createElement, type ReactElement, type ReactNode } from "react";
 import type {
   HighlightPayload,
   NotesPayload,
   RangeViewPayload,
   ReviewPayload,
   SessionPayload,
+  WhitespaceMode,
 } from "@purr/api-types";
 
 import { commentKey, fileCommentKey } from "../lib/inflight.ts";
@@ -24,6 +26,7 @@ import { highlight } from "../highlight.ts";
 import {
   highlightKey,
   marksKey,
+  marksPrefix,
   movedSinceReviewKey,
   movesKey,
   notesKey,
@@ -31,6 +34,9 @@ import {
   sessionKey,
   checkAnnotationsKey,
   dependencyChangesKey,
+  diffKey,
+  movesQuery,
+  sessionQuery,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import * as appActions from "../actions.ts";
@@ -60,6 +66,9 @@ import {
   resetUi,
   seedSession,
   diffAt,
+  expectNoMutations,
+  getSeededReview,
+  setSeededReview,
 } from "../test/fixtures.tsx";
 import {
   closePanelById,
@@ -69,6 +78,10 @@ import {
   setWrap,
   useUi,
 } from "../store.ts";
+const testMarksKey = (scope: string, ws?: WhitespaceMode) => {
+  const mode = ws ?? (useUi.getState().hideWhitespace ? "hidden" : "shown");
+  return marksKey(fixtureRef, "unbound", scope, mode);
+};
 import {
   cleanupGutterDrag,
   CommentBody,
@@ -76,9 +89,6 @@ import {
   openComposer,
   ScopeContextBanner,
 } from "./DiffPane.tsx";
-
-/** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
-const prKey = "octo/purr#7";
 
 /** A recorded `fetch` call aimed at the review-comments route (edits, deletes,
  * posts) — as opposed to the tab layout's debounced persistence, which also
@@ -128,10 +138,13 @@ const renderDiffPane = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
+  queryClient.setQueryData(sessionKey(fixtureRef), session);
   seedSession(client, fixtureRef, session);
+  setSeededReview(fixtureRef, review);
+  queryClient.setQueryData(reviewKey(fixtureRef), review);
   client.setQueryData(reviewKey(fixtureRef), review);
-  client.setQueryData(notesKey(fixtureRef), notes);
-  client.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+  client.setQueryData(notesKey(fixtureRef, "unbound"), notes);
+  client.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -139,16 +152,16 @@ const renderDiffPane = (
     skippedFiles: 0,
     skippedPaths: [],
   });
-  client.setQueryData(movedSinceReviewKey(fixtureRef), {
+  client.setQueryData(movedSinceReviewKey(fixtureRef, "unbound"), {
     moves: [],
     pending: false,
     incomplete: false,
   });
-  client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-  client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-  client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  client.setQueryData(testMarksKey("head"), emptyMarks);
+  client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  client.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
   client.setQueryData(
-    dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+    dependencyChangesKey(fixtureRef, "unbound", "head", session.base, session.head),
     emptyDependencyChanges,
   );
   // Each payload names the blob it answers for, which the fixture's diff names too.
@@ -164,12 +177,17 @@ const renderDiffPane = (
       highlightData.head,
     );
   }
-  client.setQueryData(["diff", prKey, "head", path, 3, true], diffData);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, true), diffData);
+  client.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), diffData);
   const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
     <QueryClientProvider client={client}>{children}</QueryClientProvider>
   );
   return render(<DiffPane />, { wrapper });
 };
+
+// Transient failures settle after the production quick-retry window.
+configureTestingLibrary({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("DiffPane whitespace-only empty state", () => {
   beforeEach(() =>
@@ -257,9 +275,9 @@ describe("DiffPane error state", () => {
     const session = makeSession();
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), emptyMarks);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
     client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
     client.setQueryData(
       dependencyChangesKey(fixtureRef, "head", session.base, session.head),
@@ -349,15 +367,13 @@ describe("DiffPane error state", () => {
       return new Response(JSON.stringify({}), { status: 200 });
     });
 
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity } },
-    });
+    const client = queryClient;
     const session = makeSession();
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    client.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), emptyMarks);
+    client.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
     client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
     client.setQueryData(
       dependencyChangesKey(fixtureRef, "head", session.base, session.head),
@@ -550,7 +566,7 @@ describe("DiffPane single-file loading", () => {
     });
     seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     // The diff query itself is deliberately left unseeded — its fetch hangs
     // (the stubbed `fetch` above never resolves), so `FileDiffBody` is in
     // its `diff.isPending` branch for the life of this test.
@@ -650,8 +666,14 @@ describe("DiffPane file-level threads", () => {
     // No pending review in this fixture, so the review-mode button reads
     // "Start a review" (see ComposerRow's identical label flip).
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    const [, init] = fetchSpy.mock.calls[0]!;
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.anything(),
+      ),
+    );
+    const postCall = fetchSpy.mock.calls.find(([url]) => url.includes("/review/comments"))!;
+    const [, init] = postCall;
     if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
     const body: unknown = JSON.parse(init.body);
     expect(body).toEqual({
@@ -674,8 +696,14 @@ describe("DiffPane file-level threads", () => {
     const textarea = screen.getByPlaceholderText("Leave a comment on the whole file…");
     fireEvent.change(textarea, { target: { value: "single-comment note" } });
     fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalled());
-    const [, init] = fetchSpy.mock.calls[0]!;
+    await waitFor(() =>
+      expect(fetchSpy).toHaveBeenCalledWith(
+        expect.stringContaining("/review/comments"),
+        expect.anything(),
+      ),
+    );
+    const postCall = fetchSpy.mock.calls.find(([url]) => url.includes("/review/comments"))!;
+    const [, init] = postCall;
     if (typeof init?.body !== "string") throw new Error("expected a JSON string body");
     const body: unknown = JSON.parse(init.body);
     expect(body).toEqual({
@@ -710,7 +738,7 @@ describe("DiffPane file-level threads", () => {
     const submit = screen.getByRole("button", { name: "Start a review" });
     fireEvent.click(submit);
     fireEvent.click(submit);
-    expect(commentPosts(spy)).toBe(1);
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
     release();
     await waitFor(() => expect(useUi.getState().fileComposerPath).toBeNull());
     expect(commentPosts(spy)).toBe(1);
@@ -730,10 +758,11 @@ describe("DiffPane file-level threads", () => {
       true,
     );
     fireEvent.click(screen.getByRole("button", { name: "Start a review" }));
-    expect(commentPosts(spy)).toBe(1);
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
     const posting = await screen.findByRole("button", { name: "Posting…" });
     expect(posting.hasAttribute("disabled")).toBe(true);
-    const sentBody = spy.mock.calls[0]?.[1]?.body;
+    const postCall = spy.mock.calls.find(([url]) => url.includes("/review/comments"));
+    const sentBody = postCall?.[1]?.body;
     expect(typeof sentBody === "string" ? JSON.parse(sentBody) : {}).toMatchObject({
       subjectType: "FILE",
       mode: "single",
@@ -1191,8 +1220,18 @@ describe("DiffPane note chip popover dismissal", () => {
 
 /** A fetch stub answering any review mutation with an empty review payload. */
 const stubReviewFetch = (): ReturnType<typeof vi.fn> => {
-  const fetchSpy = vi.fn(() =>
-    Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
+  const fetchSpy = vi.fn((_url: string, init?: RequestInit) =>
+    Promise.resolve({
+      ok: true,
+      json: () =>
+        Promise.resolve(
+          (init?.method ?? "GET") === "GET"
+            ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+                getSeededReview(fixtureRef) ??
+                emptyReview)
+            : emptyReview,
+        ),
+    }),
   );
   vi.stubGlobal("fetch", fetchSpy);
   return fetchSpy;
@@ -1394,7 +1433,7 @@ describe("DiffPane comment editing", () => {
     fireEvent.click(screen.getByText("Edit"));
     fireEvent.click(screen.getByText("Cancel"));
     expect(screen.getByText("a comment")).toBeTruthy();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
   });
 
   // SHOULD-FIX 3: `CommentEditor` (shared by the diff view AND the review
@@ -1444,7 +1483,7 @@ describe("DiffPane comment editing", () => {
     fireEvent.change(textarea, { target: { value: "abandoned edit" } });
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.getByText("a comment")).toBeTruthy(); // back to the read view, unsaved
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
     expect(useUi.getState().drawerOpen).toBe(false);
   });
 });
@@ -1722,11 +1761,12 @@ describe("DiffPane single-comment composer", () => {
     renderDiffPane(DIFF_WITH_CONTEXT);
     act(() => openComposer("RIGHT", 7));
     let resolveFetch!: (value: unknown) => void;
-    const fetchSpy = vi.fn(
-      () =>
-        new Promise((resolve) => {
-          resolveFetch = resolve;
-        }),
+    const fetchSpy = vi.fn((url: string) =>
+      url.includes("/review/comments")
+        ? new Promise((resolve) => {
+            resolveFetch = resolve;
+          })
+        : Promise.resolve({ ok: true, json: () => Promise.resolve({}) }),
     );
     vi.stubGlobal("fetch", fetchSpy);
     fireEvent.change(screen.getByPlaceholderText("Leave a comment…"), {
@@ -1735,9 +1775,10 @@ describe("DiffPane single-comment composer", () => {
     const button = screen.getByRole("button", { name: "Start a review" });
     fireEvent.click(button);
     fireEvent.click(button); // an impatient double-click
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(fetchSpy.mock.calls.filter(isReviewCommentCall)).toHaveLength(1));
     resolveFetch({ ok: true, json: () => Promise.resolve(emptyReview) });
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
+    expect(fetchSpy.mock.calls.filter(isReviewCommentCall)).toHaveLength(1);
   });
 });
 
@@ -1790,7 +1831,7 @@ describe("DiffPane thread reply composer", () => {
     fireEvent.change(textarea, { target: { value: "never mind" } });
     fireEvent.keyDown(textarea, { key: "Escape" });
     expect(screen.queryByPlaceholderText("Reply…")).toBeNull();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
     expect(useUi.getState().drawerOpen).toBe(false);
   });
 });
@@ -1830,7 +1871,7 @@ describe("DiffPane delete confirmation", () => {
     fireEvent.click(screen.getByText("Delete"));
     expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Delete" })).toBeTruthy();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
   });
 
   it("confirming the armed button deletes", async () => {
@@ -1856,7 +1897,7 @@ describe("DiffPane delete confirmation", () => {
     fireEvent.keyDown(document, { key: "Escape" });
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
     expect(screen.getByText("Delete")).toBeTruthy();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
   });
 
   it("Cancel disarms the confirmation without deleting", () => {
@@ -1865,7 +1906,7 @@ describe("DiffPane delete confirmation", () => {
     fireEvent.click(screen.getByText("Delete"));
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("button", { name: "Cancel" })).toBeNull();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expectNoMutations(fetchSpy);
   });
 });
 
@@ -3703,11 +3744,18 @@ const heldPost = (): { spy: FetchSpy; release: () => void } => {
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  const spy: FetchSpy = vi.fn((url: string) =>
-    url.includes("/review/comments")
-      ? held.then(() => ({ ok: true, json: () => Promise.resolve(emptyReview) }))
-      : Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) }),
-  );
+  const spy: FetchSpy = vi.fn((url: string, init?: RequestInit) => {
+    if (url.includes("/review/comments")) {
+      return held.then(() => ({ ok: true, json: () => Promise.resolve(emptyReview) }));
+    }
+    const isGet = (init?.method ?? "GET") === "GET";
+    const payload = isGet
+      ? (queryClient.getQueryData(reviewKey(fixtureRef)) ??
+        getSeededReview(fixtureRef) ??
+        emptyReview)
+      : emptyReview;
+    return Promise.resolve({ ok: true, json: () => Promise.resolve(payload) });
+  });
   return { spy, release: () => release() };
 };
 
@@ -3738,7 +3786,7 @@ describe("DiffPane composer in-flight guard", () => {
     fireEvent.click(submit);
     // The second half of the double-click, while the POST is still open.
     fireEvent.click(submit);
-    expect(commentPosts(spy)).toBe(1);
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
     release();
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
     expect(commentPosts(spy)).toBe(1);
@@ -3754,9 +3802,10 @@ describe("DiffPane composer in-flight guard", () => {
     openWithBody("just once, please");
     fireEvent.click(startReview());
     fireEvent.click(screen.getByRole("button", { name: "Add single comment" }));
-    expect(commentPosts(spy)).toBe(1);
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
     // The mode that actually went out is the one the FIRST click chose.
-    const sentBody = spy.mock.calls[0]?.[1]?.body;
+    const postCall = spy.mock.calls.find(([url]) => url.includes("/review/comments"));
+    const sentBody = postCall?.[1]?.body;
     expect(typeof sentBody === "string" ? JSON.parse(sentBody) : {}).toMatchObject({
       mode: "review",
     });
@@ -3787,7 +3836,7 @@ describe("DiffPane composer in-flight guard", () => {
     fireEvent.change(textarea, { target: { value: "keyboard submit" } });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
     fireEvent.keyDown(textarea, { key: "Enter", metaKey: true });
-    expect(commentPosts(spy)).toBe(1);
+    await waitFor(() => expect(commentPosts(spy)).toBe(1));
     release();
     await waitFor(() => expect(useUi.getState().composer).toBeNull());
   });
@@ -3807,12 +3856,24 @@ describe("DiffPane scroll memory keyed by content", () => {
     });
     seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     for (const scope of ["head", "c1oid"]) {
-      client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
-      client.setQueryData(["diff", prKey, scope, "README.md", 3, true], DIFF_WITH_CONTEXT);
-      client.setQueryData(["diff", prKey, scope, "src/widget.ts", 3, false], DIFF_WITH_CONTEXT);
-      client.setQueryData(["diff", prKey, scope, "README.md", 3, false], DIFF_WITH_CONTEXT);
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", scope, "src/widget.ts", 3, true),
+        DIFF_WITH_CONTEXT,
+      );
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", scope, "README.md", 3, true),
+        DIFF_WITH_CONTEXT,
+      );
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", scope, "src/widget.ts", 3, false),
+        DIFF_WITH_CONTEXT,
+      );
+      client.setQueryData(
+        diffKey(fixtureRef, "unbound", scope, "README.md", 3, false),
+        DIFF_WITH_CONTEXT,
+      );
     }
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -4083,9 +4144,8 @@ describe("DiffPane scroll memory keyed by content", () => {
   };
 
   const renderRangeScope = (rangeOverrides: Partial<RangeViewPayload> = {}): QueryClient => {
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
+    const client = queryClient;
+    client.clear();
     activeClient = client;
     const session: SessionWithRanges = {
       ...makeSession({
@@ -4097,8 +4157,11 @@ describe("DiffPane scroll memory keyed by content", () => {
     };
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, RANGE, "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", RANGE, "src/widget.ts", 3, true),
+      DIFF_WITH_CONTEXT,
+    );
     resetUi({ scope: RANGE, path: "src/widget.ts", hideWhitespace: true, booted: true });
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -4135,16 +4198,15 @@ describe("DiffPane scroll memory keyed by content", () => {
       const beforeTop = before?.getBoundingClientRect().top;
 
       await act(async () => {
-        handleScopeBaselineChanged(
-          JSON.stringify({ ...fixtureRef, scope: RANGE, from: NEW_LEFT }),
-          client,
-        );
+        handleScopeBaselineChanged(JSON.stringify({ ...fixtureRef, scope: RANGE, from: NEW_LEFT }));
         await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
       });
       // Every frame between the event and the refetch landing: the old
       // content stays mounted, nothing blanks.
       expect(focused()).toBe(before);
-      expect(client.getQueryData(["diff", prKey, RANGE, "src/widget.ts", 3, true])).toBeDefined();
+      expect(
+        client.getQueryData(diffKey(fixtureRef, "unbound", RANGE, "src/widget.ts", 3, true)),
+      ).toBeDefined();
       await act(async () => {
         await vi.runAllTimersAsync();
       });
@@ -4485,8 +4547,8 @@ describe("reverted file banner", () => {
     });
     seedSession(client, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(movesKey(fixtureRef, "commit1"), {
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(movesKey(fixtureRef, "unbound", "commit1"), {
       // Detected between the commit's own sides, as the server resolves them.
       base: baseCommit.left,
       head: "commit1",
@@ -4496,7 +4558,7 @@ describe("reverted file banner", () => {
       skippedPaths: [],
     });
     client.setQueryData(
-      ["diff", prKey, "commit1", "temp.png", 3, true],
+      diffKey(fixtureRef, "unbound", "commit1", "temp.png", 3, true),
       diffAt(client, "commit1", {
         files: [
           {
@@ -4557,12 +4619,18 @@ describe("adding comments on inactive left split panes in multiple split panes",
     seedSession(queryClient, fixtureRef, session);
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
-    client.setQueryData(["diff", prKey, "head", "src/other.ts", 3, true], DIFF_WITH_CONTEXT);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      DIFF_WITH_CONTEXT,
+    );
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/other.ts", 3, true),
+      DIFF_WITH_CONTEXT,
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -4744,8 +4812,11 @@ describe("adding comments on inactive left split panes in multiple split panes",
     });
     seedSession(client, fixtureRef, makeSession());
     client.setQueryData(reviewKey(fixtureRef), emptyReview);
-    client.setQueryData(notesKey(fixtureRef), emptyNotes);
-    client.setQueryData(["diff", prKey, "head", "src/widget.ts", 3, true], DIFF_WITH_CONTEXT);
+    client.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    client.setQueryData(
+      diffKey(fixtureRef, "unbound", "head", "src/widget.ts", 3, true),
+      DIFF_WITH_CONTEXT,
+    );
 
     const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
       <QueryClientProvider client={client}>{children}</QueryClientProvider>
@@ -5037,6 +5108,7 @@ describe("ScopeContextBanner", () => {
     const fromSha = "a".repeat(40);
     const toSha = "b".repeat(40);
     const scope = `${fromSha}..${toSha}`;
+    resetUi({ scope });
     const session = {
       ...makeSession({
         commits: [
@@ -5072,6 +5144,7 @@ describe("ScopeContextBanner", () => {
     const fromSha = "a".repeat(40);
     const toSha = "b".repeat(40);
     const scope = `${fromSha}..${toSha}`;
+    resetUi({ scope });
     const session = {
       ...makeSession({
         commits: [
@@ -5188,5 +5261,96 @@ describe("a line blame lives as long as its row", () => {
       useUi.setState({ path: "README.md" });
     });
     await waitFor(() => expect(useUi.getState().blamePanelOpen).toBe(false));
+  });
+
+  it("moves context updates its error after a fast failed refetch", async () => {
+    const one = "a".repeat(40);
+    const two = "b".repeat(40);
+    const path = "src/widget.ts";
+    const pr = fixtureRef;
+    resetUi({ pr, scope: one, path, booted: true, hideWhitespace: false, view: "unified" });
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    const file = makeFile(path);
+    client.setQueryData(
+      sessionQuery(pr).queryKey,
+      makeSession({
+        snapshotId: "A",
+        commits: [makeCommit({ oid: one, files: [file] }), makeCommit({ oid: two, files: [file] })],
+      }),
+    );
+    client.setQueryData(reviewKey(pr), emptyReview);
+    client.setQueryData(notesKey(pr, "A"), emptyNotes);
+    const diff = {
+      files: [
+        {
+          path,
+          displayPath: path,
+          oldPath: path,
+          oldBlob: null,
+          newBlob: null,
+          status: "modified" as const,
+          binary: false,
+          additions: 1,
+          deletions: 0,
+          hunks: [
+            {
+              header: "",
+              oldStart: 1,
+              newStart: 1,
+              lines: [{ type: "add" as const, oldNumber: null, newNumber: 1, text: "x" }],
+            },
+          ],
+        },
+      ],
+      revs: { left: "base-sha", right: "head-sha" },
+      whitespaceOnly: false,
+    };
+    for (const [scope, message] of [
+      [one, "first-error"],
+      [two, "second-error"],
+    ] as const) {
+      client.setQueryData(diffKey(pr, "A", scope, path, 3, false), diff);
+      client.setQueryData(marksKey(pr, "A", scope, "shown"), emptyMarks);
+      await client
+        .fetchQuery({
+          ...movesQuery(pr, "A", scope),
+          queryFn: async () => {
+            throw new Error(message);
+          },
+          retry: false,
+        })
+        .catch(() => {});
+    }
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(JSON.stringify({}), { status: 200 })),
+    );
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const w = ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children);
+    const h = render(createElement(DiffPane), { wrapper: w });
+    try {
+      await waitFor(() => expect(screen.queryByText(/first-error/)).not.toBeNull());
+      await act(async () => {
+        await client
+          .fetchQuery({
+            ...movesQuery(pr, "A", one),
+            queryFn: async () => {
+              throw new Error("second-error");
+            },
+            retry: false,
+            staleTime: 0,
+          })
+          .catch(() => {});
+      });
+      await waitFor(() => expect(screen.queryByText(/second-error/)).not.toBeNull());
+    } finally {
+      h.unmount();
+      cleanup();
+      client.clear();
+      vi.unstubAllGlobals();
+    }
   });
 });

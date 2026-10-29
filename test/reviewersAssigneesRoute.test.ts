@@ -16,7 +16,7 @@ import type { Server } from "node:http";
 import { fakeGitHub, type FakeGitHub } from "./helpers/fakeGitHub.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import { writeStateFile } from "./helpers/stateFile.ts";
-import { startServer } from "../src/server.ts";
+import { pollerOf, startServer } from "../src/server.ts";
 import {
   resetForTests as resetConnectivity,
   reportGitHubFailure,
@@ -331,4 +331,34 @@ void test("DELETE .../review/assignees unassigns via GraphQL and refreshes the a
         r.body.query.includes("removeAssigneesFromAssignable"),
     )!;
   assert.ok(mutate);
+});
+
+void test("reviewer write acknowledges its sequence when the follow-up observation fails", async (t) => {
+  const { pr, server, gh } = await openFixture(t);
+  const ref = { owner: "octo", repo: "smoke", number: 1 };
+  const poller = pollerOf(server);
+  assert.ok(poller);
+  const before = await json<PrChecksPayload>(await fetch(`${pr}/checks`));
+  assert.ok(before.stamp);
+  gh.respond(
+    JSON.stringify({ data: { user: { id: "U_alice" } } }),
+    JSON.stringify({ data: { requestReviews: { pullRequest: { id: "PR_smoke1" } } } }),
+    JSON.stringify({ errors: [{ message: "status unavailable" }] }),
+  );
+  const response = await postJson(`${pr}/review/reviewers`, { login: "alice" });
+  assert.equal(response.status, 200);
+  const answer = await json<PrChecksPayload & { ackStamp: { epoch: number; revision: number } }>(
+    response,
+  );
+  assert.equal(answer.ackStamp.epoch, before.stamp.epoch);
+  assert.ok(answer.ackStamp.revision > before.stamp.revision);
+  assert.deepEqual(answer.stamp, before.stamp);
+  const status = poller.statusRecord(ref)?.value;
+  assert.ok(status);
+  const read = poller.beginObservation(ref);
+  poller.observe(read, "status", { kind: "ok", value: status });
+  const later = await json<PrChecksPayload>(await fetch(`${pr}/checks`));
+  assert.ok(later.stamp);
+  assert.equal(later.stamp.epoch, answer.ackStamp.epoch);
+  assert.ok(later.stamp.revision > answer.ackStamp.revision);
 });

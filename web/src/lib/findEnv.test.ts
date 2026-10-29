@@ -12,7 +12,9 @@ it("a fetched scope's range view arriving notifies find", () => {
   resetUi({ pr: fixtureRef, scope });
   const change = vi.fn();
   const off = appFindEnv("main").watch(change);
-  queryClient.setQueryData(rangeViewKey(fixtureRef, scope), { files: [] });
+  queryClient.setQueryData(rangeViewKey(fixtureRef, "unbound", scope, "shown"), {
+    files: [],
+  });
   off();
   expect(change).toHaveBeenCalled();
 });

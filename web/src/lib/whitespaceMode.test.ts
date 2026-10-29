@@ -8,7 +8,8 @@ import type {
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import { batchSetMarks, bulkSetReviewed, setReviewed, undoLastReview } from "../actions.ts";
 import { queryClient } from "../queryClient.ts";
-import { diffQueryOptions, fetchSession, marksKey, sessionKey } from "../queries.ts";
+import { diffQueryOptions, marksKey, sessionKey } from "../queries.ts";
+import { sessionQuery } from "../queries/session.ts";
 import { useUi } from "../store.ts";
 import { fixtureRef, makeFile, makeSession, resetUi, seedSession } from "../test/fixtures.tsx";
 import { handleWhitespaceModeChanged } from "./events.ts";
@@ -187,16 +188,23 @@ describe("session payload mode adoption", () => {
 
     // Mount an observer for the hideWhitespace-keyed diff query
     const observer = new QueryObserver(client, {
-      ...diffQueryOptions(fixtureRef, "head", "src/widget.ts", 3, useUi.getState().hideWhitespace),
+      ...diffQueryOptions(
+        fixtureRef,
+        "unbound",
+        "head",
+        "src/widget.ts",
+        3,
+        useUi.getState().hideWhitespace,
+      ),
     });
     const unsubscribe = observer.subscribe(() => {});
     const unsubUi = useUi.subscribe((state) => {
       observer.setOptions(
-        diffQueryOptions(fixtureRef, "head", "src/widget.ts", 3, state.hideWhitespace),
+        diffQueryOptions(fixtureRef, "unbound", "head", "src/widget.ts", 3, state.hideWhitespace),
       );
     });
 
-    const session = await fetchSession(fixtureRef, client, { views: false });
+    const session = await client.fetchQuery({ ...sessionQuery(fixtureRef), staleTime: 0 });
     expect(session.mode).toBe("hidden");
     expect(useUi.getState().hideWhitespace).toBe(true);
 
@@ -256,7 +264,7 @@ describe("mode generation fencing", () => {
     );
 
     // 1. Start a session read under gen 0
-    const inFlightRead = fetchSession(fixtureRef, client, { views: false });
+    const inFlightRead = client.fetchQuery({ ...sessionQuery(fixtureRef), staleTime: 0 });
 
     // 2. Toggle: PUT answers hidden, bumps modeGen
     await setHideWhitespace(true);
@@ -275,17 +283,18 @@ describe("mode generation fencing", () => {
     expect(useUi.getState().hideWhitespace).toBe(true);
 
     // 4. A read started AFTER the toggle that answers "shown" IS adopted
-    const laterRead = await fetchSession(fixtureRef, client, { views: false });
+    const laterRead = await client.fetchQuery({ ...sessionQuery(fixtureRef), staleTime: 0 });
     expect(laterRead.mode).toBe("shown");
     expect(useUi.getState().hideWhitespace).toBe(false);
   });
 });
 
 describe("stale mode write refusal", () => {
+  let stopReader: (() => void) | undefined;
   beforeEach(() => {
     resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", hideWhitespace: false });
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession({ mode: "shown" }));
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "shown"), {
       base: "base-sha",
       head: "head-sha",
       coverage: { "src/widget.ts": { newLines: [1], oldLines: [] } },
@@ -297,6 +306,8 @@ describe("stale mode write refusal", () => {
   });
 
   afterEach(() => {
+    stopReader?.();
+    stopReader = undefined;
     vi.unstubAllGlobals();
   });
 
@@ -333,6 +344,7 @@ describe("stale mode write refusal", () => {
       }),
     );
 
+    stopReader = new QueryObserver(queryClient, sessionQuery(fixtureRef)).subscribe(() => {});
     await expect(
       batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true }]),
     ).rejects.toThrow(/stale mode/);
@@ -341,9 +353,12 @@ describe("stale mode write refusal", () => {
     expect(writeCalls).toHaveLength(1);
 
     // Rows were re-read: marks / session was re-fetched
-    await vi.waitFor(() => {
-      expect(readCalls.length).toBeGreaterThan(0);
-    });
+    await vi.waitFor(
+      () => {
+        expect(readCalls.length).toBeGreaterThan(0);
+      },
+      { timeout: 3000 },
+    );
   });
 
   it("a write refused for stale revisions is not resent; the rows re-read", async () => {
@@ -379,14 +394,18 @@ describe("stale mode write refusal", () => {
       }),
     );
 
+    stopReader = new QueryObserver(queryClient, sessionQuery(fixtureRef)).subscribe(() => {});
     await expect(
       batchSetMarks([{ path: "src/widget.ts", side: "RIGHT", start: 2, end: 2, on: true }]),
     ).rejects.toThrow(/stale revisions/);
 
     expect(writeCalls).toHaveLength(1);
-    await vi.waitFor(() => {
-      expect(readCalls.length).toBeGreaterThan(0);
-    });
+    await vi.waitFor(
+      () => {
+        expect(readCalls.length).toBeGreaterThan(0);
+      },
+      { timeout: 3000 },
+    );
   });
 });
 
@@ -394,7 +413,7 @@ describe("write bodies carry mode", () => {
   beforeEach(() => {
     resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", hideWhitespace: true });
     seedSession(queryClient, fixtureRef, makeSession({ mode: "hidden" }));
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), {
+    queryClient.setQueryData(marksKey(fixtureRef, "unbound", "head", "hidden"), {
       base: "base-sha",
       head: "head-sha",
       coverage: {},

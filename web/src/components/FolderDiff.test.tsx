@@ -1,20 +1,27 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Profiler, type ReactElement, type ReactNode } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { createElement, Profiler, type ReactElement, type ReactNode } from "react";
 import type { ReviewPayload, SessionPayload } from "@purr/api-types";
 
 import { moveFile, toggleFolderView } from "../actions.ts";
 import { panelAnchors, type PanelLayout } from "../lib/panels.ts";
 import { beginNav, openRequest, resetNav } from "../navTransaction.ts";
 import type { SessionWithRanges } from "../lib/scope.ts";
+import { diffBodyHeight } from "../lib/sectionEstimate.ts";
+import { MIN_SECTION_HEIGHT } from "../lib/sectionVirtualizer.ts";
 import {
   checkAnnotationsKey,
   diffKey,
   marksKey,
+  marksPrefix,
   movesKey,
   notesKey,
+  prefetchDiffs,
   reviewKey,
+  sessionQuery,
+  SessionContext,
 } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import { disposeFindController, findController } from "../lib/findController.ts";
@@ -37,6 +44,9 @@ import {
 } from "../test/fixtures.tsx";
 import { setActivePanel, useUi } from "../store.ts";
 import { DiffPane, openComposer } from "./DiffPane.tsx";
+import { FolderDiff } from "./FolderDiff.tsx";
+
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
 
 const keeperCalls = vi.hoisted(() => ({
   revealInPane: vi.fn(),
@@ -107,9 +117,8 @@ const folderSession = (): SessionPayload =>
 
 const seedDiff = (path: string): void => {
   const diff = smallDiff(path);
-  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], diff);
-  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, true), diff);
-  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, true), diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), diff);
 };
 
 const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -137,8 +146,8 @@ const renderFolder = (
     });
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
       base: session.base,
       head: session.head,
       moves: [],
@@ -146,9 +155,9 @@ const renderFolder = (
       skippedFiles: 0,
       skippedPaths: [],
     });
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
 
     for (const p of files) {
       if (deepMatch && deepMatch.path === p) {
@@ -174,10 +183,8 @@ const renderFolder = (
             },
           ],
         };
-        queryClient.setQueryData(["diff", prKey, "head", p, 3, true], diff);
-        queryClient.setQueryData(["diff", prKey, "head", p, 3, false], diff);
-        queryClient.setQueryData(diffKey(fixtureRef, "head", p, 3, true), diff);
-        queryClient.setQueryData(diffKey(fixtureRef, "head", p, 3, false), diff);
+        queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", p, 3, true), diff);
+        queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", p, 3, false), diff);
       } else {
         seedDiff(p);
       }
@@ -201,8 +208,8 @@ const renderFolder = (
   const session = folderSession();
   seedSession(queryClient, fixtureRef, session);
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
     base: session.base,
     head: session.head,
     moves: [],
@@ -210,9 +217,9 @@ const renderFolder = (
     skippedFiles: 0,
     skippedPaths: [],
   });
-  queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-  queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+  queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
   // Near sections' diffs; src/tail.ts is deliberately NOT seeded — if it were
   // mounted (or fetched) the fetch spy would trip.
   seedDiff("src/widget.ts");
@@ -251,6 +258,10 @@ const sectionFor = (path: string): HTMLElement => {
   expect(section, path).toBeTruthy();
   return section!;
 };
+
+// Transient failures settle after the production quick-retry window.
+configureTestingLibrary({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("FolderDiff", () => {
   beforeEach(() => {
@@ -608,7 +619,7 @@ describe("FolderDiff", () => {
     });
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -756,7 +767,7 @@ const hugeFirstSession = (): SessionPayload =>
 const renderHugeFirst = (review: ReviewPayload = emptyReview): void => {
   seedSession(queryClient, fixtureRef, hugeFirstSession());
   queryClient.setQueryData(reviewKey(fixtureRef), review);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
   seedDiff("src/huge.ts");
   seedDiff("src/widget.ts");
   seedDiff("src/tail.ts");
@@ -939,7 +950,7 @@ describe("FolderDiff in an inactive panel", () => {
     // mousedown time p2 is still the active panel and must not be touched.
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -984,7 +995,7 @@ describe("FolderDiff scroll retention across panel-tab switches", () => {
     });
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -1069,7 +1080,7 @@ describe("folder view section order agrees with j/k under size sort", () => {
 
   it("renders sections in the grouped (by-directory) order, not the raw interleaved sort order", () => {
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("hot/big.ts");
     seedDiff("cold/small.ts");
     seedDiff("hot/also-big.ts");
@@ -1179,7 +1190,7 @@ describe("FolderDiff range-scope loading", () => {
     resetUi({ scope: RANGE, dir, path: null, booted: true, view: "unified" });
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
   };
 
@@ -1238,7 +1249,7 @@ describe("FolderDiff range-scope loading", () => {
     });
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/reverted.png");
     render(<DiffPane />, { wrapper });
     expect(screen.getByText("(reverted later)")).toBeTruthy();
@@ -1265,7 +1276,7 @@ describe("FolderDiff range-scope loading", () => {
     });
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     render(<DiffPane />, { wrapper });
     const marker = screen.getByRole("button", {
@@ -1288,7 +1299,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
   });
@@ -1325,7 +1336,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     render(<DiffPane />, { wrapper });
     act(() => toggleFolderView());
@@ -1345,7 +1356,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     seedSession(queryClient, fixtureRef, folderSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     seedDiff("src/widget.ts");
     render(<DiffPane />, { wrapper });
     act(() => toggleFolderView());
@@ -1396,7 +1407,7 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     seedSession(queryClient, fixtureRef, sessionWithRename);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     resetUi({
       scope: "head",
       dir: "src",
@@ -1416,8 +1427,8 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const session = folderSession();
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
       base: session.base,
       head: session.head,
       moves: [],
@@ -1425,8 +1436,8 @@ describe("FolderDiff position preservation on display preference changes", () =>
       skippedFiles: 1,
       skippedPaths: ["src/generated/schema.ts"],
     });
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -1478,9 +1489,9 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const session = folderSession();
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -1515,9 +1526,9 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const session = folderSession();
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
     seedDiff("src/widget.ts");
     seedDiff("src/other.ts");
     seedDiff("src/huge.ts");
@@ -1559,10 +1570,10 @@ describe("FolderDiff position preservation on display preference changes", () =>
     const session = folderSession();
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueriesData({ queryKey: ["marks"] }, emptyMarks);
-    queryClient.setQueryData(movesKey(fixtureRef, "head", session.base, session.head), {
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueriesData({ queryKey: marksPrefix(fixtureRef) }, emptyMarks);
+    queryClient.setQueryData(movesKey(fixtureRef, "unbound", "head"), {
       base: session.base,
       head: session.head,
       moves: [],
@@ -1603,9 +1614,9 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     seedSession(queryClient, fixtureRef, session);
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
     seedDiff("src/ws.ts");
     resetUi({
       scope: "head",
@@ -1655,4 +1666,178 @@ describe("FolderDiff position preservation on display preference changes", () =>
     });
     expect(section.querySelector('[data-find="current"]')).not.toBeNull(); // still mounted after ack
   });
+
+  it("folder may go from no files to files without adding hooks", () => {
+    queryClient.clear();
+    resetUi({ pr: fixtureRef, scope: "head" });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ files: [], threads: [], comments: [], moves: [] }), {
+            status: 200,
+          }),
+      ),
+    );
+    // oxlint-disable-next-line unicorn/consistent-function-scoping
+    const element = (files: any[]) =>
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          SessionContext.Provider,
+          {
+            value: {
+              prKey,
+              // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+              session: { ...makeSession({ headFiles: files }), ranges: {} } as any,
+            },
+          },
+          createElement(FolderDiff, { dir: "", active: true }),
+        ),
+      );
+    const h = render(element([]));
+    expect(() => h.rerender(element([makeFile("f")]))).not.toThrow();
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+
+  // "single": the diff lands by a non-bulk route after render (e.g. another
+  // pane's own read), which no bulk fetching count reflects.
+  it.each(["before", "bulk", "single"] as const)(
+    "offscreen cached diff estimate, diff arrives %s",
+    async (arrival) => {
+      queryClient.clear();
+      const pr = fixtureRef;
+      const session = {
+        ...makeSession({
+          snapshotId: "A",
+          headFiles: [
+            makeFile("big.ts", { additions: 10000 }),
+            makeFile("tail.ts", { additions: 1 }),
+          ],
+        }),
+        ranges: {},
+      };
+      resetUi({
+        pr,
+        scope: "head",
+        dir: "",
+        path: "big.ts",
+        booted: true,
+        view: "unified",
+        loadedLargeDiffs: new Set(["big.ts"]),
+      });
+      queryClient.setQueryData(sessionQuery(pr).queryKey, session);
+      queryClient.setQueryData(reviewKey(pr), emptyReview);
+      queryClient.setQueryData(notesKey(pr, "A"), emptyNotes);
+      queryClient.setQueryData(marksKey(pr, "A", "head", "shown"), emptyMarks);
+      queryClient.setQueryData(movesKey(pr, "A", "head"), {
+        moves: [],
+        base: session.base,
+        head: session.head,
+        complete: true,
+      });
+      const key = diffKey(pr, "A", "head", "tail.ts", 3, false);
+      const file = {
+        path: "tail.ts",
+        displayPath: "tail.ts",
+        oldPath: "tail.ts",
+        oldBlob: null,
+        newBlob: null,
+        status: "modified" as const,
+        binary: false,
+        additions: 100,
+        deletions: 0,
+        hunks: [
+          {
+            header: "",
+            oldStart: 1,
+            newStart: 1,
+            lines: Array.from({ length: 100 }, (_, i) => ({
+              type: "add" as const,
+              oldNumber: null,
+              newNumber: i + 1,
+              text: "x",
+            })),
+          },
+        ],
+      };
+      const bulkResponse = Promise.withResolvers<Response>();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((input: unknown) => {
+          if (String(input).includes("/diff/bulk")) return bulkResponse.promise;
+          return new Promise<Response>(() => {});
+        }),
+      );
+      if (arrival === "before") {
+        queryClient.setQueryData(key, {
+          files: [file],
+          revs: { left: session.base, right: session.head },
+          whitespaceOnly: false,
+        });
+      }
+      const h = render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(
+            SessionContext.Provider,
+            { value: { prKey, session } },
+            createElement(FolderDiff, { dir: "", active: true }),
+          ),
+        ),
+      );
+      try {
+        const placeholder = h.container.querySelector<HTMLElement>(
+          '[data-section-path="tail.ts"] .file-section-placeholder',
+        )!;
+        expect(placeholder).not.toBeNull();
+        if (arrival === "single") {
+          await act(async () => {
+            queryClient.setQueryData(key, {
+              files: [file],
+              revs: { left: session.base, right: session.head },
+              whitespaceOnly: false,
+            });
+            await new Promise((r) => setTimeout(r, 0));
+          });
+        }
+        if (arrival === "bulk") {
+          let pending!: Promise<void>;
+          await act(async () => {
+            pending = prefetchDiffs(pr, "A", "head", ["tail.ts"], 3, false);
+            await new Promise((r) => setTimeout(r, 0));
+          });
+          await act(async () => {
+            bulkResponse.resolve(
+              new Response(
+                JSON.stringify({
+                  diffs: [
+                    {
+                      files: [file],
+                      revs: { left: session.base, right: session.head },
+                      whitespaceOnly: false,
+                    },
+                  ],
+                }),
+                { status: 200 },
+              ),
+            );
+            await pending;
+            await new Promise((r) => setTimeout(r, 0));
+          });
+        }
+        expect(placeholder.style.height).toBe(
+          `${Math.max(MIN_SECTION_HEIGHT, diffBodyHeight(file, "unified", null))}px`,
+        );
+      } finally {
+        h.unmount();
+        cleanup();
+        vi.unstubAllGlobals();
+        queryClient.clear();
+      }
+    },
+  );
 });

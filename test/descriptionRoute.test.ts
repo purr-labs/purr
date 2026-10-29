@@ -68,6 +68,7 @@ void test("PATCH with a matching base writes", async (t) => {
     commits: [{ oid: head.oid, headline: "head" }],
   });
   answerOpen();
+  const before = await jsonOf<SessionPayload>(await fetch(`${pr}/session`));
 
   gh.respondWhen(
     "PullRequestBody",
@@ -87,7 +88,11 @@ void test("PATCH with a matching base writes", async (t) => {
     base: "initial base description",
   });
   assert.equal(res.status, 200);
-  const data = await jsonOf<DescriptionPatchResult>(res);
+  const data = await jsonOf<
+    DescriptionPatchResult & { stamp: { epoch: number; revision: number } }
+  >(res);
+  assert.equal(data.stamp.epoch, before.stamp.epoch);
+  assert.ok(data.stamp.revision > before.stamp.revision);
   assert.equal(data.ok, true);
   assert.equal(data.body, "new updated body");
 
@@ -106,6 +111,8 @@ void test("PATCH with a matching base writes", async (t) => {
   const sessionRes = await fetch(`${pr}/session`);
   const session = await jsonOf<SessionPayload>(sessionRes);
   assert.equal(session.pr.body, "new updated body");
+  assert.equal(session.stamp.epoch, data.stamp.epoch);
+  assert.ok(session.stamp.revision >= data.stamp.revision);
 });
 
 void test("PATCH with a stale base answers 409 description-changed with current and does NOT call the update mutation", async (t) => {
@@ -138,6 +145,8 @@ void test("PATCH with a stale base answers 409 description-changed with current 
   const data = await jsonOf<DescriptionConflictPayload>(res);
   assert.equal(data.code, "description-changed");
   assert.equal(data.current, "concurrent edit from someone else");
+  assert.ok(data.stamp);
+  assert.ok(Number.isSafeInteger(data.stamp.revision));
 
   const newRequests = gh.requests().slice(initialRequestsCount);
   const updateReq = newRequests.find(
@@ -332,4 +341,37 @@ void test("when the pre-save read of the current body fails (fake GitHub error),
         String(r.body.query).includes("updatePullRequest"),
     );
   assert.equal(updateReq, undefined, "update mutation must not be called when pre-save read fails");
+});
+
+void test("a description read started before a save cannot revert the saved body", async (t) => {
+  const root = initRepo(t, "purr-desc-read-write-race-");
+  const base = commitFile(root, "file.txt", "line1\n", "base");
+  const head = commitFile(root, "file.txt", "line1\nline2\n", "head");
+  const { pr, gh, answerOpen } = await startPrServer(t, {
+    repoDir: root,
+    baseOid: base.oid,
+    headOid: head.oid,
+    commits: [{ oid: head.oid, headline: "head" }],
+  });
+  answerOpen();
+  assert.equal((await fetch(`${pr}/session`)).status, 200);
+  const gate = gh.respondWhenGated(
+    "PullRequestBody",
+    JSON.stringify({ data: { node: { body: "old" } } }),
+  );
+  const oldRead = fetch(`${pr}/review/description`);
+  await gate.reached();
+  gh.respondWhen("PullRequestBody", JSON.stringify({ data: { node: { body: "old" } } }));
+  gh.respondWhen(
+    "updatePullRequest",
+    JSON.stringify({
+      data: { updatePullRequest: { pullRequest: { id: "PR_smoke1", body: "new" } } },
+    }),
+  );
+  const saved = await patchDescription(`${pr}/review/description`, { body: "new", base: "old" });
+  assert.equal(saved.status, 200);
+  gate.release();
+  assert.equal((await oldRead).status, 200);
+  const current = await jsonOf<SessionPayload>(await fetch(`${pr}/session`));
+  assert.equal(current.pr.body, "new");
 });

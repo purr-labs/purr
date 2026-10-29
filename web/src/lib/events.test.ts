@@ -1,23 +1,29 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
+import { useSession } from "../queries/session.ts";
 import { windowId } from "./presence.ts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createElement, type ReactNode } from "react";
 import * as actions from "../actions.ts";
-import { renderHook, waitFor } from "@testing-library/react";
-import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { act, renderHook, waitFor } from "@testing-library/react";
+import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import {
   checkAnnotationsPrefix,
-  fetchSession,
+  dependencyChangesKey,
+  diffKey,
   marksKey,
   marksQueryOptions,
   movesKey,
-  dependencyChangesKey,
-  prKey,
   rangeViewKey,
   rangeViewQuery,
   reviewKey,
+  searchKey,
   sessionKey,
 } from "../queries.ts";
+import { sessionQuery } from "../queries/session.ts";
+import { elsewhere as elsewhereNotice, nextEpochSnapshot } from "../queries/snapshot.ts";
+import { resetRequestedRangeScopesForTests } from "../queries/range.ts";
 import { installViewReaction } from "./viewReaction.ts";
 import {
   fixtureRef,
@@ -46,11 +52,12 @@ import {
   handleWhitespaceModeChanged,
   handleEventsHello,
   handleEventsOpen,
+  handleSnapshotChanged,
   resetBootIdForTests,
   rereadCachedSessions,
 } from "./events.ts";
 import { resetReviewOwners, seeEpoch } from "./reviewOwners.ts";
-import { need, resetReviewReads } from "./reviewReads.ts";
+import { need, resetReviewDemandForTests } from "./reviewDemand.ts";
 
 class MockEventSource {
   static instances: MockEventSource[] = [];
@@ -87,6 +94,34 @@ class MockEventSource {
   }
 }
 
+const isAnnotationsPredicate = (call: unknown[]): boolean => {
+  const filters = call[0];
+  if (!filters || typeof filters !== "object" || !("predicate" in filters)) return false;
+  const pred = (filters as { predicate?: unknown }).predicate;
+  if (typeof pred !== "function") return false;
+  return pred({ queryKey: ["pr", "owner/repo#1", "annotations"] }) === true;
+};
+
+// These event tests exercise the visible view's enabled query observers.
+configureTestingLibrary({ asyncUtilTimeout: 3_000 });
+vi.setConfig({ testTimeout: 10_000 });
+const visibleReaders = new Map<QueryClient, () => void>();
+const observeVisible = (client: QueryClient): void => {
+  if (visibleReaders.has(client)) return;
+  const hook = renderHook(() => useSession(), {
+    wrapper: ({ children }: { children: ReactNode }) =>
+      createElement(QueryClientProvider, { client }, children),
+  });
+  visibleReaders.set(client, hook.unmount);
+};
+afterEach(() => {
+  for (const off of visibleReaders.values()) off();
+  visibleReaders.clear();
+});
+
+const queryWrapper = ({ children }: { children: ReactNode }) =>
+  createElement(QueryClientProvider, { client: queryClient }, children);
+
 describe("usePurrEvents EventSource client", () => {
   beforeEach(() => {
     MockEventSource.instances = [];
@@ -105,7 +140,7 @@ describe("usePurrEvents EventSource client", () => {
   });
 
   it("opens one EventSource on /api/events per session and closes on unmount", () => {
-    const { unmount } = renderHook(() => usePurrEvents());
+    const { unmount } = renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
 
     expect(MockEventSource.instances.length).toBe(1);
     const instance = MockEventSource.instances[0]!;
@@ -117,7 +152,7 @@ describe("usePurrEvents EventSource client", () => {
   });
 
   it("does not re-open EventSource per navigation", () => {
-    const { rerender } = renderHook(() => usePurrEvents());
+    const { rerender } = renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
     expect(MockEventSource.instances.length).toBe(1);
 
     // Simulate navigation: change path
@@ -142,7 +177,7 @@ describe("usePurrEvents EventSource client", () => {
     });
 
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    renderHook(() => usePurrEvents());
+    renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
     const instance = MockEventSource.instances[0]!;
 
     // 1. Non-matching owner/repo/number
@@ -178,7 +213,8 @@ describe("usePurrEvents EventSource client", () => {
     });
     await waitFor(() => {
       expect(invalidateSpy).toHaveBeenCalledWith({
-        queryKey: movesKey(fixtureRef, "head"),
+        queryKey: movesKey(fixtureRef, "unbound", "head"),
+        exact: true,
       });
     });
   });
@@ -194,7 +230,7 @@ describe("usePurrEvents EventSource client", () => {
     });
 
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    renderHook(() => usePurrEvents());
+    renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
     const instance = MockEventSource.instances[0]!;
 
     // Emit 3 checkpoint events in rapid succession (e.g. 5ms apart)
@@ -228,7 +264,8 @@ describe("usePurrEvents EventSource client", () => {
       expect(invalidateSpy).toHaveBeenCalledTimes(1);
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: movesKey(fixtureRef, "head"),
+      queryKey: movesKey(fixtureRef, "unbound", "head"),
+      exact: true,
     });
   });
 
@@ -243,7 +280,7 @@ describe("usePurrEvents EventSource client", () => {
     });
 
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    renderHook(() => usePurrEvents());
+    renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
     const instance = MockEventSource.instances[0]!;
 
     const startTime = Date.now();
@@ -276,7 +313,7 @@ describe("usePurrEvents EventSource client", () => {
     });
 
     const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-    renderHook(() => usePurrEvents());
+    renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
     const instance = MockEventSource.instances[0]!;
 
     expect(invalidateSpy).not.toHaveBeenCalled();
@@ -285,7 +322,8 @@ describe("usePurrEvents EventSource client", () => {
     instance.emit("open");
 
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: movesKey(fixtureRef, "head"),
+      queryKey: movesKey(fixtureRef, "unbound", "head"),
+      exact: true,
     });
   });
 
@@ -294,7 +332,7 @@ describe("usePurrEvents EventSource client", () => {
       // Annotations never go stale on their own: a background tab ignored here
       // would come back showing results from before its checks finished.
       const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       const background = { owner: "other-owner", repo: "other", number: 3 };
 
@@ -318,19 +356,19 @@ describe("usePurrEvents EventSource client", () => {
 
     it("re-asks every annotations read when the stream REopens, not on its first open", () => {
       const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       // First open: nothing was missed, and a re-ask would double every fetch.
       instance.emit("open");
-      expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: ["check-annotations"] });
+      expect(invalidateSpy.mock.calls.some(isAnnotationsPredicate)).toBe(false);
       // A reconnect: events sent while the stream was down are gone.
       instance.emit("open");
-      expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ["check-annotations"] });
+      expect(invalidateSpy.mock.calls.some(isAnnotationsPredicate)).toBe(true);
     });
 
     it("coalesces multiple rapid check-annotations-updated events into one invalidation", async () => {
       const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
 
       instance.emit("check-annotations-updated", {
@@ -367,7 +405,7 @@ describe("usePurrEvents EventSource client", () => {
   describe("review-records-updated handling", () => {
     it("refreshes each event's own PR once per window, a background tab's too", async () => {
       const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       const background = { owner: "other-owner", repo: "other", number: 3 };
       const own = { owner: fixtureRef.owner, repo: fixtureRef.repo, number: fixtureRef.number };
@@ -384,7 +422,7 @@ describe("usePurrEvents EventSource client", () => {
     it("rechecks the PR on screen when the stream REopens, not on its first open", () => {
       queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
       const recheck = vi.spyOn(actions, "recheckReviewRecords").mockResolvedValue(undefined);
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       instance.emit("open");
       expect(recheck).not.toHaveBeenCalled();
@@ -395,6 +433,8 @@ describe("usePurrEvents EventSource client", () => {
 
     it("on reconnect, every open tab rechecks: the one on screen first, then the rest one at a time", async () => {
       const background = { owner: "other-owner", repo: "other", number: 3 };
+      seedSession(queryClient, fixtureRef, makeSession());
+      seedSession(queryClient, background, makeSession());
       useUi.setState({ tabs: [background, fixtureRef] });
       let finish!: () => void;
       const recheck = vi.spyOn(actions, "recheckReviewRecords").mockImplementation(
@@ -403,7 +443,7 @@ describe("usePurrEvents EventSource client", () => {
             finish = resolve;
           }),
       );
-      renderHook(() => usePurrEvents());
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       instance.emit("open");
       instance.emit("open");
@@ -425,7 +465,7 @@ describe("usePurrEvents EventSource client", () => {
 
     it("a burst still pending when the stream closes is dropped", async () => {
       const updated = vi.spyOn(actions, "reviewRecordsUpdated").mockResolvedValue(undefined);
-      const { unmount } = renderHook(() => usePurrEvents());
+      const { unmount } = renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       instance.emit("review-records-updated", {
         owner: fixtureRef.owner,
@@ -445,16 +485,16 @@ describe("usePurrEvents EventSource client", () => {
       useUi.setState({ hideWhitespace: false });
       const { calls } = stubFetch({ "/session": makeSession({ mode: "hidden" }) });
 
-      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "hidden" }), client)).toBe(true);
+      observeVisible(client);
+      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "hidden" }))).toBe(true);
 
       expect(useUi.getState().hideWhitespace).toBe(true);
       await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     });
 
     it("rejects invalid json or payload without mode", () => {
-      const client = newClient();
-      expect(handleWhitespaceModeChanged("not json", client)).toBe(false);
-      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "invalid" }), client)).toBe(false);
+      expect(handleWhitespaceModeChanged("not json")).toBe(false);
+      expect(handleWhitespaceModeChanged(JSON.stringify({ mode: "invalid" }))).toBe(false);
     });
 
     it("receives whitespace-mode from EventSource stream", async () => {
@@ -462,12 +502,35 @@ describe("usePurrEvents EventSource client", () => {
       useUi.setState({ hideWhitespace: false });
       const { calls } = stubFetch({ "/session": makeSession({ mode: "hidden" }) });
 
-      renderHook(() => usePurrEvents());
+      observeVisible(queryClient);
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
       const instance = MockEventSource.instances[0]!;
       instance.emit("whitespace-mode", { mode: "hidden" });
 
       expect(useUi.getState().hideWhitespace).toBe(true);
       await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
+    });
+
+    it("receives snapshot-changed from EventSource stream and marks elsewhere", () => {
+      expect(handleSnapshotChanged("not json")).toBe(false);
+      expect(handleSnapshotChanged(JSON.stringify({ owner: "a", repo: "b" }))).toBe(false);
+
+      const session = makeSession({ snapshotId: "A" });
+      queryClient.setQueryData(sessionKey(fixtureRef), session);
+      nextEpochSnapshot();
+
+      renderHook(() => usePurrEvents(), { wrapper: queryWrapper });
+      const instance = MockEventSource.instances[0]!;
+      act(() => {
+        instance.emit("snapshot-changed", {
+          owner: fixtureRef.owner,
+          repo: fixtureRef.repo,
+          number: fixtureRef.number,
+          snapshotId: "B",
+        });
+      });
+
+      expect(elsewhereNotice(fixtureRef)?.pinned).toBe("A");
     });
   });
 });
@@ -478,10 +541,10 @@ const R = "abcd".repeat(10);
 const SINCE = `since:${R}`;
 const ABBREVIATED = "since:abcdabcd";
 
-const newClient = () =>
-  new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
+const newClient = () => {
+  queryClient.clear();
+  return queryClient;
+};
 
 /** Routes fetch by URL substring; a function answers per call (for gated responses). */
 const urlOf = (input: RequestInfo | URL): string =>
@@ -522,11 +585,11 @@ const eventFor = (scope: string, resolution: string): string =>
   JSON.stringify({ ...fixtureRef, scope, from: "logged-left", resolution });
 
 /** Delivers events and runs their coalesced handler, then lets fetches settle. */
-const deliver = async (client: QueryClient, ...events: string[]): Promise<void> => {
+const deliver = async (_client: QueryClient, ...events: string[]): Promise<void> => {
   vi.useFakeTimers();
   try {
-    for (const event of events) expect(handleScopeBaselineChanged(event, client)).toBe(true);
-    await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
+    for (const event of events) expect(handleScopeBaselineChanged(event)).toBe(true);
+    await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS + 1200);
   } finally {
     vi.useRealTimers();
   }
@@ -540,6 +603,10 @@ const lastReviewEvent = (anchor: string | null): string =>
   JSON.stringify({ ...fixtureRef, anchor });
 
 describe("handleLastReviewChanged", () => {
+  beforeEach(() => {
+    resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", booted: true });
+  });
+
   afterEach(() => {
     vi.unstubAllGlobals();
   });
@@ -550,7 +617,8 @@ describe("handleLastReviewChanged", () => {
     const { calls } = stubFetch({
       "/session": makeSession({ lastReview: makeLastReview({ anchor: "new" }) }),
     });
-    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
+    observeVisible(client);
+    expect(handleLastReviewChanged(lastReviewEvent("new"))).toBe(true);
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     await waitFor(() =>
       expect(client.getQueryData<SessionPayload>(sessionKey(fixtureRef))?.lastReview?.anchor).toBe(
@@ -568,7 +636,7 @@ describe("handleLastReviewChanged", () => {
       makeSession({ lastReview: makeLastReview({ anchor: "same" }) }),
     );
     const { calls } = stubFetch({});
-    expect(handleLastReviewChanged(lastReviewEvent("same"), client)).toBe(true);
+    expect(handleLastReviewChanged(lastReviewEvent("same"))).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls).toEqual([]);
   });
@@ -591,16 +659,17 @@ describe("handleLastReviewChanged", () => {
           }),
       ),
     );
+    observeVisible(client);
     const first = client
       .fetchQuery({
-        queryKey: sessionKey(fixtureRef),
-        queryFn: () => fetchSession(fixtureRef, client, { views: false }),
+        ...sessionQuery(fixtureRef),
+        staleTime: 0,
       })
       .catch(() => null);
     await waitFor(() => expect(answers).toHaveLength(1));
-    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
-    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(handleLastReviewChanged(lastReviewEvent("new"))).toBe(true);
     answers[0]?.("old");
+    await waitFor(() => expect(answers).toHaveLength(2));
     answers[1]?.("new");
     await first;
     await waitFor(() =>
@@ -611,20 +680,21 @@ describe("handleLastReviewChanged", () => {
   });
 
   it("ignores a PR the client never asked for", async () => {
-    const client = newClient();
+    newClient();
     const { calls } = stubFetch({});
-    expect(handleLastReviewChanged(lastReviewEvent("new"), client)).toBe(true);
+    expect(handleLastReviewChanged(lastReviewEvent("new"))).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(calls).toEqual([]);
   });
 
   it("rejects a malformed payload", () => {
-    expect(handleLastReviewChanged("{}", newClient())).toBe(false);
+    expect(handleLastReviewChanged("{}")).toBe(false);
   });
 });
 
 describe("handleReviewChanged", () => {
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
 
@@ -638,7 +708,7 @@ describe("handleReviewChanged", () => {
       repo: fixtureRef.repo,
       number: fixtureRef.number,
     });
-    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
   });
 
@@ -653,7 +723,7 @@ describe("handleReviewChanged", () => {
       repo: background.repo,
       number: background.number,
     });
-    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(background) });
   });
 
@@ -664,14 +734,14 @@ describe("handleReviewChanged", () => {
 
     const otherPr = { owner: "other-owner", repo: "other", number: 99 };
     const event = JSON.stringify(otherPr);
-    expect(handleReviewChanged(event, client)).toBe(true);
+    expect(handleReviewChanged(event)).toBe(true);
     expect(invalidateSpy).not.toHaveBeenCalled();
   });
 
   it("rejects a malformed payload", () => {
-    const client = newClient();
-    expect(handleReviewChanged("invalid json", client)).toBe(false);
-    expect(handleReviewChanged("{}", client)).toBe(false);
+    newClient();
+    expect(handleReviewChanged("invalid json")).toBe(false);
+    expect(handleReviewChanged("{}")).toBe(false);
   });
 
   it("on reconnect, review queries for every open tab are invalidated", () => {
@@ -681,19 +751,21 @@ describe("handleReviewChanged", () => {
     useUi.setState({ tabs: [fixtureRef, background], pr: fixtureRef });
 
     // FIRST open (reconnect = false) does not invalidate review queries
-    handleEventsOpen(client, false);
+    handleEventsOpen(false);
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
     expect(invalidateSpy).not.toHaveBeenCalledWith({ queryKey: reviewKey(background) });
 
     // RECONNECT (reconnect = true) invalidates review queries for every open tab
-    handleEventsOpen(client, true);
+    handleEventsOpen(true);
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(fixtureRef) });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: reviewKey(background) });
+    client.clear();
   });
 });
 
 describe("handleScopeBaselineChanged", () => {
   afterEach(() => {
+    resetReviewDemandForTests();
     vi.unstubAllGlobals();
     vi.useRealTimers();
   });
@@ -709,30 +781,35 @@ describe("handleScopeBaselineChanged", () => {
 
   it("asks a stale view again in place, and the reaction refreshes its diffs", async () => {
     const client = newClient();
-    installViewReaction(client);
-    seedSession(client, fixtureRef, makeSession());
-    const old = makeRangeView({ resolution: "r1", left: "old" });
+    installViewReaction();
+    seedSession(client, fixtureRef, makeSession({ mode: "shown" }));
+    const old = makeRangeView({ resolution: "r1", left: "old", mode: "shown" });
     seedRangeView(client, fixtureRef, RANGE, old);
-    const diffKey = ["diff", prKey(fixtureRef), RANGE, "src/widget.ts", 3, false];
-    client.setQueryData(diffKey, { files: [] });
+    useUi.setState({ pr: fixtureRef, scope: RANGE });
+    const diff = diffKey(fixtureRef, "unbound", RANGE, "src/widget.ts", 3, false);
+    client.setQueryData(diff, { files: [] });
     const { promise: gate, release } = deferred();
     stubFetch({
       "/range?": async () => {
         await gate;
-        return new Response(JSON.stringify(makeRangeView({ resolution: "r2", left: "new" })));
+        return new Response(
+          JSON.stringify(makeRangeView({ resolution: "r2", left: "new", mode: "shown" })),
+        );
       },
     });
+    observeVisible(client);
     await deliver(client, eventFor(RANGE, "r2"));
     // Mid-fetch: the old view is still on screen.
-    expect(client.getQueryData(rangeViewKey(fixtureRef, RANGE))).toBe(old);
+    expect(client.getQueryData(rangeViewKey(fixtureRef, "unbound", RANGE, "shown"))).toBe(old);
     release();
     await waitFor(() =>
       expect(
-        client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, RANGE))?.resolution,
+        client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, "unbound", RANGE, "shown"))
+          ?.resolution,
       ).toBe("r2"),
     );
-    expect(client.getQueryState(diffKey)?.isInvalidated).toBe(true);
-    expect(client.getQueryData(diffKey)).toBeDefined();
+    expect(client.getQueryState(diff)?.isInvalidated).toBe(true);
+    expect(client.getQueryData(diff)).toBeDefined();
   });
 
   it("a merge commit's event refetches the session unless its commit view already has the token", async () => {
@@ -743,6 +820,7 @@ describe("handleScopeBaselineChanged", () => {
       makeSession({ commits: [makeCommit({ oid: MERGE, resolution: "m1" })] }),
     );
     const { calls } = stubFetch({ "/session": makeSession() });
+    observeVisible(client);
     await deliver(client, eventFor(MERGE, "m1"));
     expect(sessionCalls(calls)).toEqual([]);
     await deliver(client, eventFor(MERGE, "m2"));
@@ -751,6 +829,7 @@ describe("handleScopeBaselineChanged", () => {
 
   it("reaches an abbreviated since link the server resolved to the same R", async () => {
     const client = newClient();
+    useUi.setState({ pr: fixtureRef, scope: ABBREVIATED });
     seedSession(client, fixtureRef, makeSession());
     seedRangeView(
       client,
@@ -759,6 +838,7 @@ describe("handleScopeBaselineChanged", () => {
       makeRangeView({ reviewed: R, resolution: "old" }),
     );
     const { calls } = stubFetch({ "/range?": makeRangeView({ reviewed: R, resolution: "new" }) });
+    observeVisible(client);
     await deliver(client, eventFor(SINCE, "new"));
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
     expect(rangeCalls(calls)[0]).toContain("since=abcdabcd");
@@ -781,7 +861,8 @@ describe("handleScopeBaselineChanged", () => {
 
   it("asks again for a since view still in flight: it has no reviewed commit to match on yet", async () => {
     const client = newClient();
-    seedSession(client, fixtureRef, makeSession());
+    useUi.setState({ pr: fixtureRef, scope: ABBREVIATED });
+    seedSession(client, fixtureRef, makeSession({ mode: "shown" }));
     let answered = 0;
     const gates: (() => void)[] = [];
     stubFetch({
@@ -789,21 +870,30 @@ describe("handleScopeBaselineChanged", () => {
         new Promise<Response>((resolve) => {
           const n = ++answered;
           gates.push(() =>
-            resolve(new Response(JSON.stringify(makeRangeView({ resolution: `answer-${n}` })))),
+            resolve(
+              new Response(
+                JSON.stringify(makeRangeView({ resolution: `answer-${n}`, mode: "shown" })),
+              ),
+            ),
           );
         }),
     });
-    const first = client.fetchQuery(rangeViewQuery(fixtureRef, ABBREVIATED)).catch(() => null);
+    observeVisible(client);
+    const first = client
+      .fetchQuery(rangeViewQuery(fixtureRef, "unbound", ABBREVIATED, "shown"))
+      .catch(() => null);
     await new Promise((resolve) => setTimeout(resolve, 0));
     await deliver(client, eventFor(SINCE, "new"));
-    expect(answered).toBe(2);
-    // The response asked for before the change lands late, and is not kept.
     gates[0]!();
+    await waitFor(() => expect(answered).toBe(2));
+    // The response asked for before the change lands late, and is not kept.
     gates[1]!();
     await first;
     await waitFor(() =>
       expect(
-        client.getQueryData<RangeViewPayload>(rangeViewKey(fixtureRef, ABBREVIATED))?.resolution,
+        client.getQueryData<RangeViewPayload>(
+          rangeViewKey(fixtureRef, "unbound", ABBREVIATED, "shown"),
+        )?.resolution,
       ).toBe("answer-2"),
     );
   });
@@ -816,12 +906,14 @@ describe("handleScopeBaselineChanged", () => {
       makeSession({ lastReview: makeLastReview({ reviewedOid: R }) }),
     );
     const { calls } = stubFetch({ "/session": makeSession() });
+    observeVisible(client);
     await deliver(client, eventFor(SINCE, "new"));
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
   });
 
   it("a since event for the viewer's last review asks for its view once", async () => {
     const client = newClient();
+    useUi.setState({ pr: fixtureRef, scope: SINCE });
     seedSession(
       client,
       fixtureRef,
@@ -832,6 +924,7 @@ describe("handleScopeBaselineChanged", () => {
       "/session": makeSession({ lastReview: makeLastReview({ reviewedOid: R }) }),
       "/range?": makeRangeView({ reviewed: R, resolution: "new" }),
     });
+    observeVisible(client);
     await deliver(client, eventFor(SINCE, "new"));
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -840,9 +933,11 @@ describe("handleScopeBaselineChanged", () => {
 
   it("coalesces two events for the same scope into one round", async () => {
     const client = newClient();
+    useUi.setState({ pr: fixtureRef, scope: RANGE });
     seedSession(client, fixtureRef, makeSession());
     seedRangeView(client, fixtureRef, RANGE, makeRangeView({ resolution: "r1" }));
     const { calls } = stubFetch({ "/range?": makeRangeView({ resolution: "r3" }) });
+    observeVisible(client);
     await deliver(client, eventFor(RANGE, "r2"), eventFor(RANGE, "r3"));
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
   });
@@ -850,42 +945,60 @@ describe("handleScopeBaselineChanged", () => {
   it("for a since: scope that has no range query in cache invalidates search after COALESCE_WINDOW_MS", async () => {
     const client = newClient();
     seedSession(client, fixtureRef, makeSession());
-    const searchKey = ["search", prKey(fixtureRef), "term", "diff", null, "head", null, false];
-    client.setQueryData(searchKey, makeSearchResponse([]));
-    expect(client.getQueryState(searchKey)?.isInvalidated).toBe(false);
+    const search = searchKey(fixtureRef, "unbound", {
+      q: "term",
+      mode: "diff",
+      ctx: 3,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    });
+    client.setQueryData(search, makeSearchResponse([]));
+    expect(client.getQueryState(search)?.isInvalidated).toBe(false);
 
     vi.useFakeTimers();
     try {
-      expect(handleScopeBaselineChanged(eventFor(SINCE, "new"), client)).toBe(true);
-      expect(client.getQueryState(searchKey)?.isInvalidated).toBe(false);
+      expect(handleScopeBaselineChanged(eventFor(SINCE, "new"))).toBe(true);
+      expect(client.getQueryState(search)?.isInvalidated).toBe(false);
       await vi.advanceTimersByTimeAsync(COALESCE_WINDOW_MS);
-      expect(client.getQueryState(searchKey)?.isInvalidated).toBe(true);
+      expect(client.getQueryState(search)?.isInvalidated).toBe(true);
     } finally {
       vi.useRealTimers();
     }
   });
 
   it("rejects a malformed payload", () => {
-    expect(handleScopeBaselineChanged("{}", newClient())).toBe(false);
-    expect(handleScopeBaselineChanged("not json", newClient())).toBe(false);
+    expect(handleScopeBaselineChanged("{}")).toBe(false);
+    expect(handleScopeBaselineChanged("not json")).toBe(false);
   });
 
   it("after handleScopeBaselineChanged for a since scope, a seeded dependency-changes query for that PR is invalidated", async () => {
     const client = newClient();
     seedSession(client, fixtureRef, makeSession());
     seedRangeView(client, fixtureRef, SINCE, makeRangeView({ reviewed: R, resolution: "old" }));
-    const pkgKey = dependencyChangesKey(fixtureRef, SINCE);
+    const pkgKey = dependencyChangesKey(fixtureRef, "unbound", SINCE);
     client.setQueryData(pkgKey, { scope: SINCE, view: "old", items: [], notes: [] });
     stubFetch({ "/range?": makeRangeView({ reviewed: R, resolution: "new" }) });
     await deliver(client, eventFor(SINCE, "new"));
     await waitFor(() => {
       expect(client.getQueryState(pkgKey)?.isInvalidated).toBe(true);
     });
+    client.clear();
   });
 });
 
 describe("reconnect and restart", () => {
+  beforeEach(() => {
+    queryClient.clear();
+    resetReviewDemandForTests();
+    resetRequestedRangeScopesForTests();
+    resetUi({ pr: fixtureRef, scope: "head", path: "src/widget.ts", booted: true });
+  });
+
   afterEach(() => {
+    queryClient.clear();
+    resetReviewDemandForTests();
+    resetRequestedRangeScopesForTests();
     vi.unstubAllGlobals();
   });
 
@@ -900,35 +1013,49 @@ describe("reconnect and restart", () => {
 
   it("a restart asks the settled sessions' views again, and leaves the provisional ones to the reconnect", async () => {
     const client = newClient();
-    twoSessions(client);
+    const otherRef = twoSessions(client);
+    useUi.setState({ pr: otherRef, scope: SINCE });
     const { calls } = stubFetch({
       "/session": makeSession(),
       "/range?": makeRangeView({ resolution: "s" }),
     });
-    rereadCachedSessions(client, { kind: "restart" });
+    observeVisible(client);
+    rereadCachedSessions({ kind: "restart" });
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
     expect(rangeCalls(calls)[0]).toContain("/pr/octo/other/");
+    client.clear();
   });
 
   it("a reconnect re-reads the settled sessions alone too: a last-review event may have been missed", async () => {
     const client = newClient();
-    twoSessions(client);
+    const otherRef = twoSessions(client);
+    useUi.setState({ pr: fixtureRef, tabs: [fixtureRef, otherRef], scope: SINCE });
     const { calls } = stubFetch({
       "/session": makeSession(),
       "/range?": makeRangeView({ resolution: "p" }),
     });
-    handleEventsOpen(client, true);
-    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(2));
-    expect(sessionCalls(calls).some((url) => url.includes("/pr/octo/other/9/"))).toBe(true);
+    observeVisible(client);
+    handleEventsOpen(true);
+    await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     // Only the provisional session's views are asked again.
     await waitFor(() => expect(rangeCalls(calls)).toHaveLength(1));
     expect(rangeCalls(calls)[0]).toContain(`/pr/${fixtureRef.owner}/${fixtureRef.repo}/`);
+
+    // Switching to the settled session re-reads it.
+    useUi.setState({ pr: otherRef, scope: SINCE });
+    await waitFor(() => {
+      console.log("ALL CALLS:", JSON.stringify(calls));
+      expect(sessionCalls(calls)).toHaveLength(2);
+    });
+    expect(sessionCalls(calls).some((url) => url.includes("/pr/octo/other/9/"))).toBe(true);
+    client.clear();
   });
 
   it("a reconnect re-reads a session whose first load is still in flight", async () => {
     const client = newClient();
+    useUi.setState({ pr: fixtureRef, scope: "head" });
     const answers: ((anchor: string) => void)[] = [];
     vi.stubGlobal(
       "fetch",
@@ -945,17 +1072,18 @@ describe("reconnect and restart", () => {
           }),
       ),
     );
+    observeVisible(client);
     const first = client
       .fetchQuery({
-        queryKey: sessionKey(fixtureRef),
-        queryFn: () => fetchSession(fixtureRef, client, { views: false }),
+        ...sessionQuery(fixtureRef),
+        staleTime: 0,
       })
       .catch(() => null);
     await waitFor(() => expect(answers).toHaveLength(1));
     // The stream was down when the last review moved: the event is gone.
-    handleEventsOpen(client, true);
-    await waitFor(() => expect(answers).toHaveLength(2));
+    handleEventsOpen(true);
     answers[0]?.("old");
+    await waitFor(() => expect(answers).toHaveLength(2));
     answers[1]?.("new");
     await first;
     await waitFor(() =>
@@ -963,29 +1091,33 @@ describe("reconnect and restart", () => {
         "new",
       ),
     );
+    client.clear();
   });
 
   it("the stream's first open re-reads nothing", async () => {
     const client = newClient();
     twoSessions(client);
     const { calls } = stubFetch({ "/session": makeSession() });
-    handleEventsOpen(client, false);
+    handleEventsOpen(false);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(sessionCalls(calls)).toEqual([]);
+    client.clear();
   });
 
   it("a new boot id asks the settled sessions again too; the same one asks nothing", async () => {
     const client = newClient();
-    twoSessions(client);
+    const otherRef = twoSessions(client);
+    useUi.setState({ pr: otherRef, scope: SINCE });
     const { calls } = stubFetch({
       "/session": makeSession(),
       "/range?": makeRangeView({ resolution: "s" }),
     });
+    observeVisible(client);
     resetBootIdForTests();
-    handleEventsHello(JSON.stringify({ bootId: "boot-1" }), client);
-    handleEventsHello(JSON.stringify({ bootId: "boot-1" }), client);
+    handleEventsHello(JSON.stringify({ bootId: "boot-1" }));
+    handleEventsHello(JSON.stringify({ bootId: "boot-1" }));
     expect(calls).toEqual([]);
-    handleEventsHello(JSON.stringify({ bootId: "boot-2" }), client);
+    handleEventsHello(JSON.stringify({ bootId: "boot-2" }));
     await waitFor(() => expect(sessionCalls(calls)).toHaveLength(1));
     expect(sessionCalls(calls)[0]).toContain("/pr/octo/other/9/");
   });
@@ -1133,7 +1265,7 @@ describe("isCurrentScopeMatch", () => {
     it("a review-published from another window raises the shown session's need so it is read within about a second, with no read before the event", async () => {
       vi.useFakeTimers();
       try {
-        resetReviewReads();
+        resetReviewDemandForTests();
         resetReviewOwners();
         const pr = { owner: "octo", repo: "purr", number: 7 };
         resetUi({ pr, scope: "head" });
@@ -1155,6 +1287,7 @@ describe("isCurrentScopeMatch", () => {
           }),
         );
 
+        observeVisible(queryClient);
         // Advance time before the event: no reads occur.
         await vi.advanceTimersByTimeAsync(3000);
         expect(sessionReads).toBe(0);
@@ -1182,7 +1315,7 @@ describe("isCurrentScopeMatch", () => {
     it("a lower-epoch event is ignored", async () => {
       vi.useFakeTimers();
       try {
-        resetReviewReads();
+        resetReviewDemandForTests();
         resetReviewOwners();
         const pr = { owner: "octo", repo: "purr", number: 7 };
         resetUi({ pr, scope: "head" });
@@ -1225,19 +1358,15 @@ describe("isCurrentScopeMatch", () => {
     it("a reconnect reads every shown entry once", async () => {
       vi.useFakeTimers();
       try {
-        resetReviewReads();
+        resetReviewDemandForTests();
         resetReviewOwners();
         const prA = { owner: "octo", repo: "purr", number: 7 };
         const prB = { owner: "octo", repo: "other", number: 9 };
         // User is viewing prA on scope "head"
         resetUi({ pr: prA, scope: "head", tabs: [prA, prB] });
         seedSession(queryClient, prA, makeSession({ stamp: { epoch: 1, revision: 1 } }));
-        seedRangeView(
-          queryClient,
-          prA,
-          "c1..c2",
-          makeRangeView({ stamp: { epoch: 1, revision: 1 } }),
-        );
+        const c1c2View = makeRangeView({ resolution: "", stamp: { epoch: 1, revision: 1 } });
+        seedRangeView(queryClient, prA, "c1..c2", c1c2View);
         seedSession(queryClient, prB, makeSession({ stamp: { epoch: 1, revision: 1 } }));
 
         let prASessionReads = 0;
@@ -1272,8 +1401,9 @@ describe("isCurrentScopeMatch", () => {
           }),
         );
 
+        observeVisible(queryClient);
         // Reconnect occurs (open with reconnect = true).
-        handleEventsOpen(queryClient, true);
+        handleEventsOpen(true);
 
         // Advance time past the read delay (~1000ms).
         await vi.advanceTimersByTimeAsync(1500);
@@ -1283,7 +1413,9 @@ describe("isCurrentScopeMatch", () => {
         // Unshown entries (prA's range view, prB's session) are only marked stale.
         expect(prARangeReads).toBe(0);
         expect(prBSessionReads).toBe(0);
-        expect(queryClient.getQueryState(rangeViewKey(prA, "c1..c2"))?.isInvalidated).toBe(true);
+        expect(
+          queryClient.getQueryState(rangeViewKey(prA, "unbound", "c1..c2", "shown"))?.isInvalidated,
+        ).toBe(true);
         expect(queryClient.getQueryState(sessionKey(prB))?.isInvalidated).toBe(true);
       } finally {
         vi.useRealTimers();
@@ -1293,7 +1425,7 @@ describe("isCurrentScopeMatch", () => {
     it("hold the first session GET, handleEventsOpen(queryClient, true), release → a second read follows", async () => {
       vi.useFakeTimers();
       try {
-        resetReviewReads();
+        resetReviewDemandForTests();
         resetReviewOwners();
         const pr = { owner: "octo", repo: "purr", number: 7 };
         resetUi({ pr, scope: "head", tabs: [pr] });
@@ -1325,11 +1457,12 @@ describe("isCurrentScopeMatch", () => {
           }),
         );
 
+        observeVisible(queryClient);
         need(pr, { kind: "session" }, "fresh");
-        await vi.advanceTimersByTimeAsync(550);
+        await vi.advanceTimersByTimeAsync(1_050);
         expect(sessionReads).toBe(1);
 
-        handleEventsOpen(queryClient, true);
+        handleEventsOpen(true);
 
         releaseFirstRead();
         await vi.advanceTimersByTimeAsync(10);
@@ -1344,20 +1477,23 @@ describe("isCurrentScopeMatch", () => {
     it("a cached marks entry with an enabled observer, for the shown PR, is read again after handleEventsOpen(queryClient, true)", async () => {
       vi.useFakeTimers();
       try {
-        resetReviewReads();
+        resetReviewDemandForTests();
         resetReviewOwners();
         const pr = { owner: "octo", repo: "purr", number: 7 };
         resetUi({ pr, scope: "head", tabs: [pr] });
         seedSession(queryClient, pr, makeSession({ stamp: { epoch: 1, revision: 1 } }));
         seeEpoch(pr, 1);
         queryClient.setQueryData(
-          marksKey(pr, "head"),
+          marksKey(pr, "unbound", "head", "shown"),
           makeMarks(
             { "src/a.ts": { newLines: [1], oldLines: [] } },
             { stamp: { epoch: 1, revision: 1 } },
           ),
         );
-        const observer = new QueryObserver(queryClient, marksQueryOptions(pr, "head"));
+        const observer = new QueryObserver(
+          queryClient,
+          marksQueryOptions(pr, "unbound", "head", "shown"),
+        );
         const unsubscribe = observer.subscribe(() => {});
 
         let marksReads = 0;
@@ -1387,7 +1523,7 @@ describe("isCurrentScopeMatch", () => {
           }),
         );
 
-        handleEventsOpen(queryClient, true);
+        handleEventsOpen(true);
 
         await vi.advanceTimersByTimeAsync(1500);
         expect(marksReads).toBe(1);

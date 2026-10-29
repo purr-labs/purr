@@ -50,7 +50,7 @@ const setup = (extra = {}) => {
     fixtureRef,
     makeSession({ headFiles: [makeFile(path, { additions: 1 })] }),
   );
-  queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), diff());
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), diff());
 };
 const model = (response: ReturnType<typeof diff>, lines: ReturnType<typeof line>[]) => ({
   path,
@@ -80,7 +80,7 @@ describe("readFindSources", () => {
   it("uses an accepted model's spliced hunks", () => {
     setup();
     const cached = queryClient.getQueryData<DiffResponse>(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
     )!;
     const off = publishReviewModel("main", model(cached, [line(1), line(2)]));
     expect(findFilesOf(readFindSources("main")).files[0]!.hunks[0]!.lines).toHaveLength(2);
@@ -89,10 +89,10 @@ describe("readFindSources", () => {
   it("rejects a model whose response is no longer the cached one (stale model rejected)", () => {
     setup();
     const old = queryClient.getQueryData<DiffResponse>(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
     )!;
     const off = publishReviewModel("main", model(old, [line(1), line(2), line(3)]));
-    queryClient.setQueryData(diffKey(fixtureRef, "head", path, 3, false), {
+    queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, false), {
       ...diff(),
       revs: { left: "base", right: "head2" },
     });
@@ -110,7 +110,7 @@ describe("readFindSources", () => {
   it("sameSources ignores a coverage-only republication", () => {
     setup();
     const cached = queryClient.getQueryData<DiffResponse>(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
     )!;
     const m = model(cached, [line(1)]);
     const off1 = publishReviewModel("main", m);
@@ -125,7 +125,7 @@ describe("readFindSources", () => {
     const target = { section: path, side: "RIGHT" as const, line: 1, start: 0 };
     expect(matchExists(readFindSources("main"), target, "needle")).toBe(true);
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
       diff(path, [line(1, "gone")]),
     );
     expect(matchExists(readFindSources("main"), target, "needle")).toBe(false);
@@ -133,7 +133,7 @@ describe("readFindSources", () => {
   it("matchExists follows the view's cells: a LEFT context cell exists only in split", () => {
     setup({ view: "split" });
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", path, 3, false),
+      diffKey(fixtureRef, "unbound", "head", path, 3, false),
       diff(path, [{ type: "context" as const, text: "needle", oldNumber: 1, newNumber: 1 }]),
     );
     const target = { section: path, side: "LEFT" as const, line: 1, start: 0 };

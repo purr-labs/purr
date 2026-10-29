@@ -1,13 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render as rtlRender, screen } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import type { ReactElement } from "react";
 import type {
   CheckAnnotationsPayload,
   CheckStatusPayload,
   ChecksRollupPayload,
 } from "@purr/api-types";
 
+import { queryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
 import { ChecksIndicator } from "./ChecksIndicator.tsx";
+import { sessionQuery } from "../queries/session.ts";
+import { makeSession } from "../test/fixtures.tsx";
+
+const render = (ui: ReactElement) =>
+  rtlRender(<QueryClientProvider client={queryClient}>{ui}</QueryClientProvider>);
 
 const check = (overrides: Partial<CheckStatusPayload> = {}): CheckStatusPayload => {
   const name = overrides.name ?? "build";
@@ -183,6 +191,11 @@ describe("ChecksIndicator", () => {
 
   it("resolves relative images in check summary via useImageUrlResolver rather than hitting /api directly", () => {
     useUi.setState({ pr: { owner: "o", repo: "r", number: 1 }, routeSettled: true });
+    // The raw route is snapshot-bound, so the resolver needs the loaded pin.
+    queryClient.setQueryData(
+      sessionQuery({ owner: "o", repo: "r", number: 1 }).queryKey,
+      makeSession({ snapshotId: "snap-1" }),
+    );
     const checkItem = check({ name: "test-run", checkKey: "test-run" });
     const rollup: ChecksRollupPayload = { overall: "failure", checks: [checkItem] };
     const annotationsData: CheckAnnotationsPayload = {
@@ -215,7 +228,7 @@ describe("ChecksIndicator", () => {
     expect(src).not.toBe("/api/pr/o/r/1/history?path=x");
     expect(src).not.toContain("/api/pr/o/r/1/history");
     expect(src).toContain(
-      "/api/pr/o/r/1/raw?path=api%2Fpr%2Fo%2Fr%2F1%2Fhistory%3Fpath%3Dx&rev=head",
+      "/api/pr/o/r/1/raw?path=api%2Fpr%2Fo%2Fr%2F1%2Fhistory%3Fpath%3Dx&rev=head&snapshot=snap-1",
     );
   });
 });

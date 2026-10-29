@@ -1,0 +1,58 @@
+import { useSyncExternalStore } from "react";
+import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
+import type { QueryClient, QueryKey } from "@tanstack/react-query";
+import {
+  getAccountRevision,
+  getPreviousAccountRevision,
+  subscribeAccountRevision,
+} from "../api.ts";
+import { accountOfKey, accountSegment } from "./keys.ts";
+
+/** Account identity for query-key construction in a mounted view. */
+export const useAccountRevision = (): string | null =>
+  useSyncExternalStore(subscribeAccountRevision, getAccountRevision, getAccountRevision);
+
+const stripViewerFields = <T>(key: QueryKey, value: T | undefined): T | undefined => {
+  if (key[0] !== "pr" || key[2] !== "session" || typeof value !== "object" || value === null) {
+    return value;
+  }
+  const clone: Record<string, unknown> = Object.fromEntries(Object.entries(value));
+  for (const field of SESSION_VIEWER_FIELDS) {
+    if (field in clone) {
+      clone[field] = field === "refreshedChecks" ? undefined : null;
+    }
+  }
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- preserves SessionPayload shape with viewer fields nulled
+  return clone as T;
+};
+
+/** Select an earlier account's GitHub answer only while the current one is pending. */
+// oxlint-disable-next-line typescript/no-unnecessary-type-parameters -- callers specify the expected query payload type
+export const previousGithubData = <T = unknown>(
+  client: QueryClient,
+  key: QueryKey,
+  allowError = false,
+): T | undefined => {
+  const current = client.getQueryState(key);
+  if (!allowError && (current?.status === "error" || (current?.errorUpdateCount ?? 0) > 0))
+    return undefined;
+  const base = key.slice(0, -1);
+  const account = getAccountRevision();
+  const previous = client.getQueryData<T>([...base, accountSegment(getPreviousAccountRevision())]);
+  if (previous !== undefined) return stripViewerFields(key, previous);
+  const candidates = client
+    .getQueryCache()
+    .findAll({ queryKey: base })
+    .filter((query) => {
+      const queryAccount = accountOfKey(query.queryKey);
+      return (
+        query.queryKey.length === key.length &&
+        queryAccount !== undefined &&
+        queryAccount !== account &&
+        query.state.data !== undefined
+      );
+    });
+  const latest = candidates.toSorted((a, b) => b.state.dataUpdatedAt - a.state.dataUpdatedAt)[0];
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- identical key prefix identifies the same query payload
+  return stripViewerFields(key, latest?.state.data as T | undefined);
+};

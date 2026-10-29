@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
+import { SESSION_VIEWER_FIELDS } from "@purr/api-types";
 import { mapBounded } from "./mapBounded.ts";
 import { parentEntryOf, parentMapOf } from "./parentMap.ts";
 import {
@@ -1760,13 +1761,11 @@ export const attachLastReview = async (
  * Drops viewer-dependent state on principal change or sign-out.
  */
 export const dropSessionViewerState = (session: Session): void => {
-  session.viewerLogin = undefined;
-  session.principal = undefined;
-  session.lastReview = undefined;
-  session.reviewCommits = undefined;
-  session.reviewCommitsBefore = undefined;
-  session.commitChecks = undefined;
-  session.commitChecksGeneration = undefined;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- clears declared viewer fields on Session
+  const target = session as unknown as Record<string, unknown>;
+  for (const field of SESSION_VIEWER_FIELDS) {
+    target[field] = undefined;
+  }
 };
 
 /**

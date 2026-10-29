@@ -12,6 +12,7 @@ import { jumpToPendingComment, moveFile } from "../actions.ts";
 import { COLLAPSE_LINES } from "../lib/largeDiff.ts";
 import {
   checkAnnotationsKey,
+  diffKey,
   highlightKey,
   notesKey,
   dependencyChangesKey,
@@ -31,9 +32,6 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { DiffPane } from "./DiffPane.tsx";
-
-/** `queries.ts`'s `prKey` isn't exported; the diff query key mirrors it directly. */
-const prKey = "octo/purr#7";
 
 /** A 3-line diff: one small hunk, one chunk. */
 const smallDiff = (path: string) => ({
@@ -109,7 +107,7 @@ const bigSession = (): SessionPayload =>
   });
 
 const seed = (path: string, diff: unknown): void => {
-  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], diff);
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, true), diff);
 };
 
 const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -120,10 +118,11 @@ const renderPane = (): void => {
   const session = bigSession();
   queryClient.setQueryData(sessionKey(fixtureRef), session);
   queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  const sid = session.snapshotId ?? "unbound";
+  queryClient.setQueryData(checkAnnotationsKey(fixtureRef, sid, "head"), emptyAnnotations);
   queryClient.setQueryData(
-    dependencyChangesKey(fixtureRef, "head", session.base, session.head),
+    dependencyChangesKey(fixtureRef, sid, "head", session.base, session.head),
     emptyDependencyChanges,
   );
   seed("src/widget.ts", smallDiff("src/widget.ts"));
@@ -149,14 +148,34 @@ describe("large-diff collapse gate", () => {
   beforeEach(() => resetUi({ ...baseUi, path: "big.ts" }));
 
   it("renders a large file collapsed — gate bar, no table, no diff fetch", () => {
-    const fetchSpy = vi.fn();
+    const fetchSpy = vi.fn((input: RequestInfo | URL) => {
+      const url =
+        typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      if (url.includes("/review")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve({}) });
+    });
     vi.stubGlobal("fetch", fetchSpy);
-    queryClient.removeQueries({ queryKey: ["diff", prKey, "head", "big.ts", 3, true] });
+    queryClient.removeQueries({
+      queryKey: diffKey(fixtureRef, "unbound", "head", "big.ts", 3, true),
+    });
     renderPane();
     expect(screen.getByText("Large diffs are not rendered by default.")).toBeTruthy();
     expect(screen.getByText("Load diff")).toBeTruthy();
     expect(document.querySelector(".diff-table")).toBeNull();
-    expect(fetchSpy).not.toHaveBeenCalled();
+    const diffCalls = fetchSpy.mock.calls.filter(([input]) => {
+      const url =
+        typeof input === "string"
+          ? input
+          : input instanceof URL
+            ? input.toString()
+            : input instanceof Request
+              ? input.url
+              : "";
+      return url.includes("/diff");
+    });
+    expect(diffCalls).toEqual([]);
   });
 
   it("renders a generated file collapsed with its own message, however small", () => {
@@ -261,7 +280,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
     // Chunks 1–2 (rows 1–100) are seeded; chunks 3–6 are placeholders.
     expect(document.querySelectorAll(".row-chunk-placeholder").length).toBe(4);
@@ -275,7 +294,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
     expect(document.querySelector('[data-right-key="RIGHT:250"]')).toBeNull();
     act(() => useUi.setState({ flashLine: "RIGHT:250" }));
@@ -290,7 +309,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
     const pin = { prTab: "t", path: "big.ts", key: "RIGHT:250", token: {}, id: {} };
     act(() => useUi.setState({ restorePin: { ...pin, panelId: "other-panel" } }));
@@ -303,7 +322,7 @@ describe("windowed row chunks", () => {
     seed("big.ts", tallDiff("big.ts"));
     queryClient.setQueryData(sessionKey(fixtureRef), bigSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
     render(<DiffPane />, { wrapper });
     act(() => useUi.setState({ composer: { path: "src/widget.ts", side: "RIGHT", line: 230 } }));
     expect(document.querySelector('[data-right-key="RIGHT:230"]')).toBeTruthy();

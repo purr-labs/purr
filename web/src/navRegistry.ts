@@ -1,14 +1,12 @@
+import { queryClient } from "./queryClient.ts";
 // The panes review navigation can ask for the reader's place: each diff pane
 // registers its own synchronous capture (and, for Back/Forward, its restore)
 // under its reader-place memory key, `${prTabKey}|${panelId}`.
 
-import type { DiffResponse } from "@purr/api-types";
-
 import type { CapturedContext } from "./lib/panels.ts";
 import { recordJump, restoreAnchor, type Place } from "./lib/visitList.ts";
 import type { NavTx } from "./navTransaction.ts";
-import { diffQueryOptions } from "./queries.ts";
-import { queryClient } from "./queryClient.ts";
+import { diffQuery, sessionQuery } from "./queries.ts";
 import { effectiveContext, prTabKey, useUi, type RestoreIntent } from "./store.ts";
 
 export interface PaneApi {
@@ -52,8 +50,10 @@ export const capturePlace = (): Place | null => {
   const location = { scope, panelId, dir, path };
   const key = paneKey(panelId);
   const context = key ? (paneApi(key)?.capture() ?? null) : null;
-  const diff = queryClient.getQueryData<DiffResponse>(
-    diffQueryOptions(pr, scope, path, effectiveContext(state), state.hideWhitespace).queryKey,
+  const session = queryClient.getQueryData(sessionQuery(pr).queryKey);
+  const snapshotId = session?.snapshotId ?? "unbound";
+  const diff = queryClient.getQueryData(
+    diffQuery(pr, snapshotId, scope, path, effectiveContext(state), state.hideWhitespace).queryKey,
   );
   const anchor = context ? restoreAnchor(context) : null;
   if (!context || !anchor || !diff) return { ...location, kind: "file-start" };

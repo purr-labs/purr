@@ -28,6 +28,14 @@ void test("the perf fixture has a 10k-line file, a 60-file folder and a lockfile
   assert.ok(fixture.files.some((file: { path: string }) => file.path === LOCKFILE));
   const big = fixture.files.find((file: { path: string }) => file.path === BIG_FILE);
   assert.ok(big && big.additions + big.deletions > 400 && big.additions + big.deletions < 5000);
+  assert.ok(fixture.extraPrs, "must have extraPrs");
+  assert.equal(Object.keys(fixture.extraPrs).length, 8);
+  for (let p = 101; p <= 108; p++) {
+    const prRef = execFileSync("git", ["-C", fixture.origin, "rev-parse", `refs/pull/${p}/head`], {
+      encoding: "utf8",
+    }).trim();
+    assert.equal(prRef.length, 40);
+  }
   // Deterministic: a second build produces the same head commit tree.
   const again = buildFixture(mkdtempSync(join(tmpdir(), "purr-perf-fixture-")));
   assert.equal(tree(again.clone, again.head), tree(fixture.clone, fixture.head));

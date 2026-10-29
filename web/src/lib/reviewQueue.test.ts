@@ -13,7 +13,7 @@ import {
   resetPendingReview,
   type PendingReview,
 } from "./pendingReview.ts";
-import * as reviewReads from "./reviewReads.ts";
+import * as reviewReads from "./reviewDemand.ts";
 import { makeFile, makeSession } from "../test/fixtures.tsx";
 import { toast, useUi } from "../store.ts";
 import {

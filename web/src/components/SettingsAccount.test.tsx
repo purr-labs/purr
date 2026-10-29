@@ -36,7 +36,7 @@ describe("SettingsAccount", () => {
       appAvailable: true,
       ...authData,
     };
-    queryClient.setQueryData(authKey, fullAuth);
+    queryClient.setQueryData(authKey(), fullAuth);
 
     return render(
       <QueryClientProvider client={queryClient}>
@@ -184,6 +184,18 @@ describe("SettingsAccount", () => {
   });
 
   it("Settings: shows error when sign out fails", async () => {
+    const currentAuth: AuthPayload = {
+      revision: "rev.1",
+      state: "signed-in",
+      reason: null,
+      source: "gh",
+      host: "github.com",
+      login: "octocat",
+      ghAvailable: true,
+      credentialStorage: null,
+      device: null,
+      appAvailable: true,
+    };
     globalThis.fetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
       if (url.includes("/api/auth/sign-out") && init?.method === "POST") {
         return Promise.resolve(
@@ -193,7 +205,7 @@ describe("SettingsAccount", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      return Promise.resolve(new Response(JSON.stringify(currentAuth), { status: 200 }));
     });
 
     renderSettingsAccount();
@@ -232,7 +244,7 @@ describe("SettingsAccount", () => {
           }),
         );
       }
-      return Promise.resolve(new Response(JSON.stringify({}), { status: 200 }));
+      return Promise.resolve(new Response(JSON.stringify(newAuth), { status: 200 }));
     });
 
     await setAccountRevision("rev.1");

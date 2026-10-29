@@ -214,7 +214,9 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   const checks = await fetch(`${pr}/checks`);
   assert.equal(checks.status, 200);
   const checksBody = await json<PrChecksPayload>(checks);
-  assert.deepEqual(checksBody, {
+  const { stamp: beforeStamp, ...checksData } = checksBody;
+  assert.ok(beforeStamp);
+  assert.deepEqual(checksData, {
     // Which head that rollup was observed on (the session's, before any push).
     headOid,
     checks: sessionBody.pr.checks,
@@ -257,7 +259,12 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
   });
   assert.equal(requested.status, 200);
   const requestedBody = await json<PrChecksPayload>(requested);
-  assert.deepEqual(requestedBody, {
+  const { stamp: observedStamp, ackStamp, ...requestedData } = requestedBody;
+  assert.ok(ackStamp);
+  assert.ok(observedStamp);
+  assert.equal(observedStamp.epoch, ackStamp.epoch);
+  assert.ok(observedStamp.revision >= ackStamp.revision);
+  assert.deepEqual(requestedData, {
     headOid,
     checks: { overall: "none", checks: [] },
     review: {
@@ -288,7 +295,10 @@ void test("GET session/checks carry the rollup and stale reviewer; re-requesting
 
   // 4. GET checks now reflects the same fresh view without another gh call.
   const checksAfter = await fetch(`${pr}/checks`);
-  assert.deepEqual(await json<PrChecksPayload>(checksAfter), requestedBody);
+  assert.deepEqual(await json<PrChecksPayload>(checksAfter), {
+    ...requestedData,
+    stamp: observedStamp,
+  });
 });
 
 void test("POST review/reviewers/request 503s offline, without calling requestReview", async (t) => {

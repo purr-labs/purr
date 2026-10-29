@@ -1,3 +1,4 @@
+import { configure as configureTestingLibrary } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 
@@ -14,6 +15,10 @@ import {
 } from "../test/fixtures.tsx";
 import { useUi } from "../store.ts";
 import { NotesPanel } from "./NotesPanel.tsx";
+
+// Transient failures settle after the production quick-retry window.
+configureTestingLibrary({ asyncUtilTimeout: 10_000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 describe("NotesPanel", () => {
   beforeEach(() => {

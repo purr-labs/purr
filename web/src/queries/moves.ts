@@ -1,0 +1,267 @@
+import { queryClient } from "../queryClient.ts";
+import { useMemo } from "react";
+import { useQuery, type DefaultError, type UseQueryResult } from "@tanstack/react-query";
+import type {
+  MoveComparisonResponse,
+  MovedSinceReviewPayload,
+  MovesResponse,
+  PrRefPayload,
+} from "@purr/api-types";
+import { DiscardedResponseError, isOwnerChanged } from "../api.ts";
+import { prPath } from "../lib/prRef.ts";
+import { formatScope, parseScope } from "../lib/scope.ts";
+import { nextMovesRequestSeq, tagMovesResponse } from "../lib/moveContext.ts";
+import { SupersededAnswer } from "../lib/adoption.ts";
+import { useUi } from "../store.ts";
+import { defineQuery, isTerminalError, type QueryDef } from "./define.ts";
+import {
+  canonicalScope,
+  moveComparisonDisabledKey,
+  moveComparisonKey,
+  movedSinceReviewComparisonDisabledKey,
+  movedSinceReviewComparisonKey,
+  movedSinceReviewDisabledKey,
+  movedSinceReviewKey,
+  movesDisabledKey,
+  movesKey,
+} from "./keys.ts";
+import { sessionQuery, useSnapshotId } from "./session.ts";
+import { snapshotApi } from "./snapshot.ts";
+
+const movesRetry = (failures: number, error: unknown): boolean =>
+  (isOwnerChanged(error) ||
+    error instanceof SupersededAnswer ||
+    error instanceof DiscardedResponseError) &&
+  failures < 5;
+
+/* oxlint-disable @tanstack/query/exhaustive-deps -- movesKey canonicalizes scope */
+export const movesQuery = (
+  ref: PrRefPayload,
+  snapshotId: string,
+  scope: string,
+): QueryDef<MovesResponse, DefaultError, ReturnType<typeof movesKey>> => {
+  const scopeKey = canonicalScope(scope);
+  return defineQuery({
+    class: "resolution",
+    account: "local",
+    route: "GET moves",
+    snapshotId,
+    queryKey: movesKey(ref, snapshotId, scopeKey),
+    retry: movesRetry,
+    terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
+    queryFn: async (): Promise<MovesResponse> => {
+      const params = new URLSearchParams();
+      const parsed = parseScope(scope);
+      if (parsed && parsed.kind !== "head") {
+        params.set("commit", formatScope(parsed));
+      } else if (scope && scope !== "head") {
+        params.set("commit", scope);
+      }
+      const query = params.toString();
+      const seq = nextMovesRequestSeq(scopeKey);
+      const res = await snapshotApi<MovesResponse>(
+        ref,
+        `${prPath(ref)}/moves${query ? `?${query}` : ""}`,
+        snapshotId,
+      );
+      return tagMovesResponse(res, seq);
+    },
+  });
+};
+
+export const moveComparisonQuery = (
+  ref: PrRefPayload,
+  snapshotId: string,
+  id: string,
+  scope: string,
+  base: string,
+  head: string,
+): QueryDef<MoveComparisonResponse, DefaultError, ReturnType<typeof moveComparisonKey>> =>
+  defineQuery({
+    class: "resolution",
+    account: "local",
+    route: "GET moves/compare",
+    snapshotId,
+    queryKey: moveComparisonKey(ref, snapshotId, id, scope, base, head),
+    retry: false,
+    queryFn: (): Promise<MoveComparisonResponse> => {
+      const params = new URLSearchParams({ id });
+      if (base) params.set("base", base);
+      if (head) params.set("head", head);
+      if (scope && scope !== "head") params.set("scope", scope);
+      return snapshotApi<MoveComparisonResponse>(
+        ref,
+        `${prPath(ref)}/moves/compare?${params}`,
+        snapshotId,
+      );
+    },
+  });
+
+export const movedSinceReviewQuery = (
+  ref: PrRefPayload,
+  snapshotId: string,
+): QueryDef<MovedSinceReviewPayload, DefaultError, ReturnType<typeof movedSinceReviewKey>> =>
+  defineQuery({
+    class: "resolution",
+    account: "local",
+    route: "GET moves/since-review",
+    snapshotId,
+    queryKey: movedSinceReviewKey(ref, snapshotId),
+    retry: movesRetry,
+    queryFn: (): Promise<MovedSinceReviewPayload> =>
+      snapshotApi<MovedSinceReviewPayload>(ref, `${prPath(ref)}/moves/since-review`, snapshotId),
+  });
+
+export const movedSinceReviewComparisonQuery = (
+  ref: PrRefPayload,
+  snapshotId: string,
+  id: string,
+): QueryDef<
+  MoveComparisonResponse,
+  DefaultError,
+  ReturnType<typeof movedSinceReviewComparisonKey>
+> =>
+  defineQuery({
+    class: "on-demand",
+    account: "local",
+    route: "GET moves/since-review/compare",
+    snapshotId,
+    queryKey: movedSinceReviewComparisonKey(ref, snapshotId, id),
+    staleTime: Infinity,
+    retry: false,
+    queryFn: (): Promise<MoveComparisonResponse> =>
+      snapshotApi<MoveComparisonResponse>(
+        ref,
+        `${prPath(ref)}/moves/since-review/compare?${new URLSearchParams({ id })}`,
+        snapshotId,
+      ),
+  });
+
+export const invalidateMovedSinceReview = (ref: PrRefPayload, snapshotId?: string): void => {
+  const session = queryClient.getQueryData(sessionQuery(ref).queryKey);
+  const sid = snapshotId ?? session?.snapshotId ?? (session ? "unbound" : undefined);
+  if (!sid) return;
+  void queryClient.invalidateQueries({
+    queryKey: movedSinceReviewQuery(ref, sid).queryKey,
+    exact: true,
+  });
+};
+
+export const useMoves = (options: { enabled?: boolean } = {}): UseQueryResult<MovesResponse> => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const booted = useUi((state) => state.booted);
+  const isEnabled = options.enabled ?? true;
+  const snapshotOptions = useMemo(() => ({ enabled: isEnabled }), [isEnabled]);
+  const snapshotId = useSnapshotId(pr, snapshotOptions);
+
+  const hasIdentity = pr !== null && booted && snapshotId !== undefined;
+  const optionsResult = useMemo(
+    () =>
+      hasIdentity
+        ? {
+            ...movesQuery(pr, snapshotId, scope),
+            enabled: isEnabled,
+          }
+        : {
+            queryKey: movesDisabledKey(snapshotId, scope),
+            queryFn: (): Promise<MovesResponse> => Promise.reject(new Error("no moves query")),
+            enabled: false,
+          },
+    [pr?.owner, pr?.repo, pr?.number, snapshotId, scope, isEnabled, hasIdentity],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(optionsResult as any);
+};
+
+export const useMoveComparison = (
+  id: string | null,
+  expectedBase?: string,
+  expectedHead?: string,
+): UseQueryResult<MoveComparisonResponse> => {
+  const pr = useUi((state) => state.pr);
+  const scope = useUi((state) => state.scope);
+  const booted = useUi((state) => state.booted);
+  const base = expectedBase && expectedBase.length > 0 ? expectedBase : undefined;
+  const head = expectedHead && expectedHead.length > 0 ? expectedHead : undefined;
+  const snapshotId = useSnapshotId(pr);
+
+  const isEnabled =
+    pr !== null && booted && Boolean(id && base && head) && snapshotId !== undefined;
+
+  const optionsResult = useMemo(
+    () =>
+      isEnabled
+        ? {
+            ...moveComparisonQuery(pr, snapshotId, id!, scope, base!, head!),
+            enabled: true,
+          }
+        : {
+            queryKey: moveComparisonDisabledKey(),
+            queryFn: (): Promise<MoveComparisonResponse> =>
+              Promise.reject(new Error("no comparison")),
+            enabled: false,
+          },
+    [pr?.owner, pr?.repo, pr?.number, snapshotId, id, scope, base, head, isEnabled],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(optionsResult as any);
+};
+
+export const useMovedSinceReview = (
+  ref?: PrRefPayload | null,
+  options: { enabled?: boolean } = {},
+): UseQueryResult<MovedSinceReviewPayload> => {
+  const currentPr = useUi((state) => state.pr);
+  const pr = ref !== undefined ? ref : currentPr;
+  const booted = useUi((state) => state.booted);
+  const isEnabled = options.enabled ?? true;
+  const snapshotOptions = useMemo(() => ({ enabled: isEnabled }), [isEnabled]);
+  const snapshotId = useSnapshotId(pr, snapshotOptions);
+
+  const hasIdentity = pr !== null && booted && snapshotId !== undefined;
+  const optionsResult = useMemo(
+    () =>
+      hasIdentity
+        ? {
+            ...movedSinceReviewQuery(pr, snapshotId),
+            enabled: isEnabled,
+          }
+        : {
+            queryKey: movedSinceReviewDisabledKey(),
+            queryFn: (): Promise<MovedSinceReviewPayload> =>
+              Promise.reject(new Error("no since-review query")),
+            enabled: false,
+          },
+    [pr?.owner, pr?.repo, pr?.number, snapshotId, isEnabled, hasIdentity],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(optionsResult as any);
+};
+
+export const useMovedSinceReviewComparison = (
+  id: string | null,
+): UseQueryResult<MoveComparisonResponse> => {
+  const pr = useUi((state) => state.pr);
+  const booted = useUi((state) => state.booted);
+  const snapshotId = useSnapshotId(pr);
+
+  const isEnabled = pr !== null && booted && Boolean(id) && snapshotId !== undefined;
+  const optionsResult = useMemo(
+    () =>
+      isEnabled
+        ? {
+            ...movedSinceReviewComparisonQuery(pr, snapshotId, id!),
+            enabled: true,
+          }
+        : {
+            queryKey: movedSinceReviewComparisonDisabledKey(),
+            queryFn: (): Promise<MoveComparisonResponse> =>
+              Promise.reject(new Error("no comparison")),
+            enabled: false,
+          },
+    [pr?.owner, pr?.repo, pr?.number, snapshotId, id, isEnabled],
+  );
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  return useQuery(optionsResult as any);
+};

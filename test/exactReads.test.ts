@@ -161,6 +161,9 @@ void test("POST refresh answer carries a stamp higher than the one before refres
   const refreshJson = (await refreshRes.json()) as SessionPayload;
   assert.ok(refreshJson.stamp);
   assert.ok(refreshJson.stamp.revision > before.stamp.revision);
+  assert.ok(refreshJson.refreshedChecks?.stamp);
+  assert.equal(typeof refreshJson.refreshedChecks.stamp.epoch, "number");
+  assert.equal(typeof refreshJson.refreshedChecks.stamp.revision, "number");
 });
 
 void test("marks read must re-resolve head after rebuild", async (t) => {

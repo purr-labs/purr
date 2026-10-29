@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { BrowsePayload, BrowsePrRow } from "@purr/api-types";
+import { bootKey, recentPrsKey } from "../queries.ts";
 
 import { resetUi, stubResizeObserver } from "../test/fixtures.tsx";
 import {
@@ -123,8 +124,8 @@ const renderBrowser = (
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
   });
-  client.setQueryData(["boot"], { initialPr: null, currentRepo, viewer: "octo" });
-  client.setQueryData(["recent-prs"], { prs: [] });
+  client.setQueryData(bootKey(), { initialPr: null, currentRepo, viewer: "octo" });
+  client.setQueryData(recentPrsKey(), { prs: [] });
   const { container, unmount } = render(
     <QueryClientProvider client={client}>
       <PrBrowser />
@@ -761,8 +762,8 @@ describe("PrBrowser row labels", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
     });
-    client.setQueryData(["boot"], { initialPr: null, currentRepo: null, viewer: "octo" });
-    client.setQueryData(["recent-prs"], { prs: [] });
+    client.setQueryData(bootKey(), { initialPr: null, currentRepo: null, viewer: "octo" });
+    client.setQueryData(recentPrsKey(), { prs: [] });
     const { container } = render(
       <QueryClientProvider client={client}>
         <PrBrowser />

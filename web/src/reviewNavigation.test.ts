@@ -60,11 +60,11 @@ const setMarks = (coverage: Record<string, number[]>): void => {
     complete: true,
     mode: "shown",
   };
-  queryClient.setQueryData(marksQueryOptions(pr, "head").queryKey, payload);
+  queryClient.setQueryData(marksQueryOptions(pr, "unbound", "head", "shown").queryKey, payload);
 };
 const cacheDiff = (path: string, adds: number[]): void => {
   queryClient.setQueryData(
-    diffQueryOptions(pr, "head", path, 3, false).queryKey,
+    diffQueryOptions(pr, "unbound", "head", path, 3, false).queryKey,
     diffOf(path, adds),
   );
 };

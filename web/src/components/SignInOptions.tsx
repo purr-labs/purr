@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
 import { post, send, ApiError } from "../api.ts";
-import { authKey, useAuth } from "../queries.ts";
+import { useAuth } from "../queries.ts";
+import { useAuthMutation } from "../queries/auth.ts";
 import {
   authDeviceCancelKey,
   authDeviceStartKey,
@@ -20,9 +20,25 @@ export interface SignInOptionsProps {
 }
 
 export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProps): ReactNode => {
-  const queryClient = useQueryClient();
-  const authQuery = useAuth();
-  const auth = authQuery.data;
+  const tokenRef = useRef("");
+  const startDevice = useAuthMutation(
+    () => post<DeviceCodeResponsePayload>("/api/auth/device"),
+    (previous, data) => ({ ...previous, device: { flowId: data.flowId, state: "pending" } }),
+  );
+  const cancelDevice = useAuthMutation(
+    () => send("DELETE", "/api/auth/device"),
+    (previous) => ({ ...previous, device: null }),
+  );
+  const signInGh = useAuthMutation(
+    () => post<AuthPayload>("/api/auth/gh"),
+    (_previous, data) => data,
+  );
+  const signInToken = useAuthMutation(
+    () => post<AuthPayload>("/api/auth/token", { token: tokenRef.current }),
+    (_previous, data) => data,
+  );
+  const authQueryResult = useAuth();
+  const auth = authQueryResult.data;
 
   const [deviceCodeData, setDeviceCodeData] = useState<DeviceCodeResponsePayload | null>(null);
   const [copied, setCopied] = useState(false);
@@ -91,7 +107,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     setDeviceError(null);
     try {
       await runExclusive(authDeviceStartKey, async () => {
-        const data = await post<DeviceCodeResponsePayload>("/api/auth/device");
+        const data = await startDevice.mutateAsync();
         startedFlowIdRef.current = data.flowId;
         setDeviceCodeData(data);
         setStatusAnnouncement(`Code ready: ${data.userCode}. Open verification page to approve.`);
@@ -102,9 +118,6 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
             // Popup blocked or not implemented
           }
         }
-        queryClient.setQueryData<AuthPayload | undefined>(authKey, (prev) =>
-          prev ? { ...prev, device: { flowId: data.flowId, state: "pending" } } : prev,
-        );
       });
       scheduleFocus(() => codeRef.current?.focus());
     } catch (err) {
@@ -118,10 +131,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     setDeviceCodeData(null);
     try {
       await runExclusive(authDeviceCancelKey, async () => {
-        await send("DELETE", "/api/auth/device");
-        queryClient.setQueryData<AuthPayload | undefined>(authKey, (prev) =>
-          prev ? { ...prev, device: null } : prev,
-        );
+        await cancelDevice.mutateAsync();
       });
     } catch (err) {
       setDeviceError(err instanceof Error ? err.message : "Failed to cancel authorization");
@@ -148,8 +158,7 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     setCliError(null);
     try {
       await runExclusive(authGhKey, async () => {
-        const data = await post<AuthPayload>("/api/auth/gh");
-        queryClient.setQueryData(authKey, data);
+        await signInGh.mutateAsync();
         onSuccess?.();
       });
     } catch (err) {
@@ -168,8 +177,12 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
 
     try {
       await runExclusive(authTokenKey, async () => {
-        const data = await post<AuthPayload>("/api/auth/token", { token });
-        queryClient.setQueryData(authKey, data);
+        tokenRef.current = token;
+        try {
+          await signInToken.mutateAsync();
+        } finally {
+          tokenRef.current = "";
+        }
         onSuccess?.();
       });
     } catch (err) {

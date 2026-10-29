@@ -6,11 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactElement, ReactNode } from "react";
-import type { BlobLinesPayload, LineMapPayload } from "@purr/api-types";
+import type { BlobLinesPayload, LineMapPayload, ReviewPayload } from "@purr/api-types";
 
 import { retryThreadPlacement } from "../actions.ts";
 import { isInflight, placementRetryKey } from "../lib/inflight.ts";
-import { blobLinesKey, marksKey, notesKey, reviewKey } from "../queries.ts";
+import { blobLinesKey, diffKey, marksKey, notesKey, reviewKey } from "../queries.ts";
 import { queryClient } from "../queryClient.ts";
 import {
   emptyNotes,
@@ -26,7 +26,6 @@ import {
 } from "../test/fixtures.tsx";
 import { DiffPane, unplacedReasonText } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
 const C1 = "c1oid";
 const PATH = "src/widget.ts";
 
@@ -198,6 +197,11 @@ const stubFetch = (requested: string[], fail: { ranges: string[] } = { ranges: [
             }),
         });
       }
+      if (url.includes("/review")) {
+        const review =
+          queryClient.getQueryData<ReviewPayload>(reviewKey(fixtureRef)) ?? emptyReview;
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(review) });
+      }
       return Promise.resolve({ ok: true, json: () => Promise.resolve(emptyReview) });
     }),
   );
@@ -216,8 +220,8 @@ const renderScope = (
   const path = options.path ?? PATH;
   seedSession(queryClient, fixtureRef, options.session ?? session);
   queryClient.setQueryData(reviewKey(fixtureRef), makeReview({ threads }));
-  queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-  queryClient.setQueryData(marksKey(fixtureRef, scope), {
+  queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+  queryClient.setQueryData(marksKey(fixtureRef, "unbound", scope, "hidden"), {
     base: "base-sha",
     head: "head-sha",
     coverage: {},
@@ -226,7 +230,10 @@ const renderScope = (
     complete: true,
     identity: "",
   });
-  queryClient.setQueryData(["diff", prKey, scope, path, 3, true], diffAt(queryClient, scope, diff));
+  queryClient.setQueryData(
+    diffKey(fixtureRef, "unbound", scope, path, 3, true),
+    diffAt(queryClient, scope, diff),
+  );
   render(<DiffPane />, { wrapper });
 };
 
@@ -376,7 +383,7 @@ describe("context expansion around a thread on an unchanged line", () => {
       // Synchronously after the gesture: the loaded region's rows must still be
       // in hand. Resetting every range (rather than only the errored ones)
       // discards this one here, un-placing a thread that was already on its row.
-      const loaded = blobLinesKey(fixtureRef, "head-sha", PATH, 17, 23);
+      const loaded = blobLinesKey(fixtureRef, "unbound", "head-sha", PATH, 17, 23);
       fireEvent.click(screen.getByRole("button", { name: "Retry" }));
       expect(queryClient.getQueryData(loaded)).toBeDefined();
       expect(rowText("RIGHT:20")).toContain("L20");

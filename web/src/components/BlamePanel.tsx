@@ -17,6 +17,8 @@ import type {
 } from "@purr/api-types";
 
 import { closeBlame, jumpToBlameCommit, openCommitSession, viewFileAtCommit } from "../actions.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SnapshotNoticeContent, SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { RowRevsContext } from "../lib/rowRevs.ts";
 import { leftCommitOf, parseScope, scopeRevs } from "../lib/scope.ts";
 import { exactTime, relativeTimeLong } from "../lib/time.ts";
@@ -516,10 +518,16 @@ export const LineBlame = ({
     if (history.error) {
       return (
         <div className="empty">
-          Couldn't load blame — {history.error.message}.{" "}
-          <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
-            Retry
-          </button>
+          {isSnapshotChangedError(history.error) ? (
+            <SnapshotNoticeContent action />
+          ) : (
+            <>
+              Couldn't load blame — {history.error.message}.{" "}
+              <button type="button" className="btn btn-xs btn-ghost" onClick={history.retry}>
+                Retry
+              </button>
+            </>
+          )}
         </div>
       );
     }
@@ -634,7 +642,7 @@ const HistoryRow = ({
 /** The file's rename-aware commit history, up to the scope's head-side rev —
  * always fetched once the panel has a target file, regardless of whether a
  * specific line was clicked. */
-const HistorySection = ({
+export const HistorySection = ({
   path,
   repo,
   prCommitOids,
@@ -648,11 +656,12 @@ const HistorySection = ({
   const rev = session ? scopeRevs(session, scope).head : null;
   const query = useHistory(path, rev, rev !== null);
   if (query.isPending) return <LoadingLine text="Loading history…" className="empty" />;
-  if (query.isError) {
+  if (query.isError && (!isSnapshotChangedError(query.error) || !query.data)) {
     return (
       <div className="empty">
-        Couldn't load file history
-        {query.error instanceof Error ? ` — ${query.error.message}` : ""}.
+        {isSnapshotChangedError(query.error)
+          ? SNAPSHOT_CHANGED_NOTICE
+          : `Couldn't load file history${query.error instanceof Error ? ` — ${query.error.message}` : ""}.`}
       </div>
     );
   }

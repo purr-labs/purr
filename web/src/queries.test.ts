@@ -1,294 +1,40 @@
+import { runSessionRefresh } from "./queries/sessionMutations.ts";
 // The stack refresh mechanism (design §2.2): forgetting a key set's identity
 // answer and re-arming useTabIdentities's next pass to re-ask for it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
-import { render, renderHook, waitFor, act } from "@testing-library/react";
+import { renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
-import type { ReactElement, ReactNode } from "react";
-import type {
-  CarryOverEntry,
-  DiffResponse,
-  PrActivityPayload,
-  PrIdentitiesPayload,
-  PrIdentity,
-  PrRefPayload,
-  SessionPayload,
-} from "@purr/api-types";
+import type { ReactNode } from "react";
+import type { CarryOverEntry, DiffResponse, PrRefPayload, SessionPayload } from "@purr/api-types";
 import { queryClient } from "./queryClient.ts";
-import { need, resetReviewReads } from "./lib/reviewReads.ts";
+import { need, resetReviewDemandForTests } from "./lib/reviewDemand.ts";
 import { resetReviewOwners, seeEpoch } from "./lib/reviewOwners.ts";
 
 import { makeRangeView, makeSearchResponse, makeSession, resetUi } from "./test/fixtures.tsx";
 import {
-  activityKey,
-  adoptServerSession,
+  bootKey,
+  diffKey,
   diffQueryOptions,
   fetchBulkDiff,
-  identityQueryKey,
-  identityRequestParam,
   marksKey,
   marksQueryOptions,
   prKey,
   rangeViewKey,
   rangeViewQuery,
-  refreshIdentities,
-  resetTabIdentityAttempts,
   searchKey,
   sessionKey,
   sessionQueryOptions,
   useImageUrlResolver,
   useSearch,
-  useStackIdentityRefresh,
-  useTabIdentities,
 } from "./queries.ts";
 import type { SearchParams } from "./queries.ts";
 import { markdown } from "./markdown.ts";
-import { openTab, prTabKey, useUi } from "./store.ts";
+import { useUi } from "./store.ts";
 import { SupersededAnswer } from "./lib/adoption.ts";
 
 const prA: PrRefPayload = { owner: "octo", repo: "purr", number: 105 };
-
-const Host = ({ tabs }: { tabs: PrRefPayload[] }): ReactNode => {
-  useTabIdentities(tabs);
-  return null;
-};
-
-const identityRequests = (fetchMock: { mock: { calls: unknown[][] } }): string[] =>
-  fetchMock.mock.calls
-    .map((call) => (typeof call[0] === "string" ? call[0] : ""))
-    .filter((url) => url.startsWith("/api/prs/identity"));
-
-describe("refreshIdentities", () => {
-  beforeEach(() => {
-    resetUi({ pr: prA, tabs: [prA] });
-    resetTabIdentityAttempts();
-  });
-
-  afterEach(() => vi.restoreAllMocks());
-
-  it("re-arms a key already marked attempted, so the next render re-asks", async () => {
-    const fetchMock = vi.fn(() =>
-      Promise.resolve(
-        new Response(
-          JSON.stringify({
-            identities: { [prTabKey(prA)]: { title: "A", asOf: new Date().toISOString() } },
-            remote: { status: "ok" },
-          } satisfies PrIdentitiesPayload),
-        ),
-      ),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
-    const wrapper = ({ children }: { children: ReactNode }): ReactElement =>
-      createElement(QueryClientProvider, { client }, children);
-
-    const { rerender } = render(createElement(Host, { tabs: [prA] }), { wrapper });
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
-
-    // A second render with the SAME tabs must not re-ask — the tab is
-    // already marked attempted.
-    rerender(createElement(Host, { tabs: [prA] }));
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(1));
-
-    refreshIdentities(client, [prTabKey(prA)]);
-    rerender(createElement(Host, { tabs: [prA] }));
-    await waitFor(() => expect(identityRequests(fetchMock)).toHaveLength(2));
-    expect(client.getQueryData(identityQueryKey(identityRequestParam([prTabKey(prA)])))).toEqual({
-      identities: { [prTabKey(prA)]: { title: "A", asOf: expect.any(String) } },
-      remote: { status: "ok" },
-    });
-  });
-
-  it("an empty key list is a no-op", () => {
-    const client = new QueryClient();
-    const before = client.getQueryCache().getAll().length;
-    refreshIdentities(client, []);
-    expect(client.getQueryCache().getAll().length).toBe(before);
-  });
-});
-
-const prB: PrRefPayload = { owner: "octo", repo: "purr", number: 128 };
-
-const stackIdentity = (position: number): PrIdentity => ({
-  title: `layer ${position}`,
-  asOf: "2026-09-15T00:00:00Z",
-  stack: { number: 131, size: 25, position, baseRefName: "main", layers: [] },
-});
-
-/** Both stack-refresh tests share this shape: two open tabs in the same
- * stack, a healthy cached identity answer already sitting in the query
- * cache (so "it got evicted" is a real, observable signal), plus whatever
- * `seed` primes before the hook first mounts. */
-const renderStackRefresh = (seed: (client: QueryClient) => void): { client: QueryClient } => {
-  resetUi({
-    pr: prA,
-    tabs: [prA, prB],
-    identities: { [prTabKey(prA)]: stackIdentity(23), [prTabKey(prB)]: stackIdentity(24) },
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-  });
-  client.setQueryData(identityQueryKey(identityRequestParam([prTabKey(prA), prTabKey(prB)])), {
-    identities: {},
-    remote: { status: "ok" },
-  } satisfies PrIdentitiesPayload);
-  seed(client);
-  const wrapper = ({ children }: { children: ReactNode }): ReactElement =>
-    createElement(QueryClientProvider, { client }, children);
-  renderHook(() => useStackIdentityRefresh(), { wrapper });
-  expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(1);
-  return { client };
-};
-
-describe("useStackIdentityRefresh", () => {
-  beforeEach(() => resetTabIdentityAttempts());
-
-  it("trigger 1: a fresher active-tab session re-arms every open sibling in its stack", async () => {
-    const { client } = renderStackRefresh((seeded) =>
-      seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() - 60_000 }),
-    );
-    // The refresh success path lands a fresh session.
-    act(() => {
-      client.setQueryData(sessionKey(prA), makeSession(), { updatedAt: Date.now() });
-    });
-    await waitFor(() =>
-      expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(0),
-    );
-  });
-
-  it("trigger 1: the per-PR baseline is not shared across an active-tab switch", async () => {
-    const { client } = renderStackRefresh((seeded) =>
-      seeded.setQueryData(sessionKey(prA), makeSession(), { updatedAt: 1_000 }),
-    );
-
-    // prB's session already has a LARGER `dataUpdatedAt` than prA's baseline,
-    // but this is B's FIRST sighting — switching to it must bootstrap B's own
-    // watermark, not compare against A's leftover one (which would fire
-    // spuriously here).
-    client.setQueryData(sessionKey(prB), makeSession(), { updatedAt: 50_000 });
-    act(() => {
-      openTab(prB);
-    });
-    // Give any (wrongly) scheduled effect a tick to run, then confirm nothing fired.
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(1);
-
-    // NOW a genuine rebuild of B (a later, larger timestamp) must fire for
-    // B's stack.
-    act(() => {
-      client.setQueryData(sessionKey(prB), makeSession(), { updatedAt: 60_000 });
-    });
-    await waitFor(() =>
-      expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(0),
-    );
-  });
-
-  it("trigger 2: a state/commits event on a stacked tab re-arms the whole group", async () => {
-    const quiet: PrActivityPayload = {
-      updatedAt: "2026-09-15T00:00:00Z",
-      headOid: "aaa",
-      checksOverall: "none",
-      events: [],
-    };
-    const { client } = renderStackRefresh((seeded) =>
-      seeded.setQueryData(activityKey([prA, prB]), {
-        [prTabKey(prA)]: quiet,
-        [prTabKey(prB)]: quiet,
-      }),
-    );
-    act(() => {
-      client.setQueryData(activityKey([prA, prB]), {
-        [prTabKey(prA)]: quiet,
-        [prTabKey(prB)]: {
-          ...quiet,
-          updatedAt: "2026-09-15T00:05:00Z",
-          events: [{ type: "state", at: "2026-09-15T00:05:00Z", from: "OPEN", to: "MERGED" }],
-        },
-      });
-    });
-    await waitFor(() =>
-      expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(0),
-    );
-  });
-
-  it("a lower layer's queue event re-arms the whole group (async-merge §3.10)", async () => {
-    const quiet: PrActivityPayload = {
-      updatedAt: "2026-09-15T00:00:00Z",
-      headOid: "aaa",
-      checksOverall: "none",
-      events: [],
-    };
-    const { client } = renderStackRefresh((seeded) =>
-      seeded.setQueryData(activityKey([prA, prB]), {
-        [prTabKey(prA)]: quiet,
-        [prTabKey(prB)]: quiet,
-      }),
-    );
-    const summary = { queued: true, position: 1, autoMerge: false };
-    act(() => {
-      client.setQueryData(activityKey([prA, prB]), {
-        [prTabKey(prA)]: {
-          ...quiet,
-          events: [
-            {
-              type: "queue",
-              at: "2026-09-15T00:05:00Z",
-              from: summary,
-              to: { ...summary, queued: false, position: null },
-            },
-          ],
-        },
-        [prTabKey(prB)]: quiet,
-      });
-    });
-    await waitFor(() =>
-      expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(0),
-    );
-  });
-
-  it("a non-stack tab's activity events never trigger a refresh", async () => {
-    const quiet: PrActivityPayload = {
-      updatedAt: "2026-09-15T00:00:00Z",
-      headOid: "aaa",
-      checksOverall: "none",
-      events: [],
-    };
-    resetUi({ pr: prA, tabs: [prA, prB], identities: {} });
-    const client = new QueryClient({
-      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
-    });
-    client.setQueryData(identityQueryKey(identityRequestParam([prTabKey(prA), prTabKey(prB)])), {
-      identities: {},
-      remote: { status: "ok" },
-    } satisfies PrIdentitiesPayload);
-    client.setQueryData(activityKey([prA, prB]), {
-      [prTabKey(prA)]: quiet,
-      [prTabKey(prB)]: quiet,
-    });
-    const wrapper = ({ children }: { children: ReactNode }): ReactElement =>
-      createElement(QueryClientProvider, { client }, children);
-    renderHook(() => useStackIdentityRefresh(), { wrapper });
-    expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(1);
-
-    act(() => {
-      client.setQueryData(activityKey([prA, prB]), {
-        [prTabKey(prA)]: quiet,
-        [prTabKey(prB)]: {
-          ...quiet,
-          updatedAt: "2026-09-15T00:05:00Z",
-          events: [{ type: "commits", at: "2026-09-15T00:05:00Z", from: "aaa", to: "bbb" }],
-        },
-      });
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(client.getQueryCache().findAll({ queryKey: ["pr-identity"] })).toHaveLength(1);
-  });
-});
 
 describe("the session query", () => {
   afterEach(() => {
@@ -299,7 +45,7 @@ describe("the session query", () => {
   it("keeps the cache over an answer a review write overtook", async () => {
     vi.useFakeTimers();
     try {
-      resetReviewReads();
+      resetReviewDemandForTests();
       resetReviewOwners();
       seeEpoch(prA, 1);
       resetUi({ pr: prA, scope: "head" });
@@ -360,10 +106,10 @@ describe("the session query", () => {
     expect(queryClient.getQueryData<SessionPayload>(sessionKey(prA))?.stamp.revision).toBe(5);
   });
 
-  it("a session server answering below the cached stamp is read with backoff, not every second", async () => {
+  it("an answer below the required revision is retried once per second", async () => {
     vi.useFakeTimers();
     try {
-      resetReviewReads();
+      resetReviewDemandForTests();
       resetReviewOwners();
       seeEpoch(prA, 1);
       resetUi({ pr: prA, scope: "head" });
@@ -392,9 +138,9 @@ describe("the session query", () => {
       need(prA, { kind: "session" }, 6);
 
       await vi.advanceTimersByTimeAsync(20_000);
-      expect(gets.length).toBe(5);
+      expect(gets.length).toBe(20);
       const gaps = gets.slice(1).map((t, i) => t - gets[i]!);
-      expect(gaps).toEqual([1000, 2000, 5000, 10000]);
+      expect(gaps.every((gap) => gap === 1000)).toBe(true);
 
       unsubscribe();
     } finally {
@@ -405,7 +151,7 @@ describe("the session query", () => {
   it("a refused session answer with no need outstanding reads nothing more", async () => {
     vi.useFakeTimers();
     try {
-      resetReviewReads();
+      resetReviewDemandForTests();
       resetReviewOwners();
       seeEpoch(prA, 1);
       resetUi({ pr: prA, scope: "head" });
@@ -447,14 +193,17 @@ describe("the session query", () => {
     const scope = "c111..c222";
     const cached = makeRangeView({ files: [], stamp: { epoch: 1, revision: 5 } });
     const older = makeRangeView({ files: [], stamp: { epoch: 1, revision: 3 } });
-    queryClient.setQueryData(rangeViewKey(prA, scope), cached);
+    queryClient.setQueryData(rangeViewKey(prA, "unbound", scope, "shown"), cached);
     vi.stubGlobal(
       "fetch",
       vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve(older) })),
     );
-    const read = await queryClient.fetchQuery({ ...rangeViewQuery(prA, scope), staleTime: 0 });
+    const read = await queryClient.fetchQuery({
+      ...rangeViewQuery(prA, "unbound", scope, "shown"),
+      staleTime: 0,
+    });
     expect(read.stamp.revision).toBe(5);
-    expect(queryClient.getQueryData(rangeViewKey(prA, scope))).toBe(cached);
+    expect(queryClient.getQueryData(rangeViewKey(prA, "unbound", scope, "shown"))).toBe(cached);
   });
 
   it("a stale marks answer → 0 session reads", async () => {
@@ -475,7 +224,7 @@ describe("the session query", () => {
       };
 
       queryClient.setQueryData(sessionKey(prA), cachedSession);
-      queryClient.setQueryData(marksKey(prA, "head"), cachedMarks);
+      queryClient.setQueryData(marksKey(prA, "unbound", "head", "shown"), cachedMarks);
 
       let sessionReads = 0;
       const fetchMock = vi.fn((url: string) => {
@@ -493,7 +242,10 @@ describe("the session query", () => {
       const observer = new QueryObserver(queryClient, sessionQueryOptions(prA));
       const unsubscribe = observer.subscribe(() => {});
 
-      await queryClient.fetchQuery({ ...marksQueryOptions(prA, "head"), staleTime: 0 });
+      await queryClient.fetchQuery({
+        ...marksQueryOptions(prA, "unbound", "head", "shown"),
+        staleTime: 0,
+      });
 
       await vi.advanceTimersByTimeAsync(100);
 
@@ -508,7 +260,7 @@ describe("the session query", () => {
     vi.useFakeTimers();
     try {
       queryClient.clear();
-      resetReviewReads();
+      resetReviewDemandForTests();
       resetReviewOwners();
       seeEpoch(prA, 1);
       resetUi({ pr: prA, scope: "head" });
@@ -581,56 +333,70 @@ describe("the session query", () => {
     ).rejects.toThrow(SupersededAnswer);
   });
 
-  it("an adopted server session invalidates search queries for the PR", () => {
+  it("an adopted server session does not invalidate search queries for the PR", async () => {
     queryClient.clear();
-    resetReviewReads();
+    resetReviewDemandForTests();
     resetReviewOwners();
     seeEpoch(prA, 1);
     const cached = makeSession({ stamp: { epoch: 1, revision: 1 } });
     queryClient.setQueryData(sessionKey(prA), cached);
 
-    const searchK = ["search", prKey(prA), "query", "diff", null, "head", null, false] as const;
+    const searchK = searchKey(prA, cached.snapshotId ?? "unbound", {
+      q: "query",
+      mode: "diff",
+      ctx: 3,
+      scope: "head",
+      path: null,
+      hideWhitespace: false,
+    });
     queryClient.setQueryData(searchK, makeSearchResponse([]));
     expect(queryClient.getQueryState(searchK)?.isInvalidated).toBe(false);
 
     const higherEpoch = makeSession({ stamp: { epoch: 2, revision: 1 } });
-    adoptServerSession(queryClient, prA, higherEpoch);
+    await runSessionRefresh(queryClient, prA, async () => higherEpoch);
 
-    expect(queryClient.getQueryState(searchK)?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(searchK)?.isInvalidated).toBe(false);
   });
 
   it("retries SupersededAnswer and owner_changed up to 5 times with backoff", () => {
     const sessionOpts = sessionQueryOptions(prA);
-    const rangeOpts = rangeViewQuery(prA, "c111..c222");
-    const marksOpts = marksQueryOptions(prA, "head");
+    const rangeOpts = rangeViewQuery(prA, "unbound", "c111..c222", "shown");
+    const marksOpts = marksQueryOptions(prA, "unbound", "head", "shown");
 
     const err = new SupersededAnswer();
-    expect(sessionOpts.retry(0, err)).toBe(true);
-    expect(sessionOpts.retry(4, err)).toBe(true);
-    expect(sessionOpts.retry(5, err)).toBe(false);
-    expect(sessionOpts.retryDelay(2)).toBe(1000);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const sessionRetry = sessionOpts.retry as (n: number, err: unknown) => boolean;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const sessionRetryDelay = sessionOpts.retryDelay as (n: number) => number;
+    expect(sessionRetry(0, err)).toBe(true);
+    expect(sessionRetry(4, err)).toBe(true);
+    expect(sessionRetry(5, err)).toBe(false);
+    expect(sessionRetryDelay(2)).toBe(1000);
 
-    expect(rangeOpts.retry(0, err)).toBe(true);
-    expect(rangeOpts.retry(5, err)).toBe(false);
-    expect(rangeOpts.retryDelay(1)).toBe(500);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const rangeRetry = rangeOpts.retry as (n: number, err: unknown) => boolean;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const rangeRetryDelay = rangeOpts.retryDelay as (n: number) => number;
+    expect(rangeRetry(0, err)).toBe(true);
+    expect(rangeRetry(5, err)).toBe(false);
+    expect(rangeRetryDelay(1)).toBe(500);
 
-    expect(marksOpts.retry(0, err)).toBe(true);
-    expect(marksOpts.retry(5, err)).toBe(false);
-    expect(marksOpts.retryDelay(0)).toBe(250);
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const marksRetry = marksOpts.retry as (n: number, err: unknown) => boolean;
+    // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+    const marksRetryDelay = marksOpts.retryDelay as (n: number) => number;
+    expect(marksRetry(0, err)).toBe(true);
+    expect(marksRetry(5, err)).toBe(false);
+    expect(marksRetryDelay(0)).toBe(250);
   });
 });
 
 describe("diffQueryOptions", () => {
   it("names the same cache entry useDiff reads", () => {
     const ref: PrRefPayload = { owner: "o", repo: "r", number: 7 };
-    expect(diffQueryOptions(ref, "head", "a.ts", 3, false).queryKey).toEqual([
-      "diff",
-      prKey(ref),
-      "head",
-      "a.ts",
-      3,
-      false,
-    ]);
+    expect(diffQueryOptions(ref, "snap-1", "head", "a.ts", 3, false).queryKey).toEqual(
+      diffKey(ref, "snap-1", "head", "a.ts", 3, false),
+    );
   });
 });
 
@@ -658,7 +424,7 @@ describe("useImageUrlResolver", () => {
   });
 
   it("resolves a tenant attachment image to the proxy URL when the account host is that tenant", () => {
-    queryClient.setQueryData(["boot"], {
+    queryClient.setQueryData(bootKey(), {
       initialPr: null,
       currentRepo: null,
       viewer: "octocat",
@@ -755,12 +521,12 @@ describe("fetchBulkDiff", () => {
     process.on("unhandledRejection", onUnhandled);
 
     try {
-      const result = await fetchBulkDiff(prA, "head", 3, false);
+      const result = await fetchBulkDiff(prA, "unbound", "head", 3, false);
       expect(result).toBeNull();
       expect(unhandled).toBe(false);
 
       const perFileResult = await queryClient.fetchQuery(
-        diffQueryOptions(prA, "head", "a.ts", 3, false),
+        diffQueryOptions(prA, "unbound", "head", "a.ts", 3, false),
       );
       expect(perFileResult).toEqual(singleDiff);
     } finally {
@@ -779,9 +545,11 @@ describe("searchKey", () => {
       path: "src/file.ts",
       hideWhitespace: true,
     };
-    expect(searchKey(prA, contextParams)).toEqual([
-      "search",
+    expect(searchKey(prA, "snap-1", contextParams)).toEqual([
+      "pr",
       prKey(prA),
+      "search",
+      "snap-1",
       "needle",
       "context",
       5,
@@ -798,9 +566,11 @@ describe("searchKey", () => {
       path: null,
       hideWhitespace: false,
     };
-    expect(searchKey(prA, diffParams)).toEqual([
-      "search",
+    expect(searchKey(prA, "snap-1", diffParams)).toEqual([
+      "pr",
       prKey(prA),
+      "search",
+      "snap-1",
       "needle",
       "diff",
       null,
@@ -817,9 +587,11 @@ describe("searchKey", () => {
       path: "src/file.ts",
       hideWhitespace: true,
     };
-    expect(searchKey(prA, repoParams)).toEqual([
-      "search",
+    expect(searchKey(prA, "snap-1", repoParams)).toEqual([
+      "pr",
       prKey(prA),
+      "search",
+      "snap-1",
       "needle",
       "repo",
       null,
@@ -847,6 +619,7 @@ describe("useSearch", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    client.setQueryData(sessionKey(prA), makeSession({ snapshotId: "snap-1" }));
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
 
@@ -872,6 +645,7 @@ describe("useSearch", () => {
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
     expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.get("q")).toBe("needle");
     expect(calledUrl.searchParams.get("mode")).toBe("diff");
     expect(calledUrl.searchParams.has("ctx")).toBe(false);
@@ -888,6 +662,7 @@ describe("useSearch", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    client.setQueryData(sessionKey(prA), makeSession({ snapshotId: "snap-1" }));
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
 
@@ -913,6 +688,7 @@ describe("useSearch", () => {
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
     expect(calledUrl.pathname).toBe(`/api/pr/${prA.owner}/${prA.repo}/${prA.number}/search`);
+    expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.get("q")).toBe("needle");
     expect(calledUrl.searchParams.get("mode")).toBe("context");
     expect(calledUrl.searchParams.get("ctx")).toBe("7");
@@ -929,6 +705,7 @@ describe("useSearch", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    client.setQueryData(sessionKey(prA), makeSession({ snapshotId: "snap-1" }));
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(QueryClientProvider, { client }, children);
 
@@ -953,6 +730,7 @@ describe("useSearch", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const firstCall = (fetchMock.mock.calls as unknown[][])[0]!;
     const calledUrl = new URL(String(firstCall[0]), "http://localhost");
+    expect(calledUrl.searchParams.get("snapshot")).toBe("snap-1");
     expect(calledUrl.searchParams.has("ws")).toBe(false);
   });
 });

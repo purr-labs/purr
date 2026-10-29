@@ -63,7 +63,7 @@ const seed = (texts = ["needle"]) => {
     newNumber: i + 1,
   }));
   queryClient.setQueryData(
-    diffKey(fixtureRef, "head", "src/a.ts", 3, false),
+    diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, false),
     makeDiff("src/a.ts", lines),
   );
 };
@@ -71,12 +71,11 @@ const seed = (texts = ["needle"]) => {
 const commitDebounce = async () => {
   act(() => {
     vi.advanceTimersByTime(100);
-    vi.runOnlyPendingTimers();
   });
   await act(async () => {
     await new Promise((resolve) => {
       requestAnimationFrame(resolve);
-      vi.runOnlyPendingTimers();
+      vi.advanceTimersByTime(16);
     });
   });
 };
@@ -197,7 +196,7 @@ describe("FindBar", () => {
       newNumber: i + 1,
     }));
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", "src/a.ts", 3, false),
+      diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, false),
       makeDiff("src/a.ts", lines),
     );
 
@@ -266,7 +265,7 @@ describe("FindBar", () => {
       newNumber: i + 1,
     }));
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", "src/a.ts", 3, false),
+      diffKey(fixtureRef, "unbound", "head", "src/a.ts", 3, false),
       makeDiff("src/a.ts", hugeLines),
     );
     act(() => {
@@ -383,7 +382,7 @@ describe("FindBar", () => {
     });
 
     queryClient.setQueryData(
-      diffKey(fixtureRef, "head", "src/custom.ts", 3, false),
+      diffKey(fixtureRef, "unbound", "head", "src/custom.ts", 3, false),
       makeDiff("src/custom.ts", [
         { type: "add", text: "searchterm here", oldNumber: null, newNumber: 5 },
       ]),

@@ -9,6 +9,8 @@ import {
   viewFileAtCommit,
 } from "../actions.ts";
 import { highlight, languageFor } from "../highlight.ts";
+import { isSnapshotChangedError } from "../api.ts";
+import { SNAPSHOT_CHANGED_NOTICE } from "./SnapshotChangedNotice.tsx";
 import { endingText, entryLabel, isRetryable } from "../lib/lineHistory.ts";
 import { relativeTimeLong } from "../lib/time.ts";
 import { useSplitSelectionIsolation } from "../lib/useSplitSelectionIsolation.ts";
@@ -247,10 +249,12 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
     );
   }
 
-  if (detailQuery.isError) {
+  if (detailQuery.isError && (!isSnapshotChangedError(detailQuery.error) || !detail)) {
     return (
       <div className={styles.emptyState}>
-        Failed to load commit {commit.oid.slice(0, 7)}: {detailQuery.error.message}
+        {isSnapshotChangedError(detailQuery.error)
+          ? SNAPSHOT_CHANGED_NOTICE
+          : `Failed to load commit ${commit.oid.slice(0, 7)}: ${detailQuery.error.message}`}
       </div>
     );
   }
@@ -404,108 +408,116 @@ export const CommitViewer = ({ commit }: CommitViewerProps): ReactNode => {
               <KrakenLoadingLine text="Loading file diff…" />
             </div>
           )}
-          {diffQuery.isError && (
-            <div className={styles.emptyState}>Failed to load diff: {diffQuery.error.message}</div>
+          {diffQuery.isError && (!isSnapshotChangedError(diffQuery.error) || !diffQuery.data) && (
+            <div className={styles.emptyState}>
+              {isSnapshotChangedError(diffQuery.error)
+                ? SNAPSHOT_CHANGED_NOTICE
+                : `Failed to load diff: ${diffQuery.error.message}`}
+            </div>
           )}
-          {currentFile && view === "split" && (
-            <table ref={splitTableRef} className={styles.diffTable} data-wrap={wrap}>
-              {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
-              <colgroup>
-                <col className={styles.linenoCol} />
-                <col />
-                <col className={styles.linenoCol} />
-                <col />
-              </colgroup>
-              <tbody>
-                {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
-                  <tr key={`hunk-${hIdx}`}>
-                    <td colSpan={4} className={styles.hunkHeader}>
-                      @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-                    </td>
-                  </tr>,
-                  ...pairs.map((pair, pIdx) => {
-                    const leftDel = pair.left?.type === "del";
-                    const rightAdd = pair.right?.type === "add";
-                    return (
-                      <tr
-                        key={`pair-${hIdx}-${pIdx}`}
-                        data-new-line={pair.right?.newNumber ?? undefined}
-                        className={flashClass(pair.right).trim() || undefined}
-                      >
-                        <td
-                          className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
-                          data-side="LEFT"
+          {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
+            currentFile &&
+            view === "split" && (
+              <table ref={splitTableRef} className={styles.diffTable} data-wrap={wrap}>
+                {/* Each side gets half: a long line wraps (or scrolls) in its own column. */}
+                <colgroup>
+                  <col className={styles.linenoCol} />
+                  <col />
+                  <col className={styles.linenoCol} />
+                  <col />
+                </colgroup>
+                <tbody>
+                  {splitHunks.flatMap(({ hunk, pairs }, hIdx) => [
+                    <tr key={`hunk-${hIdx}`}>
+                      <td colSpan={4} className={styles.hunkHeader}>
+                        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+                      </td>
+                    </tr>,
+                    ...pairs.map((pair, pIdx) => {
+                      const leftDel = pair.left?.type === "del";
+                      const rightAdd = pair.right?.type === "add";
+                      return (
+                        <tr
+                          key={`pair-${hIdx}-${pIdx}`}
+                          data-new-line={pair.right?.newNumber ?? undefined}
+                          className={flashClass(pair.right).trim() || undefined}
                         >
-                          {pair.left?.oldNumber ?? ""}
-                        </td>
-                        <td
-                          className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
-                          data-side="LEFT"
-                          dangerouslySetInnerHTML={{
-                            __html: pair.left ? highlight(pair.left.text, language) : "",
-                          }}
-                        />
-                        <td
-                          className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
-                          data-side="RIGHT"
+                          <td
+                            className={`${styles.lineno}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                            data-side="LEFT"
+                          >
+                            {pair.left?.oldNumber ?? ""}
+                          </td>
+                          <td
+                            className={`${styles.codeCell}${leftDel ? ` ${styles.rowDel}` : ""}`}
+                            data-side="LEFT"
+                            dangerouslySetInnerHTML={{
+                              __html: pair.left ? highlight(pair.left.text, language) : "",
+                            }}
+                          />
+                          <td
+                            className={`${styles.lineno}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                            data-side="RIGHT"
+                          >
+                            {pair.right?.newNumber ?? ""}
+                          </td>
+                          <td
+                            className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
+                            data-side="RIGHT"
+                            dangerouslySetInnerHTML={{
+                              __html: pair.right ? highlight(pair.right.text, language) : "",
+                            }}
+                          />
+                        </tr>
+                      );
+                    }),
+                  ])}
+                </tbody>
+              </table>
+            )}
+          {(!diffQuery.isError || isSnapshotChangedError(diffQuery.error)) &&
+            currentFile &&
+            view !== "split" && (
+              <table className={styles.diffTable} data-wrap={wrap}>
+                <colgroup>
+                  <col className={styles.linenoCol} />
+                  <col className={styles.linenoCol} />
+                  <col />
+                </colgroup>
+                <tbody>
+                  {currentFile.hunks.flatMap((hunk, hIdx) => [
+                    <tr key={`hunk-${hIdx}`}>
+                      <td colSpan={3} className={styles.hunkHeader}>
+                        @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
+                      </td>
+                    </tr>,
+                    ...hunk.lines.map((line, lIdx) => {
+                      const isAdd = line.type === "add";
+                      const isDel = line.type === "del";
+                      const rowClass = isAdd ? styles.rowAdd : isDel ? styles.rowDel : "";
+                      const oldNum = line.oldNumber ?? "";
+                      const newNum = line.newNumber ?? "";
+                      return (
+                        <tr
+                          key={`line-${hIdx}-${lIdx}`}
+                          className={`${rowClass}${flashClass(line)}`.trim() || undefined}
+                          data-new-line={isDel ? undefined : (line.newNumber ?? undefined)}
                         >
-                          {pair.right?.newNumber ?? ""}
-                        </td>
-                        <td
-                          className={`${styles.codeCell}${rightAdd ? ` ${styles.rowAdd}` : ""}`}
-                          data-side="RIGHT"
-                          dangerouslySetInnerHTML={{
-                            __html: pair.right ? highlight(pair.right.text, language) : "",
-                          }}
-                        />
-                      </tr>
-                    );
-                  }),
-                ])}
-              </tbody>
-            </table>
-          )}
-          {currentFile && view !== "split" && (
-            <table className={styles.diffTable} data-wrap={wrap}>
-              <colgroup>
-                <col className={styles.linenoCol} />
-                <col className={styles.linenoCol} />
-                <col />
-              </colgroup>
-              <tbody>
-                {currentFile.hunks.flatMap((hunk, hIdx) => [
-                  <tr key={`hunk-${hIdx}`}>
-                    <td colSpan={3} className={styles.hunkHeader}>
-                      @@ -{hunk.oldStart} +{hunk.newStart} @@ {hunk.header}
-                    </td>
-                  </tr>,
-                  ...hunk.lines.map((line, lIdx) => {
-                    const isAdd = line.type === "add";
-                    const isDel = line.type === "del";
-                    const rowClass = isAdd ? styles.rowAdd : isDel ? styles.rowDel : "";
-                    const oldNum = line.oldNumber ?? "";
-                    const newNum = line.newNumber ?? "";
-                    return (
-                      <tr
-                        key={`line-${hIdx}-${lIdx}`}
-                        className={`${rowClass}${flashClass(line)}`.trim() || undefined}
-                        data-new-line={isDel ? undefined : (line.newNumber ?? undefined)}
-                      >
-                        <td className={styles.lineno}>{oldNum}</td>
-                        <td className={styles.lineno}>{newNum}</td>
-                        <td
-                          className={styles.codeCell}
-                          dangerouslySetInnerHTML={{
-                            __html: highlight(line.text, language),
-                          }}
-                        />
-                      </tr>
-                    );
-                  }),
-                ])}
-              </tbody>
-            </table>
-          )}
+                          <td className={styles.lineno}>{oldNum}</td>
+                          <td className={styles.lineno}>{newNum}</td>
+                          <td
+                            className={styles.codeCell}
+                            dangerouslySetInnerHTML={{
+                              __html: highlight(line.text, language),
+                            }}
+                          />
+                        </tr>
+                      );
+                    }),
+                  ])}
+                </tbody>
+              </table>
+            )}
         </div>
       </div>
     </main>

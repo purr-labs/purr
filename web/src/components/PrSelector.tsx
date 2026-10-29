@@ -55,7 +55,7 @@ import { relativeTime, secondsUntil } from "../lib/time.ts";
 import { useDebouncedValue } from "../lib/useDebounced.ts";
 import { focusableIn } from "../lib/focusTrap.ts";
 import { useModalDismiss } from "../lib/useModalDismiss.ts";
-import { useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
+import { prSearchPrefix, recentPrsKey, useBoot, usePrSearch, useRecentPrs } from "../queries.ts";
 import { addTabsToGroup, closeActiveModal, createTabGroup, toast, useUi } from "../store.ts";
 import { ScopeMenu } from "./ScopeMenu.tsx";
 import { LoadingLine, Spinner } from "./Spinner.tsx";
@@ -283,7 +283,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
   // an inline ⌘K focus request — refetches the cheap local endpoint.
   const client = useQueryClient();
   useEffect(() => {
-    void client.invalidateQueries({ queryKey: ["recent-prs"] });
+    void client.invalidateQueries({ queryKey: recentPrsKey() });
   }, [client]);
 
   const openFreeText = (text: string): void => {
@@ -397,7 +397,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
       closeActiveModal();
       // The inline selector doesn't remount on ⌘K, so this is its
       // "reopened" moment — refresh the recents tier here too.
-      void client.invalidateQueries({ queryKey: ["recent-prs"] });
+      void client.invalidateQueries({ queryKey: recentPrsKey() });
     }
   }, [variant, selectorOpen, client]);
 
@@ -549,7 +549,7 @@ export const PrSelector = ({ variant }: { variant: "inline" | "dialog" }): React
     const at = Date.parse(retryAt);
     if (Number.isNaN(at)) return undefined;
     const timer = setTimeout(
-      () => void client.invalidateQueries({ queryKey: ["pr-search"] }),
+      () => void client.invalidateQueries({ queryKey: prSearchPrefix }),
       Math.max(at - Date.now(), 0) + RETRY_GRACE_MS,
     );
     return () => clearTimeout(timer);

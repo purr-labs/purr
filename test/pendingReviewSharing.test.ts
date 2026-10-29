@@ -144,6 +144,8 @@ void test("concurrent A/B review submission: B does its own pending-review looku
   const [resA, resB] = await Promise.all([reqA, reqB]);
   assert.equal(resA.status, 409);
   assert.equal(resB.status, 200);
+  const submitted = await resB.json();
+  assert.equal(typeof submitted.stamp?.revision, "number");
 
   const submitMutations = gh
     .requests()

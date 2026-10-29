@@ -14,6 +14,7 @@ import {
   dependencyChangesKey,
   dependencyInsightKey,
   dependencyScreenBatchKey,
+  dependencyScreensPrefix,
   sessionKey,
 } from "../queries.ts";
 import * as fileAnnotationsModule from "../lib/fileAnnotations.ts";
@@ -795,7 +796,8 @@ describe("collapsed generated file", () => {
     renderDependencyDiff({ path: "pnpm-lock.yaml", generated: true, items: [lockItem], client });
     await waitFor(() =>
       expect(
-        client.getQueryCache().findAll({ queryKey: ["dependency-screens-batch"] })[0]?.state.status,
+        client.getQueryCache().findAll({ queryKey: dependencyScreensPrefix(fixtureRef) })[0]?.state
+          .status,
       ).toBe("error"),
     );
     await waitFor(() =>
@@ -891,8 +893,9 @@ describe("collapsed generated file", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     const session = makeSession({ head: PKG_HEAD });
+    const sid = session.snapshotId ?? "unbound";
     client.setQueryData(sessionKey(fixtureRef), session);
-    client.setQueryData(checkAnnotationsKey(fixtureRef, "head"), { items: [] });
+    client.setQueryData(checkAnnotationsKey(fixtureRef, sid, "head"), { items: [] });
     const readyItem = dependencyItem({
       id: "ready-item",
       path: "pnpm-lock.yaml",
@@ -916,7 +919,7 @@ describe("collapsed generated file", () => {
       }),
     );
     // Batch 2 has readyItem
-    client.setQueryData(dependencyChangesKey(fixtureRef, "head", session.base, session.head), {
+    client.setQueryData(dependencyChangesKey(fixtureRef, sid, "head", session.base, session.head), {
       scope: "head",
       view: PKG_HEAD,
       items: [...otherItems, readyItem],
@@ -946,6 +949,7 @@ describe("collapsed generated file", () => {
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
     const session = makeSession({ head: PKG_HEAD });
+    const sid = session.snapshotId ?? "unbound";
     client.setQueryData(sessionKey(fixtureRef), session);
     const lockItem = dependencyItem({
       id: "lock-item",
@@ -963,7 +967,7 @@ describe("collapsed generated file", () => {
         return `p${i % 200}/pnpm-lock.yaml`;
       },
     }));
-    client.setQueryData(dependencyChangesKey(fixtureRef, "head", session.base, session.head), {
+    client.setQueryData(dependencyChangesKey(fixtureRef, sid, "head", session.base, session.head), {
       scope: "head",
       view: PKG_HEAD,
       items,

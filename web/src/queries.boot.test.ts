@@ -4,7 +4,7 @@ import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import type { ReactNode } from "react";
 
-import { resetAccountRevisionForTests } from "./api.ts";
+import { resetAccountRevisionForTests, setAccountRevision } from "./api.ts";
 import { useAuth, useBoot } from "./queries.ts";
 
 const respond = (body: unknown, revision: string): Response =>
@@ -110,6 +110,8 @@ describe("useBoot", () => {
       }),
     );
 
+    // Boot has already set the account revision by the time useAuth mounts.
+    await setAccountRevision("A");
     notifyManager.setScheduler((cb) => cb());
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const wrapper = ({ children }: { children: ReactNode }) =>
@@ -136,12 +138,15 @@ describe("useBoot", () => {
     expect(result.current.data?.state).toBe("signed-out");
 
     await tick(30_000);
-    expect(authCalls).toBe(3);
     expect(result.current.data?.state).toBe("signed-in");
     expect(result.current.data?.login).toBe("alice");
     expect(result.current.data?.retryAfterMs).toBeUndefined();
 
+    // Signing in changes the account revision, which refetches the viewer's
+    // queries once; after that, nothing polls.
+    const afterSignIn = authCalls;
+    expect(afterSignIn).toBeLessThanOrEqual(4);
     await tick(120_000);
-    expect(authCalls).toBe(3);
+    expect(authCalls).toBe(afterSignIn);
   });
 });

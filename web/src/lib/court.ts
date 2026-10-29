@@ -105,11 +105,14 @@ interface ThreadTally {
   awaitingReviewersWho: string[];
 }
 
-const tallyThreads = (threads: readonly ReviewThreadPayload[], author: string): ThreadTally => {
+const tallyThreads = (
+  threads: readonly ReviewThreadPayload[] | undefined,
+  author: string,
+): ThreadTally => {
   let awaitingAuthorCount = 0;
   let awaitingReviewersCount = 0;
   const who = new Set<string>();
-  for (const thread of threads) {
+  for (const thread of threads ?? []) {
     if (thread.isResolved) continue;
     const substantive = thread.comments.filter(isSubstantive);
     const last = substantive.at(-1);

@@ -5,7 +5,14 @@ import type { ReactElement, ReactNode } from "react";
 import type { SessionPayload } from "@purr/api-types";
 
 import { queryClient } from "../queryClient.ts";
-import { checkAnnotationsKey, marksKey, notesKey, reviewKey, sessionKey } from "../queries.ts";
+import {
+  checkAnnotationsKey,
+  diffKey,
+  marksKey,
+  notesKey,
+  reviewKey,
+  sessionKey,
+} from "../queries.ts";
 import {
   emptyAnnotations,
   emptyMarks,
@@ -18,7 +25,7 @@ import {
 } from "../test/fixtures.tsx";
 import { DiffPane } from "./DiffPane.tsx";
 
-const prKey = "octo/purr#7";
+const testMarksKey = (scope: string) => marksKey(fixtureRef, "unbound", scope, "shown");
 
 const smallDiff = (path: string) => ({
   revs: { left: "base-sha", right: "head-sha" },
@@ -60,7 +67,7 @@ const threeFileSession = (): SessionPayload =>
   });
 
 const seedDiff = (path: string): void => {
-  queryClient.setQueryData(["diff", prKey, "head", path, 3, true], smallDiff(path));
+  queryClient.setQueryData(diffKey(fixtureRef, "unbound", "head", path, 3, true), smallDiff(path));
 };
 
 const wrapper = ({ children }: { children: ReactNode }): ReactElement => (
@@ -124,9 +131,9 @@ describe("DiffPane prefetch", () => {
 
     queryClient.setQueryData(sessionKey(fixtureRef), threeFileSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
 
     seedDiff("src/a.ts");
     seedDiff("src/b.ts");
@@ -151,7 +158,7 @@ describe("DiffPane prefetch", () => {
       };
     };
     queryClient.setQueryData(
-      ["diff", prKey, "head", "src/b.ts", 3, true],
+      diffKey(fixtureRef, "unbound", "head", "src/b.ts", 3, true),
       diffs["src/b.ts"]("src/b.ts"),
     );
     resetUi({
@@ -176,7 +183,9 @@ describe("DiffPane prefetch", () => {
     await waitFor(
       () =>
         expect(
-          queryClient.getQueryData(["diff", prKey, "head", "src/b.ts", 100000, true]),
+          queryClient.getQueryData(
+            diffKey(fixtureRef, "unbound", "head", "src/b.ts", 100000, true),
+          ),
         ).toBeDefined(),
       { timeout: 2000 },
     );
@@ -202,10 +211,14 @@ describe("DiffPane prefetch", () => {
     await waitFor(
       () => {
         expect(
-          queryClient.getQueryData(["diff", prKey, "head", "src/a.ts", 100000, true]),
+          queryClient.getQueryData(
+            diffKey(fixtureRef, "unbound", "head", "src/a.ts", 100000, true),
+          ),
         ).toBeDefined();
         expect(
-          queryClient.getQueryData(["diff", prKey, "head", "src/b.ts", 100000, true]),
+          queryClient.getQueryData(
+            diffKey(fixtureRef, "unbound", "head", "src/b.ts", 100000, true),
+          ),
         ).toBeDefined();
       },
       { timeout: 2000 },
@@ -213,7 +226,7 @@ describe("DiffPane prefetch", () => {
 
     // Full context key is NOT in queryClient for yarn.lock
     expect(
-      queryClient.getQueryData(["diff", prKey, "head", "yarn.lock", 100000, true]),
+      queryClient.getQueryData(diffKey(fixtureRef, "unbound", "head", "yarn.lock", 100000, true)),
     ).toBeUndefined();
 
     // No recorded URL mentions yarn.lock with context=100000 or /highlight?
@@ -251,9 +264,9 @@ describe("DiffPane prefetch", () => {
 
     queryClient.setQueryData(sessionKey(fixtureRef), threeFileSession());
     queryClient.setQueryData(reviewKey(fixtureRef), emptyReview);
-    queryClient.setQueryData(notesKey(fixtureRef), emptyNotes);
-    queryClient.setQueryData(marksKey(fixtureRef, "head"), emptyMarks);
-    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "head"), emptyAnnotations);
+    queryClient.setQueryData(notesKey(fixtureRef, "unbound"), emptyNotes);
+    queryClient.setQueryData(testMarksKey("head"), emptyMarks);
+    queryClient.setQueryData(checkAnnotationsKey(fixtureRef, "unbound", "head"), emptyAnnotations);
     seedDiff("src/a.ts");
     seedDiff("src/b.ts");
 
