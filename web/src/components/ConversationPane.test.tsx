@@ -902,7 +902,7 @@ describe("PR description editing", () => {
     queryClient.setQueryData(sessionKey(fixtureRef), makeSession());
   });
 
-  it("clicking Edit description toggles into editor with current description", () => {
+  it("clicking Edit description toggles into editor with current description when read fails", async () => {
     const session = makeSession({ pr: { ...makeSession().pr, body: "Original description" } });
     renderPane(emptyReview, session);
 
@@ -910,11 +910,476 @@ describe("PR description editing", () => {
     expect(editBtn).not.toBeNull();
     fireEvent.click(editBtn);
 
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".overview-description-editor textarea",
+    await waitFor(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+      expect(textarea?.value).toBe("Original description");
+    });
+  });
+
+  it("Edit opens with the freshly read body", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ body: "Fresh body from GitHub" }),
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Stale body from session" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    await waitFor(() => {
+      const textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+      expect(textarea?.value).toBe("Fresh body from GitHub");
+    });
+
+    expect(fetchSpy).toHaveBeenCalledWith(
+      expect.stringContaining("/review/description"),
+      expect.anything(),
     );
-    expect(textarea).not.toBeNull();
-    expect(textarea?.value).toBe("Original description");
+
+    vi.unstubAllGlobals();
+  });
+
+  it("a 409 keeps the typed text and shows the message", async () => {
+    const fetchSpy = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: "description changed",
+            code: "description-changed",
+            current: "Concurrent edit on GitHub",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: "Initial body" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Initial body" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+
+    fireEvent.change(textarea!, { target: { value: "My typed text" } });
+
+    const saveBtn = screen.getByRole("button", { name: "Save" });
+    fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).not.toBeNull();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "The description changed on GitHub since you started editing.",
+      );
+      expect(screen.getByRole("button", { name: "Overwrite" })).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Use GitHub's version" })).not.toBeNull();
+    });
+
+    // Typed text is kept in the editor
+    expect(textarea!.value).toBe("My typed text");
+
+    vi.unstubAllGlobals();
+  });
+
+  it("Overwrite re-sends with the new base", async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetchSpy = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const parsedBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ url, method: init?.method, body: parsedBody });
+      if (init?.method === "PATCH") {
+        if (requests.filter((r) => r.method === "PATCH").length === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: "description changed",
+              code: "description-changed",
+              current: "Concurrent edit on GitHub",
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({ ok: true, body: parsedBody?.body }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: "Initial body" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Initial body" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+
+    fireEvent.change(textarea!, { target: { value: "My typed text" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Overwrite" })).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite" }));
+
+    await waitFor(() => {
+      // After successful overwrite, editor is closed
+      expect(document.querySelector(".overview-description-editor")).toBeNull();
+    });
+
+    const patchRequests = requests.filter((r) => r.method === "PATCH");
+    expect(patchRequests.length).toBe(2);
+    expect(patchRequests[0]?.body).toEqual({
+      body: "My typed text",
+      base: "Initial body",
+    });
+    expect(patchRequests[1]?.body).toEqual({
+      body: "My typed text",
+      base: "Concurrent edit on GitHub",
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it('"Use GitHub\'s version" replaces the content', async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = [];
+    const fetchSpy = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const parsedBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ url, method: init?.method, body: parsedBody });
+      if (init?.method === "PATCH") {
+        if (requests.filter((r) => r.method === "PATCH").length === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: "description changed",
+              code: "description-changed",
+              current: "Concurrent edit on GitHub",
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({ ok: true, body: parsedBody?.body }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: "Initial body" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Initial body" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+
+    fireEvent.change(textarea!, { target: { value: "My typed text" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Use GitHub's version" })).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Use GitHub's version" }));
+
+    // Textarea content is replaced with GitHub's version
+    expect(textarea!.value).toBe("Concurrent edit on GitHub");
+    // Conflict message is dismissed
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // Saving now sends with base = Concurrent edit on GitHub
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(document.querySelector(".overview-description-editor")).toBeNull();
+    });
+
+    const patchRequests = requests.filter((r) => r.method === "PATCH");
+    expect(patchRequests.length).toBe(2);
+    expect(patchRequests[0]?.body).toEqual({
+      body: "My typed text",
+      base: "Initial body",
+    });
+    expect(patchRequests[1]?.body).toEqual({
+      body: "Concurrent edit on GitHub",
+      base: "Concurrent edit on GitHub",
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it("a second conflict after Overwrite shows the message again with the newer current and Overwrite then sends that newer base", async () => {
+    const requests: Array<{ url: string; method?: string; body?: unknown }> = [];
+    let patchCount = 0;
+    const fetchSpy = vi.fn().mockImplementation(async (url: string, init?: RequestInit) => {
+      const parsedBody = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      requests.push({ url, method: init?.method, body: parsedBody });
+      if (init?.method === "PATCH") {
+        patchCount++;
+        if (patchCount === 1) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: "description changed",
+              code: "description-changed",
+              current: "First concurrent edit",
+            }),
+          };
+        }
+        if (patchCount === 2) {
+          return {
+            ok: false,
+            status: 409,
+            json: async () => ({
+              error: "description changed",
+              code: "description-changed",
+              current: "Second concurrent edit",
+            }),
+          };
+        }
+        return {
+          ok: true,
+          json: async () => ({ ok: true, body: parsedBody?.body }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: "Initial body" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Initial body" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+
+    fireEvent.change(textarea!, { target: { value: "My typed text" } });
+
+    // 1st save -> 409 First concurrent edit
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Overwrite" })).not.toBeNull();
+    });
+
+    // 1st Overwrite -> 409 Second concurrent edit
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite" }));
+    await waitFor(() => {
+      expect(patchCount).toBe(2);
+      expect(screen.getByRole("alert")).not.toBeNull();
+      expect(screen.getByRole("button", { name: "Overwrite" })).not.toBeNull();
+    });
+
+    // Text remains intact
+    expect(textarea!.value).toBe("My typed text");
+
+    // 2nd Overwrite -> success with Second concurrent edit as base
+    fireEvent.click(screen.getByRole("button", { name: "Overwrite" }));
+    await waitFor(() => {
+      expect(document.querySelector(".overview-description-editor")).toBeNull();
+    });
+
+    const patchRequests = requests.filter((r) => r.method === "PATCH");
+    expect(patchRequests.length).toBe(3);
+    expect(patchRequests[0]?.body).toEqual({
+      body: "My typed text",
+      base: "Initial body",
+    });
+    expect(patchRequests[1]?.body).toEqual({
+      body: "My typed text",
+      base: "First concurrent edit",
+    });
+    expect(patchRequests[2]?.body).toEqual({
+      body: "My typed text",
+      base: "Second concurrent edit",
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it('an empty-string current conflict is handled (message shown, "Use GitHub\'s version" empties the editor)', async () => {
+    const fetchSpy = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: "description changed",
+            code: "description-changed",
+            current: "",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: "Initial non-empty body" }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Initial non-empty body" } });
+    renderPane(emptyReview, session);
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+
+    fireEvent.change(textarea!, { target: { value: "My typed text" } });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).not.toBeNull();
+      expect(screen.getByRole("alert").textContent).toContain(
+        "The description changed on GitHub since you started editing.",
+      );
+      expect(screen.getByRole("button", { name: "Use GitHub's version" })).not.toBeNull();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Use GitHub's version" }));
+
+    // Editor content is emptied
+    expect(textarea!.value).toBe("");
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("Cancel and Escape after a conflict close the editor, and reopening fetches the body again and shows no conflict message", async () => {
+    let currentGetBody = "Body v1";
+    const fetchSpy = vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+      if (init?.method === "PATCH") {
+        return {
+          ok: false,
+          status: 409,
+          json: async () => ({
+            error: "description changed",
+            code: "description-changed",
+            current: "Server conflict body",
+          }),
+        };
+      }
+      return {
+        ok: true,
+        json: async () => ({ body: currentGetBody }),
+      };
+    });
+    vi.stubGlobal("fetch", fetchSpy);
+
+    const session = makeSession({ pr: { ...makeSession().pr, body: "Body v1" } });
+    renderPane(emptyReview, session);
+
+    // 1. Open editor, edit, save -> trigger conflict
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+    fireEvent.change(textarea!, { target: { value: "Draft 1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).not.toBeNull();
+    });
+
+    // 2. Click Cancel -> closes editor
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(document.querySelector(".overview-description-editor")).toBeNull();
+
+    // 3. Reopen editor -> fetches body again, no conflict message
+    currentGetBody = "Body v2";
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+      expect(textarea?.value).toBe("Body v2");
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    // 4. Trigger conflict again
+    fireEvent.change(textarea!, { target: { value: "Draft 2" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).not.toBeNull();
+    });
+
+    // 5. Press Escape on editor -> closes editor
+    fireEvent.keyDown(textarea!, { key: "Escape" });
+    expect(document.querySelector(".overview-description-editor")).toBeNull();
+
+    // 6. Reopen editor -> fetches body again, no conflict message
+    currentGetBody = "Body v3";
+    fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+      expect(textarea?.value).toBe("Body v3");
+    });
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    vi.unstubAllGlobals();
   });
 
   it("saving an edited description PATCHes description endpoint and closes editor", async () => {
@@ -928,10 +1393,14 @@ describe("PR description editing", () => {
     renderPane(emptyReview, session);
 
     fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
-    const textarea = document.querySelector<HTMLTextAreaElement>(
-      ".overview-description-editor textarea",
-    )!;
-    fireEvent.change(textarea, { target: { value: "Updated description" } });
+    let textarea: HTMLTextAreaElement | null = null;
+    await waitFor(() => {
+      textarea = document.querySelector<HTMLTextAreaElement>(
+        ".overview-description-editor textarea",
+      );
+      expect(textarea).not.toBeNull();
+    });
+    fireEvent.change(textarea!, { target: { value: "Updated description" } });
 
     const saveBtn = screen.getByRole("button", { name: "Save" });
     fireEvent.click(saveBtn);
@@ -941,7 +1410,7 @@ describe("PR description editing", () => {
         expect.stringContaining("/review/description"),
         expect.objectContaining({
           method: "PATCH",
-          body: JSON.stringify({ body: "Updated description" }),
+          body: JSON.stringify({ body: "Updated description", base: "Updated description" }),
         }),
       );
     });
@@ -949,12 +1418,14 @@ describe("PR description editing", () => {
     vi.unstubAllGlobals();
   });
 
-  it("cancel button closes the editor without saving", () => {
+  it("cancel button closes the editor without saving", async () => {
     const session = makeSession({ pr: { ...makeSession().pr, body: "Original description" } });
     renderPane(emptyReview, session);
 
     fireEvent.click(screen.getByRole("button", { name: "Edit description" }));
-    expect(document.querySelector(".overview-description-editor")).not.toBeNull();
+    await waitFor(() => {
+      expect(document.querySelector(".overview-description-editor")).not.toBeNull();
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     expect(document.querySelector(".overview-description-editor")).toBeNull();

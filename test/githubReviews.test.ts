@@ -1344,6 +1344,33 @@ void test("updatePullRequestBody updates the PR description via GraphQL mutation
   assert.deepEqual(body.variables.input, { pullRequestId: "PR_1", body: "new body" });
 });
 
+void test("getPullRequestBody reads the PR description via GraphQL node query", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond(
+    JSON.stringify({
+      data: { node: { body: "current body from GitHub" } },
+    }),
+  );
+  const body = await gh.github.getPullRequestBody("PR_1");
+  assert.equal(body, "current body from GitHub");
+  assert.equal(gh.requests().length, 1);
+  const req = gh.requests().find((r) => r.endpoint === "graphql")!;
+  // oxlint-disable-next-line typescript/no-unsafe-type-assertion
+  const reqBody = req.body as {
+    query: string;
+    variables: { id: string };
+  };
+  assert.match(reqBody.query, /node\(id:\s*\$id\)/);
+  assert.match(reqBody.query, /body/);
+  assert.deepEqual(reqBody.variables, { id: "PR_1" });
+});
+
+void test("getPullRequestBody rejects when GitHub returns no pull request node", async (t) => {
+  const gh = fakeGitHub(t);
+  gh.respond(JSON.stringify({ data: { node: null } }));
+  await assert.rejects(gh.github.getPullRequestBody("PR_1"), /no readable body/);
+});
+
 void test("a gh failure rejects with the underlying error", async (t) => {
   const gh = fakeGitHub(t);
   gh.respond("!error");

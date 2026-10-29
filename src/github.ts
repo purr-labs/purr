@@ -4242,6 +4242,35 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
      */
 
     /**
+     * Reads the pull request's current body description.
+     */
+    const getPullRequestBody = async (pullRequestId: string): Promise<string> => {
+      const lease = await getLease();
+      const response = await graphql<{
+        node?: {
+          body?: string;
+        } | null;
+      }>(
+        lease,
+        `
+          query PullRequestBody($id: ID!) {
+            node(id: $id) {
+              ... on PullRequest {
+                body
+              }
+            }
+          }
+        `,
+        { id: pullRequestId },
+      );
+      const body = response.data?.node?.body;
+      if (typeof body !== "string") {
+        throw new Error(`Pull request ${pullRequestId} has no readable body`);
+      }
+      return body;
+    };
+
+    /**
      * Updates the pull request's body description.
      */
     const updatePullRequestBody = async (pullRequestId: string, body: string): Promise<void> => {
@@ -5331,6 +5360,7 @@ export const createGitHub = (clientOptions: CreateGitHubOptions) => {
       replyToThread,
       resolveReviewThread,
       unresolveReviewThread,
+      getPullRequestBody,
       updatePullRequestBody,
       requestReview,
       removeReviewRequest,

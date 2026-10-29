@@ -22,6 +22,7 @@ import type {
 import {
   addConversationComment,
   deleteConversationComment,
+  getPrDescription,
   selectCommit,
   updateConversationComment,
   updatePrDescription,
@@ -653,18 +654,42 @@ const ConversationReply = (): ReactNode => {
 const PrDescription = (): ReactNode => {
   const session = useSession().data;
   const [editing, setEditing] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [baseBody, setBaseBody] = useState("");
+  const [conflict, setConflict] = useState<string | null>(null);
   const mention = useMentionAutocomplete();
   const attach = useAttachmentPaste(mention.textareaRef);
 
   if (!session) return null;
 
-  const save = async (): Promise<void> => {
+  const startEditing = async (): Promise<void> => {
+    setLoading(true);
+    let body = session.pr.body ?? "";
+    try {
+      body = await getPrDescription();
+    } catch {
+      // If the read fails (offline, error), open with session.pr.body as today
+    } finally {
+      setLoading(false);
+      setBaseBody(body);
+      setConflict(null);
+      setEditing(true);
+    }
+  };
+
+  const save = async (overrideBase?: string): Promise<void> => {
     const text = mention.textareaRef.current?.value ?? "";
+    const baseToSend = overrideBase !== undefined ? overrideBase : baseBody;
     setSaving(true);
     try {
-      const ok = await updatePrDescription(text);
-      if (ok) setEditing(false);
+      const res = await updatePrDescription(text, baseToSend);
+      if (res.ok) {
+        setEditing(false);
+        setConflict(null);
+      } else if (res.conflict !== undefined) {
+        setConflict(res.conflict);
+      }
     } finally {
       setSaving(false);
     }
@@ -691,17 +716,19 @@ const PrDescription = (): ReactNode => {
           <button
             type="button"
             className="btn btn-ghost btn-sm overview-description-edit"
-            onClick={() => setEditing(true)}
+            onClick={() => void startEditing()}
+            disabled={loading}
+            aria-busy={loading || undefined}
             aria-label="Edit description"
           >
-            Edit description
+            <ButtonProgress busy={loading} idleLabel="Edit description" busyLabel="Loading…" />
           </button>
         )}
       </div>
       {editing ? (
         <div className="overview-description-editor">
           <MarkdownEditor
-            defaultValue={session.pr.body ?? ""}
+            defaultValue={baseBody}
             autoFocus
             readOnly={busy}
             mentionRef={mention.ref}
@@ -716,12 +743,55 @@ const PrDescription = (): ReactNode => {
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 event.stopPropagation();
-                if (!busy) setEditing(false);
+                if (!busy) {
+                  setEditing(false);
+                  setConflict(null);
+                }
               }
             }}
           />
+          {conflict !== null && (
+            <div className="composer-error" role="alert">
+              <div>The description changed on GitHub since you started editing.</div>
+              <div className="btn-row btn-row-start btn-row-tight">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => void save(conflict)}
+                >
+                  Overwrite
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={busy}
+                  onClick={() => {
+                    if (mention.textareaRef.current) {
+                      mention.textareaRef.current.value = conflict;
+                      mention.textareaRef.current.dispatchEvent(
+                        new Event("input", { bubbles: true }),
+                      );
+                    }
+                    setBaseBody(conflict);
+                    setConflict(null);
+                  }}
+                >
+                  Use GitHub&apos;s version
+                </button>
+              </div>
+            </div>
+          )}
           <div className="btn-row">
-            <button type="button" className="btn" onClick={() => setEditing(false)} disabled={busy}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setEditing(false);
+                setConflict(null);
+              }}
+              disabled={busy}
+            >
               Cancel
             </button>
             <button

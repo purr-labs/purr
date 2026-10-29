@@ -1681,6 +1681,30 @@ export interface SubmitResult {
   ok?: boolean;
 }
 
+/** The GET /api/pr/.../review/description response. */
+export interface DescriptionPayload {
+  body: string;
+}
+
+/** The PATCH /api/pr/.../review/description request body. */
+export interface DescriptionPatchBody {
+  body: string;
+  base?: string;
+}
+
+/** The PATCH /api/pr/.../review/description response. */
+export interface DescriptionPatchResult {
+  ok: boolean;
+  body: string;
+}
+
+/** The 409 conflict payload returned when PATCH /api/pr/.../review/description encounters a modified body on GitHub. */
+export interface DescriptionConflictPayload {
+  error?: string;
+  code: "description-changed";
+  current: string;
+}
+
 /** A fully-qualified PR reference, the scope key of every /api/pr route. */
 export interface PrRefPayload {
   owner: string;

@@ -54,6 +54,9 @@ import type {
   MovedSinceReview,
   WhitespaceMode,
   DependencyChangeItem,
+  DescriptionPatchBody,
+  DescriptionPatchResult,
+  DescriptionPayload,
 } from "@purr/api-types";
 import { commentModes } from "@purr/api-types";
 import { prCommitOf } from "@purr/scope";
@@ -344,28 +347,50 @@ export const uploadAttachment = async (file: File, repo?: string): Promise<strin
   return payload.url;
 };
 
+/** The PR description as GitHub last told us, written into the cached session. */
+const setSessionBody = (pr: PrRefPayload, body: string): void => {
+  queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) =>
+    old ? { ...old, pr: { ...old.pr, body } } : old,
+  );
+};
+
+/**
+ * Reads the pull request description body from GitHub and updates the session cache.
+ */
+export const getPrDescription = async (): Promise<string> => {
+  const pr = activePr();
+  const res = await api<DescriptionPayload>(prUrl(pr, "/review/description"));
+  setSessionBody(pr, res.body);
+  return res.body;
+};
+
+export type UpdatePrDescriptionResult = { ok: true } | { ok: false; conflict?: string };
+
 /**
  * Updates the pull request description body.
  */
-export const updatePrDescription = async (body: string): Promise<boolean> => {
+export const updatePrDescription = async (
+  body: string,
+  base?: string,
+): Promise<UpdatePrDescriptionResult> => {
   const pr = activePr();
   try {
-    await send<{ ok: boolean; body: string }>("PATCH", prUrl(pr, "/review/description"), { body });
-    queryClient.setQueryData(sessionKey(pr), (old: SessionWithRanges | undefined) => {
-      if (!old) return old;
-      return {
-        ...old,
-        pr: {
-          ...old.pr,
-          body,
-        },
-      };
-    });
+    const payload: DescriptionPatchBody = {
+      body,
+      ...(base !== undefined ? { base } : {}),
+    };
+    await send<DescriptionPatchResult>("PATCH", prUrl(pr, "/review/description"), payload);
+    setSessionBody(pr, body);
     toast("PR description updated");
-    return true;
+    return { ok: true };
   } catch (error) {
+    if (error instanceof ApiError && error.code === "description-changed") {
+      const current = typeof error.payload?.current === "string" ? error.payload.current : "";
+      setSessionBody(pr, current);
+      return { ok: false, conflict: current };
+    }
     failureToast("Couldn't update PR description", error);
-    return false;
+    return { ok: false };
   }
 };
 

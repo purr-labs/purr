@@ -271,6 +271,9 @@ import type {
   DependencyScreen,
   DependencyScreenPayload,
   DependencyScreenRequestItem,
+  DescriptionPatchBody,
+  DescriptionPatchResult,
+  DescriptionPayload,
 } from "@purr/api-types";
 import { cachedDependencyChanges, dependencyChanges } from "./dependencies/changes.ts";
 import {
@@ -1042,15 +1045,29 @@ export const asCommentEditBody = (body: unknown): CommentEditBody => {
   return { id: requireString(body.id, "id"), body: requireString(body.body, "body") };
 };
 
-export interface DescriptionBody {
-  body: string;
-}
+export type DescriptionBody = DescriptionPatchBody;
 
 export const asDescriptionBody = (body: unknown): DescriptionBody => {
   if (!isRecord(body)) throw new BadRequest("expected an object body");
   if (typeof body.body !== "string") throw new BadRequest("expected string property 'body'");
-  return { body: body.body };
+  if (body.base !== undefined && typeof body.base !== "string") {
+    throw new BadRequest("expected string property 'base'");
+  }
+  return { body: body.body, ...(body.base !== undefined ? { base: body.base } : {}) };
 };
+
+/** Thrown when PATCH review/description detects that the description changed on GitHub; mapped to HTTP 409. */
+export class DescriptionConflictError extends Error {
+  readonly current: string;
+  readonly code = "description-changed";
+  constructor(current: string) {
+    super("description changed");
+    this.name = "DescriptionConflictError";
+    this.current = current;
+  }
+}
+
+export const normalizeLineEndings = (s: string): string => s.replace(/\r\n/g, "\n");
 
 /** DELETE review/comments — delete one comment by node id. */
 export interface CommentDeleteBody {
@@ -3536,6 +3553,14 @@ export const startServer = async ({
     pollTickMs: defaultIntervalMs(),
   });
 
+  /** The PR description as GitHub last told us, kept on the session and its disk copy. */
+  const adoptDescription = (session: Session, ref: PrRef, body: string): void => {
+    session.pr.body = body;
+    if (useSessionCache) {
+      sessionCache.saveSession(ref, session, undefined, account.host().host);
+    }
+  };
+
   /**
    * Purr's own published-review mutations (a reply posted outside a pending
    * review, resolve/unresolve, a conversation comment, a submitted review)
@@ -5229,15 +5254,38 @@ export const startServer = async ({
       return updateReviewPayload(entry, ref);
     },
 
-    "PATCH review/description": async ({ session }, ref, url, body, _scopes, _op, req, gh) => {
-      const { body: text } = asDescriptionBody(body);
+    "GET review/description": async ({ session }, ref): Promise<DescriptionPayload> => {
       requireOnline();
+      const body = await unadmittedRootGithub.getPullRequestBody(session.pr.id);
+      adoptDescription(session, ref, body);
+      return { body };
+    },
+
+    // The conflict check is best-effort: reading the current body and writing
+    // the new one are separate GitHub requests, so an edit landing between
+    // them (or two purr windows saving concurrently from the same base) can
+    // still be overwritten. The check protects against an editor that started
+    // from a stale body.
+    "PATCH review/description": async (
+      { session },
+      ref,
+      url,
+      body,
+      _scopes,
+      _op,
+      req,
+      gh,
+    ): Promise<DescriptionPatchResult> => {
+      const { body: text, base } = asDescriptionBody(body);
+      requireOnline();
+      const current = await gh!.getPullRequestBody(session.pr.id);
+      if (base !== undefined && normalizeLineEndings(current) !== normalizeLineEndings(base)) {
+        adoptDescription(session, ref, current);
+        throw new DescriptionConflictError(current);
+      }
       await withOwnMutation(ref, async () => {
         await gh!.updatePullRequestBody(session.pr.id, text);
-        session.pr.body = text;
-        if (useSessionCache) {
-          sessionCache.saveSession(ref, session, undefined, account.host().host);
-        }
+        adoptDescription(session, ref, text);
         await acknowledgeOwnUpdate(ref);
       });
       return { ok: true, body: text };
@@ -6935,6 +6983,9 @@ export const startServer = async ({
       const { message, detail } = resp;
       if (error instanceof BusyError) {
         return sendJson(res, 409, { error: message, code: "busy" });
+      }
+      if (error instanceof DescriptionConflictError) {
+        return sendJson(res, 409, { error: message, code: error.code, current: error.current });
       }
       if (error instanceof OutboxConflictError) {
         return sendJson(res, 409, { error: message, code: "outbox-conflict" });

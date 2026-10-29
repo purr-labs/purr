@@ -86,6 +86,8 @@ import {
   setRangeReviewed,
   toggleCurrentHunkReviewed,
   undoLastReview,
+  getPrDescription,
+  updatePrDescription,
 } from "./actions.ts";
 import { CONTEXT_STEPS } from "./lib/diff.ts";
 import { filesInScope } from "./lib/files.ts";
@@ -10310,5 +10312,56 @@ describe("a comment drafted on rows from before a push", () => {
       revs: { left: "merge-tree", right: "head-sha", leftCommit: "c1oid" },
     });
     expect(anchor).toEqual({ path: "a.ts", side: "RIGHT", line: 5, commit: "c1oid" });
+  });
+
+  describe("PR description actions", () => {
+    it("getPrDescription fetches current body and updates queryClient session", async () => {
+      resetUi({ booted: true, pr: fixtureRef });
+      queryClient.setQueryData(
+        sessionKey(fixtureRef),
+        makeSession({ pr: { ...makeSession().pr, body: "old body" } }),
+      );
+
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ body: "fresh body from gh" }),
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const body = await getPrDescription();
+      expect(body).toBe("fresh body from gh");
+
+      const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+      expect(cached?.pr.body).toBe("fresh body from gh");
+
+      vi.unstubAllGlobals();
+    });
+
+    it("updatePrDescription on 409 description-changed updates queryClient session and returns conflict", async () => {
+      resetUi({ booted: true, pr: fixtureRef });
+      queryClient.setQueryData(
+        sessionKey(fixtureRef),
+        makeSession({ pr: { ...makeSession().pr, body: "base body" } }),
+      );
+
+      const fetchSpy = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 409,
+        json: async () => ({
+          error: "description changed",
+          code: "description-changed",
+          current: "GitHub's concurrent edit",
+        }),
+      });
+      vi.stubGlobal("fetch", fetchSpy);
+
+      const result = await updatePrDescription("my typed text", "base body");
+      expect(result).toEqual({ ok: false, conflict: "GitHub's concurrent edit" });
+
+      const cached = queryClient.getQueryData<SessionPayload>(sessionKey(fixtureRef));
+      expect(cached?.pr.body).toBe("GitHub's concurrent edit");
+
+      vi.unstubAllGlobals();
+    });
   });
 });
