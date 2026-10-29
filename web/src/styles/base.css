@@ -869,8 +869,9 @@ body {
 }
 
 /* @-mention autocomplete popup — anchored to the textarea's bottom edge via
-   position: fixed, so it renders above whatever container the composer is
-   in without needing a positioned ancestor. */
+   position: fixed and portalled to document.body, so it renders above
+   whatever container the composer is in, transformed comment cards
+   included. */
 .mention-popup {
   z-index: 60;
   list-style: none;

@@ -136,6 +136,20 @@ describe("useMentionAutocomplete", () => {
     expect(screen.queryByRole("listbox")).toBeNull();
   });
 
+  it("renders the popup on the document body, outside a transformed comment card", () => {
+    resetUi();
+    renderWithData(
+      <div className="comment-card" style={{ transform: "translate(0)" }}>
+        <Harness onEnter={vi.fn()} />
+      </div>,
+      { mentionable: CANDIDATES },
+    );
+    typeAt(getTextarea(), "hi @", 4);
+    const listbox = screen.getByRole("listbox");
+    expect(listbox.parentElement).toBe(document.body);
+    expect(listbox.closest(".comment-card")).toBeNull();
+  });
+
   it("filters candidates as the fragment narrows", () => {
     resetUi();
     renderWithData(<Harness onEnter={vi.fn()} />, { mentionable: CANDIDATES });

@@ -23,11 +23,16 @@
 // Positioning anchors to the textarea's bottom-left edge via `position:
 // fixed` (no popup-positioning dependency, per the layer's constraints);
 // good enough for a small suggestion list that never needs to dodge the
-// viewport edge in this app's layouts. A scroll anywhere dismisses it rather
-// than repositioning — cheap, and avoids a fixed popup floating stale over
-// content that scrolled out from under it.
+// viewport edge in this app's layouts. The popup is portalled to
+// `document.body`: a transformed ancestor becomes the containing block of a
+// fixed element, and comment cards carry an identity transform (the WebKit
+// selection fix in conversation.css), so rendered in place it would land
+// offset by the card's position, off-screen. A scroll anywhere dismisses it
+// rather than repositioning — cheap, and avoids a fixed popup floating stale
+// over content that scrolled out from under it.
 
 import { useCallback, useEffect, useMemo, useState, type ReactNode, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import type { MentionableUser } from "@purr/api-types";
 
 import {
@@ -118,7 +123,7 @@ export interface UseMentionAutocompleteResult {
   ref: (node: HTMLTextAreaElement | null) => void;
   /** The same node, for callers that read `.value`/call `.focus()` on save/cancel. */
   textareaRef: RefObject<HTMLTextAreaElement | null>;
-  /** Render this anywhere near the textarea — it's fixed-positioned, so placement in the tree doesn't matter. */
+  /** Render this anywhere near the textarea — it's portalled to `document.body`, so placement in the tree doesn't matter. */
   popup: ReactNode;
 }
 
@@ -255,14 +260,17 @@ export const useMentionAutocomplete = (): UseMentionAutocompleteResult => {
   }, [node, trigger, candidates, activeIndexClamped, accept]);
 
   const popup =
-    trigger && position ? (
-      <MentionPopup
-        position={position}
-        candidates={candidates}
-        activeIndex={activeIndexClamped}
-        onPick={accept}
-      />
-    ) : null;
+    trigger && position
+      ? createPortal(
+          <MentionPopup
+            position={position}
+            candidates={candidates}
+            activeIndex={activeIndexClamped}
+            onPick={accept}
+          />,
+          document.body,
+        )
+      : null;
 
   return { ref, textareaRef, popup };
 };
