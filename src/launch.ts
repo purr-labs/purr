@@ -13,6 +13,7 @@ import { HighlightService } from "./highlightService.ts";
 import { startServer } from "./server.ts";
 import type { PrRef } from "./sessions.ts";
 import { createStorageJanitor, effectiveHistoryPolicy } from "./storage.ts";
+import { accountIdentity, scheduleHeartbeat } from "./usage.ts";
 import { createDisposerScope } from "./cache.ts";
 
 export interface LaunchWebOptions {
@@ -99,6 +100,17 @@ export const launchWeb = async (options: LaunchWebOptions): Promise<LaunchedWeb>
   if (process.env.PURR_GC !== "0") {
     setTimeout(() => void storage.sweep(), 30_000).unref();
   }
+  // Both long-lived surfaces start here -- the desktop sidecar
+  // (src/desktopMain.ts) and `purr` in a browser -- which is why the usage
+  // timer is armed in the shared launcher rather than in each of them.
+  //
+  // A one-shot ping at startup is not enough for these: a desktop session
+  // left open for three weeks would report one day of use out of
+  // twenty-one. scheduleHeartbeat re-arms to the next due time and is inert
+  // when the user has opted out, has not seen the notice, or no endpoint is
+  // configured, so this costs nothing in those cases.
+  const account = options.account ?? github.account;
+  scheduleHeartbeat({ identity: () => accountIdentity(account) });
   return {
     server,
     stopBackground: () => {

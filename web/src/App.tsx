@@ -61,6 +61,7 @@ import { PrSelector } from "./components/PrSelector.tsx";
 import { SessionTelemetry } from "./components/SessionTelemetry.tsx";
 import { SearchPanel } from "./components/SearchPanel.tsx";
 import { SettingsModal } from "./components/SettingsModal.tsx";
+import { UsageNoticeDialog } from "./components/UsageNoticeDialog.tsx";
 import { SignIn } from "./components/SignIn.tsx";
 import { BusyAnnouncer } from "./components/Spinner.tsx";
 import { CommitViewer } from "./components/CommitViewer.tsx";
@@ -1424,6 +1425,7 @@ export const App = (): ReactNode => {
       <BusyAnnouncer />
       <Help />
       <SettingsModal />
+      <UsageNoticeDialog />
       {selectorOpen && <PrSelector variant="dialog" />}
       <ImageLightbox />
     </LucideProvider>

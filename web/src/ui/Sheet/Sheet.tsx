@@ -57,10 +57,6 @@ export function Sheet({
       if (document.activeElement instanceof HTMLElement) {
         openerRef.current = document.activeElement;
       }
-      if (initialFocus) {
-        const el = "current" in initialFocus ? initialFocus.current : initialFocus;
-        el?.focus();
-      }
     } else if (restoreFocus && openerRef.current && document.contains(openerRef.current)) {
       openerRef.current.focus();
       openerRef.current = null;
@@ -71,7 +67,7 @@ export function Sheet({
         openerRef.current = null;
       }
     };
-  }, [open, initialFocus, restoreFocus]);
+  }, [open, restoreFocus]);
 
   const setPopupRef = (node: HTMLDivElement | null): void => {
     popupRef.current = node;
@@ -112,6 +108,15 @@ export function Sheet({
           aria-label={ariaLabel}
           aria-labelledby={ariaLabelledby}
           aria-modal={ariaModal}
+          // The library places initial focus; a second, effect-driven focus
+          // here lost to it and landed on the first focusable instead.
+          initialFocus={
+            initialFocus
+              ? "current" in initialFocus
+                ? initialFocus
+                : () => initialFocus
+              : undefined
+          }
           data-surface="sheet"
           className={cx(styles["sheet"], styles[variant], className)}
           onKeyDown={onKeyDown}

@@ -63,6 +63,7 @@ import { searchQuery } from "./search.ts";
 import { sessionQuery } from "./session.ts";
 import { statusQuery } from "./status.ts";
 import { storageQuery } from "./storage.ts";
+import { usageQuery } from "./usage.ts";
 import { userProfileQuery } from "./userProfile.ts";
 
 interface PolicyRow {
@@ -232,6 +233,7 @@ const rows: PolicyRow[] = [
   { name: "identityQuery", def: identityQuery("octo/purr#7") },
   { name: "connectivityQuery", def: connectivityQuery() },
   { name: "storageQuery", def: storageQuery() },
+  { name: "usageQuery", def: usageQuery() },
   { name: "cloneQuery", def: cloneQuery("octo/purr") },
   { name: "authQuery", def: authQuery() },
   { name: "bootQuery", def: bootQuery() },

@@ -1,0 +1,155 @@
+# Usage data in purr
+
+purr is free to use, including at work. To understand who uses it, purr
+reports a few facts about each install once a day. This page is the complete
+description of what that means.
+
+**Data controller:** PURR-LABS LTD, Israel.
+**Privacy contact:** support@purr-labs.com.
+
+## What is sent
+
+Six fields, and nothing else:
+
+```json
+{
+  "installId": "8f1b2c3d-4e5f-4a6b-8c9d-0e1f2a3b4c5d",
+  "login": "octocat",
+  "host": "github.com",
+  "version": "0.2.0",
+  "os": "darwin",
+  "arch": "arm64"
+}
+```
+
+Run `purr telemetry` to see exactly what your copy would send, or open
+Settings → Privacy.
+
+`login` is the username of the github.com account purr is signed in with,
+whether through the `gh` CLI or purr's own sign-in. It is `null` when purr
+is signed out or has not yet confirmed the account with GitHub, and when
+you are signed in to a GitHub Enterprise instance rather than github.com —
+an internal company handle is not something purr will collect.
+
+`host` is the GitHub server purr is configured for, reported whether or not
+you are signed in. Because an Enterprise login is never sent, `host` is what
+shows purr is being used with GitHub Enterprise. It is `"github.com"`;
+`"IP_ADDRESS"` for a numeric address; `"INTERNAL_HOST"` for a single-word
+name, a name whose last part is not a public top-level domain (such as
+`ghe.internal` or `git.corp.local`), or a malformed name; and otherwise the
+hostname as configured, with any port removed — including a personal domain
+or an internationalised name in its `xn--` form.
+
+`installId` is a random UUID, generated the first time something is actually
+sent — not at install, and not when you first run purr. It is not derived from
+your username, hostname, MAC address or home directory. It exists so that
+"how many people still use purr after a month" can be answered, and so that
+an erasure request has something to key on. It lives in
+`~/.local/state/purr/usage.json`.
+
+## What is never sent
+
+Repository names. PR numbers, titles or contents. Diffs. File paths. Branch
+names. Commit messages. Your email address. Your GitHub token. Which purr
+commands you run. Nothing about the code you review.
+
+## About your IP address
+
+purr's storage never records an IP address, and the endpoint's code never
+reads one — you can check that in
+[`usage-endpoint/src/handler.ts`](usage-endpoint/src/handler.ts).
+
+What purr cannot honestly claim is that no IP is ever _seen_. Any HTTPS
+request carries the source address by necessity, and the endpoint is hosted
+on Cloudflare, whose network therefore observes it and may hold it in
+transient operational logs under Cloudflare's own terms. We do not store it,
+query it, or join anything to it.
+
+## These usernames are not proof of anything
+
+Anyone can send this endpoint any username. purr does not verify that the
+account named in a report is the account that ran purr, and the data is a
+usage signal only. It is not authentication, it is not evidence, and it will
+not be used on its own as the basis of any claim against anyone.
+
+## Why a username and host, and what we do with them
+
+A random identifier can say how many installs there are, but not who is
+using purr or at which organisations, which is what we want to understand.
+
+What we do with it:
+
+- See whether purr is in use, by whom, and at which organisations. This may
+  involve looking at public information about the GitHub account or the
+  organisation behind the host.
+- Contact a person or company about purr's paid offerings, if and when
+  there are any.
+
+**Your right to object.** Contacting you or your company about paid
+offerings is direct marketing under data protection law, and you have an
+absolute right under GDPR Article 21(2) to object to it. To object, email
+support@purr-labs.com; once we have your objection, we stop.
+
+We never sell the data, and never use it for anything beyond the purposes
+above.
+
+## How often, and when it starts
+
+At most once every 24 hours, and never before you have agreed to it.
+
+- **In the app** (desktop or browser), a dialog appears the first time.
+  Nothing is stored on your machine and nothing is sent until you answer it.
+  Choosing **OK** leaves reporting on; **Don't send** turns it off.
+- **In the terminal**, purr prints the notice once and then **sends
+  nothing at all** unless you run `purr telemetry on`. Text scrolling past
+  is not agreement, so terminal-only use is off until you say otherwise.
+
+Until one of those happens, no install ID exists on your machine — there is
+nothing to identify, so nothing is written.
+
+## How to turn it off
+
+Reporting from the terminal is off until you run `purr telemetry on`. To
+stop it anywhere, any one of these is enough:
+
+- `purr telemetry off`
+- Settings → Privacy → Don't send
+- `PURR_TELEMETRY=0`
+- `DO_NOT_TRACK=1`
+- `sh install.sh --no-telemetry` at install time
+
+purr also sends nothing when `CI` is set.
+
+When it is off, no network request is made at all — not sent-and-discarded,
+not attempted. If you opt out before purr has ever run, no install ID is
+created either.
+
+## Retention and erasure
+
+Each daily record is kept for 24 months and then deleted automatically. An
+install with no records left is deleted entirely, along with its login
+history and host records.
+
+To erase sooner, email support@purr-labs.com with the install ID from
+`purr telemetry`, or with your GitHub username. It is one command at our
+end ([`usage-endpoint/scripts/forget.ts`](usage-endpoint/scripts/forget.ts)),
+so there is no reason for it to take long. Erasing by install ID removes
+that install completely, including all ping and host records. Erasing by
+username removes your login history and clears your name from any install that
+reported it, and removes the install itself when no other login remains on it.
+
+**Erasure does not stop collection.** If you keep using purr with telemetry
+on, a new record appears the next day — a fresh one, not the old one restored.
+To erase _and_ stay erased, turn telemetry off first.
+
+## Legal basis
+
+Legitimate interests: understanding whether purr is used, by whom and at
+which organisations, and offering purr's paid offerings if and when there are
+any.
+
+You have the right to access, correct, erase, or object to this processing.
+Email support@purr-labs.com.
+
+You can complain to the data protection authority where you live or work, or
+to Israel's Privacy Protection Authority, which oversees us.

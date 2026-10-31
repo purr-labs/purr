@@ -9,7 +9,7 @@ import {
   parseStoredCredential,
   serializeCredential,
 } from "../src/account/account.ts";
-import { GITHUB_ACCESS_TOKEN_URL } from "../src/account/deviceFlow.ts";
+import { GITHUB_ACCESS_TOKEN_URL } from "@purr/constants";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { createGitHub } from "../src/github.ts";

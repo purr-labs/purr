@@ -12,11 +12,8 @@ import {
   validateRefreshDestination,
   sanitizeRefreshError,
 } from "../src/account/account.ts";
-import {
-  createDeviceFlow,
-  GITHUB_DEVICE_CODE_URL,
-  GITHUB_ACCESS_TOKEN_URL,
-} from "../src/account/deviceFlow.ts";
+import { GITHUB_ACCESS_TOKEN_URL, GITHUB_DEVICE_CODE_URL } from "@purr/constants";
+import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
@@ -789,9 +786,9 @@ void test("a refresh does not change the account generation/revision", async () 
 
 void test("the refresh request's URL is exactly the fixed access-token URL; redirects are not followed", async () => {
   const profile = hostProfile("github.com");
-  assert.equal(getAccessTokenUrl(profile), "https://github.com/login/oauth/access_token");
+  assert.equal(getAccessTokenUrl(profile), GITHUB_ACCESS_TOKEN_URL);
   assert.doesNotThrow(() => {
-    validateRefreshDestination("https://github.com/login/oauth/access_token", profile);
+    validateRefreshDestination(GITHUB_ACCESS_TOKEN_URL, profile);
   });
 
   assert.throws(() => {

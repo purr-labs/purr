@@ -243,8 +243,8 @@ const LEGACY_PX_ALLOWLIST = new Set([
 
 // Current allowlisted runtime class queries in non-test TS/TSX
 const CLASS_QUERY_ALLOWLIST = new Set([
-  "web/src/App.tsx:1260",
-  "web/src/App.tsx:1262",
+  "web/src/App.tsx:1261",
+  "web/src/App.tsx:1263",
   "web/src/components/DiffPane.tsx:4343",
   "web/src/components/FolderDiff.tsx:655",
   "web/src/components/FolderDiff.tsx:887",

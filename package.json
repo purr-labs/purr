@@ -17,7 +17,7 @@
     "test:live": "bun scripts/test.ts --live",
     "perf": "bun run build:web && bun perf/perf.mjs run",
     "perf:check": "bun perf/perf.mjs check",
-    "typecheck": "tsc --noEmit && tsc -p web --noEmit && tsc -p scripts --noEmit",
+    "typecheck": "tsc --noEmit && tsc -p web --noEmit && tsc -p scripts --noEmit && tsc -p usage-endpoint --noEmit",
     "lint": "oxlint --type-aware",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
@@ -36,10 +36,12 @@
   "dependencies": {
     "@base-ui/react": "1.7.0",
     "@purr/api-types": "workspace:*",
+    "@purr/constants": "workspace:*",
     "@purr/diff": "workspace:*",
     "@purr/github-refs": "workspace:*",
     "@purr/highlight": "workspace:*",
     "@purr/scope": "workspace:*",
+    "@purr/usage-wire": "workspace:*",
     "@tanstack/react-query": "^5.102.8",
     "dockview": "^8.2.0",
     "dockview-react": "^8.2.0",
@@ -51,7 +53,7 @@
     "react-dom": "^19.2.8",
     "semver": "^7.8.5",
     "yaml": "^2.9.1",
-    "zod": "^4.6.5",
+    "zod": "^4.6.7",
     "zustand": "^5.0.15"
   },
   "devDependencies": {
@@ -68,6 +70,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "highlight.js": "11.12.0",
     "jsdom": "^30.0.1",
+    "miniflare": "^4.20260730.0",
     "oxc-parser": "0.153.0",
     "oxfmt": "0.65.0",
     "oxlint": "1.80.0",

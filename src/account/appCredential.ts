@@ -1,6 +1,7 @@
+import { GITHUB_ACCESS_TOKEN_URL, PURR_OAUTH_CLIENT_ID } from "@purr/constants";
 import { type HostProfile } from "./hostProfile.ts";
 import { type SecretStore } from "./secrets.ts";
-import { PURR_OAUTH_CLIENT_ID, TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
+import { TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
 import { GitHubNetworkError } from "../githubErrors.ts";
 
 export const REFRESH_EARLY_MS = 300_000;
@@ -99,9 +100,10 @@ export function serializeCredential(cred: AppCredential): string {
 
 export function getAccessTokenUrl(profile: HostProfile): string {
   if (profile.host === "github.com") {
-    return "https://github.com/login/oauth/access_token";
+    return GITHUB_ACCESS_TOKEN_URL;
   }
-  return `${profile.web.replace(/\/+$/, "")}/login/oauth/access_token`;
+  const tokenPath = new URL(GITHUB_ACCESS_TOKEN_URL).pathname;
+  return `${profile.web.replace(/\/+$/, "")}${tokenPath}`;
 }
 
 export function validateRefreshDestination(targetUrl: string, profile: HostProfile): URL {

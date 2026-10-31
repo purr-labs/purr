@@ -1,18 +1,14 @@
 import { randomUUID } from "node:crypto";
 import type { DeviceCodeResponsePayload, DeviceFlowState } from "@purr/api-types";
 import { AccountChangedError, type Account, type AppCredential } from "./account.ts";
+import { isAppAvailable, PURR_OAUTH_SCOPES, TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
 import {
-  isAppAvailable,
+  GITHUB_ACCESS_TOKEN_URL,
+  GITHUB_DEVICE_CODE_URL,
+  GITHUB_DEVICE_VERIFICATION_URL,
   PURR_OAUTH_CLIENT_ID,
-  PURR_OAUTH_SCOPES,
-  TOKEN_ENDPOINT_TIMEOUT_MS,
-} from "./oauthApp.ts";
+} from "@purr/constants";
 import { BadRequest } from "../scope.ts";
-
-export const GITHUB_DEVICE_CODE_URL = "https://github.com/login/device/code";
-export const GITHUB_ACCESS_TOKEN_URL = "https://github.com/login/oauth/access_token";
-/** Where the user types the code. GitHub's answer is checked against it; the web gets this constant. */
-const GITHUB_DEVICE_VERIFICATION_URL = "https://github.com/login/device";
 
 export interface DeviceAuthSnapshot {
   flowId: string;

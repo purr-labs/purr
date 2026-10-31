@@ -1,0 +1,10 @@
+{
+  // The endpoint runs on Bun locally and on Workers in production, and uses
+  // Bun's own APIs (bun:sqlite, bun:test), so it gets Bun's types. Bun's
+  // types redefine the global `fetch`, so the root project, which keeps
+  // `node:` types only, leaves this directory -- tests included -- to here.
+  "extends": "../tsconfig.json",
+  "compilerOptions": { "types": ["node", "bun"] },
+  "include": ["./**/*.ts"],
+  "exclude": []
+}

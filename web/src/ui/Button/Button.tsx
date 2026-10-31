@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, ReactNode, Ref } from "react";
 import { cx } from "../../lib/cx.ts";
 
 export type ButtonVariant = "default" | "primary" | "ghost" | "quiet" | "danger";
@@ -10,6 +10,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   icon?: boolean;
   pressed?: boolean;
   children?: ReactNode;
+  /** React 19 passes ref as a prop; `...rest` hands it to the <button>. */
+  ref?: Ref<HTMLButtonElement>;
 }
 
 export function Button({

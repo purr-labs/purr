@@ -1,6 +1,7 @@
 // Wire types and runtime schemas shared between purr's local HTTP server (src/server.ts)
 // and the browser UI (web/app.ts).
 import { z } from "zod";
+import type { UsagePing } from "@purr/usage-wire";
 
 /** Which side of a diff a comment or draft anchors to. */
 export type Side = "LEFT" | "RIGHT";
@@ -3935,3 +3936,41 @@ export const SNAPSHOT_BINDING_ROUTES: ReadonlySet<string> = new Set([
   ...SNAPSHOT_BOUND_ROUTES,
   ...SNAPSHOT_SPECIAL_ROUTES,
 ]);
+
+/* ---------------------------------------------------------- usage telemetry
+
+ * See docs/superpowers/specs/2026-09-21-usage-telemetry-design.md.
+ */
+
+/** The six prospective fields purr reports to the telemetry endpoint. */
+export type UsageProspectivePayload = Omit<UsagePing, "installId" | "os" | "arch"> & {
+  installId: string;
+  os: string;
+  arch: string;
+};
+
+/** `GET /api/usage` response wire shape — Settings → Privacy and UsageNoticeDialog data source. */
+export interface UsagePayload {
+  optOut: boolean;
+  effective: {
+    off: boolean;
+    reason: string | null;
+  };
+  installId: string | null;
+  endpoint: string;
+  lastAttemptAt: string | null;
+  noticeVersion: number;
+  disclosureVersion: number;
+  /** Whether the first-run notice should be shown now: the server's call, not the client's. */
+  noticeDue: boolean;
+  payload: UsageProspectivePayload;
+  /**
+   * The disclosure text itself, and the URL it points at, served rather than
+   * duplicated in the web bundle. This is the legal notice: two copies free
+   * to drift is exactly the bug you cannot afford in it, and src/usage.ts --
+   * which also prints it to stderr and owns DISCLOSURE_VERSION -- is the one
+   * owner.
+   */
+  notice: string;
+  privacyUrl: string;
+}

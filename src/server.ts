@@ -91,7 +91,7 @@ import {
   type Principal,
 } from "./account/account.ts";
 import { createDeviceFlow, type DeviceFlowManager } from "./account/deviceFlow.ts";
-import { PURR_OAUTH_CLIENT_ID } from "./account/oauthApp.ts";
+import { PURR_OAUTH_CLIENT_ID } from "@purr/constants";
 import { CredentialLockBusyError } from "./account/credentialLock.ts";
 import { SecretStoreError } from "./account/secrets.ts";
 import { AccountNotWritableError } from "./githubTransport.ts";
@@ -269,6 +269,7 @@ import type {
   ScopeBaselineChangedEvent,
   StoragePayload,
   StoragePolicy,
+  UsagePayload,
   SubmitEvent,
   SubmitResult,
   SyncStatusPayload,
@@ -309,6 +310,7 @@ import {
   setWhitespaceMode,
 } from "./whitespaceMode.ts";
 import { movedSinceReview } from "./movedSinceReview.ts";
+import { accountIdentity, getUsagePayload, recordDisclosure, setOptOut } from "./usage.ts";
 import {
   MAX_DIFF_BULK_PATHS,
   MAX_HIGHLIGHT_BULK_SIDES,
@@ -2409,6 +2411,20 @@ const asGcBody = (body: unknown): GcBody => {
   return result;
 };
 
+const asUsageBody = (body: unknown): { optOut: boolean } => {
+  if (!isRecord(body) || Array.isArray(body)) throw new BadRequest("expected an object body");
+  return { optOut: requireBoolean(body.optOut, "optOut") };
+};
+
+const asUsageNoticeBody = (body: unknown): { optOut?: boolean } => {
+  if (body === undefined || body === null || body === "") return {};
+  if (!isRecord(body) || Array.isArray(body)) throw new BadRequest("expected an object body");
+  if (body.optOut !== undefined) {
+    return { optOut: requireBoolean(body.optOut, "optOut") };
+  }
+  return {};
+};
+
 /** The three storage routes 503 with this when no janitor was wired in (see `StartServerOptions.storage`). */
 class StorageDisabledError extends Error {
   constructor() {
@@ -3552,6 +3568,9 @@ export const startServer = async ({
   loadWhitespaceMode();
   let mergeService: MergeService;
   const account = explicitAccount ?? unadmittedRootGithub.account;
+  /** What Settings → Privacy shows: the heartbeat's payload, with this account's username. */
+  const usagePayloadNow = (): UsagePayload =>
+    getUsagePayload(process.env, accountIdentity(account));
   const deviceFlow = explicitDeviceFlow ?? createDeviceFlow({ account });
   // Bounded by the viewer verification timeout (`viewerTimeoutMs`, 10 s, in
   // createGitHubContext): requests must not race the initial verification
@@ -7117,6 +7136,27 @@ export const startServer = async ({
       if (!storage) throw new StorageDisabledError();
       const gcOptions: GcOptions = asGcBody(body);
       return storage.gc(gcOptions);
+    },
+
+    /** Usage telemetry state and prospective payload (Settings → Privacy, first-run dialog). */
+    "GET /api/usage": async (): Promise<UsagePayload> => usagePayloadNow(),
+
+    "PUT /api/usage": async (_url, body): Promise<UsagePayload> => {
+      const { optOut } = asUsageBody(body);
+      const res = await setOptOut(optOut, process.env);
+      if (!res) throw new Error("failed to update usage settings");
+      return usagePayloadNow();
+    },
+
+    /**
+     * Records disclosure on dialog dismissal. With { optOut: true } ("Don't send"),
+     * both records disclosure and opts out in one call.
+     */
+    "POST /api/usage/notice": async (_url, body): Promise<UsagePayload> => {
+      const options = asUsageNoticeBody(body);
+      const ok = await recordDisclosure("gui", process.env, true, options);
+      if (!ok) throw new Error("failed to record usage notice disclosure");
+      return usagePayloadNow();
     },
 
     "POST /api/storage/import": async (): Promise<{ copied: string[]; kept: string[] }> => {

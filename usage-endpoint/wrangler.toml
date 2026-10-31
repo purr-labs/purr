@@ -1,0 +1,18 @@
+name = "purr-usage"
+main = "adapters/cloudflare.ts"
+compatibility_date = "2026-09-21"
+
+# Attaches the hostname on deploy (DNS record and certificate included).
+routes = [{ pattern = "usage.purr-labs.com", custom_domain = true }]
+# Serve only there: a workers.dev or preview URL sits outside the zone, so the
+# zone's rate-limit rule would not cover it.
+workers_dev = false
+preview_urls = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "purr-usage"
+database_id = "038c8711-a789-4962-8591-18ee29163e1f"
+
+[triggers]
+crons = ["0 0 * * *"]

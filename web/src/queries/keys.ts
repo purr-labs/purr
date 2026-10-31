@@ -92,6 +92,7 @@ export type KeyArea =
   | "pr-search"
   | "browse"
   | "storage"
+  | "usage"
   | "highlight"
   | "comment-anchor";
 
@@ -152,6 +153,7 @@ const TAG_TO_AREA: Record<string, KeyArea> = {
   browse: "browse",
   "pr-browse": "browse",
   storage: "storage",
+  usage: "usage",
   highlight: "highlight",
   "comment-anchor": "comment-anchor",
 };
@@ -1120,6 +1122,8 @@ export const browseKey = (params: BrowseParams) =>
 export const browsePrefix = ["global", "browse"] as const;
 
 export const storageKey = ["global", "storage"] as const;
+/** Per account: the prospective payload carries the signed-in username. */
+export const usageKey = () => accountKey(["global", "usage"] as const);
 export const storagePrefix = ["global", "storage"] as const;
 
 export const highlightKey = (pr: PrRefPayload | string, blob: string, rev: string, path: string) =>

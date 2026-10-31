@@ -94,6 +94,9 @@ process.env.PATH = dir + (process.env.PATH ? `${delimiter}${process.env.PATH}` :
 // 3. Disallow remote git transports by default (opt-in per test for loopback HTTPS)
 process.env.GIT_ALLOW_PROTOCOL = "file";
 
+// No test may report to the real usage endpoint: an empty override means "none".
+process.env.PURR_USAGE_ENDPOINT = "";
+
 // 4. Block fetch to non-loopback hosts
 const originalFetch = globalThis.fetch;
 const isLoopbackHost = (hostname: string): boolean => {

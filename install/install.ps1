@@ -5,6 +5,9 @@
 #   irm <url>/install.ps1 | iex
 #   & ([scriptblock]::Create((irm <url>/install.ps1))) -Uninstall
 #   powershell -File install.ps1 -Uninstall      ($env:PURR_UNINSTALL = '1' also works with iex)
+#   powershell -File install.ps1 -NoTelemetry    ($env:PURR_NO_TELEMETRY = '1' also works with iex)
+#     -NoTelemetry opts out of usage reporting before purr first runs. purr
+#     otherwise reports your GitHub username once a day; see PRIVACY.md.
 # Env: PURR_VERSION (1.2.3 or v1.2.3; default latest), PURR_DOWNLOAD_BASE.
 #      PURR_TEST_ALLOWED_SIGNERS=<file>: TEST ONLY. An allowed_signers file that
 #      replaces the embedded release key below, so a local test can sign with a
@@ -14,7 +17,7 @@
 # parse: the body is one scriptblock). The body runs in its own scope, so under
 # `irm | iex` neither the strict mode, the preferences nor the functions and
 # variables below leak into the caller's session.
-param([switch]$Uninstall)
+param([switch]$Uninstall, [switch]$NoTelemetry)
 
 & {
 Set-StrictMode -Version Latest
@@ -26,6 +29,7 @@ try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::S
 # --- Download source: THE place that knows where releases live. -------------
 # Switching hosts means changing these two functions and nothing else.
 # (Get-DownloadBase below only validates PURR_DOWNLOAD_BASE.)
+# Must match PURR_REPO_SLUG in packages/constants
 $GhRepo = 'faux-org/demo'
 # The validated PURR_DOWNLOAD_BASE ('' for GitHub via gh), set by Install-Purr.
 $Ctx = @{ Base = '' }
@@ -413,8 +417,47 @@ function Uninstall-Purr {
   Say 'uninstalled'
 }
 
+# Writes the opt-out state file -NoTelemetry asks for, at the same path
+# src/usage.ts resolves -- PURR_STATE_DIR, then XDG_STATE_HOME, then
+# ~\.local\state\purr. Note that purr does NOT use %LOCALAPPDATA% for this,
+# so neither may we; the two paths must not drift.
+#
+# noticeVersion stays 0 on purpose. Stamping the current disclosure would
+# record an acknowledgement nobody was shown, and a later `purr telemetry on`
+# would start sending with no notice ever displayed. Opting out suppresses
+# the notice by itself. No install ID either: purr mints one at the first
+# send, so someone who opted out never has one.
+function Write-OptOut {
+  $home_ = $env:USERPROFILE
+  if ($env:PURR_STATE_DIR) { $state = $env:PURR_STATE_DIR }
+  elseif ($env:XDG_STATE_HOME) { $state = Join-Path $env:XDG_STATE_HOME 'purr' }
+  else { $state = Join-Path $home_ '.local\state\purr' }
+
+  try {
+    New-Item -ItemType Directory -Force -Path $state | Out-Null
+    $json = [ordered]@{
+      version       = 1
+      installId     = $null
+      optOut        = $true
+      noticeVersion = 0
+      lastAttemptAt = $null
+    } | ConvertTo-Json
+    $file = Join-Path $state 'usage.json'
+    Set-Content -Path $file -Value $json -Encoding UTF8
+    Say "usage reporting is off ($file)"
+  } catch {
+    # Fatal: installing a telemetry-on build for someone who explicitly
+    # asked for it off is worse than not installing at all.
+    Fail "-NoTelemetry: could not write the opt-out file under $state : $_"
+  }
+}
+
 function Main {
-  if ($Uninstall -or $env:PURR_UNINSTALL -eq '1') { Uninstall-Purr } else { Install-Purr }
+  if ($Uninstall -or $env:PURR_UNINSTALL -eq '1') { Uninstall-Purr; return }
+  # Before the install, not after: a download that fails halfway still
+  # leaves the state file saying what the user asked for.
+  if ($NoTelemetry -or $env:PURR_NO_TELEMETRY -eq '1') { Write-OptOut }
+  Install-Purr
 }
 
 Main

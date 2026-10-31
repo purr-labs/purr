@@ -1,15 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
-  createDeviceFlow,
-  GITHUB_DEVICE_CODE_URL,
   GITHUB_ACCESS_TOKEN_URL,
-} from "../src/account/deviceFlow.ts";
-import {
+  GITHUB_DEVICE_CODE_URL,
+  GITHUB_DEVICE_VERIFICATION_URL,
   PURR_OAUTH_CLIENT_ID,
-  PURR_OAUTH_SCOPES,
-  isAppAvailable,
-} from "../src/account/oauthApp.ts";
+} from "@purr/constants";
+import { createDeviceFlow } from "../src/account/deviceFlow.ts";
+import { PURR_OAUTH_SCOPES, isAppAvailable } from "../src/account/oauthApp.ts";
 import { createAccount, type Lease, type Principal } from "../src/account/account.ts";
 import { fingerprint, type FingerprintStore } from "../src/account/fingerprints.ts";
 import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
@@ -149,7 +147,6 @@ void test("deviceFlow: start POSTs client_id and scope to exactly https://github
   const res = await df.start();
 
   assert.equal(requestUrl, GITHUB_DEVICE_CODE_URL);
-  assert.equal(requestUrl, "https://github.com/login/device/code");
   assert.equal(requestMethod, "POST");
   assert.equal(requestHeaders["authorization"], undefined);
   assert.equal(requestHeaders["Authorization"], undefined);
@@ -160,7 +157,7 @@ void test("deviceFlow: start POSTs client_id and scope to exactly https://github
 
   assert.ok(res.flowId && typeof res.flowId === "string");
   assert.equal(res.userCode, "WDJB-MJHT");
-  assert.equal(res.verificationUri, "https://github.com/login/device");
+  assert.equal(res.verificationUri, GITHUB_DEVICE_VERIFICATION_URL);
   assert.equal(res.expiresIn, 900);
 
   // device_code must NOT be in the returned payload

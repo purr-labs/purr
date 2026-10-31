@@ -53,6 +53,7 @@ use crate::redact;
 use crate::sidecar::{self, GhCommand, Server};
 
 /// The API root of the repository releases are published in.
+// Must match PURR_REPO_SLUG in packages/constants
 const DEFAULT_API_BASE: &str = "https://api.github.com/repos/faux-org/demo";
 
 /// The release asset that tells the updater what is current and where it is.

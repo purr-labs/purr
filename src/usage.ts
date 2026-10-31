@@ -1,0 +1,787 @@
+// src/usage.ts
+// Usage telemetry for purr: reports install ID, login, version, OS, arch
+// once a day to a configured endpoint, on by default, disclosed on every
+// surface, with four independent off switches and fail-closed serialized state.
+
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdir, open, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+
+import type { UsagePayload as WireUsagePayload, UsageProspectivePayload } from "@purr/api-types";
+import { PRIVACY_URL, USAGE_ENDPOINT } from "@purr/constants";
+import { INTERNAL_HOST, IP_ADDRESS, isWireHost, type UsagePing } from "@purr/usage-wire";
+
+import type { Account, AccountState } from "./account/account.ts";
+import { selectHost } from "./account/hostSelection.ts";
+import { stateDir } from "./state.ts";
+import { TLDS } from "./tlds.generated.ts";
+import { VERSION } from "./version.ts";
+
+export const DISCLOSURE_VERSION = 1;
+
+/** Shown where an install id would go before one exists. A heartbeat mints
+ * the id as it sends, so there is genuinely nothing truthful to display. */
+export const UNASSIGNED_INSTALL_ID = "(assigned on first send)";
+export const UNRESOLVED_HOST = "(unresolved)";
+
+/**
+ * The disclosure body: one owner, shared by every surface, so the words
+ * cannot drift between the terminal, the dialog and PRIVACY.md.
+ *
+ * The call to action is NOT part of it, because it differs: the dialog has
+ * buttons, and the terminal has no way to take an affirmative answer.
+ */
+export const NOTICE = `purr is free to use, including at work. To understand who uses it,
+purr reports: your GitHub username, which
+GitHub server you use (github.com or your company's), a random install
+ID, purr's version, and your OS — once a day. It never sends repo
+names, PR contents, diffs, or file paths.`;
+
+/** The notice as the terminal prints it: there is no link to click there. */
+export const TERMINAL_NOTICE = `${NOTICE}\n\nDetails: ${PRIVACY_URL}`;
+
+/**
+ * What the terminal adds. Printing a notice is not consent -- nobody
+ * agreed to anything by having text scroll past -- so terminal-only use
+ * sends nothing until someone runs the command. The GUI can take an
+ * affirmative answer through its buttons, so it needs no equivalent.
+ */
+export const CLI_ENABLE_HINT = `Nothing is sent from the terminal until you turn it on:
+  purr telemetry on        (and \`purr telemetry off\` to stop again)`;
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface UsageFile {
+  version: 1;
+  /**
+   * Null until the first send mints one. Storing an identifier on someone's
+   * machine before they have agreed to be identified is the thing ePrivacy
+   * Art 5(3) is about, so there is nothing to store until consent exists.
+   */
+  installId: string | null;
+  optOut: boolean;
+  /** The disclosure the user has AGREED to. Gates sending. */
+  noticeVersion: number;
+  /**
+   * When the notice was last DISPLAYED. Suppresses reprinting it on every
+   * terminal invocation; deliberately not consent, and carries no
+   * identifier of its own.
+   */
+  noticeShownAt: string | null;
+  lastAttemptAt: string | null;
+}
+
+export type HeartbeatOutcome =
+  | "state-unreadable"
+  | "opted-out"
+  | "no-endpoint"
+  | "locked"
+  | "debounced"
+  | "notice-shown"
+  | "notice-not-shown"
+  | "sent"
+  | "retired"
+  | "send-failed";
+
+/** Everything has a default except where the identity comes from. */
+export type HeartbeatOverrides = Partial<HeartbeatDeps> & Pick<HeartbeatDeps, "identity">;
+
+export interface HeartbeatDeps {
+  env: NodeJS.ProcessEnv;
+  endpoint: string;
+  now: () => Date;
+  fetch: typeof fetch;
+  /** Read at send time, so signing out or switching accounts takes effect at once. */
+  identity: () => { login: string | null; host: string };
+  showNotice: () => boolean;
+  isTTY: boolean;
+  version: string;
+  os: UsagePing["os"];
+  arch: UsagePing["arch"];
+}
+
+/**
+ * The state directory, delegated to src/state.ts so the two cannot drift --
+ * install.sh and install.ps1 already re-implement this path, and three
+ * copies would be two too many.
+ */
+export const resolveStateDir = (env: NodeJS.ProcessEnv = process.env): string => stateDir(env);
+
+export const usagePath = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(resolveStateDir(env), "usage.json");
+
+export const lockPath = (env: NodeJS.ProcessEnv = process.env): string =>
+  join(resolveStateDir(env), "usage.lock");
+
+/** Never creates the file. "unreadable" is a parse/IO failure, not absence. */
+export const readUsage = (
+  env: NodeJS.ProcessEnv = process.env,
+): UsageFile | null | "unreadable" => {
+  const path = usagePath(env);
+  if (!existsSync(path)) return null;
+  try {
+    const raw = readFileSync(path, "utf8");
+    const parsed = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null) return "unreadable";
+    if (typeof parsed.version !== "number") return "unreadable";
+    return {
+      version: 1,
+      installId: typeof parsed.installId === "string" ? parsed.installId : null,
+      optOut: Boolean(parsed.optOut),
+      noticeVersion: typeof parsed.noticeVersion === "number" ? parsed.noticeVersion : 0,
+      noticeShownAt: typeof parsed.noticeShownAt === "string" ? parsed.noticeShownAt : null,
+      lastAttemptAt: typeof parsed.lastAttemptAt === "string" ? parsed.lastAttemptAt : null,
+    };
+  } catch (err: any) {
+    if (err && err.code === "ENOENT") return null;
+    return "unreadable";
+  }
+};
+
+export const loadUsage = (env: NodeJS.ProcessEnv = process.env): UsageFile => {
+  const current = readUsage(env);
+  if (current && current !== "unreadable") {
+    return current;
+  }
+  const dir = resolveStateDir(env);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+  }
+  const created: UsageFile = {
+    version: 1,
+    installId: null,
+    optOut: false,
+    noticeVersion: 0,
+    noticeShownAt: null,
+    lastAttemptAt: null,
+  };
+  writeFileSync(usagePath(env), JSON.stringify(created, null, 2));
+  return created;
+};
+
+export const optedOut = (state: UsageFile | null, env: NodeJS.ProcessEnv): boolean =>
+  (state?.optOut ?? false) || env.PURR_TELEMETRY === "0" || env.DO_NOT_TRACK === "1" || "CI" in env; // presence, so CI="" counts too
+
+interface LockData {
+  token: string;
+  startedAt: string;
+}
+
+const acquireLock = async (
+  env: NodeJS.ProcessEnv = process.env,
+  timeoutMs = 500,
+): Promise<{ token: string; path: string } | null> => {
+  const token = randomUUID();
+  const dir = resolveStateDir(env);
+  const path = lockPath(env);
+  const deadline = Date.now() + timeoutMs;
+
+  try {
+    await mkdir(dir, { recursive: true });
+  } catch {
+    return null;
+  }
+
+  while (Date.now() <= deadline) {
+    try {
+      const handle = await open(path, "wx");
+      const lockData: LockData = {
+        token,
+        startedAt: new Date().toISOString(),
+      };
+      await handle.writeFile(JSON.stringify(lockData));
+      await handle.close();
+      return { token, path };
+    } catch (err: any) {
+      if (err?.code !== "EEXIST") {
+        return null;
+      }
+    }
+
+    let lockAge = 0;
+    let staleToken: string | null = null;
+    try {
+      const text = await readFile(path, "utf8");
+      const data: LockData = JSON.parse(text);
+      staleToken = data.token;
+      lockAge = Date.now() - Date.parse(data.startedAt);
+    } catch {
+      lockAge = 0;
+    }
+
+    if (lockAge >= 5000 && staleToken) {
+      const stolenPath = `${path}.${token}`;
+      try {
+        await rename(path, stolenPath);
+        let confirmed = false;
+        try {
+          const stolenText = await readFile(stolenPath, "utf8");
+          const stolenData: LockData = JSON.parse(stolenText);
+          if (stolenData.token === staleToken) {
+            confirmed = true;
+          }
+        } catch {
+          confirmed = false;
+        }
+
+        if (confirmed) {
+          const ourLockData: LockData = {
+            token,
+            startedAt: new Date().toISOString(),
+          };
+          await writeFile(stolenPath, JSON.stringify(ourLockData));
+          await rename(stolenPath, path);
+          return { token, path };
+        } else {
+          if (!existsSync(path)) {
+            try {
+              await rename(stolenPath, path);
+            } catch {
+              await rm(stolenPath, { force: true });
+            }
+          } else {
+            await rm(stolenPath, { force: true });
+          }
+        }
+      } catch {
+        // Retry
+      }
+    }
+
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+
+  return null;
+};
+
+const releaseLock = async (lock: { token: string; path: string }): Promise<void> => {
+  try {
+    const text = await readFile(lock.path, "utf8");
+    const data: LockData = JSON.parse(text);
+    if (data.token === lock.token) {
+      await rm(lock.path, { force: true });
+    }
+  } catch {
+    // Already gone
+  }
+};
+
+export type MutatorResult<V> = {
+  verdict: V;
+  next?: UsageFile;
+};
+
+export type UpdateUsageOutcome<V> =
+  | { verdict: "locked" }
+  | { verdict: "state-unreadable" }
+  | { verdict: V; state: UsageFile };
+
+export const updateUsage = async <V extends string>(
+  mutator: (state: UsageFile) => MutatorResult<V>,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<UpdateUsageOutcome<V>> => {
+  const lock = await acquireLock(env, 500);
+  if (!lock) {
+    return { verdict: "locked" };
+  }
+
+  try {
+    const current = readUsage(env);
+    if (current === "unreadable") {
+      return { verdict: "state-unreadable" };
+    }
+
+    const state: UsageFile = current ?? {
+      version: 1,
+      installId: null,
+      optOut: false,
+      noticeVersion: 0,
+      noticeShownAt: null,
+      lastAttemptAt: null,
+    };
+
+    const res = mutator(state);
+    if (res.next) {
+      const dir = resolveStateDir(env);
+      await mkdir(dir, { recursive: true });
+      await writeFile(usagePath(env), JSON.stringify(res.next, null, 2));
+      return { verdict: res.verdict, state: res.next };
+    }
+
+    return { verdict: res.verdict, state };
+  } finally {
+    await releaseLock(lock);
+  }
+};
+
+export const setOptOut = async (
+  optOut: boolean,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<UsageFile | null> => {
+  const res = await updateUsage(
+    (state) => ({
+      verdict: "updated" as const,
+      next: { ...state, optOut },
+    }),
+    env,
+  );
+  if (res.verdict === "updated") {
+    if (!optOut) rearmHeartbeat(env);
+    return res.state;
+  }
+  return null;
+};
+
+/**
+ * Records that the notice was put on screen, so a terminal user is not shown
+ * it on every invocation. Deliberately NOT consent: it does not touch
+ * noticeVersion, so nothing becomes sendable, and it mints no install id.
+ */
+export const markNoticeShown = async (env: NodeJS.ProcessEnv = process.env): Promise<void> => {
+  await updateUsage(
+    (state) => ({
+      verdict: "shown" as const,
+      next: { ...state, noticeShownAt: new Date().toISOString() },
+    }),
+    env,
+  );
+};
+
+export const recordDisclosure = async (
+  surface: "cli" | "gui",
+  env: NodeJS.ProcessEnv = process.env,
+  isTTY = process.stderr.isTTY,
+  options?: { optOut?: boolean },
+): Promise<boolean> => {
+  if (surface === "cli" && !isTTY) {
+    return false;
+  }
+  const res = await updateUsage(
+    (state) => ({
+      verdict: "recorded" as const,
+      next: {
+        ...state,
+        noticeVersion: DISCLOSURE_VERSION,
+        ...(options?.optOut !== undefined ? { optOut: options.optOut } : {}),
+      },
+    }),
+    env,
+  );
+  if (res.verdict === "recorded") {
+    if (!options?.optOut) rearmHeartbeat(env);
+    return true;
+  }
+  return false;
+};
+
+/**
+ * The username a heartbeat reports: the signed-in account's, and only on
+ * github.com. Enterprise and public logins are different namespaces, so
+ * conflating them would corrupt the data and leak an employer's handle.
+ * Signed out or not yet verified sends null rather than a remembered name.
+ */
+export const githubLogin = (state: AccountState): string | null =>
+  state.kind === "signed-in" && state.principal.host === "github.com"
+    ? state.principal.login
+    : null;
+
+/**
+ * Classifies a host into a telemetry-safe string following spec §2.3.
+ * Total: every input host maps to a value accepted by the endpoint's wire grammar.
+ */
+export const classifyHost = (host: string): string => {
+  let h = host.trim().toLowerCase();
+
+  // 1. Remove a :port suffix, then one trailing dot.
+  const colonIndex = h.indexOf(":");
+  if (colonIndex !== -1) {
+    h = h.slice(0, colonIndex);
+  }
+  if (h.endsWith(".")) {
+    h = h.slice(0, -1);
+  }
+
+  // 2. github.com, or any *.github.com -> "github.com".
+  if (h === "github.com" || h.endsWith(".github.com")) {
+    return "github.com";
+  }
+
+  // 3. Every dot-separated label one or more digits (10.0.0.5, 999.1.1.1, 1.2.3) -> "IP_ADDRESS".
+  const labels = h.split(".");
+  if (labels.length > 0 && labels.every((label) => /^\d+$/.test(label))) {
+    return IP_ADDRESS;
+  }
+
+  // 4. Fewer than two labels, or a last label that is not a delegated
+  //    top-level domain in IANA's list (ghe.acme, git.k8s, ghe.internal,
+  //    git.corp.local), or arpa -> "INTERNAL_HOST".
+  if (labels.length < 2) {
+    return INTERNAL_HOST;
+  }
+  const lastLabel = labels[labels.length - 1]!;
+  if (lastLabel === "arpa" || !TLDS.has(lastLabel)) {
+    return INTERNAL_HOST;
+  }
+
+  // 5. Fails the wire grammar (§4.5: empty labels, leading or trailing hyphens,
+  //    labels over 63 or a total over 253 characters) -> "INTERNAL_HOST".
+  if (!isWireHost(h)) {
+    return INTERNAL_HOST;
+  }
+
+  // 6. Otherwise the hostname as configured.
+  return h;
+};
+
+export const accountIdentity = (account: Account): { login: string | null; host: string } => ({
+  login: githubLogin(account.state()),
+  host: classifyHost(account.host().host),
+});
+
+const currentOs = (): UsagePing["os"] => {
+  switch (process.platform) {
+    case "darwin":
+    case "linux":
+    case "win32":
+    case "freebsd":
+    case "openbsd":
+      return process.platform;
+    default:
+      return "other";
+  }
+};
+
+const currentArch = (): UsagePing["arch"] => {
+  switch (process.arch) {
+    case "arm64":
+    case "x64":
+    case "ia32":
+    case "arm":
+    case "ppc64":
+    case "s390x":
+      return process.arch;
+    default:
+      return "other";
+  }
+};
+
+const defaults = (): Omit<HeartbeatDeps, "identity"> => ({
+  env: process.env,
+  endpoint: process.env.PURR_USAGE_ENDPOINT ?? USAGE_ENDPOINT,
+  now: () => new Date(),
+  fetch: globalThis.fetch,
+  showNotice: () => {
+    if (!process.stderr.isTTY) return false;
+    // Display only. recordDisclosure is NOT called: printing text is not an
+    // affirmative act, and treating it as one would mean storing an
+    // identifier and sending a username on the strength of scrollback.
+    const seen = readUsage(process.env);
+    if (seen !== null && seen !== "unreadable" && seen.noticeShownAt) return false;
+    process.stderr.write(`${TERMINAL_NOTICE}\n\n${CLI_ENABLE_HINT}\n`);
+    void markNoticeShown(process.env);
+    return true;
+  },
+  isTTY: process.stderr.isTTY,
+  version: VERSION,
+  os: currentOs(),
+  arch: currentArch(),
+});
+
+export const heartbeat = async (overrides: HeartbeatOverrides): Promise<HeartbeatOutcome> => {
+  const deps: HeartbeatDeps = { ...defaults(), ...overrides };
+
+  // 1. Cheap rejection BEFORE touching the filesystem, so an opted-out
+  // machine never gets a state file or an install ID.
+  const first = readUsage(deps.env);
+  if (first === "unreadable") return "state-unreadable";
+  if (optedOut(first, deps.env)) return "opted-out";
+  if (!deps.endpoint) return "no-endpoint";
+
+  // 2. One locked decision: create-if-absent, re-check consent against the
+  // state we just read under the lock, check disclosure, check the
+  // debounce, and claim the window by stamping -- all atomically.
+  // Re-checking matters: between step 1 and here, Settings may have
+  // written optOut, and the step-1 read would authorise a send that the
+  // user has just forbidden.
+  const claim = await updateUsage((state) => {
+    if (optedOut(state, deps.env)) return { verdict: "opted-out" as const };
+    if ((state.noticeVersion ?? 0) < DISCLOSURE_VERSION) {
+      return { verdict: "needs-notice" as const };
+    }
+    const lastAttempt = state.lastAttemptAt ? Date.parse(state.lastAttemptAt) : 0;
+    if (deps.now().getTime() - lastAttempt < DAY_MS) {
+      return { verdict: "debounced" as const };
+    }
+    return {
+      verdict: "claimed" as const,
+      // The id is minted here, at the first send, not when the file appears:
+      // before consent there is nothing to identify and nothing to store.
+      next: {
+        ...state,
+        installId: state.installId ?? randomUUID(),
+        lastAttemptAt: deps.now().toISOString(),
+      },
+    };
+  }, deps.env);
+
+  if (claim.verdict === "needs-notice") {
+    // Non-TTY CLI: no record, no send -- and it must stay that way on
+    // every later invocation too, never talking itself into disclosed.
+    return deps.showNotice() ? "notice-shown" : "notice-not-shown";
+  }
+  if (claim.verdict !== "claimed") return claim.verdict;
+
+  // 3. Send.
+  const sendStart = Date.now();
+  let identity: { login: string | null; host: string } = {
+    login: null,
+    host: INTERNAL_HOST,
+  };
+  try {
+    identity = deps.identity();
+  } catch {
+    identity = { login: null, host: INTERNAL_HOST };
+  }
+
+  if (!deps.endpoint.startsWith("https://")) {
+    return "send-failed";
+  }
+
+  const elapsed = Date.now() - sendStart;
+  const remainingBudget = Math.max(1, 2000 - elapsed);
+
+  // Minted at claim time above; narrowed rather than asserted.
+  const installId = claim.state.installId;
+  if (installId === null) return "state-unreadable";
+
+  const payload: UsagePing = {
+    installId,
+    login: identity.login,
+    host: identity.host,
+    version: deps.version,
+    os: deps.os,
+    arch: deps.arch,
+  };
+
+  try {
+    const res = await deps.fetch(deps.endpoint, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      redirect: "error",
+      signal: AbortSignal.timeout(remainingBudget),
+    });
+
+    if (res.status === 410) {
+      await setOptOut(true, deps.env);
+      return "retired";
+    }
+
+    if (res.ok) {
+      return "sent";
+    }
+    return "send-failed";
+  } catch {
+    return "send-failed";
+  }
+};
+
+/** The stored state, or null when absent OR unreadable -- callers that must
+ * distinguish the two use readUsage directly. Collapses a ternary that
+ * otherwise appears a dozen times. */
+const storedFile = (env: NodeJS.ProcessEnv): UsageFile | null => {
+  const file = readUsage(env);
+  return file === "unreadable" ? null : file;
+};
+
+export interface ProspectiveIdentity {
+  login: string | null;
+  host: string;
+}
+
+export const resolveProspectiveHost = (env: NodeJS.ProcessEnv = process.env): string => {
+  const selection = selectHost({ env: { GH_HOST: env.GH_HOST, GH_REPO: env.GH_REPO } });
+  if ("error" in selection) {
+    return UNRESOLVED_HOST;
+  }
+  return classifyHost(selection.host);
+};
+
+/** Without an identity (`purr telemetry`, no account), the host is the one
+ * the environment selects and the login is unknown. */
+export const usagePayload = (
+  env: NodeJS.ProcessEnv = process.env,
+  identity?: ProspectiveIdentity,
+): UsageProspectivePayload => {
+  const { login, host } = identity ?? { login: null, host: resolveProspectiveHost(env) };
+  return {
+    installId: storedFile(env)?.installId ?? UNASSIGNED_INSTALL_ID,
+    login,
+    host,
+    version: VERSION,
+    os: currentOs(),
+    arch: currentArch(),
+  };
+};
+
+export const telemetryOffReason = (
+  file: UsageFile | null | "unreadable",
+  env: NodeJS.ProcessEnv = process.env,
+): string | null => {
+  if ("CI" in env) {
+    return "off because CI is set";
+  }
+  if (env.DO_NOT_TRACK === "1") {
+    return "off because DO_NOT_TRACK is set";
+  }
+  if (env.PURR_TELEMETRY === "0") {
+    return "off because PURR_TELEMETRY=0 is set";
+  }
+  if (file && file !== "unreadable" && file.optOut) {
+    return "off because you turned it off";
+  }
+  if (file === "unreadable") {
+    return "off because state file is unreadable";
+  }
+  // Not an opt-out, but it is still "nothing will be sent", and a status
+  // line that said "enabled" here would be telling the user something
+  // untrue about their own machine.
+  if ((file?.noticeVersion ?? 0) < DISCLOSURE_VERSION) {
+    return "not sending yet — nobody has accepted the notice (`purr telemetry on`)";
+  }
+  return null;
+};
+
+/** Whether a heartbeat would actually go out, which is what any status
+ * display should report -- opt-out and the disclosure gate both stop it. */
+export const wouldSend = (
+  file: UsageFile | null | "unreadable",
+  env: NodeJS.ProcessEnv = process.env,
+): boolean => telemetryOffReason(file, env) === null;
+
+export const formatTelemetryStatus = (env: NodeJS.ProcessEnv = process.env): string => {
+  // readUsage, not storedFile: the "unreadable" case has its own reason
+  // string, and collapsing it to null here would report the wrong one.
+  const file = readUsage(env);
+  const stored = file === "unreadable" ? null : file;
+  const reason = telemetryOffReason(file, env) ?? "telemetry is on";
+  const isOff = !wouldSend(file, env);
+
+  const installId = stored?.installId ?? UNASSIGNED_INSTALL_ID;
+  const lastAttempt = stored?.lastAttemptAt ?? "never";
+
+  // The same builder the API serves, so the terminal and Settings can never
+  // disagree about what would be sent.
+  const payload = usagePayload(env);
+
+  return [
+    `status: ${isOff ? "disabled" : "enabled"} (${reason})`,
+    `install id: ${installId}`,
+    `last attempted: ${lastAttempt}`,
+    `prospective payload: ${JSON.stringify(payload, null, 2)}`,
+  ].join("\n");
+};
+
+export const getUsagePayload = (
+  env: NodeJS.ProcessEnv = process.env,
+  identity?: ProspectiveIdentity,
+): WireUsagePayload => {
+  // readUsage, not storedFile: "unreadable" carries its own reason string.
+  const file = readUsage(env);
+  const stored = file === "unreadable" ? null : file;
+  const endpoint = env.PURR_USAGE_ENDPOINT ?? USAGE_ENDPOINT;
+  return {
+    optOut: stored?.optOut ?? false,
+    effective: {
+      off: !wouldSend(file, env),
+      reason: telemetryOffReason(file, env),
+    },
+    installId: stored?.installId ?? null,
+    endpoint,
+    // Its own field, not derived from `effective`: until the notice is
+    // accepted nothing is sent, so `effective.off` is true in exactly the
+    // state the dialog exists for. Never due for an unreadable file, an
+    // opt-out, or a build with nowhere to send to.
+    noticeDue:
+      file !== "unreadable" &&
+      !optedOut(stored, env) &&
+      endpoint !== "" &&
+      (stored?.noticeVersion ?? 0) < DISCLOSURE_VERSION,
+    lastAttemptAt: stored?.lastAttemptAt ?? null,
+    noticeVersion: stored?.noticeVersion ?? 0,
+    disclosureVersion: DISCLOSURE_VERSION,
+    payload: usagePayload(env, identity),
+    notice: NOTICE,
+    privacyUrl: PRIVACY_URL,
+  };
+};
+
+let scheduledTimer: ReturnType<typeof setTimeout> | null = null;
+/** What a long-lived surface armed the timer with, so consent changes can re-arm it. */
+let armedWith: HeartbeatOverrides | null = null;
+/** Bumped by disarm, so a heartbeat already in flight does not re-arm after it. */
+let armEpoch = 0;
+
+/**
+ * Re-arms the timer after consent changes, with the username source the
+ * surface armed it with. A short-lived CLI process never arms one -- its
+ * heartbeat runs once after the command -- so this does nothing there.
+ */
+const rearmHeartbeat = (env: NodeJS.ProcessEnv): void => {
+  if (armedWith) scheduleHeartbeat({ ...armedWith, env });
+};
+
+/** Stops the timer and forgets what armed it: a server shutting down, or a test. */
+export const disarmHeartbeat = (): void => {
+  if (scheduledTimer) clearTimeout(scheduledTimer);
+  scheduledTimer = null;
+  armedWith = null;
+  armEpoch++;
+};
+
+export const scheduleHeartbeat = (
+  overrides: HeartbeatOverrides,
+): ReturnType<typeof setTimeout> | null => {
+  if (scheduledTimer) {
+    clearTimeout(scheduledTimer);
+    scheduledTimer = null;
+  }
+
+  armedWith = overrides;
+  const deps: HeartbeatDeps = { ...defaults(), ...overrides };
+  const state = readUsage(deps.env);
+
+  if (state === "unreadable" || optedOut(state, deps.env)) {
+    return null;
+  }
+  if ((state?.noticeVersion ?? 0) < DISCLOSURE_VERSION) {
+    return null;
+  }
+  if (!deps.endpoint) {
+    return null;
+  }
+
+  const nowMs = deps.now().getTime();
+  const lastAttemptMs = state?.lastAttemptAt ? Date.parse(state.lastAttemptAt) : 0;
+  const dueTime = lastAttemptMs + DAY_MS;
+  const delay = Math.max(60_000, dueTime - nowMs);
+
+  const epoch = armEpoch;
+  const armNext = () => {
+    if (epoch === armEpoch) scheduleHeartbeat(deps);
+  };
+
+  scheduledTimer = setTimeout(() => {
+    void heartbeat(deps).then(() => armNext());
+  }, delay);
+
+  scheduledTimer.unref?.();
+
+  // If overdue or first run on startup, trigger one immediately
+  if (lastAttemptMs === 0 || nowMs - lastAttemptMs >= DAY_MS) {
+    void heartbeat(deps).then(() => armNext());
+  }
+
+  return scheduledTimer;
+};

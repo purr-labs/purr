@@ -35,6 +35,9 @@ process.env.PURR_STATE_DIR = stateDir;
 process.env.PURR_CACHE_DIR = cacheDir;
 process.env.HOME = resolvedDir;
 process.env.GH_REPO = process.env.GH_REPO ?? "octo/smoke";
+// A benchmark server never reports usage, and the first-run usage dialog
+// would sit over the diff the scenarios drive.
+process.env.PURR_USAGE_ENDPOINT = "";
 
 if (fs.existsSync(cloneDir)) {
   process.chdir(cloneDir);

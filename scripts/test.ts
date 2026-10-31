@@ -16,6 +16,7 @@ import { fileURLToPath } from "node:url";
 export const DEADLINE_MS = 10 * 60_000;
 export const PRELOAD = "./test/helpers/noRealGitHub.ts";
 export const LIVE_PRELOAD = "./test/helpers/liveGitHub.ts";
+const ENDPOINT_TEST_DIR = "usage-endpoint/test";
 export const USAGE =
   "Usage: bun run test -- [--web | --perf [files...] | --live [files...] | <files...>]\n";
 
@@ -173,9 +174,16 @@ export const main = async (rawArgs: string[] = process.argv.slice(2)): Promise<n
   initProcess();
   // Top level only: helpers hold fixtures named *.test.ts that run only as
   // another test's child.
-  const files = readdirSync("test")
-    .filter((name) => name.endsWith(".test.ts") && !name.endsWith(".live.test.ts"))
-    .map((name) => `./test/${name}`);
+  const files = [
+    ...readdirSync("test")
+      .filter((name) => name.endsWith(".test.ts") && !name.endsWith(".live.test.ts"))
+      .map((name) => `./test/${name}`),
+    // The usage endpoint is its own deployable with its own type project, so
+    // its tests live beside it rather than in the root project's test/.
+    ...readdirSync(ENDPOINT_TEST_DIR)
+      .filter((name) => name.endsWith(".test.ts"))
+      .map((name) => `./${ENDPOINT_TEST_DIR}/${name}`),
+  ];
 
   const serverStatus = await run(
     process.execPath,

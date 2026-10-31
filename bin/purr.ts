@@ -13,6 +13,7 @@ import * as review from "../src/review.ts";
 import { createGitHubContext } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
 import { selectHost } from "../src/account/hostSelection.ts";
+import type { Account } from "../src/account/account.ts";
 import { defaultGitRunner, describeGitFailure, GitError, insideRepo } from "../src/git.ts";
 import { defaultSshHostOf, resolveBaseRepo } from "../src/repoResolve.ts";
 import { cacheDir, type PrRef } from "../src/sessions.ts";
@@ -26,6 +27,16 @@ import { listSessions, stateDir } from "../src/state.ts";
 import type { Session } from "../src/review.ts";
 import { currentWhitespaceMode, loadWhitespaceMode } from "../src/whitespaceMode.ts";
 import { terminalSafe } from "../src/terminalText.ts";
+import {
+  DISCLOSURE_VERSION,
+  TERMINAL_NOTICE,
+  accountIdentity,
+  formatTelemetryStatus,
+  heartbeat,
+  readUsage,
+  recordDisclosure,
+  setOptOut,
+} from "../src/usage.ts";
 import { formatStatusLine, formatListLine } from "../src/cliLines.ts";
 import {
   HISTORY_POLICIES,
@@ -47,6 +58,9 @@ usage:
   purr sync [pr]       push viewed state to GitHub's Viewed checkboxes
   purr list            open PRs in this repo, and saved review sessions
   purr gc               reclaim idle auto-clones from the cache — see below
+  purr telemetry       show what usage data purr sends, if any
+  purr telemetry off   stop sending it (also: PURR_TELEMETRY=0, DO_NOT_TRACK=1)
+  purr telemetry on    start sending it again
 
 options:
   --viewer <name>   TUI diff viewer: ${Object.keys(VIEWERS).join(", ")}
@@ -111,7 +125,7 @@ try {
 }
 const { values: options, positionals } = parsedArgs;
 
-const COMMANDS = new Set(["tui", "status", "sync", "list", "gc", "web"]);
+const COMMANDS = new Set(["tui", "status", "sync", "list", "gc", "web", "telemetry"]);
 const [first, second] = positionals;
 const isCommand = first !== undefined && COMMANDS.has(first);
 const command = isCommand ? first : "web";
@@ -137,7 +151,36 @@ const printStatus = async (session: Session): Promise<void> => {
   console.log(`\n${reviewed}/${total} files reviewed at head.`);
 };
 
+/** The account main() signed in with; the heartbeat after it reports its username. */
+const cli: { account: Account | null } = { account: null };
+
 const main = async () => {
+  // First on purpose: someone who wants to turn telemetry off should never
+  // have to find a git clone, a valid GH_HOST or a GitHub sign-in first.
+  if (command === "telemetry") {
+    if (target === "off" || target === "on") {
+      await setOptOut(target === "off");
+      // Turning it back ON must not inherit an acknowledgement nobody saw:
+      // an install-time --no-telemetry leaves noticeVersion at 0.
+      if (target === "on") {
+        const state = readUsage();
+        const seen = state && state !== "unreadable" ? (state.noticeVersion ?? 0) : 0;
+        if (seen < DISCLOSURE_VERSION) {
+          console.error(TERMINAL_NOTICE);
+          // isTTY: true unconditionally. The TTY rule exists so that a
+          // notice nobody could see does not count as disclosure; typing
+          // `purr telemetry on` IS the affirmative act, whether or not
+          // stderr happens to be a terminal.
+          await recordDisclosure("cli", process.env, true);
+        }
+      }
+    } else if (target !== undefined) {
+      throw new Error(`unknown telemetry option: ${target}`);
+    }
+    console.log(formatTelemetryStatus());
+    return;
+  }
+
   const hostSelection = selectHost({
     env: process.env,
     prUrl:
@@ -178,6 +221,7 @@ const main = async () => {
   const cliDisposerScope = createDisposerScope();
   const context = createGitHubContext({ host: hostSelection.host, scope: cliDisposerScope });
   await context.account.ready;
+  cli.account = context.account;
 
   try {
     const isWebOrGc = command === "web" || command === "gc";
@@ -322,6 +366,13 @@ const stringifyStderr = (value: unknown): string | undefined => {
 
 try {
   await main();
+  // After main(), never before: an in-flight request keeps the loop alive,
+  // and `purr status` must not appear to hang behind a dead endpoint. The
+  // whole thing is bounded at 2s inside src/usage.ts and cannot throw,
+  // print, or change the exit code. Commands that never sign in (`purr
+  // telemetry`) send nothing: a report without a username is not one.
+  const account = cli.account;
+  if (account) await heartbeat({ identity: () => accountIdentity(account) });
 } catch (error) {
   if (error instanceof GitError) {
     const detail = describeGitFailure(error.stderr);

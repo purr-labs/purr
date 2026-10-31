@@ -1,4 +1,5 @@
-export const PURR_OAUTH_CLIENT_ID = "Ov23liPZBJyhpjVaQzJd";
+import { PURR_OAUTH_CLIENT_ID } from "@purr/constants";
+
 export const PURR_OAUTH_SCOPES = "repo read:org offline_access";
 export const TOKEN_ENDPOINT_TIMEOUT_MS = 15_000;
 

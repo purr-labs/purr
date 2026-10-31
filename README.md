@@ -994,3 +994,18 @@ rule against a throwaway git repo.
   `gh pr view` and a git fetch, so opening a NEW PR (or restarting the server
   and reopening one) waits for GitHub to be reachable again. The comment
   outbox itself survives restarts and replays once anything reaches GitHub.
+
+## Usage data
+
+purr reports your GitHub username once a day, along with which GitHub server
+you use (github.com or your company's), a random install ID, purr's version,
+and your OS, so we can understand who uses purr; purr is free to use,
+including at work. It never sends repository names,
+diffs, file paths, branch names, or anything about the code you review.
+
+In the app a dialog asks you on first run, and nothing is sent or stored
+until you answer. In the terminal purr prints the notice once and sends
+nothing until you run `purr telemetry on`. To stop it: `purr telemetry off`,
+Settings → Privacy, `PURR_TELEMETRY=0`, `DO_NOT_TRACK=1`, or
+`--no-telemetry` at install time. See [PRIVACY.md](PRIVACY.md) for
+the full detail, including how to have your data erased.

@@ -17,6 +17,7 @@ set -eu
 # --- Download source: THE place that knows where releases live. -------------
 # Switching hosts means changing these two functions and nothing else.
 # (check_base below only validates PURR_DOWNLOAD_BASE.)
+# Must match PURR_REPO_SLUG in packages/constants
 PURR_GH_REPO=faux-org/demo
 
 latest_tag() {
@@ -59,9 +60,15 @@ die() { printf 'purr: error: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
-Usage: install.sh [--uninstall] [--help]
+Usage: install.sh [--no-telemetry] [--uninstall] [--help]
 
 Installs the purr desktop app and the `purr` command, without admin rights.
+
+Options:
+  --no-telemetry       opt out of usage reporting before purr first runs.
+                       purr otherwise reports your GitHub username once a
+                       day; see PRIVACY.md. Equivalent to `purr telemetry
+                       off`, or DO_NOT_TRACK=1 in the environment.
 
 Environment:
   PURR_VERSION         version to install, e.g. 1.2.3 or v1.2.3 (default: latest)
@@ -73,12 +80,41 @@ Downloads are verified against a signed SHA256SUMS; that needs ssh-keygen
 USAGE
 }
 
+# Writes the opt-out state file --no-telemetry asks for.
+#
+# noticeVersion stays 0 on purpose. Stamping the current disclosure here
+# would record an acknowledgement nobody was ever shown, and a later
+# `purr telemetry on` would then start sending with no notice displayed.
+# Opting out suppresses the notice on its own. No install ID either: purr
+# mints one at the first send, so someone who opted out never has one.
+#
+# A failure here is fatal: installing a telemetry-on build for someone who
+# explicitly asked for it off is worse than not installing at all.
+write_opt_out() {
+  mkdir -p "$USAGE_STATE_DIR" || die "--no-telemetry: cannot create $USAGE_STATE_DIR"
+  cat >"$USAGE_STATE_DIR/usage.json.new" <<JSON || die "--no-telemetry: cannot write to $USAGE_STATE_DIR"
+{
+  "version": 1,
+  "installId": null,
+  "optOut": true,
+  "noticeVersion": 0,
+  "lastAttemptAt": null
+}
+JSON
+  mv "$USAGE_STATE_DIR/usage.json.new" "$USAGE_STATE_DIR/usage.json" ||
+    die "--no-telemetry: cannot replace $USAGE_STATE_DIR/usage.json"
+  say "usage reporting is off ($USAGE_STATE_DIR/usage.json)"
+}
+
 # Single-quote a value for embedding in a generated sh script.
 sh_quote() {
   printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
 }
 
 XDG_DATA=${XDG_DATA_HOME:-$HOME/.local/share}
+# The same path src/usage.ts resolves, honouring the same two overrides --
+# they must not drift, or --no-telemetry writes a file purr never reads.
+USAGE_STATE_DIR=${PURR_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/purr}
 BIN_DIR=${PURR_BIN_DIR:-$HOME/.local/bin}
 OS=$(uname -s)
 
@@ -518,13 +554,20 @@ install() {
 
 main() {
   action=install
+  opt_out=no
   for arg in "$@"; do
     case "$arg" in
       --uninstall) action=uninstall ;;
+      --no-telemetry) opt_out=yes ;;
       -h|--help) usage; return 0 ;;
       *) usage >&2; die "unknown argument: $arg" ;;
     esac
   done
+  # Before the install, not after: if the download fails halfway, the state
+  # file still says what the user asked for.
+  if [ "$opt_out" = yes ] && [ "$action" = install ]; then
+    write_opt_out
+  fi
   "$action"
 }
 

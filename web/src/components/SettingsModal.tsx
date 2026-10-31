@@ -13,6 +13,7 @@ import {
 import { Button } from "../ui/Button/Button.tsx";
 import { Sheet, SheetHead } from "../ui/Sheet/Sheet.tsx";
 import { SettingsAccount } from "./SettingsAccount.tsx";
+import { SettingsPrivacy } from "./SettingsPrivacy.tsx";
 import { SettingsStorage } from "./SettingsStorage.tsx";
 import { ThemePicker } from "./ThemePicker.tsx";
 import { ThemeToggle } from "./ThemeToggle.tsx";
@@ -166,6 +167,7 @@ export const SettingsModal = (): ReactNode => {
         </p>
       </section>
       <SettingsStorage />
+      <SettingsPrivacy />
     </Sheet>
   );
 };
