@@ -1,7 +1,7 @@
 // src/usage.ts
-// Usage telemetry for purr: reports install ID, login, version, OS, arch
-// once a day to a configured endpoint, on by default, disclosed on every
-// surface, with four independent off switches and fail-closed serialized state.
+// Usage telemetry for purr: reports install ID, login, host, version, OS and
+// arch once a day, and again when the signed-in identity changes, only after
+// the user chooses to; four independent off switches; fail-closed state.
 
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -35,8 +35,9 @@ export const UNRESOLVED_HOST = "(unresolved)";
 export const NOTICE = `purr is free to use, including at work. To understand who uses it,
 purr reports: your GitHub username, which
 GitHub server you use (github.com or your company's), a random install
-ID, purr's version, and your OS — once a day. It never sends repo
-names, PR contents, diffs, or file paths.`;
+ID, purr's version, and your OS — once a day, and when you sign in or
+switch accounts. It never sends repo names, PR contents, diffs, or file
+paths.`;
 
 /** The notice as the terminal prints it: there is no link to click there. */
 export const TERMINAL_NOTICE = `${NOTICE}\n\nDetails: ${PRIVACY_URL}`;
@@ -70,6 +71,12 @@ export interface UsageFile {
    */
   noticeShownAt: string | null;
   lastAttemptAt: string | null;
+  /**
+   * The identity the last claimed report carried. A new one is reported at
+   * once rather than a day later: someone who presses OK before signing in
+   * would otherwise stay unnamed until tomorrow, or forever if they quit.
+   */
+  reported: ProspectiveIdentity | null;
 }
 
 export type HeartbeatOutcome =
@@ -82,7 +89,8 @@ export type HeartbeatOutcome =
   | "notice-not-shown"
   | "sent"
   | "retired"
-  | "send-failed";
+  | "send-failed"
+  | "error";
 
 /** Everything has a default except where the identity comes from. */
 export type HeartbeatOverrides = Partial<HeartbeatDeps> & Pick<HeartbeatDeps, "identity">;
@@ -132,6 +140,7 @@ export const readUsage = (
       noticeVersion: typeof parsed.noticeVersion === "number" ? parsed.noticeVersion : 0,
       noticeShownAt: typeof parsed.noticeShownAt === "string" ? parsed.noticeShownAt : null,
       lastAttemptAt: typeof parsed.lastAttemptAt === "string" ? parsed.lastAttemptAt : null,
+      reported: parseReported(parsed.reported),
     };
   } catch (err: any) {
     if (err && err.code === "ENOENT") return null;
@@ -155,6 +164,7 @@ export const loadUsage = (env: NodeJS.ProcessEnv = process.env): UsageFile => {
     noticeVersion: 0,
     noticeShownAt: null,
     lastAttemptAt: null,
+    reported: null,
   };
   writeFileSync(usagePath(env), JSON.stringify(created, null, 2));
   return created;
@@ -299,6 +309,7 @@ export const updateUsage = async <V extends string>(
       noticeVersion: 0,
       noticeShownAt: null,
       lastAttemptAt: null,
+      reported: null,
     };
 
     const res = mutator(state);
@@ -434,7 +445,7 @@ export const classifyHost = (host: string): string => {
   return h;
 };
 
-export const accountIdentity = (account: Account): { login: string | null; host: string } => ({
+export const accountIdentity = (account: Pick<Account, "state" | "host">): ProspectiveIdentity => ({
   login: githubLogin(account.state()),
   host: classifyHost(account.host().host),
 });
@@ -488,8 +499,76 @@ const defaults = (): Omit<HeartbeatDeps, "identity"> => ({
   arch: currentArch(),
 });
 
+const parseReported = (value: unknown): ProspectiveIdentity | null => {
+  if (typeof value !== "object" || value === null) return null;
+  const login = "login" in value ? value.login : undefined;
+  const host = "host" in value ? value.host : undefined;
+  if (typeof host !== "string") return null;
+  if (login !== null && typeof login !== "string") return null;
+  return { login, host };
+};
+
+/**
+ * Whether this identity is one the last report did not carry: another host,
+ * or a username (GitHub's are case-insensitive) other than the last one.
+ * Signing out alone is not news, so a null login never qualifies on its own,
+ * and neither does a state written before identities were recorded.
+ */
+export const isNewIdentity = (
+  identity: ProspectiveIdentity,
+  reported: ProspectiveIdentity | null,
+): boolean => {
+  if (reported === null) return false;
+  if (identity.host !== reported.host) return true;
+  return identity.login !== null && identity.login.toLowerCase() !== reported.login?.toLowerCase();
+};
+
+/**
+ * Reports again when the account changes (sign-in, switch), through the
+ * same heartbeat and so the same consent, opt-out and endpoint gates. A
+ * long-lived surface calls this once; it returns the unsubscribe.
+ */
+export const reportOnAccountChange = (
+  account: Pick<Account, "onChange" | "state" | "host">,
+  overrides: Partial<HeartbeatDeps> = {},
+): (() => void) =>
+  account.onChange(() => {
+    void heartbeat({ ...overrides, identity: () => accountIdentity(account) });
+  });
+
+/** The identity a report would carry now; never throws. */
+const readIdentity = (deps: HeartbeatDeps): ProspectiveIdentity => {
+  try {
+    return deps.identity();
+  } catch {
+    return { login: null, host: INTERNAL_HOST };
+  }
+};
+
+const sameIdentity = (a: ProspectiveIdentity | null, b: ProspectiveIdentity | null): boolean =>
+  a !== null &&
+  b !== null &&
+  a.host === b.host &&
+  (a.login ?? "").toLowerCase() === (b.login ?? "").toLowerCase();
+
+/**
+ * Never rejects: callers fire it and forget it (timers, account changes),
+ * so a failure writing the state file must end here, not as an unhandled
+ * rejection inside the account's transition.
+ */
 export const heartbeat = async (overrides: HeartbeatOverrides): Promise<HeartbeatOutcome> => {
-  const deps: HeartbeatDeps = { ...defaults(), ...overrides };
+  try {
+    return await runHeartbeat({ ...defaults(), ...overrides });
+  } catch {
+    return "error";
+  }
+};
+
+const runHeartbeat = async (deps: HeartbeatDeps): Promise<HeartbeatOutcome> => {
+  // Read once, before the claim: the claim compares it with the last report,
+  // and the payload must carry the same identity the claim decided on.
+  const identity = readIdentity(deps);
+  let previouslyReported: ProspectiveIdentity | null = null;
 
   // 1. Cheap rejection BEFORE touching the filesystem, so an opted-out
   // machine never gets a state file or an install ID.
@@ -510,9 +589,10 @@ export const heartbeat = async (overrides: HeartbeatOverrides): Promise<Heartbea
       return { verdict: "needs-notice" as const };
     }
     const lastAttempt = state.lastAttemptAt ? Date.parse(state.lastAttemptAt) : 0;
-    if (deps.now().getTime() - lastAttempt < DAY_MS) {
+    if (deps.now().getTime() - lastAttempt < DAY_MS && !isNewIdentity(identity, state.reported)) {
       return { verdict: "debounced" as const };
     }
+    previouslyReported = state.reported;
     return {
       verdict: "claimed" as const,
       // The id is minted here, at the first send, not when the file appears:
@@ -521,6 +601,7 @@ export const heartbeat = async (overrides: HeartbeatOverrides): Promise<Heartbea
         ...state,
         installId: state.installId ?? randomUUID(),
         lastAttemptAt: deps.now().toISOString(),
+        reported: identity,
       },
     };
   }, deps.env);
@@ -534,18 +615,24 @@ export const heartbeat = async (overrides: HeartbeatOverrides): Promise<Heartbea
 
   // 3. Send.
   const sendStart = Date.now();
-  let identity: { login: string | null; host: string } = {
-    login: null,
-    host: INTERNAL_HOST,
+
+  // A report that never arrived must not count as reported: restore the
+  // previous identity, so the next chance (an account change, a restart,
+  // the next CLI command) sends this one again. lastAttemptAt stays, so the
+  // daily debounce still protects the endpoint.
+  const failed = async (): Promise<HeartbeatOutcome> => {
+    await updateUsage(
+      (state) =>
+        sameIdentity(state.reported, identity)
+          ? { verdict: "restored" as const, next: { ...state, reported: previouslyReported } }
+          : { verdict: "kept" as const },
+      deps.env,
+    );
+    return "send-failed";
   };
-  try {
-    identity = deps.identity();
-  } catch {
-    identity = { login: null, host: INTERNAL_HOST };
-  }
 
   if (!deps.endpoint.startsWith("https://")) {
-    return "send-failed";
+    return failed();
   }
 
   const elapsed = Date.now() - sendStart;
@@ -581,9 +668,9 @@ export const heartbeat = async (overrides: HeartbeatOverrides): Promise<Heartbea
     if (res.ok) {
       return "sent";
     }
-    return "send-failed";
+    return await failed();
   } catch {
-    return "send-failed";
+    return await failed();
   }
 };
 
@@ -740,8 +827,16 @@ export const disarmHeartbeat = (): void => {
   armEpoch++;
 };
 
+/**
+ * Arms the daily timer and, when called by a surface (startup, a consent
+ * change), reports at once if one is due. The timer's own re-arm passes
+ * `immediate: false`: an immediate check there would retry a failed
+ * new-identity report in a tight loop, since a failure leaves the identity
+ * unreported and so "new" again.
+ */
 export const scheduleHeartbeat = (
   overrides: HeartbeatOverrides,
+  { immediate = true }: { immediate?: boolean } = {},
 ): ReturnType<typeof setTimeout> | null => {
   if (scheduledTimer) {
     clearTimeout(scheduledTimer);
@@ -769,7 +864,7 @@ export const scheduleHeartbeat = (
 
   const epoch = armEpoch;
   const armNext = () => {
-    if (epoch === armEpoch) scheduleHeartbeat(deps);
+    if (epoch === armEpoch) scheduleHeartbeat(deps, { immediate: false });
   };
 
   scheduledTimer = setTimeout(() => {
@@ -778,8 +873,15 @@ export const scheduleHeartbeat = (
 
   scheduledTimer.unref?.();
 
-  // If overdue or first run on startup, trigger one immediately
-  if (lastAttemptMs === 0 || nowMs - lastAttemptMs >= DAY_MS) {
+  // At once if overdue, on the first run, or when the identity is new since
+  // the last report: an account signed in or a server switched while purr
+  // was closed is only ever seen here, at startup.
+  if (
+    immediate &&
+    (lastAttemptMs === 0 ||
+      nowMs - lastAttemptMs >= DAY_MS ||
+      isNewIdentity(readIdentity(deps), state?.reported ?? null))
+  ) {
     void heartbeat(deps).then(() => armNext());
   }
 

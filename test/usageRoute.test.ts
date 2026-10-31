@@ -221,6 +221,7 @@ void describe("usage routes (/api/usage)", () => {
         noticeVersion: DISCLOSURE_VERSION,
         noticeShownAt: null,
         lastAttemptAt,
+        reported: null,
       };
       writeFileSync(join(scratchDir, "usage.json"), JSON.stringify(initial));
 
@@ -312,6 +313,7 @@ void describe("usage routes (/api/usage)", () => {
           noticeVersion: 0,
           noticeShownAt: null,
           lastAttemptAt: null,
+          reported: null,
         }),
       );
 

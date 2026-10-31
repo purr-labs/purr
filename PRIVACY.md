@@ -1,7 +1,8 @@
 # Usage data in purr
 
 purr is free to use, including at work. To understand who uses it, purr
-reports a few facts about each install once a day. This page is the complete
+reports a few facts about each install once a day, and again when you sign in
+or switch accounts. This page is the complete
 description of what that means.
 
 **Data controller:** PURR-LABS LTD, Israel.
@@ -95,7 +96,9 @@ above.
 
 ## How often, and when it starts
 
-At most once every 24 hours, and never before you have agreed to it.
+Once every 24 hours, and again straight away when you sign in, switch GitHub
+account or switch GitHub server, so the report names who is actually using
+purr. Never before you have agreed to it.
 
 - **In the app** (desktop or browser), a dialog appears the first time.
   Nothing is stored on your machine and nothing is sent until you answer it.

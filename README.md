@@ -997,7 +997,8 @@ rule against a throwaway git repo.
 
 ## Usage data
 
-purr reports your GitHub username once a day, along with which GitHub server
+purr reports your GitHub username once a day (and when you sign in or switch
+accounts), along with which GitHub server
 you use (github.com or your company's), a random install ID, purr's version,
 and your OS, so we can understand who uses purr; purr is free to use,
 including at work. It never sends repository names,

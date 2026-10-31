@@ -216,6 +216,8 @@ void describe("the long-lived surfaces", () => {
     // through launchWeb, so the timer is armed there, once.
     const source = readFileSync("src/launch.ts", "utf8");
     assert.ok(source.includes("scheduleHeartbeat"));
+    // And a sign-in or account switch reports the new identity at once.
+    assert.ok(source.includes("reportOnAccountChange(account)"));
   });
 });
 

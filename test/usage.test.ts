@@ -8,7 +8,8 @@ import { processTmpDir } from "./helpers/tmp.ts";
 
 import { INTERNAL_HOST, IP_ADDRESS, isWireHost, type UsagePing } from "@purr/usage-wire";
 import { USAGE_ENDPOINT, USAGE_PATH } from "@purr/constants";
-import { isValidHost, validateHost } from "../src/account/hostProfile.ts";
+import { hostProfile, isValidHost, validateHost } from "../src/account/hostProfile.ts";
+import type { Account } from "../src/account/account.ts";
 import { isValidPing } from "../usage-endpoint/src/validate.ts";
 
 import {
@@ -24,6 +25,7 @@ import {
   formatTelemetryStatus,
   recordDisclosure,
   scheduleHeartbeat,
+  reportOnAccountChange,
   disarmHeartbeat,
   githubLogin,
   classifyHost,
@@ -89,6 +91,7 @@ const setupHarness = (options: HarnessOptions = {}) => {
       noticeVersion: DISCLOSURE_VERSION,
       noticeShownAt: null,
       lastAttemptAt: null,
+      reported: null,
       ...options.initialFile,
     };
     writeFileSync(join(dir, "usage.json"), JSON.stringify(file, null, 2));
@@ -240,6 +243,7 @@ void describe("src/usage.ts", () => {
             noticeVersion: DISCLOSURE_VERSION,
             noticeShownAt: null,
             lastAttemptAt: null,
+            reported: null,
           },
           {},
         ),
@@ -275,6 +279,23 @@ void describe("src/usage.ts", () => {
   });
 
   void describe("readUsage()", () => {
+    void test("reads the last reported identity, and tolerates its absence", () => {
+      const { dir, cleanEnv } = harness();
+      const base = { version: 1, installId: TEST_UUID, optOut: false, noticeVersion: 1 };
+      const read = (extra: object) => {
+        writeFileSync(join(dir, "usage.json"), JSON.stringify({ ...base, ...extra }));
+        const state = readUsage(cleanEnv);
+        return state !== null && state !== "unreadable" ? state.reported : "unreadable";
+      };
+      // A file written before identities were recorded.
+      assert.equal(read({}), null);
+      assert.equal(read({ reported: { host: 7 } }), null);
+      assert.deepEqual(read({ reported: { login: null, host: "github.com" } }), {
+        login: null,
+        host: "github.com",
+      });
+    });
+
     void test("never creates the state file when absent and returns null", () => {
       const { dir, cleanEnv } = harness();
       assert.equal(readUsage(cleanEnv), null);
@@ -408,6 +429,7 @@ void describe("src/usage.ts", () => {
           noticeVersion: 0,
           noticeShownAt: null,
           lastAttemptAt: null,
+          reported: null,
         }),
       );
 
@@ -422,6 +444,185 @@ void describe("src/usage.ts", () => {
       assert.equal(outcome, "notice-shown");
       assert.equal(getNoticeShownCount(), 1);
       assert.equal(calls.length, 0);
+    });
+  });
+
+  void describe("a new identity is reported at once", () => {
+    // The first-run flow: OK is pressed before signing in, then the user
+    // signs in. Waiting for tomorrow's report would leave them unnamed.
+    const who = { login: null as string | null, host: "github.com" };
+    const identity = () => ({ ...who });
+
+    void test("first run: OK while signed out, then sign in, sends the username now", async () => {
+      who.login = null;
+      who.host = "github.com";
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+
+      assert.equal(await heartbeat(deps), "sent");
+      assert.equal(calls[0]!.body.login, null);
+
+      advanceTime(60_000);
+      who.login = "octocat";
+      assert.equal(await heartbeat(deps), "sent");
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1]!.body.login, "octocat");
+      assert.equal(calls[1]!.body.installId, calls[0]!.body.installId);
+    });
+
+    void test("switching accounts sends the new username now", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      assert.equal(await heartbeat(deps), "sent");
+
+      advanceTime(60_000);
+      who.login = "hubot";
+      assert.equal(await heartbeat(deps), "sent");
+      assert.equal(calls[1]!.body.login, "hubot");
+    });
+
+    void test("moving to an Enterprise host sends the new host now", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      assert.equal(await heartbeat(deps), "sent");
+
+      advanceTime(60_000);
+      who.login = null;
+      who.host = "github.acme.com";
+      assert.equal(await heartbeat(deps), "sent");
+      assert.deepEqual([calls[1]!.body.login, calls[1]!.body.host], [null, "github.acme.com"]);
+    });
+
+    void test("signing out, or the same identity again, waits for the day", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      assert.equal(await heartbeat(deps), "sent");
+
+      advanceTime(60_000);
+      assert.equal(await heartbeat(deps), "debounced");
+      who.login = null;
+      assert.equal(await heartbeat(deps), "debounced");
+      who.login = "OctoCat"; // logins are case-insensitive
+      assert.equal(await heartbeat(deps), "debounced");
+      assert.equal(calls.length, 1);
+    });
+
+    void test("without consent nothing is sent, whoever is signed in", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps } = harness({
+        initialFile: { noticeVersion: 0 },
+        identity,
+        isTTY: false,
+      });
+      assert.notEqual(await heartbeat(deps), "sent");
+      assert.equal(calls.length, 0);
+    });
+
+    void test("a new identity seen at startup is reported at once", async () => {
+      // OK pressed signed out, purr quit, `gh auth login`, purr relaunched:
+      // no account change happens in-process, so startup must notice.
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps } = harness({
+        initialFile: {
+          lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
+          reported: { login: null, host: "github.com" },
+        },
+        identity,
+      });
+      scheduleHeartbeat(deps);
+      await settle();
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0]!.body.login, "octocat");
+    });
+
+    void test("startup with the identity already reported waits for the day", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps } = harness({
+        initialFile: {
+          lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
+          reported: { login: "octocat", host: "github.com" },
+        },
+        identity,
+      });
+      scheduleHeartbeat(deps);
+      await settle();
+      assert.equal(calls.length, 0);
+    });
+
+    void test("a failed new-identity report at startup is not retried in a loop", async () => {
+      // Offline, or behind a proxy that blocks the endpoint: one attempt,
+      // then the next real event (account change, restart, the daily timer).
+      who.login = "octocat";
+      who.host = "github.com";
+      const { calls, deps } = harness({
+        initialFile: {
+          lastAttemptAt: new Date(BASE_TIME.getTime() - 60 * 60_000).toISOString(),
+          reported: { login: null, host: "github.com" },
+        },
+        identity,
+        fetchStatus: 429,
+      });
+      scheduleHeartbeat(deps);
+      await settle();
+      assert.equal(calls.length, 1);
+    });
+
+    void test("a report that failed is sent again at the next chance", async () => {
+      who.login = "octocat";
+      who.host = "github.com";
+      let status = 204;
+      const { calls, deps, advanceTime } = harness({
+        initialFile: {},
+        identity,
+        fetchHandler: async () => new Response(null, { status }),
+      });
+      assert.equal(await heartbeat(deps), "sent");
+
+      advanceTime(60_000);
+      who.login = "hubot";
+      status = 429; // the rate limit, during quick switching
+      assert.equal(await heartbeat(deps), "send-failed");
+
+      advanceTime(60_000);
+      status = 204;
+      assert.equal(await heartbeat(deps), "sent");
+      assert.deepEqual(
+        calls.map((c) => c.body.login),
+        ["octocat", "hubot", "hubot"],
+      );
+    });
+
+    void test("an account change triggers the report", async () => {
+      who.login = null;
+      who.host = "github.com";
+      const { calls, deps, advanceTime } = harness({ initialFile: {}, identity });
+      assert.equal(await heartbeat(deps), "sent");
+      advanceTime(60_000);
+
+      let listener: Parameters<Account["onChange"]>[0] | null = null;
+      const account: Pick<Account, "onChange" | "state" | "host"> = {
+        onChange: (l) => {
+          listener = l;
+          return () => {
+            listener = null;
+          };
+        },
+        state: () => ({ kind: "signed-in", source: "app", principal: principal("github.com") }),
+        host: () => hostProfile("github.com"),
+      };
+      const stop = reportOnAccountChange(account, deps);
+      listener!({ previous: null, next: principal("github.com"), generation: 2 });
+      await settle();
+      stop();
+
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1]!.body.login, "octocat");
+      assert.equal(listener, null);
     });
   });
 
@@ -711,6 +912,7 @@ void describe("src/usage.ts", () => {
           noticeVersion: DISCLOSURE_VERSION,
           noticeShownAt: null,
           lastAttemptAt: "2026-10-15T12:00:00.000Z",
+          reported: null,
         },
         now: new Date("2026-10-16T15:00:00.000Z"), // Overdue!
       });
