@@ -16,5 +16,5 @@
   "include": ["bin", "src", "test", "packages"],
   // These import the desktop build script, which uses Bun's own APIs; they are
   // checked with it under scripts/tsconfig.json, so the rest keeps `node:` types.
-  "exclude": ["test/compileInclude.test.ts", "test/desktopBundle.test.ts", "test/bumpBun.test.ts"]
+  "exclude": ["test/compileInclude.test.ts", "test/desktopBundle.test.ts"]
 }

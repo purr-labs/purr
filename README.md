@@ -179,12 +179,13 @@ machine: everything above, plus a Rust toolchain (`rustup`, stable) and the
 [Tauri system dependencies](https://v2.tauri.app/start/prerequisites/) (Xcode
 command-line tools on macOS; `libwebkit2gtk-4.1-dev` and friends on Linux).
 The build bundles the server with `Bun.build` into `dist/desktop/server/` and
-downloads the pinned official Bun binary (checked against the SHA-256 pinned
-in the repo, which must also match the release's `SHASUMS256.txt`) into
-`dist/desktop/sidecar/` (`scripts/build-desktop-sidecar.ts`); for Bun
-security fixes, bump the `BUN` block there: the version and its six
-hashes (`bun scripts/bump-bun.ts <tag>` rewrites both from the release's
-`SHASUMS256.txt`; the deps workflow, run by hand, opens that PR).
+downloads the official Bun binary (checked against the release's
+`SHASUMS256.txt`) into `dist/desktop/sidecar/`
+(`scripts/build-desktop-sidecar.ts`). The app ships the Bun that
+`packageManager` in `package.json` names, the same one CI installs; to move
+to a new Bun, change that line (and `@types/bun` with
+`bun add -d @types/bun@<version>`). The deps workflow, run by hand, opens
+that PR when a newer Bun is out.
 `cargo clippy` and `cargo test` in `desktop/` need that sidecar binary to
 exist (tauri-build validates `externalBin`), so on a fresh clone run
 `bun run build:desktop:server` once first.

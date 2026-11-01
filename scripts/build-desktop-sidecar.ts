@@ -12,8 +12,9 @@
 //   the launcher passes `--no-env-file --config=<server>/bunfig.toml` and
 //   this file is what `--config` finds.
 // - dist/desktop/sidecar/purr-bun-<target triple>: the official Bun binary for
-//   the target, checked against the SHA-256 pinned below. Tauri's
-//   `externalBin` wants the triple suffix and strips it when bundling.
+//   the target, in the version package.json's `packageManager` names, checked
+//   against the release's SHASUMS256.txt. Tauri's `externalBin` wants the
+//   triple suffix and strips it when bundling.
 //
 // A plain Bun running the bundle rather than `bun build --compile`: the same
 // size (a compiled binary IS the Bun binary plus the bundle), but compiled code
@@ -35,45 +36,31 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs, promisify } from "node:util";
 
+import pkg from "../package.json" with { type: "json" };
+
+// The Bun the app ships is the release `packageManager` in package.json names,
+// the same Bun CI builds and tests on; moving to a new Bun is that one line.
+const BUN_VERSION = /^bun@([0-9]+\.[0-9]+\.[0-9]+)$/.exec(pkg.packageManager)?.[1];
+if (BUN_VERSION === undefined)
+  throw new Error(`package.json packageManager is not bun@X.Y.Z: ${pkg.packageManager}`);
+
+/** The GitHub release tag of the Bun the app ships. */
+const BUN_TAG = `bun-v${BUN_VERSION}`;
+
 /**
- * The Bun release the app ships: its GitHub release tag, and per Rust target
- * triple the release asset (minus `.zip`) with its SHA-256. Bump all of it in
- * one diff for every Bun security fix; a hash left behind fails the build
- * against the release's own SHASUMS256.txt. The x64 builds are the `baseline`
- * ones: the default x64 build needs AVX2 and dies with an illegal instruction
- * on older CPUs, and baseline costs nothing in size.
+ * The official Bun build the app ships, per Rust target triple: the release
+ * asset, minus `.zip`. The x64 builds are the `baseline` ones: the default x64
+ * build needs AVX2 and dies with an illegal instruction on older CPUs, and
+ * baseline costs nothing in size.
  */
-const BUN = {
-  version: "bun-v1.4.3",
-  dists: {
-    "aarch64-apple-darwin": {
-      name: "bun-darwin-aarch64",
-      sha256: "80afd4c069b46a6fa8f3ec520bebc750a7843e4a8d5b9583d29ad436c00a3403",
-    },
-    // No Intel macOS build ships today; the entry stays so the six pins
-    // match what scripts/bump-bun.ts maintains, and an Intel build is one
-    // matrix line away.
-    "x86_64-apple-darwin": {
-      name: "bun-darwin-x64-baseline",
-      sha256: "0fde04e8b092156b97fe6432e899baf16d9ed6ce52cbb4218d2d9c07a2f827ef",
-    },
-    "x86_64-unknown-linux-gnu": {
-      name: "bun-linux-x64-baseline",
-      sha256: "1fc2edac843102909e3a1be1d8d9802cc6071cf074e67e88231f4ffe0f8b397b",
-    },
-    "aarch64-unknown-linux-gnu": {
-      name: "bun-linux-aarch64",
-      sha256: "efa9813da5ed72423bf847f916e8d2c47c0d776add972354026a75e10da9aa21",
-    },
-    "x86_64-pc-windows-msvc": {
-      name: "bun-windows-x64-baseline",
-      sha256: "d7a7d3eb216614544aab0cde2d8d9f2e4e87839bf5a30a1cd11d077f02d84e0c",
-    },
-    "aarch64-pc-windows-msvc": {
-      name: "bun-windows-aarch64",
-      sha256: "5e8f142ef722cbc9f67dc068a166e46ee72be8307b38cac7186589d2face668f",
-    },
-  } as Record<string, { name: string; sha256: string } | undefined>,
+const BUN_ASSETS: Record<string, string | undefined> = {
+  "aarch64-apple-darwin": "bun-darwin-aarch64",
+  // No Intel macOS build ships today; an Intel build is one matrix line away.
+  "x86_64-apple-darwin": "bun-darwin-x64-baseline",
+  "x86_64-unknown-linux-gnu": "bun-linux-x64-baseline",
+  "aarch64-unknown-linux-gnu": "bun-linux-aarch64",
+  "x86_64-pc-windows-msvc": "bun-windows-x64-baseline",
+  "aarch64-pc-windows-msvc": "bun-windows-aarch64",
 };
 
 const HOST_TRIPLES: Record<string, string> = {
@@ -189,34 +176,31 @@ const get = async (url: string): Promise<Response> => {
 };
 
 const fetchBun = async (triple: string): Promise<void> => {
-  const dist = BUN.dists[triple];
-  if (dist === undefined) throw new Error(`no Bun build for target ${triple}`);
-  const windows = dist.name.startsWith("bun-windows-");
-  const base = `https://github.com/oven-sh/bun/releases/download/${BUN.version}`;
-  const asset = `${dist.name}.zip`;
-  const cache = join(OUT, "cache", BUN.version);
+  const name = BUN_ASSETS[triple];
+  if (name === undefined) throw new Error(`no Bun build for target ${triple}`);
+  const windows = name.startsWith("bun-windows-");
+  const base = `https://github.com/oven-sh/bun/releases/download/${BUN_TAG}`;
+  const asset = `${name}.zip`;
+  const cache = join(OUT, "cache", BUN_TAG);
   const archive = join(cache, asset);
   await mkdir(cache, { recursive: true });
 
-  // The release's own list must agree with the pin: it catches a version bumped
-  // without its hashes, and a pin that was never the release's.
+  // The release's own list catches a download that went wrong on the way.
   const sums = await (await get(`${base}/SHASUMS256.txt`)).text();
   const published = sums
     .split("\n")
     .map((line) => line.split(/\s+/))
-    .find(([, name]) => name === asset)?.[0];
+    .find(([, file]) => file === asset)?.[0];
   if (published === undefined) throw new Error(`${asset} is not in ${base}/SHASUMS256.txt`);
-  if (published !== dist.sha256)
-    throw new Error(`${asset}: pinned sha256 ${dist.sha256}, but the release lists ${published}`);
 
-  if (!existsSync(archive) || (await sha256(archive)) !== dist.sha256) {
+  if (!existsSync(archive) || (await sha256(archive)) !== published) {
     await writeFile(archive, new Uint8Array(await (await get(`${base}/${asset}`)).arrayBuffer()));
     const actual = await sha256(archive);
-    if (actual !== dist.sha256)
-      throw new Error(`${asset}: sha256 ${actual}, pinned ${dist.sha256}`);
+    if (actual !== published)
+      throw new Error(`${asset}: sha256 ${actual}, but the release lists ${published}`);
   }
 
-  const member = `${dist.name}/${windows ? "bun.exe" : "bun"}`;
+  const member = `${name}/${windows ? "bun.exe" : "bun"}`;
   // Windows' own tar (bsdtar) reads zip; elsewhere `unzip` is the dependable tool.
   if (process.platform === "win32") await run("tar", ["-xf", archive, "-C", cache, member]);
   else await run("unzip", ["-oq", archive, member, "-d", cache]);
