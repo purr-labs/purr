@@ -76,6 +76,7 @@ void test("matches table cases for dockerfileReader and composeReader", () => {
     "Dockerfile",
     "Containerfile",
     "Dockerfile.dev",
+    "Containerfile.dev",
     "api.Dockerfile",
     "api.dockerfile",
   ];

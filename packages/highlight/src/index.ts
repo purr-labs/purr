@@ -1,6 +1,10 @@
 import hljs from "highlight.js/lib/core";
 import bash from "highlight.js/lib/languages/bash";
+import c from "highlight.js/lib/languages/c";
+import cpp from "highlight.js/lib/languages/cpp";
+import csharp from "highlight.js/lib/languages/csharp";
 import css from "highlight.js/lib/languages/css";
+import dockerfile from "highlight.js/lib/languages/dockerfile";
 import go from "highlight.js/lib/languages/go";
 import graphql from "highlight.js/lib/languages/graphql";
 import ini from "highlight.js/lib/languages/ini";
@@ -8,18 +12,26 @@ import java from "highlight.js/lib/languages/java";
 import javascript from "highlight.js/lib/languages/javascript";
 import json from "highlight.js/lib/languages/json";
 import kotlin from "highlight.js/lib/languages/kotlin";
+import makefile from "highlight.js/lib/languages/makefile";
 import markdownLang from "highlight.js/lib/languages/markdown";
+import php from "highlight.js/lib/languages/php";
+import phpTemplate from "highlight.js/lib/languages/php-template";
 import python from "highlight.js/lib/languages/python";
 import ruby from "highlight.js/lib/languages/ruby";
 import rust from "highlight.js/lib/languages/rust";
 import scss from "highlight.js/lib/languages/scss";
 import sql from "highlight.js/lib/languages/sql";
+import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 
 hljs.registerLanguage("bash", bash);
+hljs.registerLanguage("c", c);
+hljs.registerLanguage("cpp", cpp);
+hljs.registerLanguage("csharp", csharp);
 hljs.registerLanguage("css", css);
+hljs.registerLanguage("dockerfile", dockerfile);
 hljs.registerLanguage("go", go);
 hljs.registerLanguage("graphql", graphql);
 hljs.registerLanguage("ini", ini);
@@ -27,12 +39,17 @@ hljs.registerLanguage("java", java);
 hljs.registerLanguage("javascript", javascript);
 hljs.registerLanguage("json", json);
 hljs.registerLanguage("kotlin", kotlin);
+hljs.registerLanguage("makefile", makefile);
 hljs.registerLanguage("markdown", markdownLang);
+hljs.registerLanguage("php", php);
+// HTML with embedded PHP; reads plain PHP files the same as "php".
+hljs.registerLanguage("php-template", phpTemplate);
 hljs.registerLanguage("python", python);
 hljs.registerLanguage("ruby", ruby);
 hljs.registerLanguage("rust", rust);
 hljs.registerLanguage("scss", scss);
 hljs.registerLanguage("sql", sql);
+hljs.registerLanguage("swift", swift);
 hljs.registerLanguage("typescript", typescript);
 hljs.registerLanguage("xml", xml);
 hljs.registerLanguage("yaml", yaml);
@@ -40,13 +57,17 @@ hljs.registerLanguage("yaml", yaml);
 const LANGUAGES: Record<string, string> = {
   ts: "typescript",
   tsx: "typescript",
+  mts: "typescript",
+  cts: "typescript",
   js: "javascript",
   jsx: "javascript",
   mjs: "javascript",
+  cjs: "javascript",
   json: "json",
   css: "css",
   scss: "scss",
   html: "xml",
+  htm: "xml",
   xml: "xml",
   md: "markdown",
   py: "python",
@@ -55,12 +76,61 @@ const LANGUAGES: Record<string, string> = {
   rs: "rust",
   java: "java",
   kt: "kotlin",
+  c: "c",
+  // C++ also reads C headers well; C's grammar misses C++ headers' classes and templates.
+  h: "cpp",
+  cc: "cpp",
+  cpp: "cpp",
+  cxx: "cpp",
+  hh: "cpp",
+  hpp: "cpp",
+  hxx: "cpp",
+  cs: "csharp",
+  swift: "swift",
+  php: "php-template",
   sh: "bash",
+  bash: "bash",
+  zsh: "bash",
+  mk: "makefile",
   yml: "yaml",
   yaml: "yaml",
   sql: "sql",
   graphql: "graphql",
   toml: "ini",
+};
+
+/** Files known by their whole name, not their extension. */
+const FILE_NAMES: Record<string, string> = {
+  makefile: "makefile",
+  gnumakefile: "makefile",
+  gemfile: "ruby",
+  rakefile: "ruby",
+  ".bashrc": "bash",
+  ".bash_profile": "bash",
+  ".zshrc": "bash",
+  ".profile": "bash",
+  // dotenv files are shell-style KEY=value lines.
+  ".env": "bash",
+};
+
+const baseName = (path: string): string => path.slice(path.lastIndexOf("/") + 1);
+
+/**
+ * A Dockerfile or Containerfile by name: `Dockerfile`, `Dockerfile.dev`,
+ * `api.Dockerfile`, `Containerfile.dev`. Notes and backups beside one
+ * (`Dockerfile.md`, `Dockerfile.bak`) are not.
+ */
+export const isDockerfile = (path: string): boolean => {
+  const base = baseName(path);
+  if (/\.(md|txt|bak|orig)$/.test(base)) return false;
+  return (
+    base === "Dockerfile" ||
+    base === "Containerfile" ||
+    base.startsWith("Dockerfile.") ||
+    base.startsWith("Containerfile.") ||
+    base.endsWith(".Dockerfile") ||
+    base.endsWith(".dockerfile")
+  );
 };
 
 /** Escapes markup-significant characters. */
@@ -72,8 +142,15 @@ export const escapeHtml = (text: string): string =>
   );
 
 export const languageFor = (path: string | null): string | null => {
-  const ext = path?.split(".").pop()?.toLowerCase() ?? "";
+  if (!path) return null;
+  if (isDockerfile(path)) return "dockerfile";
+  const base = baseName(path).toLowerCase();
   // Own keys only: "x.constructor" must not find Object.prototype.constructor.
+  if (Object.hasOwn(FILE_NAMES, base)) return FILE_NAMES[base] ?? null;
+  if (base.startsWith(".env.")) return "bash";
+  const dot = base.lastIndexOf(".");
+  if (dot === -1) return null;
+  const ext = base.slice(dot + 1);
   return Object.hasOwn(LANGUAGES, ext) ? (LANGUAGES[ext] ?? null) : null;
 };
 

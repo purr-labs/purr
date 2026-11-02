@@ -1,3 +1,4 @@
+import { isDockerfile } from "@purr/highlight";
 import * as yaml from "yaml";
 import type { DeclaredDependency, ManifestReader, WorkspaceInfo } from "../types.ts";
 import { parseImageRef } from "./reference.ts";
@@ -5,20 +6,6 @@ import { parseImageRef } from "./reference.ts";
 const getBasename = (p: string): string => {
   const parts = p.split(/[/\\]/);
   return parts[parts.length - 1] ?? "";
-};
-
-// oxlint-disable-next-line purr/no-adhoc-state -- constant: dockerfile excluded file extensions
-const DOCKERFILE_EXCLUDED_EXTS = new Set([".md", ".txt", ".bak", ".orig"]);
-
-const matchesDockerfile = (path: string): boolean => {
-  const base = getBasename(path);
-  for (const ext of DOCKERFILE_EXCLUDED_EXTS) {
-    if (base.endsWith(ext)) return false;
-  }
-  if (base === "Dockerfile" || base === "Containerfile") return true;
-  if (base.startsWith("Dockerfile.")) return true;
-  if (base.endsWith(".Dockerfile") || base.endsWith(".dockerfile")) return true;
-  return false;
 };
 
 // oxlint-disable-next-line purr/no-adhoc-state -- constant: compose excluded file extensions
@@ -39,7 +26,7 @@ const matchesCompose = (path: string): boolean => {
  * Manifest reader for Dockerfile and Containerfile files (spec §4.1).
  */
 export const dockerfileReader: ManifestReader = {
-  matches: matchesDockerfile,
+  matches: isDockerfile,
   read(text: string, _path: string): DeclaredDependency[] {
     const rawLines = text.split(/\r?\n/);
     let escapeChar = "\\";
