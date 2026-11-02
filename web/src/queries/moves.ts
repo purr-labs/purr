@@ -34,6 +34,16 @@ const movesRetry = (failures: number, error: unknown): boolean =>
     error instanceof DiscardedResponseError) &&
   failures < 5;
 
+/** The moves routes read their scope from `commit`, as the server's ROUTE_SCOPES lists. */
+const setCommitScope = (params: URLSearchParams, scope: string): void => {
+  const parsed = parseScope(scope);
+  if (parsed && parsed.kind !== "head") {
+    params.set("commit", formatScope(parsed));
+  } else if (scope && scope !== "head") {
+    params.set("commit", scope);
+  }
+};
+
 /* oxlint-disable @tanstack/query/exhaustive-deps -- movesKey canonicalizes scope */
 export const movesQuery = (
   ref: PrRefPayload,
@@ -51,12 +61,7 @@ export const movesQuery = (
     terminal: (error: unknown) => !isOwnerChanged(error) && isTerminalError(error),
     queryFn: async (): Promise<MovesResponse> => {
       const params = new URLSearchParams();
-      const parsed = parseScope(scope);
-      if (parsed && parsed.kind !== "head") {
-        params.set("commit", formatScope(parsed));
-      } else if (scope && scope !== "head") {
-        params.set("commit", scope);
-      }
+      setCommitScope(params, scope);
       const query = params.toString();
       const seq = nextMovesRequestSeq(scopeKey);
       const res = await snapshotApi<MovesResponse>(
@@ -88,7 +93,7 @@ export const moveComparisonQuery = (
       const params = new URLSearchParams({ id });
       if (base) params.set("base", base);
       if (head) params.set("head", head);
-      if (scope && scope !== "head") params.set("scope", scope);
+      setCommitScope(params, scope);
       return snapshotApi<MoveComparisonResponse>(
         ref,
         `${prPath(ref)}/moves/compare?${params}`,

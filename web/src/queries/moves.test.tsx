@@ -54,6 +54,26 @@ describe("moves family query definitions and scope comparison", () => {
     );
   });
 
+  it("moveComparisonQuery sends a non-head scope as commit, like the moves list", async () => {
+    const urls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: string) => {
+        urls.push(input);
+        return new Response(JSON.stringify({}), { status: 200 });
+      }),
+    );
+    const scope = "since:abc1234";
+    const listDef = movesQuery(fixtureRef, "snap-1", scope);
+    const compareDef = moveComparisonQuery(fixtureRef, "snap-1", "m1", scope, "base1", "head1");
+    await queryClient.fetchQuery(listDef).catch(() => undefined);
+    await queryClient.fetchQuery(compareDef).catch(() => undefined);
+    const [listUrl, compareUrl] = urls.map((u) => new URL(u, "http://x"));
+    expect(listUrl?.searchParams.get("commit")).toBeTruthy();
+    expect(compareUrl?.searchParams.get("commit")).toBe(listUrl?.searchParams.get("commit"));
+    expect(compareUrl?.searchParams.has("scope")).toBe(false);
+  });
+
   it("movedSinceReviewQuery defines a resolution-bound query with required snapshotId", () => {
     const def = movedSinceReviewQuery(fixtureRef, "snap-1");
     expect(def.meta.class).toBe("resolution");
