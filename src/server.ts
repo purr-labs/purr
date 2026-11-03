@@ -3308,6 +3308,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
       state: "signed-in",
       reason: null,
       ...(state.warning ? { warning: state.warning } : {}),
+      ...(state.keychainRetry ? { keychainRetry: true as const } : {}),
       source: state.source,
       host: state.principal.host,
       login: state.principal.login,
@@ -3336,7 +3337,7 @@ const authPayload = (acct: Account, df?: DeviceFlowManager): AuthPayload => {
     state: "signed-out",
     reason: state.reason,
     ...(state.error ? { error: state.error } : {}),
-    ...(state.retryAfterMs !== undefined ? { retryAfterMs: state.retryAfterMs } : {}),
+    ...(state.keychainRetry ? { keychainRetry: true as const } : {}),
     source: null,
     host,
     login: null,
@@ -6847,8 +6848,22 @@ export const startServer = async ({
     },
 
     "GET /api/auth": async (): Promise<AuthPayload> => {
-      await account.retryStoredCredential();
       return authPayload(account, deviceFlow);
+    },
+
+    "POST /api/auth/keychain-retry": async (_url, _body, _signal, req): Promise<AuthPayload> => {
+      rejectStaleRevision(account, req);
+      try {
+        await account.retryKeychain();
+        const p = startPendingResolution();
+        if (p) await p;
+        return authPayload(account, deviceFlow);
+      } catch (err: unknown) {
+        if (err instanceof AccountChangedError) {
+          throw new AuthAccountChangedError();
+        }
+        throw err;
+      }
     },
 
     "POST /api/auth/device": async (

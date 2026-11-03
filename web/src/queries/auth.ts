@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useAccountRevision } from "./account.ts";
 import {
   useMutation,
@@ -7,7 +8,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import type { AuthPayload } from "@purr/api-types";
-import { api, DiscardedResponseError, getAccountRevision } from "../api.ts";
+import { api, DiscardedResponseError, getAccountRevision, post } from "../api.ts";
+import { authKeychainRetryKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { defineQuery, type QueryDef } from "./define.ts";
 import { authKey } from "./keys.ts";
 
@@ -21,7 +23,7 @@ export const authQuery = (): QueryDef<AuthPayload, DefaultError, ReturnType<type
       if (query.state.data?.device?.state === "pending") {
         return 1_000;
       }
-      return query.state.data?.retryAfterMs ?? false;
+      return false;
     },
     terminal: () => false,
   });
@@ -63,4 +65,27 @@ export function useAuthMutation<T>(
     },
   });
   return { ...mutation, mutateAsync: () => mutation.mutateAsync(getAccountRevision()) };
+}
+
+export function useKeychainRetry(opts?: { onSuccess?: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const mutation = useAuthMutation(
+    () => post<AuthPayload>("/api/auth/keychain-retry"),
+    (_previous, data) => data,
+  );
+  const busy = useInflight(authKeychainRetryKey);
+
+  const retry = async (): Promise<void> => {
+    setError(null);
+    try {
+      await runExclusive(authKeychainRetryKey, async () => {
+        await mutation.mutateAsync();
+        opts?.onSuccess?.();
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to retry keychain access");
+    }
+  };
+
+  return { retry, busy, error };
 }

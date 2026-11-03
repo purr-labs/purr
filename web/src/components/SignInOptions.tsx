@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import type { AuthPayload, DeviceCodeResponsePayload } from "@purr/api-types";
 import { post, send, ApiError } from "../api.ts";
 import { useAuth } from "../queries.ts";
-import { useAuthMutation } from "../queries/auth.ts";
+import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import {
   authDeviceCancelKey,
   authDeviceStartKey,
@@ -37,6 +37,11 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
     () => post<AuthPayload>("/api/auth/token", { token: tokenRef.current }),
     (_previous, data) => data,
   );
+  const {
+    retry: handleRetryKeychain,
+    busy: keychainBusy,
+    error: keychainError,
+  } = useKeychainRetry({ onSuccess });
   const authQueryResult = useAuth();
   const auth = authQueryResult.data;
 
@@ -202,9 +207,32 @@ export const SignInOptions = ({ onSuccess, variant = "card" }: SignInOptionsProp
       </div>
 
       {auth?.state === "signed-out" && auth.error && (
-        <p className={styles["option-error"]} role="alert">
-          {auth.error}
-        </p>
+        <>
+          <p className={styles["option-error"]} role="alert">
+            {auth.error}
+          </p>
+          {auth.keychainRetry && (
+            <div className={styles["option-actions"]}>
+              <button
+                type="button"
+                className="btn"
+                aria-busy={keychainBusy || undefined}
+                onClick={() => void handleRetryKeychain()}
+              >
+                <ButtonProgress
+                  busy={keychainBusy}
+                  idleLabel="Try again"
+                  busyLabel="Waiting for the keychain…"
+                />
+              </button>
+            </div>
+          )}
+          {keychainError && (
+            <p className={styles["option-error"]} role="alert">
+              {keychainError}
+            </p>
+          )}
+        </>
       )}
 
       {/* 1. Sign in with GitHub (hidden when appAvailable is false) */}

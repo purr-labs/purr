@@ -349,6 +349,7 @@ export const placementRetryKey = (ref: PrRefPayload): string => `placementRetry:
 export const openPrKey = (text: string): string => `openPr:${text}`;
 
 export const authGhKey = "auth:gh";
+export const authKeychainRetryKey = "auth:keychain-retry";
 export const authDeviceStartKey = "auth:device-start";
 export const authDeviceCancelKey = "auth:device-cancel";
 export const authTokenKey = "auth:token";

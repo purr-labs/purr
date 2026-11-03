@@ -1137,6 +1137,7 @@ void test("deviceFlow M1: activate failure other than AccountChangedError marks 
   let failingChain: Promise<void> = Promise.resolve();
   const failingSecrets: SecretStore = {
     kind: "keychain",
+    allowAgain(): void {},
     async get() {
       return null;
     },
@@ -1790,6 +1791,7 @@ void test("deviceFlow: gh token appearing while signed out discards pending devi
   let secretChain: Promise<void> = Promise.resolve();
   const secretStore: SecretStore = {
     kind: "file",
+    allowAgain(): void {},
     get: async (k) => storedSecrets.get(k) ?? null,
     set: async (k, v) => {
       storedSecrets.set(k, v);
@@ -1919,6 +1921,7 @@ void test("deviceFlow: cancel during viewer validation leaves account not signed
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "file" as const,
+        allowAgain() {},
         get: async () => null,
         set: async (key: string) => {
           storedSecrets.push(key);
@@ -1992,6 +1995,7 @@ void test("deviceFlow: start() superseding during validation causes old flow to 
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "file" as const,
+        allowAgain() {},
         get: async () => null,
         set: async (key: string) => {
           storedSecrets.push(key);
@@ -2176,6 +2180,7 @@ void test("deviceFlow: cancel during secret persistence leaves account not signe
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "keychain" as const,
+        allowAgain() {},
         get: async (k: string) => secretsMap.get(k) ?? null,
         set: async (k: string, v: string) => {
           entered.resolve();
@@ -2252,6 +2257,7 @@ void test("deviceFlow: start() superseding during secret persistence leaves old 
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "keychain" as const,
+        allowAgain() {},
         get: async (k: string) => secretsMap.get(k) ?? null,
         set: async (k: string, v: string) => {
           if (v === "token_flow1") {

@@ -161,6 +161,66 @@ void test("createSecretStore: any other Bun.secrets error (locked, denied) throw
   assert.equal(store.kind, "keychain", "store kind remains keychain");
 });
 
+void test("createSecretStore: refusal latch prevents subsequent Bun.secrets calls until allowAgain, while service unavailable does not latch", async (t) => {
+  const tmp = tmpDir(t, "purr-sec-latch-");
+  const fallbackPath = join(tmp, "credentials.json");
+  const fakeSecrets = createFakeBunSecrets();
+  const deniedError = new Error("User denied keychain access");
+  fakeSecrets.failWith = deniedError;
+
+  const store = createSecretStore({
+    secrets: fakeSecrets,
+    fallbackPath,
+    keychainLockPath: join(tmp, "credentials.lock"),
+    isServiceUnavailable: isDbusServiceUnavailable,
+  });
+
+  // A refused get sets the latch
+  await assert.rejects(async () => {
+    await store.get("github.com:U_1");
+  }, SecretStoreError);
+  assert.equal(fakeSecrets.calls.length, 1);
+  assert.equal(fakeSecrets.calls[0]?.op, "get");
+
+  // Subsequent get, set, delete throw SecretStoreError WITHOUT calling fake Bun secrets
+  await assert.rejects(async () => {
+    await store.get("github.com:U_1");
+  }, SecretStoreError);
+  await assert.rejects(async () => {
+    await store.set("github.com:U_1", "tok");
+  }, SecretStoreError);
+  await assert.rejects(async () => {
+    await store.delete("github.com:U_1");
+  }, SecretStoreError);
+  assert.equal(fakeSecrets.calls.length, 1, "Bun.secrets must not be called while latched");
+
+  // allowAgain lets the next call through
+  fakeSecrets.failWith = undefined;
+  store.allowAgain();
+  assert.equal(await store.get("github.com:U_1"), null);
+  assert.equal(fakeSecrets.calls.length, 2, "allowAgain allows next Bun.secrets call");
+
+  // Service unavailable does NOT latch (falls back to file as today)
+  const tmp2 = tmpDir(t, "purr-sec-avail-");
+  const fallbackPath2 = join(tmp2, "credentials.json");
+  const fakeSecrets2 = createFakeBunSecrets();
+  fakeSecrets2.failWith = new Error("cannot autolaunch D-Bus");
+
+  const store2 = createSecretStore({
+    secrets: fakeSecrets2,
+    fallbackPath: fallbackPath2,
+    keychainLockPath: join(tmp2, "credentials.lock"),
+    isServiceUnavailable: isDbusServiceUnavailable,
+  });
+
+  // Initial get encounters service unavailable -> falls back to file store
+  assert.equal(await store2.get("github.com:U_2"), null);
+  assert.equal(store2.kind, "file");
+  // Subsequent calls use file store, no SecretStoreError thrown
+  await store2.set("github.com:U_2", "saved_to_file");
+  assert.equal(await store2.get("github.com:U_2"), "saved_to_file");
+});
+
 void test("activate('token', T) validates with a candidate lease while other requests keep the old lease", async (t) => {
   const tmp = tmpDir(t, "purr-act-lease-");
   const fallbackPath = join(tmp, "credentials.json");
@@ -331,6 +391,57 @@ void test("activate: Bun.secrets failure leaves account untouched and rethrows S
   assert.equal(account.generation(), genBefore, "generation untouched");
   assert.equal(account.revision(), revBefore, "revision untouched");
   assert.equal(existsSync(fallbackPath), false, "nothing written to fallback file");
+});
+
+void test("activate() after a latched refusal calls the store (latch cleared)", async (t) => {
+  const tmp = tmpDir(t, "purr-act-latch-");
+  const fallbackPath = join(tmp, "credentials.json");
+  const fakeSecrets = createFakeBunSecrets();
+  const secretStore = createSecretStore({
+    secrets: fakeSecrets,
+    fallbackPath,
+    keychainLockPath: join(tmp, "credentials.lock"),
+    isServiceUnavailable: () => false,
+  });
+  const settingsStore = createInMemorySettingsStore({
+    mode: { source: "token" },
+    activeUserId: "U_init",
+  });
+  const fingerprints = createInMemoryFingerprintStore();
+
+  // Make the first Bun.secrets call fail so the refusal latch engages
+  fakeSecrets.failWith = new Error("User denied keychain access");
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_new", login: "new_user" }),
+    fingerprints,
+    settings: settingsStore,
+    secrets: secretStore,
+    now: () => 1_000,
+  });
+  await account.ready;
+
+  // Boot read failed and latched
+  const bootState = account.state();
+  assert.equal(bootState.kind, "signed-out");
+  assert.equal(bootState.reason, "keychain");
+  assert.equal(fakeSecrets.calls.length, 1);
+
+  // Directly calling secretStore.get throws SecretStoreError WITHOUT calling fakeSecrets
+  await assert.rejects(secretStore.get("github.com:U_init"), SecretStoreError);
+  assert.equal(fakeSecrets.calls.length, 1);
+
+  // Now user-initiated activate() occurs; Bun.secrets now works
+  fakeSecrets.failWith = undefined;
+  await account.activate("token", "activated_pat");
+
+  // activate called secretStore.allowAgain() at start, so store call succeeded
+  const activeState = account.state();
+  assert.equal(activeState.kind, "signed-in");
+  assert.equal(activeState.source, "token");
+  assert.ok(fakeSecrets.calls.length > 1, "Bun.secrets was called because latch was cleared");
 });
 
 void test("signOut() → signed-out(user) and startup does not pick gh until useGh()", async (t) => {

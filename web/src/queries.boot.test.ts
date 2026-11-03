@@ -56,7 +56,7 @@ describe("useBoot", () => {
     expect(result.current.data?.initialPr).toEqual(initialPr);
   });
 
-  it("polls auth while retryAfterMs is present and stops when it is gone", async () => {
+  it("does not poll auth for a keychain signed-out payload", async () => {
     vi.useFakeTimers({
       toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"],
     });
@@ -68,43 +68,22 @@ describe("useBoot", () => {
           return Promise.resolve(respond({ revision: "A" }, "A"));
         }
         authCalls++;
-        if (authCalls <= 2) {
-          return Promise.resolve(
-            respond(
-              {
-                revision: "A",
-                state: "signed-out",
-                reason: "none",
-                error:
-                  "purr can't read your GitHub sign-in from the keychain. Unlock it and purr will try again.",
-                retryAfterMs: 30_000,
-                source: null,
-                host: "github.com",
-                login: null,
-                ghAvailable: false,
-                credentialStorage: null,
-                device: null,
-                appAvailable: true,
-              },
-              "A",
-            ),
-          );
-        }
         return Promise.resolve(
           respond(
             {
-              revision: "B",
-              state: "signed-in",
-              reason: null,
-              source: "app",
+              revision: "A",
+              state: "signed-out",
+              reason: "keychain",
+              error: "keychain refused (test copy)",
+              source: null,
               host: "github.com",
-              login: "alice",
+              login: null,
               ghAvailable: false,
-              credentialStorage: "keychain",
+              credentialStorage: null,
               device: null,
               appAvailable: true,
             },
-            "B",
+            "A",
           ),
         );
       }),
@@ -128,25 +107,15 @@ describe("useBoot", () => {
     await tick(0);
     expect(authCalls).toBe(1);
     expect(result.current.data?.state).toBe("signed-out");
-    expect(result.current.data?.retryAfterMs).toBe(30_000);
-
-    await tick(29_000);
-    expect(authCalls).toBe(1);
-
-    await tick(1_000);
-    expect(authCalls).toBe(2);
-    expect(result.current.data?.state).toBe("signed-out");
+    expect(result.current.data?.reason).toBe("keychain");
 
     await tick(30_000);
-    expect(result.current.data?.state).toBe("signed-in");
-    expect(result.current.data?.login).toBe("alice");
-    expect(result.current.data?.retryAfterMs).toBeUndefined();
+    expect(authCalls).toBe(1);
 
-    // Signing in changes the account revision, which refetches the viewer's
-    // queries once; after that, nothing polls.
-    const afterSignIn = authCalls;
-    expect(afterSignIn).toBeLessThanOrEqual(4);
+    await tick(60_000);
+    expect(authCalls).toBe(1);
+
     await tick(120_000);
-    expect(authCalls).toBe(afterSignIn);
+    expect(authCalls).toBe(1);
   });
 });

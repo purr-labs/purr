@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { hostProfile, type HostProfile } from "./hostProfile.ts";
 import { fingerprint, type FingerprintStore } from "./fingerprints.ts";
-import { type SecretStore } from "./secrets.ts";
+import { SecretStoreError, type SecretStore } from "./secrets.ts";
 import {
   createInMemorySettingsStore,
   sourceOf,
@@ -14,9 +14,9 @@ import {
   CredentialNeedsSignIn,
   parseStoredCredential,
   RefreshTransientError,
-  RETRY_MS,
   serializeCredential,
   signInCopy,
+  UNSAVED_REFUSED_AGAIN_WARNING,
   UNSAVED_ROTATION_WARNING,
   type AppCredential,
 } from "./appCredential.ts";
@@ -43,12 +43,18 @@ export const isGhMode = (mode: AccountMode): boolean => sourceOf(mode) === "gh";
 export type AccountState =
   | {
       kind: "signed-out";
-      reason: "none" | "user" | "rejected";
+      reason: "none" | "user" | "rejected" | "keychain";
       error?: string;
-      retryAfterMs?: number;
+      keychainRetry?: true;
     }
   | { kind: "unverified"; source: Source }
-  | { kind: "signed-in"; source: Source; principal: Principal; warning?: string };
+  | {
+      kind: "signed-in";
+      source: Source;
+      principal: Principal;
+      warning?: string;
+      keychainRetry?: true;
+    };
 
 // Rotation keeps the generation, so a current lease's token can change;
 // identity is fenced by generation and principal.
@@ -122,11 +128,19 @@ export interface Account {
   signOut(): Promise<void>;
   mode(): "auto" | { source: Source } | "signed-out";
   credentialStorage(): "keychain" | "file" | null;
-  retryStoredCredential(): Promise<void>;
+  retryKeychain(): Promise<void>;
 }
 
-const UNREADABLE_KEYCHAIN_COPY =
-  "purr can't read your GitHub sign-in from the keychain. Unlock it and purr will try again.";
+/** `again`: the user's own Try again was refused too. */
+export const keychainRefusalCopy = (
+  platform: NodeJS.Platform = process.platform,
+  opts?: { again?: boolean },
+): string => {
+  const again = opts?.again === true;
+  return platform === "darwin"
+    ? `${again ? "macOS refused again, so purr still can't open" : "macOS didn't let purr open"} your saved GitHub sign-in. Choose Try again and pick Always Allow when your Mac asks, or use GitHub CLI below, which doesn't need the keychain.`
+    : `${again ? "The system keychain refused again, so purr still can't open" : "The system keychain didn't let purr open"} your saved GitHub sign-in. Unlock it and choose Try again, or use GitHub CLI below, which doesn't need the keychain.`;
+};
 
 function authorizeUrl(token: string, profile: HostProfile, url: string): string | null {
   let parsed: URL;
@@ -177,16 +191,21 @@ export const createAccount = (deps: {
   clientId?: string;
   fetch?: typeof fetch;
   onRefreshNetworkError?: (err: RefreshTransientError) => void;
+  platform?: NodeJS.Platform;
 }): Account => {
   const profile = hostProfile(deps.host);
   const ttlMs = deps.ttlMs ?? 60_000;
   const bootNonce = randomUUID();
   const customFetch = deps.fetch ?? globalThis.fetch;
+  const platform = deps.platform ?? process.platform;
+  const copy = keychainRefusalCopy(platform);
+  const refusedAgainCopy = keychainRefusalCopy(platform, { again: true });
 
   const settingsStore = deps.settings ?? createInMemorySettingsStore({ mode: "auto" });
   let inMemoryChain: Promise<void> = Promise.resolve();
   const inMemorySecrets: SecretStore = {
     kind: "keychain",
+    allowAgain(): void {},
     async get(): Promise<string | null> {
       return null;
     },
@@ -215,8 +234,8 @@ export const createAccount = (deps: {
   let refreshedThenRefusedToken: string | null = null;
   let refreshedDuringVerifyToken: string | null = null;
   let ghAvailable = false;
-  let bootReadFailed = false;
-  let lastCredentialReadTime = 0;
+  // The user's last Try again was refused too; any state change clears it.
+  let refusedAgain = false;
 
   // oxlint-disable-next-line purr/no-adhoc-state -- controller: rejected auth fingerprints
   const rejectedFingerprints = new Set<string>();
@@ -375,6 +394,7 @@ export const createAccount = (deps: {
 
   // Rule: boot (runInitialLoad) initializes state at generation 1 without bumping generation or notifying listeners.
   function transition(next: AccountState, token: string | null, opts?: { boot?: boolean }): void {
+    refusedAgain = false;
     clearInFlightVerification(next, token);
 
     const previous = lastPrincipal;
@@ -391,9 +411,6 @@ export const createAccount = (deps: {
     }
     if (next.kind === "signed-in" || next.kind === "signed-out") {
       refreshedDuringVerifyToken = null;
-    }
-    if (next.kind !== "signed-out" || next.retryAfterMs === undefined) {
-      bootReadFailed = false;
     }
 
     let nextPrincipal: Principal | null = null;
@@ -575,21 +592,16 @@ export const createAccount = (deps: {
       return;
     }
     const keyName = `${profile.host}:${saved.activeUserId}`;
-    lastCredentialReadTime = deps.now();
     let stored: string | null = null;
     try {
       stored = await secretStore.get(keyName);
-      bootReadFailed = false;
     } catch {
-      bootReadFailed = source === "app";
       if (boot) {
         transition(
           {
             kind: "signed-out",
-            reason: "none",
-            ...(source === "app"
-              ? { error: UNREADABLE_KEYCHAIN_COPY, retryAfterMs: RETRY_MS }
-              : {}),
+            reason: "keychain",
+            error: copy,
           },
           null,
           { boot: true },
@@ -627,18 +639,23 @@ export const createAccount = (deps: {
     startVerification(source, token, currentGeneration, fp);
   }
 
-  async function retryStoredCredential(): Promise<void> {
+  async function retryKeychain(): Promise<void> {
     await ready;
-    if (!bootReadFailed) return;
     await enqueueStep(async () => {
-      if (!bootReadFailed) return;
-      const saved = settingsStore.get();
-      if (sourceOf(saved.mode) !== "app" || !saved.activeUserId) {
-        bootReadFailed = false;
+      if (state.kind === "signed-out" && state.reason === "keychain") {
+        secretStore.allowAgain();
+        await loadStoredAppCredential();
+        // A refused read leaves the state as it was (no transition).
+        refusedAgain = state.kind === "signed-out" && state.reason === "keychain";
         return;
       }
-      if (deps.now() - lastCredentialReadTime < RETRY_MS) return;
-      await loadStoredAppCredential();
+      if (state.kind === "signed-in" && appCredential?.unsaved()) {
+        const credential = appCredential;
+        secretStore.allowAgain();
+        await credential.retrySave({ force: true });
+        refusedAgain = appCredential === credential && credential.unsaved();
+        return;
+      }
     });
     try {
       await awaitInFlightVerification();
@@ -758,7 +775,7 @@ export const createAccount = (deps: {
     );
   }
 
-  async function refreshAppToken(): Promise<boolean> {
+  async function refreshAppToken(opts?: { early?: boolean }): Promise<boolean> {
     const credential = appCredential;
     if (!credential?.canRefresh()) return false;
     const gen = currentGeneration;
@@ -778,6 +795,14 @@ export const createAccount = (deps: {
       return true;
     } catch (err) {
       if (appCredential !== credential || currentGeneration !== gen) {
+        return false;
+      }
+      if (err instanceof SecretStoreError) {
+        if (opts?.early) {
+          throw err;
+        }
+        appCredential = null;
+        transition({ kind: "signed-out", reason: "keychain", error: copy }, null);
         return false;
       }
       if (err instanceof CredentialNeedsSignIn) {
@@ -800,7 +825,7 @@ export const createAccount = (deps: {
     if (appCredential?.expired()) {
       await refreshAppToken();
     } else if (appCredential?.expiresSoon()) {
-      void refreshAppToken().catch(() => {});
+      void refreshAppToken({ early: true }).catch(() => {});
     }
   }
 
@@ -939,6 +964,7 @@ export const createAccount = (deps: {
     tokenOrCredential: string | AppCredential,
     opts?: { expectedGeneration?: number; signal?: AbortSignal },
   ): Promise<Principal> {
+    secretStore.allowAgain();
     await ready;
     const credential: AppCredential =
       typeof tokenOrCredential === "string"
@@ -1001,6 +1027,7 @@ export const createAccount = (deps: {
   }
 
   async function signOut(): Promise<void> {
+    secretStore.allowAgain();
     await ready;
     await enqueueStep(async () => {
       const current = state;
@@ -1060,7 +1087,15 @@ export const createAccount = (deps: {
     },
     state(): AccountState {
       if (state.kind === "signed-in" && appCredential?.unsaved()) {
-        return { ...state, warning: UNSAVED_ROTATION_WARNING };
+        const warning = refusedAgain ? UNSAVED_REFUSED_AGAIN_WARNING : UNSAVED_ROTATION_WARNING;
+        return { ...state, warning, keychainRetry: true };
+      }
+      if (state.kind === "signed-out" && state.reason === "keychain") {
+        return {
+          ...state,
+          ...(refusedAgain ? { error: refusedAgainCopy } : {}),
+          keychainRetry: true,
+        };
       }
       return state;
     },
@@ -1078,7 +1113,6 @@ export const createAccount = (deps: {
     },
     async lease(): Promise<Lease> {
       await ready;
-      await retryStoredCredential();
       if (appCredential) {
         const cred = appCredential;
         void cred
@@ -1178,7 +1212,7 @@ export const createAccount = (deps: {
     activate,
     signOut,
     useGh,
-    retryStoredCredential,
+    retryKeychain,
     mode(): "auto" | { source: Source } | "signed-out" {
       return settingsStore.get().mode;
     },

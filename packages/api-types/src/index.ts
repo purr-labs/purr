@@ -2103,10 +2103,10 @@ export interface DeviceCodeResponsePayload {
 export interface AuthPayload {
   revision: string;
   state: "signed-out" | "unverified" | "signed-in";
-  reason: "none" | "user" | "rejected" | null;
+  reason: "none" | "user" | "rejected" | "keychain" | null;
   error?: string;
   warning?: string;
-  retryAfterMs?: number;
+  keychainRetry?: true;
   source: "gh" | "app" | "token" | null;
   host: string;
   login: string | null;

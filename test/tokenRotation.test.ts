@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { join } from "node:path";
 import {
   createAccount,
   SignedOutError,
@@ -16,7 +17,7 @@ import { GITHUB_ACCESS_TOKEN_URL, GITHUB_DEVICE_CODE_URL } from "@purr/constants
 import { createDeviceFlow } from "../src/account/deviceFlow.ts";
 import { createInMemorySettingsStore } from "../src/account/settings.ts";
 import { fingerprint } from "../src/account/fingerprints.ts";
-import { SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
+import { createSecretStore, SecretStoreError, type SecretStore } from "../src/account/secrets.ts";
 import { CredentialLockBusyError } from "../src/account/credentialLock.ts";
 import { createGitHub } from "../src/github.ts";
 import { createDisposerScope } from "../src/cache.ts";
@@ -27,6 +28,7 @@ import { createAppCredential, RefreshTransientError } from "../src/account/appCr
 import { GitHubNetworkError, isUnauthorized } from "../src/githubErrors.ts";
 import { startServer } from "../src/server.ts";
 import { fakeGitHub } from "./helpers/fakeGitHub.ts";
+import { tmpDir } from "./helpers/tmp.ts";
 import {
   createFakeTimerController,
   createInMemoryFingerprintStore,
@@ -1147,7 +1149,8 @@ void test("persistence failure after remote rotation keeps the rotated token, su
     source: "app",
     principal: { host: "github.com", userId: "U_1", login: "user1" },
     warning:
-      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.",
+    keychainRetry: true,
   });
 
   // Advance to the next expiry and verify the old refresh token is never sent again
@@ -1472,7 +1475,7 @@ void test("boot storage failure allows the server to start signed in with warnin
   assert.equal(auth.state, "signed-in");
   assert.equal(
     auth.warning,
-    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.",
   );
   assert.equal("error" in auth, false);
   assert.ok(!JSON.stringify(auth).includes("locked"));
@@ -2430,6 +2433,7 @@ void test("clearAndSignOutRejected deletes nothing by settings' activeUserId", a
 void test("activation while another purr holds the lock reports lock-busy copy", async (t) => {
   const busySecrets: SecretStore = {
     kind: "keychain",
+    allowAgain(): void {},
     async get() {
       return null;
     },
@@ -2584,7 +2588,7 @@ void test("the save retries at most once a minute and clears the warning", async
   assert.equal(st1.kind, "signed-in");
   assert.equal(
     st1.warning,
-    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.",
   );
 
   // +30 s -> no attempt
@@ -3041,7 +3045,7 @@ void test("a refresh that resolves after a sign-out publishes nothing", async ()
   );
 });
 
-void test("a locked keychain during refresh is retried at most every 30 s", async () => {
+void test("expired app credential with a refused store signs out with reason keychain", async () => {
   const timer = createFakeTimerController(1_000_000);
   const secrets = createInMemorySecretStore();
   const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
@@ -3063,6 +3067,7 @@ void test("a locked keychain during refresh is retried at most every 30 s", asyn
     secrets,
     settings,
     clientId: "client_purr",
+    platform: "darwin",
     fetch: async () =>
       new Response(
         JSON.stringify({
@@ -3083,21 +3088,102 @@ void test("a locked keychain during refresh is retried at most every 30 s", asyn
     throw new SecretStoreError("Secret store read failed: keychain is locked");
   };
 
-  // 10 leases over 25 s -> one store.get inside refresh
-  for (let i = 0; i < 10; i++) {
-    await assert.rejects(async () => {
-      await account.lease();
-    }, SecretStoreError);
-    await timer.advance(2_500);
-  }
-  assert.equal(storeGets, 1, "Must call store.get only once over 25s");
+  // Lease rejects with SignedOutError, state is signed-out with reason keychain
+  await assert.rejects(account.lease(), SignedOutError);
+  assert.equal(storeGets, 1);
+  const st = account.state();
+  assert.equal(st.kind, "signed-out");
+  assert.equal(st.reason, "keychain");
 
-  // At +31 s total (6s more) -> a second store.get
-  await timer.advance(6_000);
-  await assert.rejects(async () => {
-    await account.lease();
-  }, SecretStoreError);
-  assert.equal(storeGets, 2, "Must call store.get a second time after 30s");
+  // A second lease() rejects with SignedOutError and does not read the store
+  await timer.advance(31_000);
+  await assert.rejects(account.lease(), SignedOutError);
+  assert.equal(storeGets, 1, "Must not call store.get on a second lease()");
+});
+
+void test("early background refresh with a refused store does not sign out while token is valid", async (t) => {
+  const tmp = tmpDir(t, "purr-early-ref-");
+
+  const timer = createFakeTimerController(1_000_000);
+  const settings = createInMemorySettingsStore({ mode: { source: "app" }, activeUserId: "U_1" });
+  const initialCred: AppCredential = {
+    accessToken: "tok_early_valid",
+    refreshToken: "ref_early_valid",
+    expiresAt: 1_000_000 + 3600 * 1000,
+    clientId: "client_purr",
+  };
+  const secretData = new Map<string, string>();
+  secretData.set("purr:github.com:U_1", serializeCredential(initialCred));
+
+  let storeReads = 0;
+  let refuseStore = false;
+  const fakeBunSecrets = {
+    async get(opts: { service: string; name: string }): Promise<string | null> {
+      storeReads++;
+      if (refuseStore) {
+        throw new Error("User denied keychain read");
+      }
+      return secretData.get(`${opts.service}:${opts.name}`) ?? null;
+    },
+    async set(opts: { service: string; name: string; value: string }): Promise<void> {
+      secretData.set(`${opts.service}:${opts.name}`, opts.value);
+    },
+    async delete(opts: { service: string; name: string }): Promise<void> {
+      secretData.delete(`${opts.service}:${opts.name}`);
+    },
+  };
+
+  const secrets = createSecretStore({
+    secrets: fakeBunSecrets,
+    fallbackPath: join(tmp, "credentials.json"),
+    keychainLockPath: join(tmp, "credentials.lock"),
+    isServiceUnavailable: () => false,
+  });
+
+  const account = createAccount({
+    host: "github.com",
+    readGhToken: async () => null,
+    fetchViewer: async () => ({ id: "U_1", login: "user1" }),
+    fingerprints: createInMemoryFingerprintStore(),
+    now: timer.now,
+    secrets,
+    settings,
+    clientId: "client_purr",
+    platform: "darwin",
+    fetch: async () =>
+      new Response(
+        JSON.stringify({
+          access_token: "tok_refreshed",
+          refresh_token: "ref_refreshed",
+          expires_in: 28800,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+  });
+  await account.ready;
+  assert.equal(storeReads, 1);
+
+  // At expiresAt - 60 s with the store refusing:
+  refuseStore = true;
+  await timer.advance(3540 * 1000); // 3600s - 60s: expiresSoon is true, expired is false
+
+  // lease() resolves (still signed in)
+  const lease = await account.lease();
+  assert.equal(lease.authorize("https://api.github.com/rest"), "tok_early_valid");
+  // Give background promise a turn
+  await new Promise((r) => setTimeout(r, 20));
+  assert.equal(account.state().kind, "signed-in");
+  assert.equal(storeReads, 2, "store was read at most once during early refresh");
+
+  // Advance past expiry: now expired() is true
+  await timer.advance(61 * 1000);
+
+  // Next lease rejects with SignedOutError and state reason is "keychain", with no further store reads beyond the one
+  await assert.rejects(account.lease(), SignedOutError);
+  const st2 = account.state();
+  assert.equal(st2.kind, "signed-out");
+  assert.equal(st2.reason, "keychain");
+  assert.equal(storeReads, 2, "no further store reads beyond the one");
 });
 
 void test("a save retry that cannot get the lock never rejects", async () => {
@@ -3217,7 +3303,7 @@ void test("a save retry that cannot get the lock never rejects", async () => {
   assert.equal(st.kind, "signed-in");
   assert.equal(
     st.warning,
-    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.",
+    "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.",
   );
 });
 

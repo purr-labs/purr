@@ -86,6 +86,10 @@ const EXEMPT: readonly (readonly [route: string, why: string])[] = [
   ["DELETE /api/auth/device", "cancels active device flow; touches no PR state"],
   ["POST /api/auth/gh", "selects gh source; touches no PR state"],
   ["POST /api/auth/token", "activates personal access token; touches no PR state"],
+  [
+    "POST /api/auth/keychain-retry",
+    "retries reading stored keychain credential; touches no PR state",
+  ],
   ["POST /api/auth/sign-out", "signs out account; touches no PR state"],
 ];
 

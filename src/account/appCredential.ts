@@ -1,6 +1,6 @@
 import { GITHUB_ACCESS_TOKEN_URL, PURR_OAUTH_CLIENT_ID } from "@purr/constants";
 import { type HostProfile } from "./hostProfile.ts";
-import { type SecretStore } from "./secrets.ts";
+import { SecretStoreError, type SecretStore } from "./secrets.ts";
 import { TOKEN_ENDPOINT_TIMEOUT_MS } from "./oauthApp.ts";
 import { GitHubNetworkError } from "../githubErrors.ts";
 
@@ -8,7 +8,9 @@ export const REFRESH_EARLY_MS = 300_000;
 export const RETRY_MS = 30_000;
 export const SAVE_RETRY_MS = 60_000;
 export const UNSAVED_ROTATION_WARNING =
-  "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.";
+  "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.";
+export const UNSAVED_REFUSED_AGAIN_WARNING =
+  "The keychain refused again, so purr still couldn't save your GitHub sign-in. It works until purr quits. Choose Try again to save it.";
 
 export interface AppCredential {
   accessToken: string;
@@ -205,15 +207,27 @@ export function createAppCredential(options: {
     await options.store.exclusive(async () => {
       if (!pair || !pair.refreshToken) throw new CredentialNeedsSignIn();
 
-      const rawStored = await options.store.get(options.key);
+      let rawStored: string | null = null;
+      let storeRead = true;
+      try {
+        rawStored = await options.store.get(options.key);
+      } catch (err) {
+        // An unsaved pair exists only in memory. When the keychain won't open,
+        // refresh from memory rather than lose it; the save afterwards fails
+        // the same way, so the pair stays unsaved and Try again stays offered.
+        if (!isUnsaved || !(err instanceof SecretStoreError)) throw err;
+        storeRead = false;
+      }
       const stored = rawStored !== null ? parseStoredCredential(rawStored) : null;
 
-      if (stored === null) {
-        if (options.isSignedOut?.()) {
-          pair = null;
-          isUnsaved = false;
-          throw new CredentialNeedsSignIn("elsewhere");
-        }
+      if (stored === null && options.isSignedOut?.()) {
+        pair = null;
+        isUnsaved = false;
+        throw new CredentialNeedsSignIn("elsewhere");
+      }
+      if (!storeRead) {
+        // Nothing to compare with or save: go straight to the refresh.
+      } else if (stored === null) {
         try {
           await options.store.set(options.key, serializeCredential(pair));
           baseline = pair.refreshToken ?? null;
@@ -284,7 +298,7 @@ export function createAppCredential(options: {
         throw new RefreshTransientError("OAuth token refresh failed", { cause: signal.reason });
       }
       if (isErrorResponse(json)) {
-        const currentRaw = await options.store.get(options.key);
+        const currentRaw = storeRead ? await options.store.get(options.key) : null;
         const currentStored = currentRaw !== null ? parseStoredCredential(currentRaw) : null;
         if (
           currentStored !== null &&
@@ -352,14 +366,15 @@ export function createAppCredential(options: {
       }
     });
   }
-  async function retrySave(): Promise<void> {
+  async function retrySave(opts?: { force?: boolean }): Promise<void> {
+    const force = opts?.force === true;
     if (!isUnsaved || !pair) return;
-    if (options.now() - lastSaveAttemptAt < saveRetryMs) return;
+    if (!force && options.now() - lastSaveAttemptAt < saveRetryMs) return;
     if (saveFlight) return saveFlight;
     saveFlight = options.store
       .exclusive(async () => {
         if (!isUnsaved || !pair) return;
-        if (options.now() - lastSaveAttemptAt < saveRetryMs) return;
+        if (!force && options.now() - lastSaveAttemptAt < saveRetryMs) return;
         let rawStored: string | null = null;
         try {
           rawStored = await options.store.get(options.key);

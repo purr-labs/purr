@@ -1409,6 +1409,7 @@ void test("activate: cancellation scheduled between persistence and caller conti
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "keychain" as const,
+        allowAgain() {},
         get: async (k: string) => map.get(k) ?? null,
         set: async (k: string, v: string) => {
           map.set(k, v);
@@ -1461,6 +1462,7 @@ void test("activate: snapshot read failure rejects activation before writing and
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "keychain" as const,
+        allowAgain() {},
         get: async () => {
           throw new Error("read denied");
         },
@@ -1510,6 +1512,7 @@ void test("activate: snapshot read failure rejects activation before writing and
       let chain: Promise<void> = Promise.resolve();
       return {
         kind: "keychain" as const,
+        allowAgain() {},
         get: async () => {
           throw new Error("read denied");
         },

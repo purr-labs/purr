@@ -299,7 +299,7 @@ describe("SettingsAccount", () => {
 
   it("shows the signed-in warning", () => {
     const warningText =
-      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits — unlock the keychain to keep it.";
+      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.";
     renderSettingsAccount({
       source: "app",
       login: "mona",
@@ -308,5 +308,65 @@ describe("SettingsAccount", () => {
 
     const status = screen.getByRole("status");
     expect(status.textContent).toBe(warningText);
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  });
+
+  it("shows Try again button when keychainRetry is true and POSTs /api/auth/keychain-retry", async () => {
+    await setAccountRevision("rev.1");
+    let postUrl = "";
+    let postMethod = "";
+    globalThis.fetch = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const urlStr =
+        typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+      if (urlStr.endsWith("/api/auth/keychain-retry")) {
+        postUrl = urlStr;
+        postMethod = init?.method ?? "GET";
+        const body: AuthPayload = {
+          revision: "rev.1",
+          state: "signed-in",
+          reason: null,
+          source: "app",
+          host: "github.com",
+          login: "mona",
+          ghAvailable: true,
+          credentialStorage: "keychain",
+          device: null,
+          appAvailable: true,
+        };
+        return Promise.resolve(
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "content-type": "application/json", "x-purr-account": "rev.1" },
+          }),
+        );
+      }
+      return Promise.resolve(new Response("not found", { status: 404 }));
+    });
+
+    const warningText =
+      "purr couldn't save your GitHub sign-in to the keychain. It works until purr quits. Choose Try again to save it.";
+    renderSettingsAccount({
+      source: "app",
+      login: "mona",
+      warning: warningText,
+      keychainRetry: true,
+    });
+
+    const tryAgainBtn = screen.getByRole("button", { name: "Try again" });
+    expect(tryAgainBtn).toBeDefined();
+
+    fireEvent.click(tryAgainBtn);
+
+    await waitFor(() => {
+      expect(postUrl).toContain("/api/auth/keychain-retry");
+      expect(postMethod).toBe("POST");
+    });
+    // A save keeps the account revision, so the response is applied in place:
+    // the warning and its button go away.
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    });
+    expect(screen.queryByText(warningText)).toBeNull();
+    expect(queryClient.getQueryData<AuthPayload>(authKey())?.warning).toBeUndefined();
   });
 });

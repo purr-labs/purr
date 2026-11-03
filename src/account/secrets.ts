@@ -19,6 +19,7 @@ export interface SecretStore {
   set(n: string, v: string): Promise<void>;
   delete(n: string): Promise<void>;
   exclusive<T>(fn: () => Promise<T>): Promise<T>;
+  allowAgain(): void;
 }
 
 export class SecretStoreError extends Error {
@@ -126,6 +127,7 @@ export const createSecretStore = (deps: {
   // between the file store and keychain across restarts.
   let kind: "keychain" | "file" =
     !hasSecrets || existsSync(deps.fallbackPath) ? "file" : "keychain";
+  let refused = false;
 
   const fileStore = {
     async get(n: string): Promise<string | null> {
@@ -150,9 +152,15 @@ export const createSecretStore = (deps: {
     get kind(): "keychain" | "file" {
       return kind;
     },
+    allowAgain(): void {
+      refused = false;
+    },
     async get(n: string): Promise<string | null> {
       if (kind === "file" || !hasSecrets || !deps.secrets) {
         return fileStore.get(n);
+      }
+      if (refused) {
+        throw new SecretStoreError("Secret store read failed: keychain access refused");
       }
       try {
         return await deps.secrets.get({ service: SERVICE_NAME, name: n });
@@ -161,6 +169,7 @@ export const createSecretStore = (deps: {
           kind = "file";
           return fileStore.get(n);
         }
+        refused = true;
         throw new SecretStoreError(`Secret store read failed: ${sanitizeErrorMessage(err)}`, {
           cause: err,
         });
@@ -170,6 +179,9 @@ export const createSecretStore = (deps: {
       if (kind === "file" || !hasSecrets || !deps.secrets) {
         return fileStore.set(n, v);
       }
+      if (refused) {
+        throw new SecretStoreError("Secret store write failed: keychain access refused");
+      }
       try {
         await deps.secrets.set({ service: SERVICE_NAME, name: n, value: v });
       } catch (err: unknown) {
@@ -177,6 +189,7 @@ export const createSecretStore = (deps: {
           kind = "file";
           return fileStore.set(n, v);
         }
+        refused = true;
         throw new SecretStoreError(`Secret store write failed: ${sanitizeErrorMessage(err, v)}`, {
           cause: err,
         });
@@ -186,6 +199,9 @@ export const createSecretStore = (deps: {
       if (kind === "file" || !hasSecrets || !deps.secrets) {
         return fileStore.delete(n);
       }
+      if (refused) {
+        throw new SecretStoreError("Secret store delete failed: keychain access refused");
+      }
       try {
         await deps.secrets.delete({ service: SERVICE_NAME, name: n });
       } catch (err: unknown) {
@@ -193,6 +209,7 @@ export const createSecretStore = (deps: {
           kind = "file";
           return fileStore.delete(n);
         }
+        refused = true;
         throw new SecretStoreError(`Secret store delete failed: ${sanitizeErrorMessage(err)}`, {
           cause: err,
         });

@@ -13,6 +13,7 @@ import { pendingCommentCount } from "../lib/threads.ts";
 import { exactTime, relativeTime } from "../lib/time.ts";
 import { useIsTruncated } from "../lib/useIsTruncated.ts";
 import {
+  useAuth,
   useBoot,
   useCheckAnnotations,
   useChecks,
@@ -187,6 +188,7 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
   }, [activeRef, status?.headMoved, status?.baseMoved, status?.updatedAt]);
 
   const boot = useBoot(false).data;
+  const auth = useAuth().data;
   const host =
     (activeRef && "host" in activeRef && typeof activeRef.host === "string"
       ? activeRef.host
@@ -293,6 +295,25 @@ export const Toolbar = (_props: ToolbarProps = {}): ReactNode => {
     activeCommit?.oid ?? null,
     activeCommit !== null,
   );
+
+  if (auth?.state === "signed-out") {
+    return (
+      <header
+        className={cx(
+          "tb-toolbar tb-toolbar-browse",
+          styles["tb-toolbar"],
+          styles["tb-toolbar-browse"],
+        )}
+        data-toolbar=""
+        aria-label="Toolbar"
+      >
+        <div className={cx("tb-lead", styles["tb-lead"])} />
+        <div className={cx("tb-trail", styles["tb-trail"])}>
+          <HeaderSettingsSlot />
+        </div>
+      </header>
+    );
+  }
 
   if (activeCommit !== null) {
     const returnTarget =

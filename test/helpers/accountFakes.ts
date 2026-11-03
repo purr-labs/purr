@@ -20,6 +20,7 @@ export function createInMemorySecretStore(): SecretStore & { data: Map<string, s
   return {
     kind: "keychain",
     data,
+    allowAgain(): void {},
     async get(name: string): Promise<string | null> {
       return data.get(name) ?? null;
     },

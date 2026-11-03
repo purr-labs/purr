@@ -156,6 +156,7 @@ const EXACT_PATH_KINDS: Record<string, AdoptionKind> = {
   "/api/auth/token": "authMutation",
   "/api/auth/gh": "authMutation",
   "/api/auth/sign-out": "authMutation",
+  "/api/auth/keychain-retry": "authMutation",
 };
 
 export const pathKindOf = (path: string): AdoptionKind => {

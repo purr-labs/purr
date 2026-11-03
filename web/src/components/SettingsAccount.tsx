@@ -2,7 +2,7 @@ import { useCallback, useState, type ReactNode } from "react";
 import type { AuthPayload } from "@purr/api-types";
 import { post } from "../api.ts";
 import { useAuth } from "../queries.ts";
-import { useAuthMutation } from "../queries/auth.ts";
+import { useAuthMutation, useKeychainRetry } from "../queries/auth.ts";
 import { authSignOutKey, runExclusive, useInflight } from "../lib/inflight.ts";
 import { ButtonProgress } from "./Spinner.tsx";
 import { SignInOptions } from "./SignInOptions.tsx";
@@ -13,16 +13,20 @@ export const SettingsAccount = (): ReactNode => {
     () => post<AuthPayload>("/api/auth/sign-out"),
     (_previous, data) => data,
   );
-  const authQueryResult = useAuth();
-  const auth = authQueryResult.data;
-
   const [showChangeSource, setShowChangeSource] = useState(false);
-  const [signOutError, setSignOutError] = useState<string | null>(null);
-  const signOutBusy = useInflight(authSignOutKey);
-
   const handleSuccess = useCallback(() => {
     setShowChangeSource(false);
   }, []);
+  const {
+    retry: handleRetryKeychain,
+    busy: keychainBusy,
+    error: keychainError,
+  } = useKeychainRetry({ onSuccess: handleSuccess });
+  const authQueryResult = useAuth();
+  const auth = authQueryResult.data;
+
+  const [signOutError, setSignOutError] = useState<string | null>(null);
+  const signOutBusy = useInflight(authSignOutKey);
 
   const handleSignOut = async (): Promise<void> => {
     setSignOutError(null);
@@ -55,9 +59,32 @@ export const SettingsAccount = (): ReactNode => {
           </p>
 
           {auth.warning && (
-            <p className={styles["settings-hint"]} role="status">
-              {auth.warning}
-            </p>
+            <>
+              <p className={styles["settings-hint"]} role="status">
+                {auth.warning}
+              </p>
+              {auth.keychainRetry && (
+                <div className={styles["account-actions"]}>
+                  <button
+                    type="button"
+                    className="btn"
+                    aria-busy={keychainBusy || undefined}
+                    onClick={() => void handleRetryKeychain()}
+                  >
+                    <ButtonProgress
+                      busy={keychainBusy}
+                      idleLabel="Try again"
+                      busyLabel="Waiting for the keychain…"
+                    />
+                  </button>
+                </div>
+              )}
+              {keychainError && (
+                <p className={styles["settings-error"]} role="alert">
+                  {keychainError}
+                </p>
+              )}
+            </>
           )}
 
           {auth.credentialStorage === "file" && (

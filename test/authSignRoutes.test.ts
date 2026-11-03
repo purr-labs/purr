@@ -134,6 +134,7 @@ void test("POST /api/auth/token returns 400 on SecretStoreError without secret",
   let lockChain: Promise<void> = Promise.resolve();
   const failingSecrets: SecretStore = {
     kind: "keychain",
+    allowAgain(): void {},
     async get() {
       return null;
     },

@@ -23,7 +23,14 @@ import {
   unchangedStatus,
   withTruncatedElements,
 } from "../test/fixtures.tsx";
-import { checksKey, connectivityKey, reviewKey, sessionKey, statusKey } from "../queries.ts";
+import {
+  authKey,
+  checksKey,
+  connectivityKey,
+  reviewKey,
+  sessionKey,
+  statusKey,
+} from "../queries.ts";
 import { resetDismissStackForTests } from "../lib/dismissStack.ts";
 import { queryClient as appQueryClient } from "../queryClient.ts";
 import { useUi } from "../store.ts";
@@ -283,6 +290,32 @@ describe("Toolbar", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("signed-out with an active PR tab renders no Review button or sidebar toggle, only settings", () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false, staleTime: Infinity, gcTime: Infinity } },
+    });
+    client.setQueryData(authKey(), {
+      revision: "rev.1",
+      state: "signed-out",
+      reason: "keychain",
+      source: null,
+      host: "github.com",
+      login: null,
+      ghAvailable: true,
+      credentialStorage: null,
+      device: null,
+      appAvailable: true,
+    });
+    useUi.setState({ pr: fixtureRef, tabs: [fixtureRef] });
+
+    renderWithData(<Toolbar />, { client });
+
+    expect(screen.queryByRole("button", { name: /Review/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /sidebar/i })).toBeNull();
+    expect(document.querySelector("#side-toggle")).toBeNull();
+    expect(screen.getByRole("button", { name: "Settings" })).toBeTruthy();
   });
 });
 
