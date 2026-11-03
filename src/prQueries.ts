@@ -90,6 +90,7 @@ export interface RawPullRequest {
     name?: string | null;
   } | null;
   baseRefName?: string;
+  baseRef?: { target?: { oid?: string } | null } | null;
   headRefName?: string;
   headRefOid?: string;
   isDraft?: boolean;
@@ -266,6 +267,7 @@ query PurrPullRequest($owner: String!, $repo: String!, $number: Int!) {
         }
       }
       baseRefName
+      baseRef { target { oid } }
       headRefName
       headRefOid
       isDraft
@@ -1007,6 +1009,7 @@ export const mapGhPullRequestFromNode = (pr: RawPullRequest): GhPullRequestJson 
     url: pr.url ?? "",
     author: mapGhAuthor(pr.author),
     baseRefName: pr.baseRefName ?? "",
+    baseTip: pr.baseRef?.target?.oid ?? null,
     headRefName: pr.headRefName ?? "",
     headRefOid: pr.headRefOid ?? "",
     isDraft: Boolean(pr.isDraft),

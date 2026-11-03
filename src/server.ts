@@ -1,3 +1,4 @@
+import { createHeadPrefetch } from "./headPrefetch.ts";
 import { currentProcessReview, nextReviewRevision } from "./processStamps.ts";
 import { isDeepStrictEqual } from "node:util";
 import { NotOwnerError, publishOn, type Ledger } from "./ledger.ts";
@@ -3647,6 +3648,9 @@ export const startServer = async ({
   // janitor was actually handed in — `createOpenFn()` with no argument (the
   // default `defaultOpen` inside sessions.ts) is exactly today's behavior.
   const owners = explicitOwners ?? createPrOwners({ host: () => account.host().host });
+  let onBackgroundRebuild:
+    | ((ref: PrRef, session: Session, stillCurrent: () => boolean) => void)
+    | undefined;
   const sessions = createSessionManager(
     explicitOpenFn ??
       createOpenFn({
@@ -3692,6 +3696,7 @@ export const startServer = async ({
       account,
       scope: serverDisposerScope,
     },
+    (ref, session, stillCurrent) => onBackgroundRebuild?.(ref, session, stillCurrent),
   );
   const refreshViewerStateForEntry = (ref: PrRef, entry: SessionEntry) =>
     refreshViewerState(ref, entry, {
@@ -3935,6 +3940,119 @@ export const startServer = async ({
     });
   };
 
+  const publishIfChanged = (
+    ref: PrRef,
+    stillCurrent: () => boolean,
+    commit: string,
+    checks: CheckStatusPayload[],
+    previous: string,
+  ) => {
+    if (!stillCurrent()) return;
+    const key = fingerprintKey(ref, commit);
+    const fingerprint = computeCompletedRunsFingerprint(checks);
+    if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {
+      lastCompletedFingerprints.set(key, fingerprint);
+      return;
+    }
+    lastCompletedFingerprints.set(key, fingerprint);
+    eventBroker.publishCheckAnnotationsUpdated({
+      owner: ref.owner,
+      repo: ref.repo,
+      number: ref.number,
+      commit,
+    });
+  };
+
+  const refillCommitChecks = async (
+    ref: PrRef,
+    session: Session,
+    stillCurrent: () => boolean,
+    force = false,
+  ): Promise<void> => {
+    const gen = account.generation();
+    // Every other commit: its rollup was read when the session was built, so a
+    // run still going then (a previous head's CI, right after a push) would
+    // never be seen. Re-read — one call — only while such a run exists.
+    const oldChecks = session.commitChecks;
+    const currentChecks = review.validCommitChecks(session, account.generation());
+    if (!force && currentChecks !== undefined && !hasPendingCheckRun(currentChecks)) return;
+    try {
+      const oldMap = currentChecks;
+      const freshMap = await unadmittedRootGithub.commitChecksRollups(
+        session.repo,
+        session.pr.number,
+      );
+      if (!stillCurrent() || session.commitChecks !== oldChecks) {
+        return;
+      }
+      session.commitChecks = freshMap;
+      session.commitChecksGeneration = gen;
+      sessions.invalidateViews(ref);
+      for (const [commit, items] of freshMap) {
+        publishIfChanged(
+          ref,
+          stillCurrent,
+          commit,
+          computeChecksRollup(items ?? []).checks,
+          computeCompletedRunsFingerprint(computeChecksRollup(oldMap?.get(commit) ?? []).checks),
+        );
+      }
+      rollupRefreshFailing.delete(refKey(ref));
+    } catch (error) {
+      if (!stillCurrent()) {
+        return;
+      }
+      // Retried on the next tick. Logged once per failure streak: a
+      // persistent error must not silently freeze per-commit annotations.
+      if (!rollupRefreshFailing.has(refKey(ref))) {
+        rollupRefreshFailing.add(refKey(ref));
+        console.error(
+          `purr: refreshing per-commit checks failed for ${refKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+    }
+  };
+  onBackgroundRebuild = (ref, session, stillCurrent) => {
+    void refillCommitChecks(ref, session, stillCurrent, true);
+    void (async () => {
+      const installed = await review.refreshLastReviewAfterSwap(
+        session,
+        {
+          github: unadmittedRootGithub,
+          connectivity,
+          baseChangeDeps,
+          scopeDeps,
+          scope: serverDisposerScope,
+        },
+        stillCurrent,
+      );
+      if (installed && stillCurrent())
+        eventBroker.publishLastReviewChanged({
+          ...ref,
+          anchor: session.lastReview?.anchor ?? null,
+        });
+    })().catch((error: unknown) => console.error("purr: refreshing last review failed", error));
+  };
+
+  const prefetchHead = createHeadPrefetch({
+    sessionFor: (ref) => sessions.peek(ref),
+    generation: () => account.generation(),
+    fetch: async (session, head, stillCurrent) => {
+      await git.fetchPullRequest(
+        { ...session.pr, headRefOid: head },
+        {
+          dir: session.dir,
+          managed: session.clone?.managed ?? false,
+          account,
+          scope: serverDisposerScope,
+          background: true,
+          forceFetch: true,
+          stillCurrent,
+        },
+      );
+    },
+  });
+
   const poller = createPoller({
     account,
     budget: unadmittedRootGithub.budget,
@@ -3956,29 +4074,11 @@ export const startServer = async ({
     },
     onPoll: async (ref, prev, next, stillCurrent) => {
       if (!stillCurrent()) return;
-      const gen = account.generation();
-
-      // Publishes when a commit's completed-run set moved since last seen (or,
-      // unseen, since `previous`) — the one place a freshness event is decided.
-      const publishIfChanged = (commit: string, checks: CheckStatusPayload[], previous: string) => {
-        if (!stillCurrent()) return;
-        const key = fingerprintKey(ref, commit);
-        const fingerprint = computeCompletedRunsFingerprint(checks);
-        if (fingerprint === (lastCompletedFingerprints.get(key) ?? previous)) {
-          lastCompletedFingerprints.set(key, fingerprint);
-          return;
-        }
-        lastCompletedFingerprints.set(key, fingerprint);
-        eventBroker.publishCheckAnnotationsUpdated({
-          owner: ref.owner,
-          repo: ref.repo,
-          number: ref.number,
-          commit,
-        });
-      };
-
+      prefetchHead(ref, next.headOid, stillCurrent);
       // The head, from the poller's own rollup.
       publishIfChanged(
+        ref,
+        stillCurrent,
         next.headOid,
         next.checks?.checks ?? [],
         prev.headOid === next.headOid
@@ -3986,47 +4086,13 @@ export const startServer = async ({
           : "",
       );
 
-      // Every other commit: its rollup was read when the session was built, so a
-      // run still going then (a previous head's CI, right after a push) would
-      // never be seen. Re-read — one call — only while such a run exists.
-      const session = sessions.peek?.(ref);
-      if (!session) return;
-      const currentChecks = review.validCommitChecks(session, account.generation());
-      const needsRefill = currentChecks === undefined || hasPendingCheckRun(currentChecks);
-      if (!needsRefill) return;
-      try {
-        const oldMap = currentChecks;
-        const freshMap = await unadmittedRootGithub.commitChecksRollups(
-          session.repo,
-          session.pr.number,
+      const session = sessions.peek(ref);
+      if (session)
+        await refillCommitChecks(
+          ref,
+          session,
+          () => stillCurrent() && sessions.peek(ref) === session,
         );
-        if (!stillCurrent()) {
-          return;
-        }
-        session.commitChecks = freshMap;
-        session.commitChecksGeneration = gen;
-        sessions.invalidateViews(ref);
-        for (const [commit, items] of freshMap) {
-          publishIfChanged(
-            commit,
-            computeChecksRollup(items ?? []).checks,
-            computeCompletedRunsFingerprint(computeChecksRollup(oldMap?.get(commit) ?? []).checks),
-          );
-        }
-        rollupRefreshFailing.delete(refKey(ref));
-      } catch (error) {
-        if (!stillCurrent()) {
-          return;
-        }
-        // Retried on the next tick. Logged once per failure streak: a
-        // persistent error must not silently freeze per-commit annotations.
-        if (!rollupRefreshFailing.has(refKey(ref))) {
-          rollupRefreshFailing.add(refKey(ref));
-          console.error(
-            `purr: refreshing per-commit checks failed for ${refKey(ref)}: ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
     },
     // The merge queue's state, for every watched PR in one batch per tick, and
     // whether each PR's effective target has a queue (async-merge spec §3.10).

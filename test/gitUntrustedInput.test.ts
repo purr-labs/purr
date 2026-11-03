@@ -430,3 +430,69 @@ void test("commitMeta parses correctly when commit text contains delimiter bytes
   assert.equal(meta.body, "body line");
   assert.ok(/^\d{4}-\d{2}-\d{2}T/.test(meta.date), "date must be parsed correctly");
 });
+
+void test("a failed combined fetch falls back to the existing missing-base behavior", async (t) => {
+  const dir = tmpDir(t, "purr-fetch-missing-base-");
+  sh(dir, "git init -q --bare");
+  const calls: string[][] = [];
+  const head = "a".repeat(40);
+  const parent = "b".repeat(40);
+  const runner: git.GitRunner = {
+    run: async (args) => {
+      calls.push(args);
+      if (args.includes("FETCH_HEAD")) return head;
+      if (args.some((arg) => arg.endsWith("^"))) return parent;
+      return "";
+    },
+    tryRun: async (args) => {
+      calls.push(args);
+      if (args.includes("check-ref-format")) return "main";
+      return null;
+    },
+    runWithInput: async () => "",
+  };
+  const range = await git.fetchPullRequest(
+    { number: 1, baseRefName: "main", commits: [{ oid: head }] },
+    { dir, runner, account: fakeAccount({ host: "github.com" }) },
+  );
+  assert.equal(range.head, head);
+  assert.equal(range.base, parent);
+  const fetches = calls.filter((args) => args.includes("fetch"));
+  assert.equal(fetches.length, 3);
+  assert.ok(fetches[0]?.includes("pull/1/head") && fetches[0]?.includes("refs/heads/main"));
+  assert.ok(fetches[1]?.includes("pull/1/head"));
+  assert.ok(fetches[2]?.includes("refs/heads/main"));
+});
+
+void test("a complete clone with both tips present needs no fetch", async (t) => {
+  const dir = tmpDir(t, "purr-fetch-present-");
+  sh(dir, "git init -q --bare");
+  const head = "a".repeat(40),
+    tip = "b".repeat(40),
+    base = "c".repeat(40);
+  const calls: string[][] = [];
+  let presenceEnv: NodeJS.ProcessEnv | undefined;
+  const runner: git.GitRunner = {
+    run: async (args) => {
+      calls.push(args);
+      return "";
+    },
+    tryRun: async (args) => {
+      calls.push(args);
+      return args.includes("merge-base") ? base : "main";
+    },
+    runWithInput: async (args, _input, env) => {
+      presenceEnv = env;
+      calls.push(args);
+      return `${head} commit 100\n${tip} commit 100\n`;
+    },
+  };
+  const range = await git.fetchPullRequest(
+    { number: 1, baseRefName: "main", headRefOid: head, baseTip: tip, commits: [{ oid: head }] },
+    { dir, runner, account: fakeAccount({ host: "github.com" }) },
+  );
+  assert.equal(presenceEnv?.GIT_NO_LAZY_FETCH, "1");
+  assert.equal(range.head, head);
+  assert.equal(range.base, base);
+  assert.equal(calls.filter((args) => args.includes("fetch")).length, 0);
+});

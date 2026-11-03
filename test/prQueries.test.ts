@@ -596,7 +596,11 @@ for (const name of FIXTURES) {
     const mappedFull = mapGhPullRequest(rawFull);
     const mappedStatus = mapGhPullRequestStatus(rawStatus);
 
-    assert.deepEqual(mappedFull, ghFull, `mapGhPullRequest failed golden match on ${name}`);
+    // The live base tip is a GraphQL-only addition, absent from gh's JSON.
+    // Compare gh parity over the fields it actually supplies.
+    const { baseTip, ...ghParity } = mappedFull;
+    assert.equal(baseTip, rawFull.data.repository.pullRequest.baseRef?.target?.oid ?? null);
+    assert.deepEqual(ghParity, ghFull, `mapGhPullRequest failed golden match on ${name}`);
     assert.deepEqual(
       mappedStatus,
       ghStatus,
@@ -616,7 +620,7 @@ for (const name of FIXTURES) {
 
     // Normalized deep equality
     assert.deepEqual(
-      normalizePullRequest(mappedFull),
+      normalizePullRequest(ghParity),
       normalizePullRequest(ghFull),
       `normalizePullRequest failed golden match on ${name}`,
     );

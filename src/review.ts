@@ -308,6 +308,9 @@ export interface Session {
    */
   viewerLogin?: string;
   principal?: Principal;
+  accountGeneration?: number;
+  baseIsMergeBase?: boolean;
+  sideReadsDeferred?: boolean;
   /** Every submitted review's commit on this PR (any author) — `since:` link candidates. */
   reviewCommits?: string[];
   /**
@@ -376,6 +379,7 @@ const buildSession = async (
   ledger: Ledger,
   laneBusyWhen?: () => boolean,
   deps?: ReviewDeps & { github: GitHub },
+  previous?: Session,
 ): Promise<Session> => {
   const gh = deps?.github;
   if (!gh) throw new Error("buildSession requires github in deps");
@@ -386,14 +390,22 @@ const buildSession = async (
   // the answer (`baseRefOid`) is the base branch's TIP, which on a PR whose
   // base has moved is not even an ancestor of head.
   const needsRemoteMergeBase = managed && (await git.depthLimited(dir));
+  const unchanged =
+    previous &&
+    previous.baseIsMergeBase &&
+    pr.baseTip &&
+    previous.pr.baseTip === pr.baseTip &&
+    previous.pr.headRefOid === pr.headRefOid;
   const mergeBase = needsRemoteMergeBase
-    ? await gh.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
+    ? unchanged
+      ? previous.base
+      : await gh.mergeBaseFor(repo, pr.baseRefName, pr.headRefOid)
     : null;
   const ownerScope = deps?.scope ?? gh.scope;
   const acct = deps?.account ?? gh.account;
   if (!ownerScope) throw new Error("buildSession requires an owner scope");
   if (!acct) throw new Error("buildSession requires an account");
-  const { head, base, history } = await git.fetchPullRequest(pr, {
+  const { head, base, history, baseIsMergeBase } = await git.fetchPullRequest(pr, {
     dir,
     managed,
     mergeBase,
@@ -422,6 +434,7 @@ const buildSession = async (
     pr,
     head,
     base,
+    baseIsMergeBase,
     state,
     ledger,
     dir,
@@ -541,6 +554,7 @@ export interface OpenSessionForOptions {
   viewedSync?: ViewedSyncType;
   baseChangeDeps?: BaseChangeDeps;
   expectedPrId?: string;
+  previous?: Session;
 }
 
 /** Opens a PR by explicit `owner/repo` + number against a known clone. */
@@ -557,6 +571,7 @@ export const openSessionFor = async ({
   viewedSync: explicitViewedSync,
   baseChangeDeps: explicitBaseChangeDeps,
   expectedPrId,
+  previous,
 }: OpenSessionForOptions): Promise<Session> => {
   const effectiveDeps: ReviewDeps = {
     ...deps,
@@ -577,6 +592,7 @@ export const openSessionFor = async ({
     ledger,
     laneBusyWhen,
     { ...effectiveDeps, github: gh },
+    previous,
   );
 };
 
@@ -1363,8 +1379,46 @@ export const rereadLastReview = (session: Session): Promise<boolean> => {
 };
 
 /** Whether last review `a` was submitted after `b` (none counts as oldest). */
-const newerLastReview = (a: LastReviewPayload, b: LastReviewPayload | null | undefined): boolean =>
+export const newerLastReview = (
+  a: LastReviewPayload,
+  b: LastReviewPayload | null | undefined,
+): boolean =>
   b === undefined || b === null || Date.parse(a.submittedAt) > Date.parse(b.submittedAt);
+
+/** Installs a post-swap read without replacing a newer local review. */
+export const refreshLastReviewAfterSwap = async (
+  session: Session,
+  deps: ReviewDeps,
+  stillCurrent: () => boolean,
+): Promise<boolean> => {
+  const result = await readLastReview(session, deps);
+  if (result.kind === "failed" || !stillCurrent()) return false;
+  let changed = false;
+  await session.ledger.publish({
+    expectCurrent: session,
+    stillCurrent,
+    install: () => {
+      const merged = mergeReviewPagination(
+        session,
+        session.viewerLogin ?? result.viewerLogin,
+        result.reviewCommits,
+        result.reviewCommitsBefore,
+      );
+      session.reviewCommits = merged.reviewCommits;
+      session.reviewCommitsBefore = merged.reviewCommitsBefore;
+      if (
+        result.kind === "found" &&
+        result.lastReview &&
+        newerLastReview(result.lastReview, session.lastReview)
+      ) {
+        session.lastReview = result.lastReview;
+        session.viewerLogin = result.viewerLogin;
+        changed = true;
+      }
+    },
+  });
+  return changed;
+};
 
 /**
  * A rebuild's `session` keeps what the serving session `from` learned while
@@ -1421,6 +1475,8 @@ export type ReadLastReviewResult =
   | {
       kind: "none";
       viewerLogin: string;
+      reviewCommits: string[];
+      reviewCommitsBefore: string | null;
     }
   | {
       kind: "failed";
@@ -1569,7 +1625,12 @@ export const readLastReview = async (
     return { kind: "failed" };
   }
   if (prep.kind === "none") {
-    return { kind: "none", viewerLogin: prep.viewerLogin };
+    return {
+      kind: "none",
+      viewerLogin: prep.viewerLogin,
+      reviewCommits: prep.reviewCommits,
+      reviewCommitsBefore: prep.reviewCommitsBefore,
+    };
   }
   try {
     const lastReview = await prep.buildPayload();
@@ -1587,6 +1648,27 @@ export const readLastReview = async (
     if (error instanceof git.RepoMissingError) throw error;
     return { kind: "failed" };
   }
+};
+
+const mergeReviewPagination = (
+  session: Session,
+  viewerLogin: string,
+  remoteCommits: string[],
+  remoteBefore: string | null,
+): { reviewCommits: string[]; reviewCommitsBefore: string | null } => {
+  const sameViewer = session.viewerLogin === undefined || session.viewerLogin === viewerLogin;
+  const known = sameViewer ? session.reviewCommits : undefined;
+  if (known === undefined || !sameViewer) {
+    return { reviewCommits: remoteCommits, reviewCommitsBefore: remoteBefore };
+  }
+  const joined = remoteCommits.some((oid) => known.includes(oid));
+  return {
+    reviewCommits: [...new Set([...remoteCommits, ...known])],
+    reviewCommitsBefore:
+      !joined || session.reviewCommitsBefore === undefined
+        ? remoteBefore
+        : session.reviewCommitsBefore,
+  };
 };
 
 /**
@@ -1658,23 +1740,6 @@ export const attachLastReview = async (
         )
       : previous;
 
-  const applyPagination = (
-    viewerLogin: string,
-    remoteCommits: string[],
-    remoteBefore: string | null,
-  ): { reviewCommits: string[]; reviewCommitsBefore: string | null } => {
-    const sameViewer = session.viewerLogin === undefined || session.viewerLogin === viewerLogin;
-    const known = sameViewer ? session.reviewCommits : undefined;
-    if (known === undefined || session.reviewCommitsBefore === undefined || !sameViewer) {
-      return { reviewCommits: remoteCommits, reviewCommitsBefore: remoteBefore };
-    }
-    const joined = remoteCommits.some((oid) => known.includes(oid));
-    return {
-      reviewCommits: [...new Set([...remoteCommits, ...known])],
-      reviewCommitsBefore: !joined ? remoteBefore : session.reviewCommitsBefore,
-    };
-  };
-
   let nextViewerLogin: string | undefined;
   let nextReviewCommits: string[] | undefined;
   let nextReviewCommitsBefore: string | null | undefined;
@@ -1710,7 +1775,12 @@ export const attachLastReview = async (
     nextLastReview = await carried(nextReviewCommits);
   } else {
     nextViewerLogin = prep.viewerLogin;
-    const paged = applyPagination(prep.viewerLogin, prep.reviewCommits, prep.reviewCommitsBefore);
+    const paged = mergeReviewPagination(
+      session,
+      prep.viewerLogin,
+      prep.reviewCommits,
+      prep.reviewCommitsBefore,
+    );
     nextReviewCommits = paged.reviewCommits;
     nextReviewCommitsBefore = paged.reviewCommitsBefore;
     prepCurrent = prep.isCurrent;
@@ -2982,7 +3052,11 @@ const viewedToImport = async (
  *
  * The state is the one every session of the PR shares (`store.stateFor`), so the import is in the session still serving the PR at once.
  */
-export const importViewedStates = async (session: Session, deps?: ReviewDeps): Promise<void> => {
+export const importViewedStates = async (
+  session: Session,
+  deps?: ReviewDeps,
+  stillCurrent?: () => boolean,
+): Promise<void> => {
   const sDeps = session.deps;
   const effectiveDeps = deps ?? sDeps;
   const gh = effectiveDeps?.github;
@@ -3023,7 +3097,9 @@ export const importViewedStates = async (session: Session, deps?: ReviewDeps): P
         files: files.map((file) => ({ path: file.path, reviewed: true })),
         undoable: false,
         mode,
-        stillCurrent: captured !== undefined ? () => account?.generation() === captured : undefined,
+        stillCurrent: () =>
+          (captured === undefined || account?.generation() === captured) &&
+          (stillCurrent?.() ?? true),
       };
     });
   } catch {

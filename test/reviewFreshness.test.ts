@@ -1,8 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { join } from "node:path";
+import { tmpDir } from "./helpers/tmp.ts";
 
 import { openFixture, type FakeGh } from "./helpers/mergeRouteFixture.ts";
-import { sessionsOf, pollerOf } from "../src/server.ts";
+import { sessionsOf, pollerOf, statusBaseline } from "../src/server.ts";
 import { createPoller } from "../src/poller.ts";
 import { rawPrResponse } from "./helpers/rawPrFixture.ts";
 import { initRepo, commitFile, startPrServer } from "./helpers/prServer.ts";
@@ -656,4 +659,411 @@ void test("cached restore does not wait for a slow Viewed import", async (t) => 
     "refreshViewerState must import Viewed upon publishing",
   );
   await serverBob.close();
+});
+
+void test("rebuild swaps before the Viewed import completes", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-viewed-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  await sessions.open(server.ref);
+  server.answerOpen();
+  const gate = gh.respondWhenGated(
+    "viewerViewedState",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: { files: { nodes: [], pageInfo: { hasNextPage: false, endCursor: null } } },
+        },
+      },
+    }),
+  );
+  t.after(() => gate.release());
+  let settled = false;
+  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
+    settled = true;
+    return entry;
+  });
+  await gate.reached();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, true, "rebuild must not wait for Viewed");
+  gate.release();
+  await rebuilding;
+});
+
+void test("rebuild returns while last review and commit checks reads are held", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-side-reads-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  await sessions.open(server.ref);
+  server.answerOpen();
+  const reviewGate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "alice" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  const checksGate = gh.respondWhenGated(
+    "commits(first:100)",
+    JSON.stringify({ data: { repository: { pullRequest: { commits: { nodes: [] } } } } }),
+  );
+  t.after(() => {
+    reviewGate.release();
+    checksGate.release();
+  });
+  let settled = false;
+  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
+    settled = true;
+    return entry;
+  });
+  await Promise.all([reviewGate.reached(), checksGate.reached()]);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, true);
+  reviewGate.release();
+  checksGate.release();
+  await rebuilding;
+});
+
+void test("a lagging post-swap review cannot replace the newer carried review", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-older-review-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  const reviewNode = (submittedAt: string) => ({
+    commit: { oid: headOid },
+    submittedAt,
+    state: "APPROVED",
+    viewerDidAuthor: true,
+    author: { login: "alice" },
+  });
+  mockReviewQueries(gh, "alice", [reviewNode("2026-09-03T12:00:00Z")]);
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  const original = await sessions.open(server.ref);
+  assert.equal(original.session.lastReview?.submittedAt, "2026-09-03T12:00:00Z");
+  server.answerOpen();
+  const gate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "alice" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: {
+              nodes: [
+                reviewNode("2026-09-02T12:00:00Z"),
+                {
+                  commit: { oid: baseOid },
+                  submittedAt: "2026-09-04T12:00:00Z",
+                  state: "COMMENTED",
+                  viewerDidAuthor: false,
+                  author: { login: "other" },
+                },
+              ],
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+            },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => gate.release());
+  const rebuilt = await sessions.rebuild(server.ref);
+  await gate.reached();
+  const knownCommit = "d".repeat(40);
+  rebuilt.session.reviewCommits = [headOid, knownCommit];
+  rebuilt.session.reviewCommitsBefore = undefined;
+  gate.release();
+  await gh.idle();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(rebuilt.session.lastReview?.submittedAt, "2026-09-03T12:00:00Z");
+  assert.ok(
+    rebuilt.session.reviewCommits?.includes(baseOid),
+    "other reviewers remain since candidates",
+  );
+  assert.ok(
+    rebuilt.session.reviewCommits?.includes(knownCommit),
+    "known candidates survive an unknown pagination cursor",
+  );
+  server.answerOpen();
+  const otherCommit = "e".repeat(40);
+  const noneGate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "alice" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: {
+              nodes: [
+                {
+                  commit: { oid: otherCommit },
+                  submittedAt: "2026-09-05T12:00:00Z",
+                  state: "COMMENTED",
+                  viewerDidAuthor: false,
+                },
+              ],
+              pageInfo: { hasPreviousPage: true, startCursor: "older-page" },
+            },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => noneGate.release());
+  const rebuiltAgain = await sessions.rebuild(server.ref);
+  await noneGate.reached();
+  noneGate.release();
+  await gh.idle();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(rebuiltAgain.session.lastReview?.submittedAt, "2026-09-03T12:00:00Z");
+  assert.ok(rebuiltAgain.session.reviewCommits?.includes(otherCommit));
+  assert.ok(rebuiltAgain.session.reviewCommits?.includes(knownCommit));
+  assert.equal(rebuiltAgain.session.reviewCommitsBefore, "older-page");
+});
+
+void test("a rebuild after an account generation change awaits the last-review lookup", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-new-account-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  await sessions.open(server.ref);
+  gh.account.switchTo("new-token", { id: "U_octocat", login: "octocat" });
+  gh.account.advance(61_000);
+  await gh.account.lease();
+  server.answerOpen();
+  const gate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "bob" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: { nodes: [], pageInfo: { hasPreviousPage: false, startCursor: null } },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => gate.release());
+  let settled = false;
+  const rebuilding = sessions.rebuild(server.ref).then((entry) => {
+    settled = true;
+    return entry;
+  });
+  await gate.reached();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(settled, false);
+  gate.release();
+  await rebuilding;
+});
+
+void test("a checks refill is discarded when another rebuild replaces its session", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-stale-checks-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  await sessions.open(server.ref);
+  server.answerOpen();
+  const gate = gh.respondWhenGated(
+    "commits(first:100)",
+    JSON.stringify({
+      data: {
+        repository: {
+          pullRequest: {
+            commits: { nodes: [{ commit: { oid: headOid, statusCheckRollup: null } }] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => gate.release());
+  const first = await sessions.rebuild(server.ref);
+  await gate.reached();
+  const before = first.session.commitChecks;
+  server.answerOpen();
+  const second = await sessions.rebuild(server.ref);
+  assert.notEqual(second.session, first.session);
+  gate.release();
+  await gh.idle();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(first.session.commitChecks, before);
+});
+
+void test("a late last-review lookup cannot update a replaced session", async (t) => {
+  const repoDir = initRepo(t, "purr-rebuild-stale-review-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  await sessions.open(server.ref);
+  server.answerOpen();
+  const gate = gh.respondWhenGated(
+    "viewer{login}",
+    JSON.stringify({
+      data: {
+        viewer: { login: "alice" },
+        repository: {
+          pullRequest: {
+            baseRef: null,
+            reviews: {
+              nodes: [
+                {
+                  commit: { oid: headOid },
+                  submittedAt: "2026-09-03T12:00:00Z",
+                  state: "APPROVED",
+                  viewerDidAuthor: true,
+                },
+              ],
+              pageInfo: { hasPreviousPage: false, startCursor: null },
+            },
+            timelineItems: { nodes: [] },
+          },
+        },
+      },
+    }),
+  );
+  t.after(() => gate.release());
+  const first = await sessions.rebuild(server.ref);
+  await gate.reached();
+  server.answerOpen();
+  const second = await sessions.rebuild(server.ref);
+  gate.release();
+  await gh.idle();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(first.session.lastReview, null);
+  assert.equal(second.session.lastReview, null);
+});
+
+void test("a status poll leaves a user-owned complete clone untouched", async (t) => {
+  const repoDir = initRepo(t, "purr-poll-prefetch-");
+  const { oid: baseOid } = commitFile(repoDir, "file.txt", "a\n", "base");
+  const { oid: headOid } = commitFile(repoDir, "file.txt", "a\nb\n", "edit");
+  const gh = fakeGitHub(t);
+  mockReviewQueries(gh, "alice");
+  const server = await startPrServer(t, {
+    repoDir,
+    baseOid,
+    headOid,
+    commits: [{ oid: headOid, headline: "edit" }],
+    gh,
+  });
+  server.answerOpen();
+  const sessions = sessionsOf(server.server)!;
+  const entry = await sessions.open(server.ref);
+  assert.equal(entry.session.clone?.history, "full");
+  const writer = join(tmpDir(t, "purr-prefetch-writer-"), "writer");
+  const origin = execFileSync("git", ["-C", repoDir, "remote", "get-url", "origin"], {
+    encoding: "utf8",
+  }).trim();
+  execFileSync("git", [
+    "clone",
+    "-q",
+    "-c",
+    "user.name=test",
+    "-c",
+    "user.email=test@example.com",
+    origin,
+    writer,
+  ]);
+  execFileSync("git", ["-C", writer, "checkout", "-q", "-B", "pr", headOid]);
+  const moved = commitFile(writer, "file.txt", "a\nb\nc\n", "push").oid;
+  execFileSync("git", ["-C", writer, "push", "-q", "origin", `${moved}:refs/pull/1/head`]);
+  const hasMoved = () => spawnSync("git", ["-C", repoDir, "cat-file", "-e", moved]).status === 0;
+  assert.equal(hasMoved(), false);
+  gh.reset();
+  mockReviewQueries(gh, "alice");
+  gh.respondAlways(
+    "PurrPullRequestStatus",
+    rawPrResponse({
+      id: "PR_smoke1",
+      number: 1,
+      headRefOid: moved,
+      updatedAt: "2026-09-02T12:00:00Z",
+      state: "OPEN",
+      baseRefName: "main",
+    }),
+  );
+  const poller = pollerOf(server.server)!;
+  poller.track(server.ref, statusBaseline(entry.session));
+  await poller.pollNow(server.ref);
+  await new Promise((resolve) => setTimeout(resolve, 150));
+  assert.equal(hasMoved(), false);
+  assert.equal(
+    sessions.peek(server.ref)?.head,
+    headOid,
+    "prefetch does not replace the open session",
+  );
 });

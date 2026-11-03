@@ -1413,3 +1413,27 @@ void test("independent processes allocate distinct review epochs under the same 
   assert.ok(Number.isSafeInteger(second));
   assert.notEqual(first, second);
 });
+
+void test("rebuild uses the build's side-read decision", async () => {
+  let backgroundCalls = 0;
+  let builds = 0;
+  await currentGh.account.lease();
+  const manager = createManager(
+    (ref, ledger) => {
+      const next = fakeSession(ref, ledger);
+      next.account = currentGh.account;
+      next.owner = { ...next.owner!, account: currentGh.account };
+      next.sideReadsDeferred = ++builds === 2;
+      return next;
+    },
+    undefined,
+    testOwners(),
+    { github: currentGh.github, connectivity: currentGh.connectivity, scope: currentGh.scope },
+    () => {
+      backgroundCalls++;
+    },
+  );
+  await manager.open(REF);
+  await manager.rebuild(REF);
+  assert.equal(backgroundCalls, 1);
+});

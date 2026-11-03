@@ -15,6 +15,7 @@ import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { tmpDir } from "./helpers/tmp.ts";
 import { fakeAccount } from "./helpers/fakeGitHubEngine.ts";
+import { createFetchQueue } from "../src/fetchQueue.ts";
 
 import {
   addSecondPr,
@@ -184,7 +185,10 @@ void test("fetchPullRequest on a COMPLETE clone issues no --depth and leaves it 
   assert.equal(await depthLimited(dir), false);
 
   const { runner, argv } = spyRunner();
-  const range = await fetchPullRequest(prRefOf(fixture), managed(fixture, dir, { runner }));
+  const range = await fetchPullRequest(
+    prRefOf(fixture, { baseTip: fixture.mainTip }),
+    managed(fixture, dir, { runner }),
+  );
 
   const depthFlags = argv
     .flat()
@@ -196,10 +200,9 @@ void test("fetchPullRequest on a COMPLETE clone issues no --depth and leaves it 
     [],
     `a complete clone must never see a depth flag: ${depthFlags.join(" ")}`,
   );
-  // The unchanged sequence: plain PR fetch, rev-parse, plain base fetch, merge-base.
+  // One plain fetch retrieves both refs.
   assert.deepEqual(fetchArgv(argv), [
-    ["-C", dir, "fetch", "--quiet", "origin", `pull/${fixture.number}/head`],
-    ["-C", dir, "fetch", "--quiet", "origin", "--end-of-options", "refs/heads/main"],
+    ["-C", dir, "fetch", "--quiet", "origin", `pull/${fixture.number}/head`, "refs/heads/main"],
   ]);
   assert.equal(range.history, "full");
   assert.equal(range.head, fixture.headOid);
@@ -517,6 +520,25 @@ void test("a clone purr did not create is never depth-limited by purr, however s
   // refused, and never deepened.
   assert.equal(range.history, "shallow");
 
+  const refreshSpy = spyRunner();
+  const touched: string[] = [];
+  const refreshed = await fetchPullRequest(
+    prRefOf(fixture, { headRefOid: fixture.headOid, baseTip: fixture.mainTip }),
+    {
+      dir: own,
+      managed: false,
+      runner: refreshSpy.runner,
+      touchFetchHead: async (path) => {
+        touched.push(path);
+      },
+      account: fakeAccount({ host: "github.com" }),
+    },
+  );
+  assert.equal(refreshed.head, range.head);
+  assert.equal(refreshed.base, range.base);
+  assert.deepEqual(fetchArgv(refreshSpy.argv), []);
+  assert.deepEqual(touched, []);
+
   // The empty-repo case of the same rule: `git init` + a remote url in a
   // directory purr does not own is still not purr's to depth-limit.
   const bare = join(root, "theirs.git");
@@ -667,4 +689,147 @@ void test("gitEnv closes every interactive prompt, and every git spawn in the mo
   assert.notEqual(result.status, 0);
   assert.ok(result.signal === null, "it must exit on its own, not be killed by the timeout");
   assert.ok(Date.now() - started < 15_000);
+});
+
+void test("a shallow refresh with its commits and base present skips the fetch", async (t) => {
+  const root = scratchRoot(t, "shallow-refresh-present");
+  const fixture = makeScratchRemote(root, { baseCommits: 30, prCommits: 3, mergesBase: true });
+  const dir = await initAgainst(fixture, join(root, "cache"));
+  const pr = prRefOf(fixture, { headRefOid: fixture.headOid });
+  const first = await fetchPullRequest(pr, managed(fixture, dir));
+  const spy = spyRunner();
+  const touched: string[] = [];
+  const second = await fetchPullRequest(
+    pr,
+    managed(fixture, dir, {
+      runner: spy.runner,
+      touchFetchHead: async (path) => {
+        touched.push(path);
+      },
+    }),
+  );
+  assert.equal(second.head, first.head);
+  assert.equal(second.base, first.base);
+  assert.deepEqual(fetchArgv(spy.argv), []);
+  assert.deepEqual(touched, [dir]);
+});
+
+void test("a complete-clone prefetch supplies objects for a network-free refresh", async (t) => {
+  const root = scratchRoot(t, "full-prefetch");
+  const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const pushed = pushPrCommits(fixture, 1);
+  const pr = prRefOf(fixture, {
+    headRefOid: pushed.headOid,
+    baseTip: fixture.mainTip,
+    commits: pushed.prCommits.map((oid) => ({ oid })),
+  });
+  const before = spyRunner();
+  await fetchPullRequest(
+    pr,
+    managed(fixture, dir, { runner: before.runner, background: true, stillCurrent: () => true }),
+  );
+  assert.equal(fetchArgv(before.argv).length, 1);
+  const after = spyRunner();
+  const range = await fetchPullRequest(pr, managed(fixture, dir, { runner: after.runner }));
+  assert.equal(range.head, pushed.headOid);
+  assert.equal(range.base, fixture.trueMergeBase);
+  assert.deepEqual(fetchArgv(after.argv), []);
+});
+
+void test("one PR's prefetch into a shared clone leaves another PR's refresh range unchanged", async (t) => {
+  const root = scratchRoot(t, "prefetch-shared-clone");
+  const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const second = addSecondPr(fixture, 2);
+  // PR #1 moves upstream; then PR #2's prefetch rewrites FETCH_HEAD in the same clone.
+  const pushed = pushPrCommits(fixture, 1);
+  await fetchPullRequest(
+    prRefOf(fixture, {
+      number: 2,
+      headRefOid: second.headOid,
+      baseTip: fixture.mainTip,
+      commits: second.prCommits.map((oid) => ({ oid })),
+    }),
+    managed(fixture, dir, { background: true, forceFetch: true, stillCurrent: () => true }),
+  );
+  const range = await fetchPullRequest(
+    prRefOf(fixture, {
+      headRefOid: pushed.headOid,
+      baseTip: fixture.mainTip,
+      commits: pushed.prCommits.map((oid) => ({ oid })),
+    }),
+    managed(fixture, dir),
+  );
+  assert.equal(range.head.trim(), pushed.headOid);
+  assert.equal(range.base.trim(), fixture.trueMergeBase);
+});
+
+void test("a queued background fetch is dropped before dispatch when its session changes", async (t) => {
+  const root = scratchRoot(t, "stale-prefetch");
+  const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const pushed = pushPrCommits(fixture, 1);
+  const spy = spyRunner();
+  const queue = createFetchQueue();
+  const gate = Promise.withResolvers<void>();
+  const blocker = queue.runExclusive(dir, {}, () => gate.promise);
+  let generation = 1;
+  const pending = fetchPullRequest(
+    prRefOf(fixture, { headRefOid: pushed.headOid, baseTip: fixture.mainTip }),
+    managed(fixture, dir, {
+      runner: spy.runner,
+      queue,
+      background: true,
+      stillCurrent: () => generation === 1,
+    }),
+  );
+  assert.equal(queue.waiting(dir), 1);
+  generation = 2;
+  gate.resolve();
+  await blocker;
+  assert.equal(await pending, undefined);
+  assert.deepEqual(fetchArgv(spy.argv), []);
+});
+
+void test("a head-move prefetch fetches both refs even when the observed tip is already local", async (t) => {
+  const root = scratchRoot(t, "prefetch-existing-tip");
+  const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const spy = spyRunner();
+  await fetchPullRequest(
+    prRefOf(fixture, { headRefOid: fixture.headOid, baseTip: fixture.mainTip }),
+    managed(fixture, dir, { runner: spy.runner, background: true, forceFetch: true }),
+  );
+  assert.deepEqual(fetchArgv(spy.argv), [
+    ["-C", dir, "fetch", "--quiet", "origin", `pull/${fixture.number}/head`, "refs/heads/main"],
+  ]);
+});
+
+void test("a background fetch that becomes stale before dispatch returns quietly", async (t) => {
+  const root = scratchRoot(t, "stale-prefetch-midflight");
+  const fixture = makeScratchRemote(root, { baseCommits: 12, prCommits: 3, mergesBase: true });
+  const dir = fullBareClone(fixture, join(root, "full.git"));
+  const pushed = pushPrCommits(fixture, 1);
+  const spy = spyRunner();
+  let current = true;
+  const runner: GitRunner = {
+    ...spy.runner,
+    tryRun: async (args) => {
+      const result = await spy.runner.tryRun(args);
+      if (args.includes("check-ref-format")) current = false;
+      return result;
+    },
+  };
+  const result = await fetchPullRequest(
+    prRefOf(fixture, { headRefOid: pushed.headOid, baseTip: fixture.mainTip }),
+    managed(fixture, dir, {
+      runner,
+      background: true,
+      forceFetch: true,
+      stillCurrent: () => current,
+    }),
+  );
+  assert.equal(result, undefined);
+  assert.deepEqual(fetchArgv(spy.argv), []);
 });

@@ -207,13 +207,6 @@ void test("Freshness: event published when head completed-run fingerprint change
   });
 
   const gh = fakeGitHub(t);
-  let queued = 0;
-  const queueNext = (payload: string): void => {
-    const padding = Array.from({ length: Math.max(0, gh.requests().length - queued) }, () => "{}");
-    gh.respond(...padding, payload);
-    queued += padding.length + 1;
-  };
-
   const commitChecksPayload = JSON.stringify({
     data: {
       repository: {
@@ -242,8 +235,15 @@ void test("Freshness: event published when head completed-run fingerprint change
   gh.respondWhen("commits(first:100)", commitChecksPayload);
 
   // PR open with lint IN_PROGRESS (no completed runs)
-  queueNext(
-    prJson(headOid, commit1Oid, [{ name: "lint", status: "IN_PROGRESS", completedAt: null }]),
+  const running = prJson(headOid, commit1Oid, [
+    { name: "lint", status: "IN_PROGRESS", completedAt: null },
+  ]);
+  gh.respondWhen("query PurrPullRequest(", running);
+  gh.respondAlways("PurrPullRequestStatus", running);
+  gh.respondAlways(
+    "isInMergeQueue",
+    // The queue observation can be unavailable independently of status.
+    JSON.stringify({ data: { q0: { pullRequest: null } } }),
   );
 
   const server: Server = await startServer({
@@ -266,13 +266,6 @@ void test("Freshness: event published when head completed-run fingerprint change
   const sessionRes = await fetch(`${pr}/session`);
   assert.equal(sessionRes.status, 200);
 
-  // Provide running polls where nothing has completed yet
-  gh.respond(
-    ...Array.from({ length: 5 }, () =>
-      prJson(headOid, commit1Oid, [{ name: "lint", status: "IN_PROGRESS", completedAt: null }]),
-    ),
-  );
-
   // Wait 100ms for several ticks to occur with IN_PROGRESS check
   await new Promise((r) => setTimeout(r, 100));
 
@@ -283,12 +276,11 @@ void test("Freshness: event published when head completed-run fingerprint change
   assert.equal(annotationsEventsBefore.length, 0);
 
   // Now respond with lint COMPLETED
-  gh.respond(
-    ...Array.from({ length: 10 }, () =>
-      prJson(headOid, commit1Oid, [
-        { name: "lint", status: "COMPLETED", completedAt: "2026-09-01T00:02:00Z" },
-      ]),
-    ),
+  gh.respondAlways(
+    "PurrPullRequestStatus",
+    prJson(headOid, commit1Oid, [
+      { name: "lint", status: "COMPLETED", completedAt: "2026-09-01T00:02:00Z" },
+    ]),
   );
 
   // Wait for the check-annotations-updated event for head

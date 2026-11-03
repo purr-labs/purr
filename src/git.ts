@@ -7,7 +7,7 @@ import {
   type SpawnOptions,
 } from "node:child_process";
 import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { readFile, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { isAbsolute, join } from "node:path";
@@ -83,6 +83,8 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 export interface PullRequestRef {
   number: number;
   baseRefName: string;
+  headRefOid?: string;
+  baseTip?: string | null;
   commits: { oid: string }[];
 }
 
@@ -93,6 +95,7 @@ export type CloneHistory = "full" | "shallow";
 export interface PullRequestRange {
   head: string;
   base: string;
+  baseIsMergeBase: boolean;
   /** Whether the clone these shas live in is depth-limited (design §3.1). */
   history: CloneHistory;
 }
@@ -1019,13 +1022,14 @@ export interface GitRunner {
   /** `git <args>`; null on a non-zero exit. */
   tryRun: (args: string[]) => Promise<string | null>;
   /** `git <args>` with `input` on stdin; stdout regardless of exit status. */
-  runWithInput: (args: string[], input: string) => Promise<string>;
+  runWithInput: (args: string[], input: string, env?: NodeJS.ProcessEnv) => Promise<string>;
 }
 
 export const defaultGitRunner: GitRunner = {
   run: (args) => git(...args),
   tryRun: (args) => gitOrNull(...args),
-  runWithInput: async (args, input) => (await runGit(args, input)).stdout,
+  runWithInput: async (args, input, env) =>
+    (await runGit(args, input, { ...gitEnv(), ...env })).stdout,
 };
 
 export const createGitRunner = (
@@ -1044,9 +1048,9 @@ export const createGitRunner = (
     const { status, stdout } = await runGit(fullArgs, undefined, env);
     return status === 0 ? stdout.trim() : null;
   },
-  runWithInput: async (args, input) => {
+  runWithInput: async (args, input, extraEnv) => {
     const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
-    const { stdout } = await runGit(fullArgs, input, env);
+    const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv });
     return stdout;
   },
 });
@@ -1085,13 +1089,13 @@ export const createAuthGitRunner = (options: {
       const { status, stdout } = await runGit(fullArgs, undefined, env);
       return status === 0 ? stdout.trim() : null;
     },
-    runWithInput: async (args, input) => {
+    runWithInput: async (args, input, extraEnv) => {
       checkCurrency();
       const fullArgs = prefixArgs.length > 0 ? [...prefixArgs, ...args] : args;
       if (baseRunner && baseRunner !== defaultGitRunner) {
-        return baseRunner.runWithInput(fullArgs, input);
+        return baseRunner.runWithInput(fullArgs, input, extraEnv);
       }
-      const { stdout } = await runGit(fullArgs, input, env);
+      const { stdout } = await runGit(fullArgs, input, { ...env, ...extraEnv });
       return stdout;
     },
   };
@@ -1114,6 +1118,7 @@ const presentObjects = async (
   const output = await runner.runWithInput(
     inDir(dir, ["cat-file", "--batch-check"]),
     `${oids.join("\n")}\n`,
+    { GIT_NO_LAZY_FETCH: "1" },
   );
   const present = new Set<string>();
   for (const line of output.split("\n")) {
@@ -1174,25 +1179,37 @@ const PRESENCE_ROUND_DEPTH = 250;
  * non-ancestor base silently attributes other people's commits to this PR.
  */
 const fetchPullRequestShallow = async (
-  { number, commits }: PullRequestRef,
+  { number, commits, headRefOid }: PullRequestRef,
   dir: string | undefined,
   runner: GitRunner,
   mergeBase: string | null,
   fetchTarget = "origin",
+  onSkip?: () => Promise<void>,
 ): Promise<PullRequestRange> => {
   if (!number) throw new Error("pull request summary missing number");
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const ref = `pull/${number}/head`;
   const depth = commits.length + 1;
-  await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
-  // Every depth fetch can record a boundary ON a commit whose parents this
-  // clone already holds (a stacked PR does exactly that); drop those before
-  // anything reads the graph. See `ungraftReachableRoots`.
-  await ungraftReachableRoots(dir, runner);
-  const head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
-
   const oids = commits.map((entry) => entry.oid);
+  const present = headRefOid
+    ? await presentObjects([headRefOid, ...(mergeBase ? [mergeBase] : [])], runner, dir)
+    : new Set<string>();
+  const skip =
+    !!headRefOid &&
+    present.has(headRefOid) &&
+    (!mergeBase || present.has(mergeBase)) &&
+    (await unusablePrCommits(oids, runner, dir)).length === 0;
+  let head: string;
+  if (skip) {
+    await onSkip?.();
+    head = headRefOid;
+  } else {
+    await runner.run(inDir(dir, ["fetch", "--quiet", `--depth=${depth}`, fetchTarget, ref]));
+    await ungraftReachableRoots(dir, runner);
+    head = (await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]))).trim();
+  }
+
   // GitHub caps `commits` at 250, so `depth` under-counts a longer PR. Widen
   // in bounded rounds rather than reaching for the whole history.
   for (let round = 0; round < MAX_PRESENCE_ROUNDS; round += 1) {
@@ -1241,6 +1258,7 @@ const fetchPullRequestShallow = async (
     // from the fork point, so the base branch's own commits show up as the
     // PR's changes — design §4.3).
     base: base || (await runner.run(inDir(dir, ["rev-parse", `${firstCommit.oid}^`]))).trim(),
+    baseIsMergeBase: base !== "",
     // A widening round above can have completed the clone; report what IS.
     history: await cloneHistoryOf(dir),
   };
@@ -1251,30 +1269,69 @@ const fetchPullRequestFull = async (
   dir: string | undefined,
   runner: GitRunner,
   fetchTarget = "origin",
+  onSkip?: () => Promise<void>,
+  forceFetch = false,
 ): Promise<PullRequestRange> => {
   const { number, baseRefName, commits } = pr;
   if (!number) throw new Error("pull request summary missing number");
-  await runner.run(inDir(dir, ["fetch", "--quiet", fetchTarget, `pull/${number}/head`]));
-  const head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
   const [firstCommit] = commits;
   if (!firstCommit) throw new Error(`pull request #${number} has no commits`);
   const firstParent = `${firstCommit.oid}^`;
+  if (!forceFetch && pr.headRefOid && pr.baseTip) {
+    const present = await presentObjects([pr.headRefOid, pr.baseTip], runner, dir);
+    if (present.has(pr.headRefOid) && present.has(pr.baseTip)) {
+      await onSkip?.();
+      const base = await runner.tryRun(
+        inDir(dir, gitArgv({ options: ["merge-base"], revs: [pr.baseTip, pr.headRefOid] })),
+      );
+      return {
+        head: pr.headRefOid,
+        base:
+          base?.trim() ||
+          (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] })))),
+        baseIsMergeBase: !!base?.trim(),
+        history: await cloneHistoryOf(dir),
+      };
+    }
+  }
   const baseValid =
     (await runner.tryRun(inDir(dir, ["check-ref-format", "--branch", baseRefName]))) !== null;
-  const baseFetched =
+  const ref = `pull/${number}/head`;
+  const baseRef = `refs/heads/${baseRefName}`;
+  const combined =
     baseValid &&
-    (await runner.tryRun(
-      inDir(
-        dir,
-        gitArgv({
-          options: ["fetch", "--quiet", fetchTarget],
-          revs: [`refs/heads/${baseRefName}`],
-        }),
-      ),
-    )) !== null;
+    (await runner.tryRun(inDir(dir, ["fetch", "--quiet", fetchTarget, ref, baseRef]))) !== null;
+  const tipPresent =
+    combined && pr.baseTip && (await presentObjects([pr.baseTip], runner, dir)).has(pr.baseTip);
+  let head: string;
+  let baseFetched: boolean;
+  if (tipPresent) {
+    head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
+    baseFetched = true;
+  } else {
+    await runner.run(inDir(dir, ["fetch", "--quiet", fetchTarget, ref]));
+    head = await runner.run(inDir(dir, ["rev-parse", "FETCH_HEAD"]));
+    baseFetched =
+      baseValid &&
+      (await runner.tryRun(
+        inDir(
+          dir,
+          gitArgv({
+            options: ["fetch", "--quiet", fetchTarget],
+            revs: [baseRef],
+          }),
+        ),
+      )) !== null;
+  }
   const mergeBase = baseFetched
     ? await runner.tryRun(
-        inDir(dir, gitArgv({ options: ["merge-base"], revs: ["FETCH_HEAD", head] })),
+        inDir(
+          dir,
+          gitArgv({
+            options: ["merge-base"],
+            revs: [tipPresent ? pr.baseTip! : "FETCH_HEAD", head],
+          }),
+        ),
       )
     : null;
   return {
@@ -1282,6 +1339,7 @@ const fetchPullRequestFull = async (
     base:
       mergeBase?.trim() ||
       (await runner.run(inDir(dir, gitArgv({ options: ["rev-parse"], revs: [firstParent] })))),
+    baseIsMergeBase: !!mergeBase?.trim(),
     // Read off the clone, not assumed: this branch also serves a clone the USER
     // made shallow, which purr fetches plainly and never deepens — but whose
     // blame and file history must still be annotated at the boundary.
@@ -1304,6 +1362,10 @@ export interface FetchPullRequestOptions {
    * other shallow clone purr did not create.
    */
   managed?: boolean;
+  touchFetchHead?: (dir: string) => Promise<void>;
+  background?: boolean;
+  forceFetch?: boolean;
+  stillCurrent?: () => boolean;
   runner?: GitRunner;
   queue?: FetchQueue;
   /**
@@ -1345,9 +1407,9 @@ export interface FetchPullRequestOptions {
  * Fetches the PR head and its base, returning the shas to diff between. Two
  * branches, chosen per call:
  *
- * - **a clone purr did not create, or a complete one** takes exactly the
- *   sequence it always did — a plain fetch, a plain base fetch, a local
- *   `merge-base`. No `--depth` ever reaches it: into a complete clone that
+ * - **a clone purr did not create, or a complete one** skips the fetch when
+ *   both tips are present, otherwise fetches both refs together with the
+ *   original two-fetch sequence as fallback. No `--depth` reaches it: into a complete clone that
  *   would make it shallow, and into somebody's own shallow clone it would
  *   truncate their history.
  * - **purr's own cache clone, while depth-limited** takes the shallow path,
@@ -1361,12 +1423,33 @@ export interface FetchPullRequestOptions {
  * first; the `depthLimited` probe runs inside it, re-derived from the clone's
  * own state on every call.
  */
-export const fetchPullRequest = async (
+class StaleFetchWork extends Error {}
+
+export function fetchPullRequest(
+  pr: PullRequestRef,
+  options: FetchPullRequestOptions & { stillCurrent: () => boolean },
+): Promise<PullRequestRange | undefined>;
+export function fetchPullRequest(
+  pr: PullRequestRef,
+  options: FetchPullRequestOptions,
+): Promise<PullRequestRange>;
+export async function fetchPullRequest(
   pr: PullRequestRef,
   {
     dir,
     managed = false,
+    touchFetchHead = async (cloneDir) => {
+      const now = new Date();
+      try {
+        await utimes(join(cloneDir, "FETCH_HEAD"), now, now);
+      } catch (error) {
+        if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+      }
+    },
     runner = defaultGitRunner,
+    background = false,
+    forceFetch = false,
+    stillCurrent,
     queue = fetchQueue,
     mergeBase = null,
     laneTimeoutMs,
@@ -1376,16 +1459,18 @@ export const fetchPullRequest = async (
     effectiveUrl,
     scope,
   }: FetchPullRequestOptions,
-): Promise<PullRequestRange> => {
-  return queue.runExclusive(
+): Promise<PullRequestRange | undefined> {
+  const result = queue.runExclusive(
     dir ?? process.cwd(),
     {
+      background,
       ...(laneTimeoutMs === undefined ? {} : { timeoutMs: laneTimeoutMs }),
       ...(laneBusyWhen === undefined ? {} : { timeoutWhen: laneBusyWhen }),
       account,
       lease,
     },
     async () => {
+      if (stillCurrent && !stillCurrent()) return undefined;
       let activeLease = lease;
       if (account && activeLease === undefined) {
         try {
@@ -1466,12 +1551,37 @@ export const fetchPullRequest = async (
           }
         }
       }
+      if (stillCurrent) {
+        const baseRunner = effectiveRunner;
+        const check = () => {
+          if (!stillCurrent()) throw new StaleFetchWork();
+        };
+        effectiveRunner = {
+          run: (args) => {
+            check();
+            return baseRunner.run(args);
+          },
+          tryRun: (args) => {
+            check();
+            return baseRunner.tryRun(args);
+          },
+          runWithInput: (args, input, env) => {
+            check();
+            return baseRunner.runWithInput(args, input, env);
+          },
+        };
+      }
+      const onSkip = managed && dir ? () => touchFetchHead(dir) : undefined;
       return managed && (await depthLimited(dir))
-        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget)
-        : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget);
+        ? fetchPullRequestShallow(pr, dir, effectiveRunner, mergeBase, fetchTarget, onSkip)
+        : fetchPullRequestFull(pr, dir, effectiveRunner, fetchTarget, onSkip, forceFetch);
     },
   );
-};
+  return result.catch((error: unknown) => {
+    if (error instanceof StaleFetchWork) return undefined;
+    throw error;
+  });
+}
 
 /**
  * The best common ancestor of two revs, or null when either is unknown

@@ -413,3 +413,21 @@ void test("never: no job from an open OR a blame; POST deepen still starts one",
   assert.equal(started.state, "deepening");
   await waitForState(h, "full");
 });
+
+void test("refresh reuses the merge base when head and live base tip are unchanged", async (t) => {
+  const h = await harness(t, { policy: "never" });
+  const first = await openSession(h);
+  const next = await refresh(h);
+  assert.equal(next.base, first.base);
+  assert.equal(h.gh.requests().filter((r) => r.path.includes("/compare/")).length, 1);
+});
+
+void test("a fallback base is retried on the next unchanged refresh", async (t) => {
+  const h = await harness(t, { policy: "never", mergesBase: true });
+  h.gh.respondWhen("compare/", "!error");
+  const first = await openSession(h);
+  const next = await refresh(h);
+  assert.notEqual(first.base, h.fixture.trueMergeBase);
+  assert.equal(next.base, h.fixture.trueMergeBase);
+  assert.equal(h.gh.requests().filter((r) => r.path.includes("/compare/")).length, 2);
+});

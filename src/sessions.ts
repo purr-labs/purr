@@ -562,6 +562,7 @@ export const createOpenFn =
     const ownerScope = explicitScope ?? reviewDeps.scope ?? gh?.scope;
     if (!ownerScope) throw new Error("openFn requires an owner scope");
     if (!acct) throw new Error("openFn requires an account in deps");
+    const buildGeneration = acct.generation();
     const host = acct.host().host;
 
     const policy: HistoryPolicy = deepen ? (historyPolicy?.() ?? "after-open") : "eager";
@@ -635,7 +636,7 @@ export const createOpenFn =
       // finishing `--unshallow` — which has no next step to wait for — turns
       // into `clone_busy`.
       ...(deepen ? { laneBusyWhen: () => deepen.finishing(dir) } : {}),
-      ...(previous ? { expectedPrId: previous.pr.id } : {}),
+      ...(previous ? { expectedPrId: previous.pr.id, previous } : {}),
     });
     // Drafts saved by a pre-native-reviews purr become a GitHub pending
     // review on first open; failure keeps them local and never fails the open.
@@ -656,8 +657,11 @@ export const createOpenFn =
     const curState = session.account.state();
     const curPrincipal = curState.kind === "signed-in" ? curState.principal : null;
     const samePrincipal =
-      isSamePrincipal(previous?.principal, curPrincipal) &&
-      session.account.generation() === genBeforeRead;
+      !!previous &&
+      isSamePrincipal(previous.principal, curPrincipal) &&
+      previous.accountGeneration === buildGeneration &&
+      session.account.generation() === buildGeneration &&
+      genBeforeRead === buildGeneration;
     const warmFn = reviewDeps.warmMergeCommits ?? review.warmMergeCommits;
     await Promise.all([
       warmFn(session, scopeDeps),
@@ -668,15 +672,33 @@ export const createOpenFn =
         samePrincipal ? previous?.reviewCommits : undefined,
         samePrincipal ? previous?.reviewCommitsBefore : undefined,
         scopeDeps,
-        { lookup: true, reviewDeps },
+        { lookup: !samePrincipal, reviewDeps },
       ),
-      review.attachCommitChecks(
-        session,
-        previous?.commitChecks,
-        reviewDeps,
-        previous?.commitChecksGeneration,
-      ),
+      ...(samePrincipal
+        ? []
+        : [
+            review.attachCommitChecks(
+              session,
+              previous?.commitChecks,
+              reviewDeps,
+              previous?.commitChecksGeneration,
+            ),
+          ]),
     ]);
+    if (samePrincipal && session.account.generation() !== buildGeneration) {
+      await Promise.all([
+        review.attachLastReview(session, undefined, undefined, undefined, undefined, scopeDeps, {
+          lookup: true,
+          reviewDeps,
+        }),
+        review.attachCommitChecks(session, undefined, reviewDeps),
+      ]);
+    } else if (samePrincipal && previous) {
+      session.commitChecks = previous.commitChecks;
+      session.commitChecksGeneration = previous.commitChecksGeneration;
+    }
+    session.sideReadsDeferred = samePrincipal && session.account.generation() === buildGeneration;
+    session.accountGeneration = buildGeneration;
     // The `after-open` trigger, fired HERE — after every git spawn the build
     // needs has run and the session is about to be served — so the first
     // step's lock never delays the open and its network use starts only once
@@ -787,6 +809,7 @@ export const createSessionManager = (
   /** Who owns which PR in this process: every open acquires its PR first (spec §2.5). */
   owners: PrOwners = createPrOwners(),
   reviewDeps?: review.ReviewDeps,
+  onBackgroundRebuild?: (ref: PrRef, session: Session, stillCurrent: () => boolean) => void,
 ): SessionManager => {
   const managerScope = reviewDeps?.scope ?? reviewDeps?.github?.scope;
   if (!managerScope) {
@@ -1018,7 +1041,15 @@ export const createSessionManager = (
       },
     });
     if (!managed.entry.viewerStale) {
-      await review.importViewedStates(session, reviewDeps);
+      if (session.sideReadsDeferred) {
+        const stillCurrent = () =>
+          entries.get(key)?.managed?.entry.session === session &&
+          session.account.generation() === startGen;
+        void review.importViewedStates(session, reviewDeps, stillCurrent);
+        onBackgroundRebuild?.(ref, session, stillCurrent);
+      } else {
+        await review.importViewedStates(session, reviewDeps);
+      }
     }
     return managed.entry;
   };

@@ -22,6 +22,7 @@ import {
   initShallowClone,
   makeScratchRemote,
   prJson,
+  scratchGitResult,
 } from "./helpers/scratchRemote.ts";
 import { tmpDir } from "./helpers/tmp.ts";
 import type { ScratchRemote } from "./helpers/scratchRemote.ts";
@@ -197,10 +198,16 @@ void test("eager: a policy change makes the NEXT new repo take the eager clone p
     body: JSON.stringify({ idleDays: 30, maxBytes: 0, history: "eager" }),
   });
 
-  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, { number: 2 }));
+  h.gh.respondWhen("PurrPullRequest", prJson(h.fixture, { number: 2, headRefOid: "f".repeat(40) }));
   h.gh.respondWhen("compare/", JSON.stringify({ merge_base_commit: { sha: h.fixture.mergeBase } }));
   const response = await fetch(`${h.base}/api/pr/octo/eagerrepo/2/session`);
   assert.notEqual(response.status, 200);
+  const clone = cloneCachePath({ owner: "octo", repo: "eagerrepo" });
+  assert.equal(
+    scratchGitResult(clone, "cat-file", "-e", h.fixture.rootOid).status,
+    0,
+    "eager clone includes the root even when the PR ref is missing",
+  );
 });
 
 /* ----------------------------------------------------------------- test 22 */

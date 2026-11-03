@@ -31,10 +31,15 @@ void test("gh auth switch mid-session discovered by normal web GET: switches tok
 
   const gh = fakeGitHub(t);
   const sentAuthHeaders: string[] = [];
+  const sentRequests: { body: string | Uint8Array | undefined; authorization: string }[] = [];
   const rawTransport = gh.httpTransport({ account });
   const transport: GitHubTransport = async (lease, request) => {
     const { token } = validatePathAndBuildUrl(lease, request);
-    if (token) sentAuthHeaders.push(`Bearer ${token}`);
+    if (token) {
+      const authorization = `Bearer ${token}`;
+      sentAuthHeaders.push(authorization);
+      sentRequests.push({ body: request.body, authorization });
+    }
     return rawTransport(lease, request);
   };
   const github = createGitHub({
@@ -295,13 +300,16 @@ void test("gh auth switch mid-session discovered by normal web GET: switches tok
   assert.equal(newMutRes.status, 200);
 
   // Verify the mutation was dispatched to GitHub carrying Bearer B and generation of user 2
-  const lastRequest = gh.requests().at(-1);
-  assert.ok(
-    JSON.stringify(lastRequest?.body ?? "").includes("comment posted as user 2"),
-    "mutation must reach GitHub",
+  const comment = "comment posted as user 2";
+  const mutation = gh
+    .requests()
+    .findLast((request) => JSON.stringify(request.body ?? "").includes(comment));
+  assert.ok(mutation, "mutation must reach GitHub");
+  const sentMutation = sentRequests.findLast(
+    (request) => typeof request.body === "string" && request.body.includes(comment),
   );
-  assert.equal(sentAuthHeaders.at(-1), "Bearer token_B");
-  assert.equal(lastRequest?.generation, account.generation());
+  assert.equal(sentMutation?.authorization, "Bearer token_B");
+  assert.equal(mutation.generation, account.generation());
 
   await server.close();
 });
@@ -331,10 +339,15 @@ void test("gh auth switch mid-session discovered by poller tick: switches token,
 
   const gh = fakeGitHub(t);
   const sentAuthHeaders: string[] = [];
+  const sentRequests: { body: string | Uint8Array | undefined; authorization: string }[] = [];
   const rawTransport = gh.httpTransport({ account });
   const transport: GitHubTransport = async (lease, request) => {
     const { token } = validatePathAndBuildUrl(lease, request);
-    if (token) sentAuthHeaders.push(`Bearer ${token}`);
+    if (token) {
+      const authorization = `Bearer ${token}`;
+      sentAuthHeaders.push(authorization);
+      sentRequests.push({ body: request.body, authorization });
+    }
     return rawTransport(lease, request);
   };
   const github = createGitHub({
@@ -567,12 +580,16 @@ void test("gh auth switch mid-session discovered by poller tick: switches token,
   });
   assert.equal(newMutRes.status, 200);
 
-  const lastRequest = gh.requests().at(-1);
-  assert.ok(
-    JSON.stringify(lastRequest?.body ?? "").includes("comment posted as user 2 after poller tick"),
+  const comment = "comment posted as user 2 after poller tick";
+  const mutation = gh
+    .requests()
+    .findLast((request) => JSON.stringify(request.body ?? "").includes(comment));
+  assert.ok(mutation, "mutation must reach GitHub");
+  const sentMutation = sentRequests.findLast(
+    (request) => typeof request.body === "string" && request.body.includes(comment),
   );
-  assert.equal(sentAuthHeaders.at(-1), "Bearer token_B");
-  assert.equal(lastRequest?.generation, account.generation());
+  assert.equal(sentMutation?.authorization, "Bearer token_B");
+  assert.equal(mutation.generation, account.generation());
 
   await server.close();
 });

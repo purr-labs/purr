@@ -395,6 +395,7 @@ export const flatPrJson = (fixture: ScratchRemote, overrides: PrJsonOverrides = 
     url: `https://github.com/${fixture.owner}/${fixture.repo}/pull/${number}`,
     author: { login: "scratch" },
     baseRefName: "main",
+    baseTip: fixture.mainTip,
     ...(baseRefOid === null ? {} : { baseRefOid }),
     headRefName: "pr",
     headRefOid,

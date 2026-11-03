@@ -205,6 +205,7 @@ export interface PullRequest {
   /** Null for a deleted/ghost account — verified live: `gh pr view --json author` returns `{"author":null}` for one. */
   author: GhUser | null;
   baseRefName: string;
+  baseTip?: string | null;
   headRefName: string;
   headRefOid: string;
   isDraft: boolean;
